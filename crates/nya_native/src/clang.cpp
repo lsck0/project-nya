@@ -19,6 +19,7 @@
 #include "clang/AST/Decl.h"
 #include "clang/AST/Expr.h"
 #include "clang/AST/RecordLayout.h"
+#include "clang/AST/RecursiveASTVisitor.h"
 #include "clang/Basic/Diagnostic.h"
 #include "clang/Basic/SourceManager.h"
 #include "clang/Basic/TargetInfo.h"
@@ -106,6 +107,7 @@ constexpr unsigned DECLARATOR_DEPTH_MAX = 1000;
 constexpr uint64_t MACRO_TOKENS_MAX = 1 << 16;
 // `clang::WRAPPER_PREFIX` of `clang.rs`.
 constexpr llvm::StringLiteral WRAPPER_PREFIX = "nya_inline_";
+constexpr llvm::StringLiteral PARAMETER_PREFIX = "nya_a";
 
 class CallerFile final : public llvm::vfs::File {
 public:
@@ -435,6 +437,23 @@ private:
     std::vector<uint32_t> &bits;
 };
 
+// What a type holds, up to its typedefs, that its own text cannot say in another declaration: a tag without a name or
+// seen in one function alone, and a `typeof`, whose expression may name a parameter.
+class UnwritableFinder : public clang::RecursiveASTVisitor<UnwritableFinder> {
+public:
+    bool VisitTagType(clang::TagType *type) {
+        const clang::TagDecl *tag = type->getDecl();
+        bool is_named = !tag->getName().empty() || tag->getTypedefNameForAnonDecl();
+        has_unnamed |= !is_named || !tag->getDeclContext()->getRedeclContext()->isFileContext();
+        return true;
+    }
+    bool VisitTypeOfExprType(clang::TypeOfExprType *) { return has_typeof = true; }
+    bool VisitTypeOfType(clang::TypeOfType *) { return has_typeof = true; }
+
+    bool has_unnamed = false;
+    bool has_typeof = false;
+};
+
 class Reader final : public clang::ASTConsumer {
 public:
     Reader(Header &header, llvm::StringRef root, const std::vector<MacroFound> &found, std::vector<uint32_t> &fixed)
@@ -527,12 +546,21 @@ private:
         }
         for (llvm::StringRef name : names) header.parameters.push_back(header.text_add(name));
         row.is_local = !function.hasExternalFormalLinkage() || function.isDefined() || is_inline;
-        if (row.is_local && !function.isVariadic()) row.wrapper = header.text_add(wrapper_write(function));
+        if (row.is_local) row.obstacle = wrapper_obstacle(function);
+        if (row.is_local && row.obstacle == Obstacle::None) row.wrapper = header.text_add(wrapper_write(function));
         header.functions.push_back(row);
+    }
+
+    static Obstacle wrapper_obstacle(const clang::FunctionDecl &function) {
+        if (function.isVariadic()) return Obstacle::InlineVariadic;
+        UnwritableFinder finder;
+        finder.TraverseType(type_writable(function.getType()));
+        return finder.has_unnamed ? Obstacle::InlineUnnamed : Obstacle::None;
     }
 
     // `<result> nya_inline_<name>(<parameters>) { return (<name>)(<parameters>); }`, each type in C's own declarator
     // form, and the name in parentheses so that no function-like macro of it is meant.
+    // A parameter's name is one the binder keeps, since it hides what else has it, a type or the function itself.
     std::string wrapper_write(const clang::FunctionDecl &function) {
         clang::PrintingPolicy policy(context->getLangOpts());
         policy.Bool = false;
@@ -543,20 +571,27 @@ private:
             types = prototype->getParamTypes();
         }
         for (size_t index = 0; index < types.size(); index++) {
-            std::string declared = "a" + std::to_string(index);
+            std::string declared = PARAMETER_PREFIX.str() + std::to_string(index);
             if (!arguments.empty()) {
                 parameters += ", ";
                 arguments += ", ";
             }
             arguments += declared;
-            types[index].getUnqualifiedType().getAsStringInternal(declared, policy);
+            type_writable(types[index]).getAsStringInternal(declared, policy);
             parameters += declared;
         }
         std::string text = WRAPPER_PREFIX.str() + function.getName().str();
         text += "(" + (parameters.empty() ? "void" : parameters) + ")";
-        function.getReturnType().getUnqualifiedType().getAsStringInternal(text, policy);
+        type_writable(function.getReturnType()).getAsStringInternal(text, policy);
         text += function.getReturnType()->isVoidType() ? " { " : " { return ";
         return text + "(" + function.getName().str() + ")(" + arguments + "); }";
+    }
+
+    // The type as its declaration writes it, or what it stands for where a `typeof` names what only that one sees.
+    static clang::QualType type_writable(clang::QualType type) {
+        UnwritableFinder finder;
+        finder.TraverseType(type);
+        return (finder.has_typeof ? type.getCanonicalType() : type).getUnqualifiedType();
     }
 
     void macro_read(const MacroFound &macro, const clang::VarDecl *variable, uint32_t fixed_bits) {

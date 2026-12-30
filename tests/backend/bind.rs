@@ -8,7 +8,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Write as _;
 use std::path::{Path, PathBuf};
 
-use backend::bind::{Binding, header_bind};
+use backend::bind::{Binding, TargetBinding, WRAPPERS_EXTENSION, header_bind};
 use frontend::diagnostic::{Code, FileId, Severity};
 use frontend::format::format;
 use frontend::syntax::{TokenKind, parse};
@@ -176,8 +176,8 @@ fn r304_every_form_binds_as_stated() {
     let wrappers = text_of(&binding, "forms.inline.c");
     assert!(
         wrappers.ends_with(
-            "#include \"forms.h\"\n\nfloat nya_inline_forms_get(const FormsVector *a0, size_t a1) { return \
-             (forms_get)(a0, a1); }\n"
+            "#include \"forms.h\"\n\nfloat nya_inline_forms_get(const FormsVector *nya_a0, size_t nya_a1) { return \
+             (forms_get)(nya_a0, nya_a1); }\n"
         ),
         "the inline function has a definition a linker sees: {wrappers}"
     );
@@ -198,7 +198,27 @@ fn r303_a_wrapper_takes_what_its_import_passes() {
     let interface = text_of(&binding, "promoted.ni");
     assert!(interface.contains("pub const half: fn(x: f64, y: c_int) -> f32;"), "{interface}");
     let wrappers = text_of(&binding, "promoted.inline.c");
-    assert!(wrappers.contains("float nya_inline_half(double a0, int a1) { return (half)(a0, a1); }"), "{wrappers}");
+    let half = "float nya_inline_half(double nya_a0, int nya_a1) { return (half)(nya_a0, nya_a1); }";
+    assert!(wrappers.contains(half), "{wrappers}");
+}
+
+/// Compiles the C of the inline functions of `<name>.h`, each file for the targets it says it is written for.
+fn wrappers_prove(name: &str, header: &str, binding: &Binding) -> Result<(), String> {
+    let platform = platform_with_clang_headers();
+    let write = |file_name: &str, text: &str| {
+        let path = Path::new("/project").join(file_name);
+        platform.files.write(&path, text.as_bytes()).expect("the simulated file system writes");
+        path
+    };
+    write(&format!("{name}.h"), header);
+    for wrappers in binding.interfaces.iter().filter(|interface| interface.file_name.ends_with(WRAPPERS_EXTENSION)) {
+        let proof = bind(&platform, &write("proof.h", &wrappers.text));
+        let is_refused = |target: &&TargetBinding| wrappers.text.contains(target.pair) && !target.errors.is_empty();
+        if let Some(target) = proof.targets.iter().find(is_refused) {
+            return Err(format!("{}: {:?}\n{}", target.pair, target.errors, wrappers.text));
+        }
+    }
+    Ok(())
 }
 
 #[test]
@@ -385,6 +405,28 @@ const EDGES: &[(&str, &[&str], &[&str])] = &[
         &["pub const Fits := enum open s128 {\n    LEAST = -1;\n};", "    bytes: u8[16] = .{};", "fn(fits: Fits)"],
         &["`Wide` is not bound", "`Deep` is not bound", "`HUGE` is not bound", "`Holds`", "`takes` is not bound"],
     ),
+    // No name of C's stands between a wrapper's parameters and what they mean.
+    (
+        "typedef struct { int v; } a0;\nstatic inline int two(int x, a0 y) { return x + y.v; }\n\
+         static inline int a1(int x, int y) { return x + y; }\n\
+         static inline int same(int x, __typeof__(x) y) { return x + y; }",
+        &["pub const two: fn(x: c_int, y: a0) -> c_int;", "pub const a1:", "pub const same: fn(x: c_int, y: c_int)"],
+        &[],
+    ),
+    // C cannot write a type without a name a second time, nor one that ends with the parameters it stands in.
+    (
+        "typedef struct { int v; } Named;\nstatic inline int named(Named *x) { return x->v; }\n\
+         struct Kept { struct { int v; } inner; };\n\
+         static inline int kept(struct Kept *x) { return x->inner.v; }\n\
+         static inline int unnamed(struct { int v; } *x) { return x->v; }\n\
+         static inline int chosen(enum { ON } x) { return x; }\n\
+         static inline int reached(__typeof__(((struct Kept *)0)->inner) *x) { return x->v; }\n\
+         static inline struct { int v; } *given(void) { return 0; }\n\
+         static inline int called(int (*x)(struct { int v; } *)) { return x != 0; }\n\
+         static inline int ended(struct Ended { int v; } *x) { return x->v; }",
+        &["pub const named:", "pub const kept:"],
+        &["`unnamed`", "`chosen`", "`reached`", "`given`", "`called`", "`ended`"],
+    ),
     ("enum { FIRST = 1 };\n#define FIRST FIRST", &["pub const FIRST: c_int = 1;"], &[]),
     // A value that depends on where the macro is used is no constant.
     ("#define HERE __LINE__\n#define FILE_HERE (__FILE__)\n#define COUNT 2", &["pub const COUNT: c_int = 2;\n"], &[]),
@@ -424,6 +466,8 @@ fn r304_no_declaration_is_lost_or_misplaced() {
         let messages: Vec<&str> = binding.diagnostics.iter().map(|found| found.message.as_str()).collect();
         assert_eq!(messages.len(), told.len(), "{header}\ntells {told:?}: {messages:?}");
         assert!(messages.iter().zip(*told).all(|(message, name)| message.contains(name)), "{messages:?}");
+        assert!(binding.interfaces.iter().all(|interface| !interface.text.contains("/project")), "a path: {text}");
+        wrappers_prove("edges", header, &binding).unwrap_or_else(|problem| panic!("{header}\n{problem}"));
     }
 }
 

@@ -18,8 +18,8 @@ use harness::log::Level;
 use harness::meter::{Owner, owner_enter};
 use harness::sim::{FileSystem, Platform};
 use nya_native::clang::{
-    self, C_LIBRARY_HEADERS, Enum, Field, Function, Header, HeaderFile, Macro, MacroKind, NONE, Record, Symbol, Text,
-    Type, TypeKind, WRAPPER_PREFIX, header_read,
+    self, C_LIBRARY_HEADERS, Enum, Field, Function, Header, HeaderFile, Macro, MacroKind, NONE, Obstacle, Record,
+    Symbol, Text, Type, TypeKind, WRAPPER_PREFIX, header_read,
 };
 use serde_json::{Map, Value};
 
@@ -262,7 +262,7 @@ pub struct TargetBinding {
     /// The C definitions the inline functions are imported through, a line each.
     wrappers: String,
     /// Clang's errors, each a path, an offset and a message; the target is not bound when there is one.
-    errors: Vec<(String, u32, String)>,
+    pub errors: Vec<(String, u32, String)>,
 }
 
 const _: () = assert!(size_of::<TargetBinding>() == 136);
@@ -649,6 +649,15 @@ fn is_signed(kind: TypeKind) -> bool {
 /// An integer's two's complement bits as its literal.
 fn integer_literal(bits: u64, signed: bool) -> String {
     if signed { (bits as i64).to_string() } else { bits.to_string() }
+}
+
+/// Why no `@c_import` reaches a function or a variable, whatever its type is.
+fn obstacle_reason(obstacle: Obstacle) -> Option<&'static str> {
+    Some(match obstacle {
+        Obstacle::None => return None,
+        Obstacle::InlineVariadic => "it is inline and variadic, so nothing can call it on",
+        Obstacle::InlineUnnamed => "it is inline, and C has no name for a type it takes or gives",
+    })
 }
 
 /// A C name as an identifier of R-122: a reserved word takes a `_`, any other name is itself.
@@ -1586,10 +1595,10 @@ impl<'header> Writer<'header> {
         if function.is_variable {
             return self.variable_write(function, written);
         }
-        let wrapper = header.text(function.wrapper);
-        if function.is_local && wrapper.is_empty() {
-            return self.skip(function.symbol, written, "it is inline and variadic, so nothing can call it on");
+        if let Some(reason) = obstacle_reason(function.obstacle) {
+            return self.skip(function.symbol, written, reason);
         }
+        let wrapper = header.text(function.wrapper);
         let signature = self.canonical(function.type_id);
         let names = &header.parameters[function.parameters_start as usize..][..function.parameters_count as usize];
         let (name, text) = match self

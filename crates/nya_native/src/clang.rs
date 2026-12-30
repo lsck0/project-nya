@@ -190,14 +190,25 @@ impl Alias {
     }
 }
 
+/// What keeps every library from exporting a declaration, or C from calling it on.
+#[repr(u8)]
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Obstacle {
+    None,
+    /// A local function that takes `...`.
+    InlineVariadic,
+    /// A local function with a type no second declaration can write.
+    InlineUnnamed,
+}
+
 #[repr(C)]
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub struct Function {
     pub symbol: Symbol,
     /// The symbol the linker sees.
     pub link_name: Text,
-    /// C's definition of a function named `WRAPPER_PREFIX` and its name that calls it, for a local function of fixed
-    /// parameters, else empty.
+    /// C's definition of a function named `WRAPPER_PREFIX` and its name that calls it, for a local function without an
+    /// obstacle, else empty.
     pub wrapper: Text,
     pub type_id: u32,
     /// The first of its rows of `Header::parameters`.
@@ -209,6 +220,7 @@ pub struct Function {
     pub is_local: bool,
     /// Whether it is a variable C never writes.
     pub is_constant: bool,
+    pub obstacle: Obstacle,
 }
 
 #[repr(u32)]

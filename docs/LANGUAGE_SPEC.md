@@ -4153,7 +4153,9 @@ pub const version_get := fn() -> Version {
       A function whose body the header holds, `static inline`, is in no library, so the bind writes `<stem>.inline.c`
       beside the `.ni`, one definition for each, `nya_inline_<name>`, that calls it, never a macro of its name, and the
       `.ni` imports that symbol under the function's own name. The library's build compiles the file with its own
-      sources, as the shipped libraries' does, R-404. An inline function that is variadic is left out with a `warning`.
+      sources, as the shipped libraries' does, R-404. An inline function that is variadic, or that takes or gives a type
+      no second declaration can write, a struct without a name or one its parameters declare, is left out with a
+      `warning`.
 
 ### Library configuration and privacy
 

@@ -11232,7 +11232,9 @@ Requirement ids point to where the rule lives now.
   count is taken from the definitions before anything is expanded. A macro whose expansion holds a `::` is no constant,
   as C has none, and a header that itself writes one before a name is refused: clang 23.1.7 never ends over `(::f)`
   and `sizeof ::f` in C. An enum over `__int128` with a value past 64 bits is left out with a warning, which ended the
-  compiler before.
+  compiler before. The definitions in `<stem>.inline.c` name their parameters `nya_a0`, since `a0` hid a type or a
+  function of that name, and an inline function over a struct without a name is left out with a warning, since C cannot
+  write its type again and clang prints the machine's path in its place.
 - 2026-12-30, a pipe or a device that an `import` or an `embed` names, decided by the agent under the principles of
   R-337: it is not read, since its read may never end, and is the error of a file that does not read, `N0002`. The root
   file may be one, as a shell's `<(...)` is, and a directory's scope still passes over them.
