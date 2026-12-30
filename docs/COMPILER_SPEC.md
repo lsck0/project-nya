@@ -877,10 +877,11 @@ changed. What read such an answer holds for no longer than it: its own answer is
 untracked read, so the next revision runs it from its own asker again. Only a program with such an error, or with
 evaluations that nest, pays for it.
 
-One difference to a new check is left, on circles that an edit makes. Salsa verifies what read the changed file before
-it runs it, so the first query of a new circle runs apart from the evaluations it would stand in, and the circle may be
-met at another member: the errors then name other places of the same circle, until the next edit. Of 3000 random
-sessions of six edits 19 had one, all in circles through clauses that run bodies.
+One difference to a new check is left, on circles that an edit makes, against R-081. Salsa verifies what read the
+changed file before it runs it, so the first query of a new circle runs apart from the evaluations it would stand in,
+and the circle may be met at another member. Both say that there is a circle, but until the next edit the server may
+name other places of it, more or fewer, and lack or add an error of what the circle leaves without a value. Of 3000
+random sessions of six edits over files with parameters 19 had one.
 
 A template's own cycle is `template_cycle`'s. Name and type resolution read a declaration's kind, type, function,
 constant or import, from its file's summary, never from its signature, so `const f := fn(a: f)` never asks `f`'s

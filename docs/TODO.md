@@ -1009,10 +1009,11 @@ Left of the scope parameters, R-229, all small:
   program of scopes that need themselves, 1 of 5000 random ones: `NYA_SEED=2518 cargo test --test frontend
   check_ahead::scopes_that_read_each_other`. A release build gives the right errors on 1 and 8 threads, over more than
   32 evaluations that stand in each other.
-- [ ] An edit that makes a circle may have `nya lsp` name other places of it than `nya check`, 19 of 3000 random sessions
-  of six edits, all through clauses that run bodies; in circles without parameters none of 6000, where the compiler
-  before them had 17. Salsa's verification runs the first query of the circle apart from its evaluations. One empty
-  revision more where a check met a circle that the revision before had not gave 0 of 1500, `language_server.rs`,
+- [ ] An edit that makes a circle may leave `nya lsp` with other errors of it than `nya check` gives, or without an
+  N0009 or N0030 beside it, until the next edit, against R-081: 19 of 3000 random sessions of six edits over files with
+  parameters. In circles without parameters none of 6000 had one, where the compiler before scope parameters had 17.
+  Salsa's verification runs the first query of the circle apart from its evaluations. With one empty revision more after
+  each edit 0 of 1500 differ, so the repair is one where a check met a circle that is new, `language_server.rs`,
   `revision_begin`.
 
 Designer's order of 2026-12-26:
