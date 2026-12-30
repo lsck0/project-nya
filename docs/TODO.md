@@ -1500,6 +1500,8 @@ refactor's wave 5 ends.
 - R-188's trap on a pointer into a list's buffer that is kept across its growth does not exist yet. The old block is
   poisoned where growth copies, and `Snapshot` skips it. Once the interpreter runs `std`.
 - `io.println`'s one write for each line uses a form the lowering takes from P5.
+- `lib/std/text/bidi_table.nl` in `query` takes 3.3 s alone in the fuzz build, 2026-12-30, and passed 10 s under load.
+  An input past 10 s alone fails `cargo xtask fuzz-smoke`.
 - `examples/hello_cli/main.nl` in `language_server` takes 4.6 s in the fuzz build, under half its limit. It timed out
   the gate of 2026-12-26: a rename of a name without a meaning read the syntax of every declaration of each file that
   holds the name, the library's too. It reads that of the types alone now, in the files that hold an enum, and a program

@@ -11367,7 +11367,7 @@ Requirement ids point to where the rule lives now.
   others again beside it, where they met no cycle, and `N0041` was lost until an edit changed what they read. Each
   `cycle_result` now reports an untracked read, COMPILER_SPEC, Incremental model and queries. Only programs with a
   cycle, which is an error, pay for it. Held by a unit test of `crates/frontend/src/database.rs` that lets the edit
-  come at each read of a query in turn, in five programs. Rejected: a patched salsa, which stays as released, and a
+  come at each read of a query in turn, in six programs. Rejected: a patched salsa, which stays as released, and a
   check that is finished before an edit may stop it, which the latency of R-312 does not allow.
 - 2026-12-30, decided by the agent, under the principles of R-378: a path that needs no change is borrowed by the
   simulated files, and each shard of the name interner has room for 28 names from its first one on, at most 35 KB in

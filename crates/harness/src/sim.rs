@@ -1239,9 +1239,9 @@ impl FileSystem for RealFileSystem {
         with_parent_directory(link, || std::os::unix::fs::symlink(target, link))
     }
 
-    /// Follows a symbolic link to the file it names, keeps the file's permissions, those of its group only where the new
-    /// file has the same one, and refuses a read-only one; the file beside it is this call's alone, created under a name
-    /// of random digits that no file has, and has the file's permissions before it has a byte.
+    /// Follows a symbolic link to the file it names and refuses a read-only one. Keeps the file's permissions, of which
+    /// group and others get only what both had where the new file has another group. The file beside it is this call's
+    /// alone, created under a name of random digits that no file has, and has its permissions before it has a byte.
     fn replace_stage(&self, path: &Path, bytes: &[u8]) -> io::Result<Staged> {
         let path = std::fs::canonicalize(path)?;
         let original = std::fs::metadata(&path)?;
