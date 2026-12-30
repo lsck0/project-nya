@@ -65,6 +65,37 @@ const NESTED_FORM_WORDS = ["if", "for", "while", "tail"];
 /** The reserved leading words that open a form where a statement or a value starts, R-270. */
 const LEADING_FORM_WORDS = [...NESTED_FORM_WORDS, "with"];
 
+/**
+ * The rules of a form from its leading word to the `:` and the `body` behind it, R-270, under names that end in
+ * `suffix`: a use ends in a statement that leaves, the name of an operator in a hole.
+ */
+const shortFormRules = (suffix, body) => ({
+  [`_form_after_word_${suffix}`]: ($) =>
+    choice(
+      prec.dynamic(1, seq(field("operand", $._form_operand), $[`_form_after_operand_${suffix}`])),
+      seq(field("operand", choice($.switch_expression, $.loop_expression)), $[`_form_after_block_${suffix}`]),
+      seq(alias($._word_name, $.word), $[`_form_after_second_word_${suffix}`]),
+      seq(alias($._word_reserved, $.word), $[`_form_after_word_${suffix}`]),
+      seq($.limit_clause, $[`_form_after_operand_${suffix}`]),
+      seq($._form_block, $[`_form_after_block_${suffix}`]),
+    ),
+  [`_form_after_second_word_${suffix}`]: ($) =>
+    choice(
+      seq(alias($._word_reserved, $.word), $[`_form_after_word_${suffix}`]),
+      seq(field("operand", $._form_operand_unnamed), $[`_form_after_operand_${suffix}`]),
+      seq(field("operand", choice($.switch_expression, $.loop_expression)), $[`_form_after_block_${suffix}`]),
+    ),
+  [`_form_after_operand_${suffix}`]: ($) =>
+    choice(
+      seq($.word, $[`_form_after_word_${suffix}`]),
+      seq($.limit_clause, $[`_form_after_operand_${suffix}`]),
+      seq($._form_block, $[`_form_after_block_${suffix}`]),
+      seq(alias(":", $.word), field("body", body($))),
+    ),
+  [`_form_after_block_${suffix}`]: ($) =>
+    seq(alias($._word_after_block, $.word), $[`_form_after_word_${suffix}`]),
+});
+
 /** The words that join the operands of the parentheses in a clause, R-084. */
 const ALTERNATIVES_WORDS = ["and", "or", "is", "in"];
 
@@ -110,13 +141,6 @@ module.exports = grammar({
     [$._operator_chain_after_operator, $._form_chain_after_operator],
     [$._operator_chain_after_operator, $._value_chain_after_operator, $._form_chain_after_operator],
     [$._user_form_closed, $._user_form_open, $._value],
-    [$._form_after_word_closed, $._form_after_word_open, $._form_after_word_short],
-    [$._form_after_word_closed, $._form_after_word_short],
-    [$._form_after_operand_closed, $._form_after_operand_open, $._form_after_operand_short],
-    [$._form_after_operand_closed, $._form_after_operand_short],
-    [$._form_after_block_closed, $._form_after_block_open, $._form_after_block_short],
-    [$._form_after_block_closed, $._form_after_block_short],
-    [$._form_after_second_word_closed, $._form_after_second_word_open, $._form_after_second_word_short],
     [$.tag, $.postfix_expression],
     [$._value_chain_after_operand, $._form_chain_after_operand],
     [$._operator_chain_after_operand, $._form_chain_after_operand],
@@ -686,29 +710,7 @@ module.exports = grammar({
       prec.dynamic(-1000, seq(field("leading", alias($.identifier, $.word)), $._form_after_word_short)),
     _reserved_form_short: ($) =>
       seq(field("leading", choice(...LEADING_FORM_WORDS, $._unroll)), optional($.label), $._form_after_word_short),
-    _form_after_word_short: ($) =>
-      choice(
-        prec.dynamic(1, seq(field("operand", $._form_operand), $._form_after_operand_short)),
-        seq(field("operand", choice($.switch_expression, $.loop_expression)), $._form_after_block_short),
-        seq(alias($._word_name, $.word), $._form_after_second_word_short),
-        seq(alias($._word_reserved, $.word), $._form_after_word_short),
-        seq($.limit_clause, $._form_after_operand_short),
-        seq($._form_block, $._form_after_block_short),
-      ),
-    _form_after_second_word_short: ($) =>
-      choice(
-        seq(alias($._word_reserved, $.word), $._form_after_word_short),
-        seq(field("operand", $._form_operand_unnamed), $._form_after_operand_short),
-        seq(field("operand", choice($.switch_expression, $.loop_expression)), $._form_after_block_short),
-      ),
-    _form_after_operand_short: ($) =>
-      choice(
-        seq($.word, $._form_after_word_short),
-        seq($.limit_clause, $._form_after_operand_short),
-        seq($._form_block, $._form_after_block_short),
-        seq(alias(":", $.word), field("body", $._leaving_statement)),
-      ),
-    _form_after_block_short: ($) => seq(alias($._word_after_block, $.word), $._form_after_word_short),
+    ...shortFormRules("short", ($) => $._leaving_statement),
     _leaving_statement: ($) =>
       choice(
         $.return_statement,
@@ -765,15 +767,10 @@ module.exports = grammar({
     /** The name of the operator of a short form, `(if _: _)`, its body the hole behind the `:`, R-275. */
     _short_form_name: ($) =>
       choice(
-        prec.dynamic(-1000, seq(field("leading", alias($.identifier, $.word)), $._short_name_after_word)),
-        seq(field("leading", choice(...LEADING_FORM_WORDS)), $._short_name_after_word),
+        prec.dynamic(-1000, seq(field("leading", alias($.identifier, $.word)), $._form_after_word_name)),
+        seq(field("leading", choice(...LEADING_FORM_WORDS, $._unroll)), optional($.label), $._form_after_word_name),
       ),
-    _short_name_after_word: ($) => seq(field("operand", $._form_operand), $._short_name_after_operand),
-    _short_name_after_operand: ($) =>
-      choice(
-        seq($.word, $._short_name_after_word),
-        seq(alias(":", $.word), field("body", $.identifier)),
-      ),
+    ...shortFormRules("name", ($) => $.identifier),
 
     /** The `and` of a guard behind a form's block, which the next token would take for a word of the form. */
     _and_after_block: (_) => token.immediate(prec(1, /[ \t]*and/)),

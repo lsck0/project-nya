@@ -526,6 +526,54 @@ fn program_build(chooser: Chooser<'_>, options: &GenerateOptions) -> Program {
     program
 }
 
+/// The parts of a form's name past which it ends.
+const FORM_NAME_PARTS_MAX: u64 = 4;
+
+/// What stands last in the name of a form being written.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum FormNamePart {
+    Word,
+    Operand,
+    Limit,
+    Block,
+}
+
+/// The name of an operator that is a form, `(for:_ _ in _ {_})`, its words, holes, blocks, `limit` clause and body
+/// behind a `:` in any order R-270 allows.
+pub fn form_name_generate(random: &mut Random) -> String {
+    const LEADING: &[&str] =
+        &["retry", "if", "for", "for:_", "while", "while:_", "unroll", "unroll for", "tail", "with"];
+    const WORDS: &[&str] = &["to", "otherwise", "else", "in", "with"];
+    /// Behind `limit _` a name is the bound of the word `_`, R-067.
+    const WORDS_RESERVED: &[&str] = &["else", "in", "with"];
+    const OPERANDS: &[&str] = &["_", "_", "let _ := _", "_ and _", "_ and let _ := _", "not _", "_[_]"];
+    let draw = |random: &mut Random, texts: &[&'static str]| texts[random.below(texts.len() as u64) as usize];
+    let mut name = format!("({}", draw(random, LEADING));
+    let mut last = FormNamePart::Word;
+    let mut has_limit = false;
+    let mut parts = 1 + random.below(FORM_NAME_PARTS_MAX);
+    // A word stands before a hole or a block, never last.
+    while parts > 0 || last == FormNamePart::Word {
+        parts = parts.saturating_sub(1);
+        let (text, part) = match last {
+            FormNamePart::Word if random.below(4) == 0 => ("{_}", FormNamePart::Block),
+            FormNamePart::Word => (draw(random, OPERANDS), FormNamePart::Operand),
+            FormNamePart::Operand if !has_limit && random.below(4) == 0 => ("limit _", FormNamePart::Limit),
+            FormNamePart::Operand | FormNamePart::Limit if random.below(3) == 0 => ("{_}", FormNamePart::Block),
+            FormNamePart::Limit => (draw(random, WORDS_RESERVED), FormNamePart::Word),
+            FormNamePart::Operand | FormNamePart::Block => (draw(random, WORDS), FormNamePart::Word),
+        };
+        has_limit |= part == FormNamePart::Limit;
+        last = part;
+        name += " ";
+        name += text;
+    }
+    if last != FormNamePart::Block && name.ends_with(" _") && random.below(2) == 0 {
+        name += ": _";
+    }
+    name + ")"
+}
+
 const SCOPE_WORDS: &[&str] = &["generated", "sample", "probe", "trial"];
 const TYPE_WORDS: &[&str] = &["Reading", "Sensor", "Packet", "Cell", "Entry", "Frame", "Point", "Sample"];
 const FIELD_WORDS: &[&str] = &["sensor", "value", "left", "right", "weight", "level", "flag", "depth"];

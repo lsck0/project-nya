@@ -1102,8 +1102,8 @@ writes its new hash.
   `tests/requirements.toml`, and P3 gets a test that ports a small file of the mathematics.
 - LLVM's arena without the teardown: the test that both outputs are equal stands and passes, `forget`; the teardown
   goes when the designer takes it, R-378, for about one more point of the build's instructions in `debug`.
-- Parsing: `{`, `;` and `}` as space, R-257; `pub` on a forward declaration, R-256; the place of `//!`, R-122; a field's
-  initializer, R-219; the name of a `OneOf` payload, R-120.
+- Parsing: `pub` on a forward declaration, R-256; the place of `//!`, R-122; a field's initializer, R-219; the name of a
+  `OneOf` payload, R-120.
 - `nya format`: a list whose last item holds a block keeps its first line, R-004, with golden cases and
   `lib/language/core.nl` laid out anew.
 - The grammar, R-007, R-402: a hole's content as an expression, and `scanner.c`, which needs its row in File system

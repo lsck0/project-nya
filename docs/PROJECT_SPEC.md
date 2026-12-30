@@ -11564,8 +11564,12 @@ Requirement ids point to where the rule lives now.
   their line, which would go on with the form, moves to the next, but for the checker's fix, which is not offered there.
   The `:` behind the value of a `:=` has one reading, since no expression goes on with a `:` at depth zero. The `:` of a
   form or an arm counts as space on the right of an operator that touches its operand, R-257, so `if ask()!: return;`
-  reads the postfix `!`. Neither `nya format` nor `nya fix` writes one form as the other, and no file is swept.
-  Rejected: a special case for `if` in the parser, and a short body for `while` and `for`.
+  reads the postfix `!`. The name of such a form takes every part its use takes, blocks, `limit` clauses and words, so a
+  file may declare `(guard _ {_} otherwise _: _)`, and by the same rule `(if _ {_} else _: _)`, `(if else _: _)` and
+  `(unroll _: _)`, whose `else` stands before the `:` and never behind it; `language/core` declares none of them. A name
+  behind `limit _` is the bound of the word `_`, R-067, so `(retry _ limit _ otherwise _)` is no name. Neither `nya
+  format` nor `nya fix` writes one form as the other, and no file is swept. Rejected: a special case for `if` in the
+  parser, and a short body for `while` and `for`.
 - 2026-12-30, four rows of `scaling.salsa` raised for the four templates of the short `if`, decided by the agent, under
   the principles of R-378 and as on 2026-12-25: `functions` 46,640 from 46,635, `instances` 87,785 from 87,770,
   `held_types` 26,970 from 26,960 and `held_generics` 22,405 from 22,395. That is one to three calls over a whole run of

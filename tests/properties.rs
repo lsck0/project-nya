@@ -24,7 +24,7 @@ use frontend::rename::{Replacement, name_renamable, rename_replacements};
 use frontend::syntax::{SyntaxTree, TokenIndex, TokenKind, lex, number_fault, parse};
 use fuzz::checkout::{std_reached, std_write};
 use fuzz::evaluate::{ExpandCounts, LONG_RUN, Stop, USER_FORMS, expand_compare};
-use fuzz::generate::{GenerateOptions, program_generate};
+use fuzz::generate::{GenerateOptions, form_name_generate, program_generate};
 use fuzz::grammar::{Agreement, parse_compare};
 use fuzz::model::first_light_case;
 use harness::sim::{
@@ -359,6 +359,11 @@ fn hand_parser_and_grammar_agree_on_generated_and_mutated_programs() {
             Ok(Agreement::Accepted) => {}
             Ok(other) => return Err(shown(&program, format!("the generated program is {other:?}"))),
             Err(problem) => return Err(shown(&program, problem)),
+        }
+        let name = format!("scope main;\nconst {} := f;\n", form_name_generate(&mut Random::from_seed(seed)));
+        match parse_compare(name.as_bytes()) {
+            Ok(Agreement::Accepted) => {}
+            other => return Err(shown(name.as_bytes(), format!("the name of a form is {other:?}"))),
         }
         let mutated = program_mutated(&mut Random::from_seed(seed));
         let agreement = parse_compare(&mutated).map_err(|problem| shown(&mutated, problem))?;

@@ -4235,15 +4235,15 @@ impl<'source> Parser<'source> {
             && self.kind_ahead(position + 2) == TokenKind::ParenClose
     }
 
-    /// The count of words and holes from a leading word to the `)`, `None` where another token stands among them.
+    /// The count of words and holes from a leading word to the `)`, `None` where another token stands among them, and at
+    /// a `limit`, whose clause has words of its own, R-067.
     fn words_to_paren_close(&self) -> Option<usize> {
         if self.kind_ahead(0) != TokenKind::Identifier || self.text_ahead(0) == b"_" {
             return None;
         }
-        let mut count = 0;
-        while self.kind_ahead(count) == TokenKind::Identifier || self.kind_ahead(count).is_keyword() {
-            count += 1;
-        }
+        let is_word =
+            |kind: TokenKind| kind == TokenKind::Identifier || (kind.is_keyword() && kind != TokenKind::Limit);
+        let count = (0..).take_while(|&offset| is_word(self.kind_ahead(offset))).count();
         (self.kind_ahead(count) == TokenKind::ParenClose).then_some(count)
     }
 
@@ -5443,8 +5443,10 @@ impl<'source> Parser<'source> {
         }
     }
 
-    /// A form's word, the leading one with its label, `for:outer`.
+    /// A form's word, the leading one with its label, `for:outer`. In `if 5. x: return;` the `.` is what is wrong, so
+    /// nothing is reported behind the `x` either, R-142.
     fn form_word_read(&mut self, leads: bool) -> u32 {
+        self.diagnosed_at += usize::from(!leads && self.position == self.diagnosed_at);
         let first = self.token_take();
         let label = if leads { self.label_read() } else { 0 };
         self.node_add(NodeKind::Word, first, [label, 0])
@@ -6853,7 +6855,7 @@ mod tests {
             .collect();
         let expected = [(Code::LiteralInvalid, dot), (Code::UnexpectedToken, dot + 1)];
         assert_eq!(found, expected, "the `5.` and the missing `;`");
-        for body in ["let a := 5. y;", "let a := f(5. y);", "let a := 5. u8.(3);"] {
+        for body in ["let a := 5. y;", "let a := f(5. y);", "let a := 5. u8.(3);", "if 5. x: return;"] {
             assert_eq!(codes_of(&body_source(body)), [Code::LiteralInvalid], "{body}");
         }
         for source in ["scope main;\nconst a := 5.", "scope main;\nconst f := fn() { let a := 5. };\n"] {
