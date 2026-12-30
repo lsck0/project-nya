@@ -442,6 +442,10 @@ impl FileSystem for HeldFiles {
     fn entry_kind(&self, path: &Path) -> Option<EntryKind> {
         self.files.entry_kind(path)
     }
+
+    fn is_special(&self, path: &Path) -> bool {
+        self.files.is_special(path)
+    }
 }
 
 #[cfg(test)]

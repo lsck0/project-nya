@@ -319,6 +319,10 @@ impl FileSystem for Overlay {
         self.inner.exists(path) || self.texts.keys().any(|open| open.starts_with(path))
     }
 
+    fn is_special(&self, path: &Path) -> bool {
+        !self.texts.contains_key(path) && self.inner.is_special(path)
+    }
+
     fn canonicalize(&self, path: &Path) -> io::Result<PathBuf> {
         let error = match self.inner.canonicalize(path) {
             Err(error) if error.kind() == io::ErrorKind::NotFound && self.exists(path) => error,

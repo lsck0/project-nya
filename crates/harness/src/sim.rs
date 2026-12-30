@@ -1893,6 +1893,11 @@ impl FileSystem for SimulatedFileSystem {
         state.is_directory(&entry).then_some(EntryKind::Directory)
     }
 
+    /// It holds files, directories and links alone.
+    fn is_special(&self, _path: &Path) -> bool {
+        false
+    }
+
     fn exists(&self, path: &Path) -> bool {
         let _owner = owner_enter(Owner::Harness);
         let state = lock(&self.state);
