@@ -23,14 +23,14 @@ use std::borrow::Cow;
 use std::collections::{BTreeMap, BTreeSet};
 use std::ffi::OsString;
 use std::fmt;
-use std::io::{self, IsTerminal, Read, Write};
+use std::io::{self, IsTerminal, PipeWriter, Read, Write};
 use std::ops::Bound;
 use std::path::{Component, Path, PathBuf};
-use std::process::Stdio;
+use std::process::ExitStatus;
 use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
 use std::sync::mpsc::{SyncSender, sync_channel};
 use std::sync::{Arc, Mutex};
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use crate::crash::{PanicRecord, panic_resume};
 use crate::invariant::{BUILD_ITEM_SHARE, Invariants};
@@ -1024,7 +1024,8 @@ pub trait Processes: Send + Sync {
 
     /// Runs the command to its end on this process's own standard input, gives `receive` the bytes of each stream as
     /// they come, in their order, and returns the exit code, `None` when a signal ended the process. A stream that
-    /// takes no more is closed, so the process ends as it would writing to a closed stream itself.
+    /// takes no more is closed, so the process ends as it would writing to a closed stream itself. A process that it
+    /// left running is not waited for, and what that one writes after its end is lost.
     fn run_streamed(&self, command: &ProcessCommand, receive: &mut StreamReceiver<'_>) -> io::Result<Option<i32>> {
         let ran = self.run(command)?;
         for (stream, bytes) in [(ProcessStream::Output, &ran.stdout), (ProcessStream::Error, &ran.stderr)] {
@@ -1408,58 +1409,108 @@ struct StreamChunk {
     bytes: Vec<u8>,
 }
 
-/// Gives `receive` what the child writes to its two pipes, in the order it comes, until both are closed.
-fn child_streams_forward(child: &mut std::process::Child, receive: &mut StreamReceiver<'_>) -> io::Result<()> {
-    let output = child.stdout.take().expect("the child's standard output is a pipe");
-    let error = child.stderr.take().expect("the child's standard error is a pipe");
-    let output_closed = AtomicBool::new(false);
-    let error_closed = AtomicBool::new(false);
+const END_MARK_BYTES: usize = 16;
+/// How long the end of a stream waits for room in a pipe that does not wait itself.
+const MARK_RETRY_INTERVAL: Duration = Duration::from_millis(1);
+/// The most bytes a pipe holds, Linux's limit for a process without privileges and above that of every other system.
+const PIPE_BYTES_MAX: usize = 1 << 20;
+
+/// The two streams of a process, by `ProcessStream`, and how its end is told in them, which another process it left
+/// running may hold open for as long as it likes: once the process has ended, `mark`, bytes that nobody else knows, goes
+/// into each pipe behind all it wrote. `is_marked` is set before that, so that what was read while it is not holds no
+/// part of the mark. `are_closed` holds the streams whose receiver takes no more.
+struct ProcessStreams {
+    mark: [u8; END_MARK_BYTES],
+    is_marked: AtomicBool,
+    writers: [PipeWriter; 2],
+    are_closed: [AtomicBool; 2],
+}
+
+impl ProcessStreams {
+    /// Waits for the process and marks its end. A pipe is the process's own, which may have left it full and
+    /// non-blocking, so the mark waits for the reader to make room; it goes in whole or not at all, being shorter than
+    /// what a pipe takes in one step. Any other error is that of a pipe whose reader is gone.
+    fn end_mark(&self, child: &Mutex<std::process::Child>) -> io::Result<()> {
+        let ended = lock(child).wait();
+        self.is_marked.store(true, Ordering::SeqCst);
+        for mut writer in &self.writers {
+            while writer.write_all(&self.mark).is_err_and(|error| error.kind() == io::ErrorKind::WouldBlock) {
+                std::thread::sleep(MARK_RETRY_INTERVAL);
+            }
+        }
+        ended.map(drop)
+    }
+}
+
+/// Runs the command and gives `receive` what it writes to its two streams, in the order it comes, until it ends.
+fn command_stream(mut command: std::process::Command, receive: &mut StreamReceiver<'_>) -> io::Result<ExitStatus> {
+    let mut mark = [0; END_MARK_BYTES];
+    RealEntropy {}.fill(&mut mark);
+    let (output, output_writer) = io::pipe()?;
+    let (error, error_writer) = io::pipe()?;
+    command.stdout(output_writer.try_clone()?).stderr(error_writer.try_clone()?);
+    let writers = [output_writer, error_writer];
+    let streams = &ProcessStreams { mark, is_marked: AtomicBool::default(), writers, are_closed: Default::default() };
+    let child = &Mutex::new(command.spawn()?);
+    // Its copies of the pipes' ends for writing go with it.
+    drop(command);
     // Holding no more than one read keeps a program that outruns the reader waiting, as a pipe does.
     let (error_sender, receiver) = sync_channel(0);
     let output_sender = error_sender.clone();
     std::thread::scope(|scope| {
-        let output_forward = || pipe_forward(ProcessStream::Output, output, output_sender, &output_closed);
-        let error_forward = || pipe_forward(ProcessStream::Error, error, error_sender, &error_closed);
-        let started = std::thread::Builder::new().spawn_scoped(scope, output_forward).and_then(|output_thread| {
-            let error_thread = std::thread::Builder::new().spawn_scoped(scope, error_forward)?;
-            Ok([output_thread, error_thread])
-        });
-        // The process's end closes its pipes, which ends the thread that did start.
-        let threads = started.inspect_err(|_| {
-            let _killed = child.kill();
+        let spawn =
+            |work: Box<dyn FnOnce() -> io::Result<()> + Send>| std::thread::Builder::new().spawn_scoped(scope, work);
+        let started = [
+            spawn(Box::new(|| pipe_forward(ProcessStream::Output, output, output_sender, streams))),
+            spawn(Box::new(|| pipe_forward(ProcessStream::Error, error, error_sender, streams))),
+            spawn(Box::new(|| streams.end_mark(child))),
+        ];
+        let threads: Vec<_> = started.into_iter().collect::<io::Result<_>>().inspect_err(|_| {
+            // A thread that did start stops at the mark.
+            let _killed = lock(child).kill();
+            let _ended = streams.end_mark(child);
         })?;
         for StreamChunk { stream, bytes } in receiver {
-            if receive(stream, &bytes) {
-                continue;
-            }
-            match stream {
-                ProcessStream::Output => output_closed.store(true, Ordering::Relaxed),
-                ProcessStream::Error => error_closed.store(true, Ordering::Relaxed),
+            if !receive(stream, &bytes) {
+                streams.are_closed[stream as usize].store(true, Ordering::Relaxed);
             }
         }
-        threads.into_iter().try_for_each(|thread| thread.join().expect("a pipe's thread does not panic"))
-    })
+        threads.into_iter().try_for_each(|thread| thread.join().expect("a stream's thread does not panic"))
+    })?;
+    lock(child).wait()
 }
 
-/// Sends what `pipe` gives until its end or until `closed`, then closes it.
-fn pipe_forward(
+/// Sends what `pipe` gives until the mark of its process's end or until the stream is closed, then closes it. More bytes
+/// than a pipe holds, read since that end, are the end as well: the process's own came before them.
+fn pipe_forward<Pipe>(
     stream: ProcessStream,
-    mut pipe: impl Read,
+    mut pipe: Pipe,
     sender: SyncSender<StreamChunk>,
-    closed: &AtomicBool,
-) -> io::Result<()> {
+    streams: &ProcessStreams,
+) -> io::Result<()>
+where
+    Pipe: Read,
+{
     let mut buffer = vec![0; STREAM_READ_BYTES];
-    while !closed.load(Ordering::Relaxed) {
-        match pipe.read(&mut buffer) {
-            Ok(0) => break,
-            Ok(count) => {
-                let bytes = buffer[..count].to_vec();
-                if sender.send(StreamChunk { stream, bytes }).is_err() {
-                    break;
-                }
-            }
-            Err(error) if error.kind() == io::ErrorKind::Interrupted => {}
-            Err(error) => return Err(error),
+    // What was read and not sent: once the process has ended, the last bytes may be the beginning of the mark.
+    let mut waiting = Vec::new();
+    let mut read_since_end = 0;
+    while !streams.are_closed[stream as usize].load(Ordering::Relaxed) && read_since_end <= PIPE_BYTES_MAX {
+        let was_marked = streams.is_marked.load(Ordering::SeqCst);
+        let count = match pipe.read(&mut buffer) {
+            Err(error) if error.kind() == io::ErrorKind::Interrupted => continue,
+            read => read?,
+        };
+        read_since_end += if was_marked { count } else { 0 };
+        waiting.extend_from_slice(&buffer[..count]);
+        let is_marked = streams.is_marked.load(Ordering::SeqCst);
+        let mark_start = waiting.windows(END_MARK_BYTES).position(|bytes| is_marked && bytes == streams.mark);
+        let held = if is_marked { waiting.len().min(END_MARK_BYTES - 1) } else { 0 };
+        let rest = waiting.split_off(mark_start.unwrap_or(waiting.len() - held));
+        let bytes = std::mem::replace(&mut waiting, rest);
+        let is_sent = bytes.is_empty() || sender.send(StreamChunk { stream, bytes }).is_ok();
+        if count == 0 || mark_start.is_some() || !is_sent {
+            break;
         }
     }
     Ok(())
@@ -1472,11 +1523,7 @@ impl Processes for RealProcesses {
     }
 
     fn run_streamed(&self, command: &ProcessCommand, receive: &mut StreamReceiver<'_>) -> io::Result<Option<i32>> {
-        let mut child = std_command_build(command).stdout(Stdio::piped()).stderr(Stdio::piped()).spawn()?;
-        let forwarded = child_streams_forward(&mut child, receive);
-        let status = child.wait()?;
-        forwarded?;
-        Ok(status.code())
+        Ok(command_stream(std_command_build(command), receive)?.code())
     }
 
     fn spawn(&self, _command: &ProcessCommand) -> io::Result<Box<dyn Child>> {
@@ -2784,5 +2831,65 @@ mod tests {
                 assert!(random.below(bound) < bound);
             }
         }
+    }
+
+    /// Gives one of its parts to each read.
+    struct Parts<'bytes> {
+        parts: std::slice::Iter<'bytes, &'bytes [u8]>,
+    }
+
+    impl Read for Parts<'_> {
+        fn read(&mut self, buffer: &mut [u8]) -> io::Result<usize> {
+            let part = self.parts.next().copied().unwrap_or_default();
+            buffer[..part.len()].copy_from_slice(part);
+            Ok(part.len())
+        }
+    }
+
+    /// The streams of a process that has ended.
+    fn streams_ended(mark: [u8; END_MARK_BYTES]) -> ProcessStreams {
+        let writers = [(); 2].map(|()| io::pipe().expect("a pipe opens").1);
+        ProcessStreams { mark, is_marked: AtomicBool::new(true), writers, are_closed: Default::default() }
+    }
+
+    /// The mark ends a stream wherever the reads break it, and bytes that only begin like it go through.
+    #[test]
+    fn a_stream_ends_at_its_mark_alone() {
+        let mark: [u8; END_MARK_BYTES] = *b"0123456789abcdef";
+        let streams = streams_ended(mark);
+        let forwarded = |parts: &[&[u8]]| {
+            let pipe = Parts { parts: parts.iter() };
+            let (sender, receiver) = sync_channel(parts.len());
+            pipe_forward(ProcessStream::Output, pipe, sender, &streams).expect("the parts read");
+            receiver.into_iter().flat_map(|chunk: StreamChunk| chunk.bytes).collect::<Vec<u8>>()
+        };
+        for split in 1..END_MARK_BYTES {
+            let (before, after) = mark.split_at(split);
+            assert_eq!(forwarded(&[b"text", before, after, b"late"]), b"text", "{split} bytes of the mark first");
+            assert_eq!(
+                forwarded(&[b"text", before, &mark, b"late"]),
+                [b"text", before].concat(),
+                "{split} bytes like it"
+            );
+        }
+    }
+
+    /// A process left running that writes faster than the mark finds room does not hold a stream open: once more was
+    /// read than a pipe holds, all of the ended process's own bytes were.
+    #[test]
+    fn a_stream_without_room_for_its_mark_ends() {
+        let streams = streams_ended(*b"0123456789abcdef");
+        let (sender, receiver) = sync_channel(0);
+        let count = std::thread::scope(|scope| {
+            scope.spawn(|| pipe_forward(ProcessStream::Output, io::repeat(b'x'), sender, &streams));
+            let mut count = 0;
+            for chunk in receiver {
+                count += chunk.bytes.len();
+                // Ends a stream that would not end itself.
+                streams.are_closed[0].store(count > 8 << 20, Ordering::Relaxed);
+            }
+            count
+        });
+        assert!((1 << 20..2 << 20).contains(&count), "the stream ended after {count} bytes");
     }
 }

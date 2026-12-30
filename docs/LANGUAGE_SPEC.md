@@ -5603,10 +5603,11 @@ const main := fn() {
       still writes `out/bin/`, R-287. A linker that refused the program's objects, a `@c_import` no library defines, is
       the program's error and exits 1, and one that failed over anything else exits 3. A program under `nya run` that a
       signal ended has no code of its own: it is one error diagnostic and exits 1, or 3 when a write of its output had
-      failed, which closes the program's stream. A declared command that has not landed exits 2 with `not supported
-      yet`, Failure modes in `COMPILER_SPEC.md`. These are `nya`'s own outcomes: `nya run` and `nya watch` exit with the
-      program's own code, which for a `std/cli` program is one of R-242's, so a usage error is 2 from `nya` and 64 from
-      a program.
+      failed, which closes the program's stream. `nya run` ends when the program does and waits for no process that the
+      program left running: the streams that one still holds are closed, so its next write there ends it with `SIGPIPE`
+      or fails. A declared command that has not landed exits 2 with `not supported yet`, Failure modes in
+      `COMPILER_SPEC.md`. These are `nya`'s own outcomes: `nya run` and `nya watch` exit with the program's own code,
+      which for a `std/cli` program is one of R-242's, so a usage error is 2 from `nya` and 64 from a program.
 - [ ] **R-340** `nya query <kind>` answers from the queries the language server uses, warm when a server or `nya watch`
       runs, R-351, in the forms of R-336, every symbol written as its stable symbol, R-025: `type -at
       <file:line:column>`, the checked type, its span and the overload chosen; `definition -at <location>`, through

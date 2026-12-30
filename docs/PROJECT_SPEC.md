@@ -11390,6 +11390,17 @@ Requirement ids point to where the rule lives now.
   from those another one is about to link; a directory for each mode, which parts neither two root files nor two texts;
   and a lock on `out/` between processes, which has one build wait for another's link and outlives a killed one on a
   network file system.
+- 2026-12-30, `nya run` ends when the program does, decided by the agent, under the principle of R-337 that it exits as
+  the program would. Both streams of the program are pipes, and `nya` read them until nobody held them open, so a
+  program that leaves another process running kept the terminal: `system("sleep 6 & echo started")` ended after 0.00 s
+  alone and after 6.1 s under `nya run`. `RealProcesses` now waits for the program itself and then writes 16 random
+  bytes behind everything in each pipe, at which the thread that reads it stops, so all of the program's own output
+  still arrives. A process left running gets `SIGPIPE` at its next write to them, as it would behind any closed pipe.
+  Where the program left its full pipe non-blocking, the end waits for the reader to make room. A process left running
+  that fills the room each time cannot hold the stream open: the reader stops as well once it has read more than 1 MiB
+  since the end, the most a pipe holds, since all of the program's own bytes came before those. Rejected: `poll` over
+  the pipes and the process, which is unsafe code for each system; and reading on for some time after the end, which
+  guesses.
 - 2026-12-30, the licence notices beside an executable that two builds make at once, and what such builds still do to
   each other, decided by the agent, under the principle of R-404 that no executable stands without its notices. A build
   reads the last notices without asking first whether they are there, and what another build removed meanwhile is gone

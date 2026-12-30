@@ -247,7 +247,7 @@
 "crates/harness/src/crash.rs" = 2
 "crates/harness/src/intern.rs" = 6
 "crates/harness/src/jobs.rs" = 4
-"crates/harness/src/sim.rs" = 4
+"crates/harness/src/sim.rs" = 3
 "crates/harness/src/trace.rs" = 1
 "crates/lsp/src/document.rs" = 1
 "crates/lsp/src/language_server.rs" = 10

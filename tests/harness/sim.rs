@@ -11,14 +11,16 @@ use harness::memory::{Span, current_replace, scratch_with};
 use harness::sim::{
     Clock, Console, DIRECTORY_DEPTH_MAX, DISK_FULL_CODE, DirectoryEntry, Entropy, EntryKind, FaultFired, FaultKind,
     Faults, FileSystem, GATE_INPUT_FACTOR, GATE_SEED_FACTOR, KEPT_SEEDS, KeptSeed, Platform, ProcessCommand,
-    ProcessOutput, Random, RealEnvironment, RealFileSystem, Replacement, SIMULATED_CURRENT_DIRECTORY, ScheduledEnd,
-    Seed, SeededTest, SimulatedClock, SimulatedConsole, SimulatedEntropy, SimulatedEnvironment, SimulatedFileSystem,
-    SimulatedProcesses, ci_budget, ci_full, ci_gate, directories_sync, directory_copy, directory_files, draw_hash,
-    file_replace, files_remove, files_replace, seeded_run, seeded_run_parallel, seeds_order, seeds_pick,
-    wall_time_clause_runs,
+    ProcessOutput, ProcessStream, Processes, Random, RealClock, RealEnvironment, RealFileSystem, RealProcesses,
+    Replacement, SIMULATED_CURRENT_DIRECTORY, ScheduledEnd, Seed, SeededTest, SimulatedClock, SimulatedConsole,
+    SimulatedEntropy, SimulatedEnvironment, SimulatedFileSystem, SimulatedProcesses, StreamReceiver, ci_budget,
+    ci_full, ci_gate, directories_sync, directory_copy, directory_files, draw_hash, file_replace, files_remove,
+    files_replace, seeded_run, seeded_run_parallel, seeds_order, seeds_pick, wall_time_clause_runs,
 };
 use harness::trace::{SessionOptions, chrome_counter_total, session_begin};
 
+/// Where the tests of real processes write.
+const PROCESS_DIRECTORY: &str = "target/harness/processes";
 const FAULT_FILE_PATH: &str = "/project/main.nl";
 /// `FAULT_FILE_PATH`'s.
 const FAULT_DIRECTORY: &str = "/project";
@@ -47,6 +49,83 @@ fn fault_reads(seed: Seed, faults: Faults) -> (Vec<ReadOutcome>, u64) {
         .collect();
     session.end();
     (outcomes, files.clock().now_ns())
+}
+
+/// Runs `script` in a shell with `argument` as its `$0`, streamed, and gives its exit code.
+fn shell_stream(script: &str, argument: &Path, receive: &mut StreamReceiver<'_>) -> Option<i32> {
+    let argument = argument.to_str().expect("the path is UTF-8");
+    let arguments = ["-c", script, argument].map(str::to_owned).to_vec();
+    let command = ProcessCommand { program: "sh".into(), arguments, directory: None, environment: Vec::new() };
+    RealProcesses {}.run_streamed(&command, receive).expect("the shell starts")
+}
+
+/// `name` among the tests' files, which does not exist.
+fn process_file(files: &RealFileSystem, name: &str) -> PathBuf {
+    let path = Path::new(PROCESS_DIRECTORY).join(name);
+    files.write(&path, b"").expect("the file writes");
+    files.remove_file(&path).expect("the file is removed");
+    path
+}
+
+/// Runs `script` as `shell_stream` does, beside another process that it leaves running, which holds both its streams
+/// open until the test lets it go, or gives up after a minute. Fails where the stream ends no earlier than that one.
+fn left_running_stream(script: &str, name: &str, receive: &mut StreamReceiver<'_>) -> Option<i32> {
+    let files = RealFileSystem::new();
+    let released = process_file(&files, name);
+    let given_up = process_file(&files, &format!("{name}.given_up"));
+    let left_running = "{ for _ in $(seq 600); do [ -e \"$0\" ] && exit; sleep 0.1; done; : > \"$0.given_up\"; } &";
+    let code = shell_stream(&format!("{left_running} {script}"), &released, receive);
+    let is_waited_for = files.exists(&given_up);
+    files.write(&released, b"").expect("the process is let go");
+    assert!(!is_waited_for, "the process it left running ended first");
+    code
+}
+
+/// A process that leaves another one running ends when it ends itself, with everything it wrote.
+#[test]
+fn a_streamed_process_ends_when_it_does_and_not_with_what_it_left_running() {
+    const LINE_COUNT: usize = 40_000;
+    let (mut output, mut error) = (Vec::new(), Vec::new());
+    let script = format!("seq {LINE_COUNT}; echo said >&2; exit 7");
+    let code = left_running_stream(&script, "left", &mut |stream, bytes| {
+        match stream {
+            ProcessStream::Output => output.extend_from_slice(bytes),
+            ProcessStream::Error => error.extend_from_slice(bytes),
+        }
+        true
+    });
+    assert_eq!(code, Some(7));
+    let lines: String = (1..=LINE_COUNT).map(|line| format!("{line}\n")).collect();
+    assert!(output == lines.as_bytes(), "{} bytes of {}", output.len(), lines.len());
+    assert_eq!(String::from_utf8_lossy(&error), "said\n");
+}
+
+/// `dd` makes its standard output non-blocking and fills the pipe, again until the reader has read what it can, and the
+/// shell ends while the receiver is still at the first bytes, so the end of the stream finds no room at once.
+#[test]
+fn a_streamed_process_ends_that_left_its_full_pipe_non_blocking() {
+    const RECEIVER_LATE_NS: u64 = 200_000_000;
+    let files = RealFileSystem::new();
+    let written = process_file(&files, "full.written");
+    let clock = RealClock::new();
+    let mut output_bytes = 0;
+    let script = "for _ in 1 2 3 4 5; do dd if=/dev/zero bs=65536 count=64 oflag=nonblock 2>/dev/null; sleep 0.05; done; \
+         : > \"$0.written\"; exit 7";
+    let code = left_running_stream(script, "full", &mut |_, bytes| {
+        if output_bytes == 0 {
+            while !files.exists(&written) {
+                std::hint::spin_loop();
+            }
+            let written_ns = clock.now_ns();
+            while clock.now_ns() - written_ns < RECEIVER_LATE_NS {
+                std::hint::spin_loop();
+            }
+        }
+        output_bytes += bytes.len();
+        bytes.iter().all(|byte| *byte == 0)
+    });
+    assert_eq!(code, Some(7));
+    assert!(output_bytes >= 65536, "a full pipe arrives, {output_bytes} bytes");
 }
 
 /// The published outputs of splitmix64 from the state 1234567, by Vigna's `splitmix64.c`.
