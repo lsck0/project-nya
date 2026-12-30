@@ -68,15 +68,9 @@ place and its test. Steps 1 to 4 are small changes and make the refactor safe; s
    compared; the `interpret` target; the growth gate; then the first `cargo xtask ci full` on `master`.
 4. **One sweep of the syntax**, a single branch, the one feature that comes before the refactor, since it touches 400
    files that its lanes would then share:
-   - `case pattern: statement` and `case pattern: { ... }`, and `case name @ pattern:`, R-046, R-212, by the designer on
-     2026-12-26: "i want a : behind cases, so case asdf: ...; or case asdf: {...};" and "similar to rust, i want
-     something to name the match so for example case whole_object @ .ok(asdf):". On the form of `@`: "maybe we needa
-     improve on that syntax down the line... but add it so far."
-   - In the same change: the hand parser, the tree-sitter grammar, `nya format`, a `certain` fix for the old form, the
-     generators of `crates/fuzz`, the templates of `core.nl`, the editors' queries, and every `.nl` file and nya text in
-     a test: 6,158 lines in 357 files of `lib/`, 2,246 in 69 of `tests/`, 117 in 12 of `crates/`. The fix itself does
-     the sweep, which is its test.
-   - With it `let a := Type.{ ... }` for `let a: Type = .{ ... }`, about 2,550 places, and `defer call();` without a
+   - `case pattern: statement;`, `case pattern: { ... };` and `case name @ pattern:`, R-046, R-212, are done. Of the
+     form of `@` the designer said: "maybe we needa improve on that syntax down the line... but add it so far."
+   - `let a := Type.{ ... }` for `let a: Type = .{ ... }`, about 2,550 places, and `defer call();` without a
      block, which `nya format` folds.
    - The shorthand `if`, for guards alone, by the designer, 2026-12-30: "Shorthand if should be on the todo", "it's
      specifically about simple if guards like if cond { return Err....}", "No else", "Yes good" to the form, "Shorthand
@@ -149,8 +143,7 @@ marked for a later phase, and beside it one small file for each thing that canno
   `let v: T = .{ ... }` and on `x = x`, see Bugs. The `.nc` and `.ns` files were compared with the formatter as nya
   source, since nothing reads them before P8; there a list's structs stand one per line, R-408, where `nya format` joins
   two short ones.
-- [ ] `name @ pattern` in the file follows the text of R-212 alone, since no tool reads it yet. `@intrinsic` and `@lang`
-  are legal in the library only and stand there.
+- `@intrinsic` and `@lang` are legal in the library only and stand there.
 - [ ] A form that enters a spec enters the file in the same change; a check compares the node kinds of the parser with
   those the file reaches, and names one that is missing.
 
@@ -361,6 +354,8 @@ Limits met, each a dead end that names a phase which will not lift it:
 - [ ] In a shader, a plain `for` is refused as "a pointer to what no slot binds", at the entry's name and without its
   line; `@gpu.target(4000000000)` is accepted. P10; R-091 is to say that a `for` over a range is allowed, recommended
   (SPIRV-BIND-8, SPIRV-BIND-11). 900 random shaders passed `spirv-val`, and the 500 that ran gave what the CPU gives.
+- [ ] `case 0 if (x: T): 1;` is taken by the tree-sitter grammar and refused by the hand parser, PROJECT_SPEC,
+  Decisions, 2026-12-30.
 - [ ] An `else if` chain of 265 arms is "nesting deeper than 256": parse the chain in a loop (SYN-14, LSP-MEM-12).
 - [ ] A source past 4 GiB is an internal error of `nya check`, `syntax.rs:28` (LSP-MEM-9).
 - [ ] `nya check` of an empty program does not start under an address space of 4 GB, "worker threads cannot start"
@@ -727,10 +722,9 @@ parentheses, a 50 MB string and 5,000 imports in a row. The whole table with pla
 
 ### Style, structure and what to streamline
 
-- [ ] Line budgets: six components stand at their limit at P0 with most of their phases ahead: `nya_native` 5,848 of
-  5,850, `harness` 4,497 of 4,501, queries 3,628 of 3,637, syntax 5,973 of 6,000, type checker 24,412 of 24,448,
-  `generator` 12,222 of 12,221. The whole is 102,000 of 151,157, so the total is right and the split is wrong. An
-  agent may move room and raise a row by 2%, COMPILER_SPEC, Line budgets (COMPILER-SPEC-1).
+- [ ] Line budgets: `harness`, queries and `type_checker` stand near their limit at P0 with most of their phases ahead,
+  and `linking` and `diagnostics` give the room so far. The total is right and the split is wrong. An agent may move
+  room and raise a row by 2%, COMPILER_SPEC, Line budgets (COMPILER-SPEC-1).
 - [ ] One table in place of several copies: `TrapKind`, `Operation` and `Opcode`, `Scalar` and its class, the constants,
   the diagnostic codes, the assignment operators, the tree's declarations. 132 JSON inserts by hand become one derived
   writer. A salsa query is declared in four places. Together about 1,300 lines less (STYLE-6 to 8, SYN-17).
