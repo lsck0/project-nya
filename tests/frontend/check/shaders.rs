@@ -444,6 +444,15 @@ fn the_spirv_of_an_entry_that_waits_for_a_later_phase_waits() {
         let (code, errors) = check_error_text(&platform, format!("{HEAD}{program}").as_bytes());
         assert_eq!((code, errors.as_str()), (2, "nya check: not supported yet: P6\n"), "{program}");
     }
+    // The signature of a function it calls waits, which no body of the entry's says.
+    for calls in ["helper(.{});", "between();"] {
+        let program = format!(
+            "const helper := fn(sizes: u32[size_of(u32)]) {{}};\nconst between := fn() {{ helper(.{{}}); }};\n{}{taken}",
+            entry(calls)
+        );
+        let (code, errors) = check_error_text(&platform, format!("{HEAD}{program}").as_bytes());
+        assert_eq!((code, errors.as_str()), (2, "nya check: not supported yet: P3\n"), "{program}");
+    }
     let wrong = format!("{}{taken}", entry(&format!("{range} let wrong: b8 = 3;")));
     assert_eq!(errors_of(&platform, &wrong).len(), 1, "a mistake beside it is told");
 }
