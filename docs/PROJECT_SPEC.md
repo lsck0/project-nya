@@ -11232,33 +11232,35 @@ Requirement ids point to where the rule lives now.
   since 30 lines that each double the one before took all memory. Both are counted as clang makes them: clang tells of
   each use before it builds it, and past the limit no name expands any more. All macros of a header have 4,194,304
   tokens and 67,108,864 bytes together, since clang keeps what it makes, and a header whose own lines pass that is
-  refused at the use, with what was counted. Its constants are weighed in the order of the header, so the last ones are
-  lost, the same on every target and in every run. The text of a constant and the result of any one `#` or `##` are held
-  to 65,536 bytes, since clang takes the square of its length to put a `\` before each quote, where a table of names
-  spells more over all its rows. Clang goes down its stack for each call in an argument of another, so 1,000 is the
-  most. It takes the square of an unknown name's length to look for one like it as well, so its spelling hints are off.
-  Rejected: an estimate from the definitions, which was too low for a name that a call gives, `F()(A0)`, and too high
-  for `MAX(1, MAX(2, MAX(3, MAX(4, 5))))`. A macro whose expansion holds a `::` is no constant, as C has none, and a
-  header that itself writes one before a name is refused: clang 23.1.7 never ends over `(::f)` and `sizeof ::f` in C. An
-  enum over `__int128` with a value past 64 bits is left out with a warning, which ended the compiler before. The
-  definitions in `<stem>.inline.c` name their parameters `nya_a0`, since `a0` hid a type or a function of that name, and
-  an inline function over a struct without a name is left out with a warning, since C cannot write its type again and
-  clang prints the machine's path in its place. So is one whose call C refuses: `unavailable`, `error`, an `enable_if`
-  or `diagnose_if` that a wrapper cannot meet, and an `always_inline` body for features of the processor that the target
-  has not, or on x86_64 a vector of more than 128 bits that the function and the target pass differently, by the
-  comparisons clang makes as it generates code. The names of the prelude come from its own text, so each takes a `_`
-  behind it. What no import can name or reach is left out with a warning: `_`, `main`, a symbol with a parenthesis, a
-  `static` function without a body, a `_Thread_local` variable and all but the first of the `overloadable` functions of
-  one name; and `_Noreturn void` binds as `noreturn`, while a function of another type that never returns keeps it with
-  a warning. An enum over `char` or `long` is backed by the integer of that width and sign on the target, as R-037 lets
-  no `c_char` back one.
+  refused at the use, with what was counted. Its constants are weighed in the order clang holds them, a file's own
+  before those of the files it includes, so the last ones of it are lost, the same in every run and on every target the
+  header expands alike on. The text is counted as clang makes it: a `##` takes the last token before it and the first
+  one behind it and writes all of its row so far anew, and a `#` takes its whole argument or `__VA_OPT__( ... )`. The
+  text of a constant and the result of any one `#` or `##` are held to 65,536 bytes, since clang takes the square of its
+  length to put a `\` before each quote, where a table of names spells more over all its rows. Clang goes down its stack
+  for each call in an argument of another, so 1,000 is the most. It takes the square of an unknown name's length to look
+  for one like it as well, so its spelling hints are off. Rejected: an estimate from the definitions, which was too low
+  for a name that a call gives, `F()(A0)`, and too high for `MAX(1, MAX(2, MAX(3, MAX(4, 5))))`. A macro whose expansion
+  holds a `::` is no constant, as C has none, and a header that itself writes one before a name is refused: clang 23.1.7
+  never ends over `(::f)` and `sizeof ::f` in C. An enum over `__int128` with a value past 64 bits is left out with a
+  warning, which ended the compiler before. The definitions in `<stem>.inline.c` name their parameters `nya_a0`, since
+  `a0` hid a type or a function of that name, and an inline function over a struct without a name is left out with a
+  warning, since C cannot write its type again and clang prints the machine's path in its place. So is one whose call C
+  refuses: `unavailable`, `error`, an `enable_if` or `diagnose_if` that a wrapper cannot meet, and an `always_inline`
+  body for features of the processor that the target has not, or on x86_64 a vector of more than 128 bits that the
+  function and the target pass differently, by the comparisons clang makes as it generates code. The names of the
+  prelude come from its own text, so each takes a `_` behind it. What no import can name or reach is left out with a
+  warning: `_`, `main`, a symbol with a parenthesis, a `static` function without a body, a `_Thread_local` variable and
+  all but the first of the `overloadable` functions of one name; and `_Noreturn void` binds as `noreturn`, while a
+  function of another type that never returns keeps it with a warning. An enum over `char` or `long` is backed by the
+  integer of that width and sign on the target, as R-037 lets no `c_char` back one.
 - 2026-12-30, a pipe or a device that an `import` or an `embed` names, decided by the agent under the principles of
   R-337, and a header that `nya bind` reads by an `#include` is held to it too: it is not read, since its read may never
   end, and is the error of a file that does not read, `N0002`. The root file may be one, as a shell's `<(...)` is, and a
   directory's scope still passes over them. Rejected: to read one up to a limit of time or bytes, by which the same
   sources would give another result from run to run.
-- 2026-12-30, `component.nya_native` raised from 5,850 to 6,130 lines, `component.bind` from 1,500 to 1,520 and
-  `component.linking` lowered from 11,548 to 11,248, the total unchanged, decided by the agent as COMPILER_SPEC, Line
+- 2026-12-30, `component.nya_native` raised from 5,850 to 6,160 lines, `component.bind` from 1,500 to 1,520 and
+  `component.linking` lowered from 11,548 to 11,218, the total unchanged, decided by the agent as COMPILER_SPEC, Line
   budgets, allows. The fixes of `nya bind` stand in `clang.cpp`, where alone clang's tokens and types are seen, and
-  bring the crate to 6,109 lines and the binder to 1,508. Linking measures 868 and has the most room. Rejected: a raise
+  bring the crate to 6,138 lines and the binder to 1,508. Linking measures 868 and has the most room. Rejected: a raise
   of 2%, 117 and 30 lines, which is not enough for the crate.

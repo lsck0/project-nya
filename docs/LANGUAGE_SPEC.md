@@ -4150,10 +4150,11 @@ pub const version_get := fn() -> Version {
       128 bits, is left out with a `warning`, and so is one that takes more than 65,536 tokens to expand, or as many
       bytes of text that `#` and `##` spell, counted as they are made, those of each step and each argument among them,
       or that nests calls more than 1,000 deep. All macros of a header together have 4,194,304 tokens and 67,108,864
-      bytes of text, which those its own lines use take first and then each constant in the order of the header: a
-      header whose own lines pass either, or nest calls deeper, or spell more than 65,536 bytes with one `#` or `##`, is
-      an error there, and one whose constants do loses its last ones, the same on every target. An `extern const`
-      variable is an `@c_import` of its type; a variable C may write is left out with a `warning`.
+      bytes of text, which those its own lines use take first and then each constant in the order clang holds them, a
+      file's own before those of the files it includes: a header whose own lines pass either, or nest calls deeper, or
+      spell more than 65,536 bytes with one `#` or `##`, is an error there, and one whose constants do loses the last
+      ones of that order. An `extern const` variable is an `@c_import` of its type; a variable C may write is left out
+      with a `warning`.
       A function whose body the header holds, `static inline`, is in no library, so the bind writes `<stem>.inline.c`
       beside the `.ni`, one definition for each, `nya_inline_<name>`, that calls it, never a macro of its name, and the
       `.ni` imports that symbol under the function's own name. The library's build compiles the file with its own

@@ -130,6 +130,9 @@ fn r304_a_header_whose_own_uses_are_too_large_is_an_error() {
     let enums: String = (0..8)
         .map(|index| format!("#define ROW(x) NAME_{index}_##x,\nenum Row{index} {{ ROWS }};\n#undef ROW\n"))
         .collect();
+    let names: Vec<String> = (0..3_000).map(|index| format!("a_name_of_23_letters{index}")).collect();
+    let strings: Vec<String> = names.iter().map(|name| format!("\"{name}\"")).collect();
+    let names = names.join(", ");
     let string =
         |length: usize| format!("#define S(x) #x\nstatic const char *const s = S(\"{}\");\n", "a".repeat(length));
     let deep = |depth: usize| {
@@ -150,6 +153,30 @@ fn r304_a_header_whose_own_uses_are_too_large_is_an_error() {
         (deep(10_000), Some(tokens)),
         (deep(1_000), None),
         (format!("#define ROWS {table}\n{enums}"), None),
+        // One `##` or `__VA_OPT__` in a body takes no more of it than it touches.
+        (
+            format!(
+                "#define ENUM(name, ...) enum name {{ name##_NONE __VA_OPT__(,) __VA_ARGS__ }};\nENUM(Big, {names})"
+            ),
+            None,
+        ),
+        (
+            format!(
+                "#define ENUM(name, ...) enum name {{ name##__VA_OPT__(_NONE, __VA_ARGS__) }};\nENUM(Big, {names})"
+            ),
+            None,
+        ),
+        (
+            format!(
+                "#define TABLE(name, ...) const char *name##_names[] = {{ __VA_ARGS__ __VA_OPT__(,) 0 }};\n\
+                 TABLE(big, {})",
+                strings.join(", ")
+            ),
+            None,
+        ),
+        (format!("#define P(x, ...) {}x __VA_OPT__()\nint P(1);\n", "ab##".repeat(30_000)), Some(text)),
+        (format!("#define P(x, ...) x##__VA_OPT__({}ab)\nint P(a, 1);\n", "ab##".repeat(30_000)), Some(text)),
+        (format!("#define S(...) #__VA_OPT__(__VA_ARGS__)\nconst char *s = S({names});\n"), Some(result)),
     ] {
         let binding = bind_text("used", &header);
         assert_eq!(binding.interfaces.is_empty(), reason.is_some(), "{header:.80}: {:?}", binding.diagnostics);

@@ -322,7 +322,8 @@ private:
         if (text > text_end) told("it ", "spells", MACRO_SIZE_MAX, " bytes of text by `#` and `##`");
     }
 
-    // An argument beside `#` or `##` stands as it was written, any other one expanded.
+    // Follows `TokenLexer::ExpandFunctionArguments`: an argument beside `#` or `##` stands as it was written, any other
+    // one expanded, and a `__VA_OPT__( ... )` holds nothing in a call without variadic arguments.
     void expansion_count(const clang::MacroInfo &macro, clang::MacroArgs *arguments) {
         using namespace clang::tok;
         // Clang holds each argument as it was written, however deep the calls in it nest.
@@ -333,52 +334,85 @@ private:
         // `__FILE__` and its like spell a path.
         if (macro.isBuiltinMacro()) text += BUILTIN_TEXT;
         auto body = macro.tokens();
-        bool spells = llvm::any_of(body, [](const auto &token) { return token.isOneOf(hash, hashhash); });
-        // One `#` or `##` may take all that a `__VA_OPT__` holds, so its whole body counts as one result.
-        bool is_one_result = llvm::any_of(body, [](const auto &token) {
-            return token.getIdentifierInfo() && token.getIdentifierInfo()->isStr("__VA_OPT__");
-        });
-        uint64_t result = 0;
+        auto is_at = [&](size_t index, TokenKind kind) { return index < body.size() && body[index].is(kind); };
+        // The bytes of the last token so far, which the next `##` writes anew with the first one behind it, or 0 where
+        // nothing stands before that and clang drops the `##`.
+        uint64_t last = 0;
+        bool is_joined = false;
+        // The parentheses open in a `__VA_OPT__( ... )`, and the bytes of the string a `#` before it makes of it.
+        unsigned group_depth = 0;
+        std::optional<uint64_t> group_string;
         for (size_t index = 0; index < body.size() && !is_over(); index++) {
-            int parameter = arguments ? macro.getParameterNum(body[index].getIdentifierInfo()) : -1;
-            llvm::ArrayRef<clang::Token> made = body[index];
-            bool is_quoted = index > 0 && body[index - 1].is(hash);
-            bool is_joined = is_quoted || (index > 0 && body[index - 1].is(hashhash));
+            const auto &token = body[index];
+            const auto *name = token.getIdentifierInfo();
+            if (macro.isVariadic() && name && name->isStr("__VA_OPT__") && is_at(index + 1, l_paren)) {
+                if (!is_joined) last = 0;
+                if (index > 0 && body[index - 1].isOneOf(hash, hashat)) group_string = last;
+                group_depth = 1;
+                index++;
+                continue;
+            }
+            if (group_depth > 0) {
+                group_depth += token.is(l_paren);
+                group_depth -= token.is(r_paren);
+                if (group_depth == 0) {
+                    if (group_string) text_add(last = *group_string);
+                    group_string.reset();
+                    is_joined = false;
+                    continue;
+                }
+                if (!arguments->invokedWithVariadicArgument(&macro, preprocessor)) continue;
+            }
+            is_joined |= token.is(hashhash);
+            if (token.is(hashhash) || (macro.isFunctionLike() && token.isOneOf(hash, hashat))) continue;
+            int parameter = arguments ? macro.getParameterNum(name) : -1;
+            bool is_quoted = parameter >= 0 && index > 0 && body[index - 1].isOneOf(hash, hashat);
+            llvm::ArrayRef<clang::Token> made = token;
             if (parameter >= 0) {
-                bool is_written = is_joined || (index + 1 < body.size() && body[index + 1].is(hashhash));
+                bool is_written = is_quoted || (index > 0 && is_at(index - 1, hashhash)) || is_at(index + 1, hashhash);
                 const auto *written = arguments->getUnexpArgument(parameter);
                 made = is_written ? llvm::ArrayRef(written, arguments->getArgLength(written))
                                   : llvm::ArrayRef(arguments->getPreExpArgument(parameter, preprocessor));
+                if (!made.empty() && made.back().is(eof)) made = made.drop_back();
+                // The `, ##__VA_ARGS__` of GNU C joins nothing.
+                bool is_variadic = macro.isVariadic() && parameter + 1 == static_cast<int>(macro.getNumParams());
+                if (is_variadic && index > 1 && is_at(index - 2, comma)) is_joined = false;
             }
-            tokens += made.size();
-            bool is_too_long = false;
-            if (spells && body[index].isNot(hashhash)) {
-                uint64_t added = spelled_size(made, is_quoted || is_one_result);
-                result = is_joined || is_one_result ? result + added : added;
-                // Clang writes the text anew at each `##` of a row.
-                if (is_joined) text += result;
-                else if (is_one_result) text += added;
-                is_too_long = (is_joined || is_one_result) && result > SPELLING_SIZE_MAX;
+            tokens += is_quoted ? 1 : made.size();
+            uint64_t string = is_quoted ? string_size(made) : 0;
+            // A string in a string gets a `\` before each of its own.
+            if (group_string) *group_string += is_quoted ? 2 * string : string_size(made);
+            if (is_quoted || !made.empty()) {
+                uint64_t first = is_quoted ? string : made.front().getLength();
+                is_joined &= last > 0;
+                if (is_joined) first += last;
+                if (is_quoted || is_joined) text_add(first);
+                last = is_quoted || made.size() == 1 ? first : made.back().getLength();
+            } else if (!is_joined) {
+                last = 0;
             }
+            is_joined = false;
             limits_check();
-            if (is_too_long && !is_over()) {
-                excess = "a `#` or `##` here spells more than " + std::to_string(SPELLING_SIZE_MAX) + " bytes";
-            }
         }
     }
 
-    // The bytes `#` writes for all of the tokens, or those of the longest one, the most that `##` takes of them.
-    static uint64_t spelled_size(llvm::ArrayRef<clang::Token> made, bool is_quoted) {
-        uint64_t size = 0;
+    // Counts the result of one `#` or `##`.
+    void text_add(uint64_t size) {
+        text += size;
+        limits_check();
+        if (is_over() || size <= SPELLING_SIZE_MAX) return;
+        excess = "a `#` or `##` here spells more than " + std::to_string(SPELLING_SIZE_MAX) + " bytes";
+    }
+
+    // The bytes of the string `#` makes of the tokens: a `\` before each quote and `\` of a string, and a space between
+    // two tokens.
+    static uint64_t string_size(llvm::ArrayRef<clang::Token> made) {
+        uint64_t size = 2;
         for (const auto &token : made) {
-            uint64_t length = token.getLength();
-            // `#` puts a `\` before each quote and `\` of a string, and a space between tokens.
-            bool is_escaped = clang::tok::isStringLiteral(token.getKind()) || token.is(clang::tok::char_constant);
-            if (is_quoted && is_escaped) {
-                llvm::StringRef written(token.getLiteralData(), token.getLength());
-                length += written.count('"') + written.count('\\');
-            }
-            size = is_quoted ? size + length + 1 : std::max(size, length);
+            size += token.getLength() + 1;
+            if (!token.isLiteral() || !token.getLiteralData()) continue;
+            llvm::StringRef written(token.getLiteralData(), token.getLength());
+            size += written.count('"') + written.count('\\');
         }
         return size;
     }
@@ -419,8 +453,8 @@ class MacrosAction final : public clang::PreprocessOnlyAction {
 public:
     MacrosAction(llvm::StringRef root, std::vector<MacroFound> &found) : root(root), found(found) {}
 
-    // What clang itself would not end at: a declarator past `DECLARATOR_DEPTH_MAX`, macros past a limit of the meter, or
-    // a `::` where an expression or a type starts, which clang 23.1.7 looks for a C++ scope behind for good.
+    // What clang itself would not end at: a declarator past `DECLARATOR_DEPTH_MAX`, macros past a limit of the meter,
+    // or a `::` where an expression or a type starts, which clang 23.1.7 looks for a C++ scope behind for good.
     struct Refusal {
         std::string message;
         std::string path;
@@ -459,8 +493,9 @@ public:
             if (const auto *information = preprocessor.getMacroInfo(name)) defined.emplace_back(name, information);
         }
         // The first ones of the header take what all share, where clang's own table is in the order of addresses.
+        auto order = [&](const auto &macro) { return order_of(sources, macro.second->getDefinitionLoc()); };
         std::sort(defined.begin(), defined.end(), [&](const auto &left, const auto &right) {
-            return order_of(sources, left.second->getDefinitionLoc()) < order_of(sources, right.second->getDefinitionLoc());
+            return order(left) < order(right);
         });
         for (const auto &[name, information] : defined) {
             uint32_t offset = 0;
