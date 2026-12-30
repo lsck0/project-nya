@@ -170,6 +170,9 @@ impl ScopeParameterUse {
     /// What a text that no summary was made of does, by its tokens: a `scope`, its path or name, then a `(`.
     fn of_text(source: &[u8]) -> Self {
         let mut used = Self::NONE;
+        if !holds_scope_call(source) {
+            return used;
+        }
         let (mut before_previous, mut previous) = (TokenKind::Eof, TokenKind::Eof);
         for kind in tokens_scan(source).kinds.into_iter().filter(|kind| !kind.is_trivia()) {
             if kind == TokenKind::ParenOpen && before_previous == TokenKind::Scope {
@@ -182,6 +185,28 @@ impl ScopeParameterUse {
         }
         used
     }
+}
+
+/// Whether a text may hold a `scope`, its path or name, then a `(`: `false` for nearly every file, whose tokens need no
+/// scan. A comment may stand there too, or the `\` of an escape or an aligned name, and then only the tokens tell.
+fn holds_scope_call(source: &[u8]) -> bool {
+    const SCOPE: &[u8] = b"scope";
+    let is_called = |behind: &[u8]| {
+        let behind = behind.trim_ascii_start();
+        let named = match behind.strip_prefix(b"\"") {
+            Some(path) => {
+                let end = path.iter().take_while(|&&byte| byte != b'"' && byte != b'\\').count();
+                path[end..].strip_prefix(b"\"").unwrap_or(&path[end..])
+            }
+            None => {
+                let is_name = |byte: &u8| byte.is_ascii_alphanumeric() || *byte == b'_' || !byte.is_ascii();
+                &behind[behind.iter().take_while(|byte| is_name(byte)).count()..]
+            }
+        };
+        matches!(named.trim_ascii_start().first(), Some(b'(' | b'/' | b'\\'))
+    };
+    let starts = source.windows(SCOPE.len()).enumerate().filter(|(_, window)| *window == SCOPE);
+    starts.map(|(start, _)| &source[start + SCOPE.len()..]).any(is_called)
 }
 
 /// A file that uses the parameters of scope lines.
@@ -5046,6 +5071,9 @@ mod tests {
             "scope main(slots: u64 = 8) requires slots > 0;\n",
             "// scope \"ring\"(\nscope main;\nconst ring := scope \"a(b\"/* ; */(.{ slots = 1 });\n",
             "scope main // the ring\n;\nconst .{ total } := scope \"ring\"(.{});\n",
+            "scope main;\nconst ring := scope /* it */ \"ring\"(.{});\nconst scoped := (1);\n",
+            "scope main;\nconst ring := scope \"ri\\\"ng\"(.{ slots = 1 });\n",
+            "scope   main/* it */(slots: u64 = 8);\nconst ring := scope \"ring\"; // a scope (a file)\n",
         ] {
             let source = SourceText::read(text.as_bytes().to_vec());
             let summary = summary_build(&tree_of(Path::new(MAIN), &source), source.bytes(), false);

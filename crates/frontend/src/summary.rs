@@ -183,6 +183,12 @@ pub struct NameEntry {
     pub expands: Expands,
 }
 
+impl NameEntry {
+    fn is_import_or_alias(&self) -> bool {
+        matches!(self.kind, DeclarationKind::Import | DeclarationKind::Alias)
+    }
+}
+
 /// A file scope's declarations in source order with their names, kinds and visibility, sorted by name so an overload
 /// set is a range: the summary without positions.
 #[derive(Clone, PartialEq, Eq, Debug, Default)]
@@ -223,8 +229,7 @@ impl DeclarationTable {
             run.sort_unstable();
         }
         names.order_set(order);
-        names.has_imports =
-            names.entries.iter().any(|entry| matches!(entry.kind, DeclarationKind::Import | DeclarationKind::Alias));
+        names.has_imports = names.entries.iter().any(NameEntry::is_import_or_alias);
         names
     }
 
@@ -236,7 +241,8 @@ impl DeclarationTable {
         let key = |position: u32| (self.member_of(position), self.order[position as usize]);
         members.sort_by(|&left, &right| key(left).cmp(&key(right)));
         self.members = members;
-        self.gives_arguments = self.entries.iter().any(|entry| target_gives_arguments(self.text_of(entry.target)));
+        let mut leading = self.entries.iter().filter(|entry| entry.is_import_or_alias());
+        self.gives_arguments = leading.any(|entry| target_gives_arguments(self.text_of(entry.target)));
     }
 
     /// The name after the last `.` of the member at a position of `order`.
