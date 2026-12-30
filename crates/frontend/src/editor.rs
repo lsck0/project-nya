@@ -97,6 +97,10 @@ fn describe_declaration(database: &Database, declaration: Declaration, location:
         }
         _ => {}
     }
+    let scope = declaration.file(database);
+    if scope.is_instance() {
+        facts.push(format!("in `{}`", check::scope_name_shown(database, scope)));
+    }
     facts.push(declared_at(database, query::definition(database, Target::Declaration(declaration))?));
     Some(Description {
         code: declaration_code(&*database.signature_syntax(declaration)?),
@@ -220,6 +224,10 @@ pub fn declaration_written(database: &Database, file: SourceFile, declaration: D
     }
     if let Some(import) = import_of(database, file, scope) {
         return Written::Here(format!("{import}.{name}"));
+    }
+    // An import without arguments names another scope.
+    if scope.is_instance() {
+        return Written::Nowhere;
     }
     match import_edit(database, file, database.path(scope), &database.file_head(scope).scope_name, None) {
         Some(import) => {

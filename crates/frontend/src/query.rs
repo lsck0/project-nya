@@ -75,6 +75,18 @@ pub struct Typed {
     pub written: Type,
 }
 
+impl Target {
+    /// The same in the file as written: a file under other arguments has its declarations at the same places, R-229.
+    pub fn written(self, database: &Database) -> Self {
+        match self {
+            Self::Scope(file) => Self::Scope(file.written(database)),
+            Self::Declaration(declaration) => Self::Declaration(declaration.written(database)),
+            Self::Field { owner, index } => Self::Field { owner: owner.written(database), index },
+            Self::Local { function, local } => Self::Local { function: function.written(database), local },
+        }
+    }
+}
+
 const _: () = assert!(size_of::<Target>() == 12);
 const _: () = assert!(size_of::<Name>() == 24);
 const _: () = assert!(size_of::<Typed>() == 12);
@@ -386,10 +398,11 @@ pub fn target_at(database: &Database, file: SourceFile, offset: u32) -> Option<T
         let holder = Holder::at(database, file, offset)?;
         database.declaration_names(holder.declaration).whole_require();
     }
-    found
+    found.map(|found| TargetAnswer { target: found.target.written(database), ..found })
 }
 
-/// What the name at `offset` of a file means, as far as the checker resolved it.
+/// What the name at `offset` of a file means, as far as the checker resolved it, in the scope under the arguments
+/// that the name leads into.
 pub fn name_at(database: &Database, file: SourceFile, offset: u32) -> Option<TargetAnswer> {
     let holder = Holder::at(database, file, offset)?;
     let names = database.declaration_names(holder.declaration);
@@ -407,7 +420,8 @@ pub(crate) fn names_at(database: &Database, location: Location) -> impl Iterator
         // The names are sorted by where they start, `names_build`.
         let first = recorded.names.partition_point(|name| holder.start + name.start < location.start);
         let read = first..recorded.names.len();
-        read.map(move |index| recorded.names[index]).filter(stands_there)
+        let names = read.map(move |index| recorded.names[index]).filter(stands_there);
+        names.map(|name| Name { target: name.target.written(database), ..name })
     })
 }
 
@@ -621,6 +635,7 @@ fn fields(database: &Database, written: Type) -> Vec<Member> {
 /// Where a target is declared: its name there, or the start of the file a scope is.
 pub fn definition(database: &Database, target: Target) -> Option<Location> {
     let _span = harness::probe!("query.definition");
+    let target = target.written(database);
     let declaration = match target {
         Target::Scope(file) => return Some(Location { file, start: 0, end: 0 }),
         Target::Declaration(declaration) => declaration,
@@ -689,6 +704,7 @@ pub fn references(database: &Database, target: Target) -> Vec<Location> {
 /// `references`, or the form of a later phase that may hide a use.
 pub fn references_or_form(database: &Database, target: Target) -> Result<Vec<Location>, LaterForm> {
     let _span = harness::probe!("query.references");
+    let target = target.written(database);
     let mut found = Vec::new();
     let mut searched: u64 = 0;
     let mut in_file: Vec<Location> = Vec::new();
@@ -755,7 +771,7 @@ fn declaration_uses(
     if let Some(phase) = names.waits_for {
         return Err(LaterForm { phase, place: declared_name_place(database, declaration) });
     }
-    let uses = names.names.iter().filter(|name| !name.declares && name.target == target);
+    let uses = names.names.iter().filter(|name| !name.declares && name.target.written(database) == target);
     found.extend(uses.map(|name| holder.location(name.start, name.end)));
     Ok(())
 }

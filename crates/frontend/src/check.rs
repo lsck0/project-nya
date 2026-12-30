@@ -115,8 +115,8 @@ pub(crate) use patterns::variant_order_build;
 pub use scope_parameters::{ImportInstance, ProgramScopes, ScopeHead, ScopeParameter, SingleBroken};
 pub(crate) use scope_parameters::{
     argument_given, arguments_symbol_build, endless_diagnostics, file_instances, has_every_parameter, holds_arguments,
-    import_instance_build, import_prefix_build, program_scopes_build, root_unset_error, scope_head_build,
-    scope_name_shown, scopes_all, single_diagnostics, singles_broken_build,
+    import_instance_build, import_prefix_build, is_parameter_of_scope, program_scopes_build, root_unset_error,
+    scope_head_build, scope_name_shown, scopes_all, single_diagnostics, singles_broken_build,
 };
 pub(crate) use scopes::{
     Cycles, GenericsHeld, ImportedFile, Needs, ScopePaths, arguments_key, cycles_build, declaration_needs_build,

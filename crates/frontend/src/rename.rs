@@ -461,7 +461,11 @@ fn overload_check(database: &Database, renamed: &Renamable, places: &[Location])
     let is_of_name = |&named: &Declaration| {
         *query::target_name_bytes(database, Target::Declaration(named)) == *renamed.name.as_bytes()
     };
-    let names_several = |&&place: &&Location| named_at(database, place).filter(is_of_name).nth(1).is_some();
+    let is_named = |place: Location, named: &Declaration| {
+        is_of_name(named) && !is_set_at(database, Target::Declaration(*named), place)
+    };
+    let names_several =
+        |&&place: &&Location| named_at(database, place).filter(|named| is_named(place, named)).nth(1).is_some();
     let Some(&place) = places.iter().find(names_several) else { return Ok(()) };
     let at = shown_place(database, place);
     Err(format!("`{}` at {at} names every overload of it, and only one would be renamed", renamed.name))
@@ -519,17 +523,29 @@ enum KeptName {
     File,
 }
 
+/// Whether a place that names a target sets it from a value: a struct's field, or a parameter of a scope line that an
+/// import in another file sets, R-229.
+fn is_set_at(database: &Database, target: Target, place: Location) -> bool {
+    match target {
+        Target::Field { .. } => true,
+        Target::Declaration(declaration) => {
+            declaration.file(database) != place.file && check::is_parameter_of_scope(database, declaration)
+        }
+        Target::Local { .. } | Target::Scope(_) => false,
+    }
+}
+
 /// What keeps the old name at a place. The short form `.{ width }` of a literal names a field and what it is set from;
 /// the one that keeps its name needs the long form, `.{ <field> = <value> }`, R-117. So does a file that a scope
 /// pattern brings, `.{ shapes as <name> }`, R-212. A pattern over a struct has that form too and comes with P6, until
 /// when `whole_require` ends a rename that meets one.
 fn kept_name(database: &Database, renamed: &Renamable, location: Location) -> KeptName {
-    let is_field = |target| matches!(target, Target::Field { .. });
+    let is_set = |target| is_set_at(database, target, location);
     let is_both = query::names_at(database, location).any(|other| {
-        is_field(other.target) != is_field(renamed.target)
+        is_set(other.target) != is_set(renamed.target)
             && *query::target_name_bytes(database, other.target) == *renamed.name.as_bytes()
     });
-    if is_both && is_field(renamed.target) {
+    if is_both && is_set(renamed.target) {
         KeptName::Value
     } else if is_both {
         KeptName::Field
