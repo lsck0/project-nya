@@ -477,7 +477,7 @@ memory by one comparison. There are as many as the run has workers, `-compiler_t
 the calling thread, twice that under `protect`, and 256 MiB more to align them: 8.5 GiB of address space at 32 threads
 and 64.25 GiB at the 255 that `-compiler_threads` allows, reserved and not used. A thread that finds no slice runs its
 part on the system's allocator and is counted, `no_slice`, and the gate wants 0. A full slice spills to the system's
-allocator, `spilled_calls`. The target machine is made once inside a slice, and its image, only the bytes in use, is
+allocator, which gives the alignment asked for, `spilled_calls`. The target machine is made once inside a slice, and its image, only the bytes in use, is
 copied back after each reset. What LLVM makes once and keeps, statics, `pthread_once` and thread-local destructors, goes
 to the normal allocator through three doors that pause the arena, counted as `guards`, `once_calls` and `thread_exits`;
 LLVM's two pass timer groups have no door and are made before the first arena opens. ORC gets finished objects, never a

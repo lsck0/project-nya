@@ -148,15 +148,9 @@ uint32_t pages_take(Arena *arena, uint32_t pages, uint8_t page_class) {
     return page;
 }
 
-__attribute__((noinline)) void *spill(size_t size) {
-    count(SPILLED_CALLS);
-    count(SPILLED_BYTES, size);
-    return __libc_malloc(size);
-}
-
-__attribute__((noinline)) void *class_page_begin(Arena *arena, uint32_t size_class, size_t size) {
+__attribute__((noinline)) void *class_page_begin(Arena *arena, uint32_t size_class) {
     uint32_t page = pages_take(arena, 1, uint8_t(size_class));
-    if (page == 0) return spill(size);
+    if (page == 0) return nullptr;
     char *block = slice_base(arena) + size_t{page} * PAGE_BYTES;
     arena->bump[size_class] = block + CLASSES.bytes[size_class];
     arena->bump_end[size_class] = block + PAGE_BYTES;
@@ -164,7 +158,7 @@ __attribute__((noinline)) void *class_page_begin(Arena *arena, uint32_t size_cla
 }
 
 __attribute__((noinline)) void *run_alloc(Arena *arena, size_t size) {
-    if (size > SLICE_BYTES / 2) return spill(size);
+    if (size > SLICE_BYTES / 2) return nullptr;
     size_t pages = (size + PAGE_BYTES - 1) / PAGE_BYTES;
     uint32_t power = pages == 1 ? 0 : 64 - __builtin_clzll(pages - 1);
     if (char *run = arena->free_block[RUN_CLASS + power]) {
@@ -172,9 +166,10 @@ __attribute__((noinline)) void *run_alloc(Arena *arena, size_t size) {
         return run;
     }
     uint32_t page = pages_take(arena, 1u << power, uint8_t(RUN_CLASS + power));
-    return page == 0 ? spill(size) : slice_base(arena) + size_t{page} * PAGE_BYTES;
+    return page == 0 ? nullptr : slice_base(arena) + size_t{page} * PAGE_BYTES;
 }
 
+// Null where the slice has no room for it.
 inline void *block_alloc(Arena *arena, size_t size) {
     if (__builtin_expect(size > CLASS_BYTES_MAX, 0)) return run_alloc(arena, size);
     uint32_t size_class = size_class_find(size);
@@ -188,7 +183,14 @@ inline void *block_alloc(Arena *arena, size_t size) {
         arena->bump[size_class] = block + bytes;
         return block;
     }
-    return class_page_begin(arena, size_class, size);
+    return class_page_begin(arena, size_class);
+}
+
+// What a full slice cannot give comes from glibc, with the alignment the caller asked for.
+__attribute__((noinline)) void *spill(size_t alignment, size_t size) {
+    count(SPILLED_CALLS);
+    count(SPILLED_BYTES, size);
+    return alignment <= UNIT ? __libc_malloc(size) : __libc_memalign(alignment, size);
 }
 
 inline bool in_range(const void *pointer) {
@@ -469,7 +471,10 @@ void nya_arena_close(int index) {
 
 __attribute__((visibility("default"))) void *malloc(size_t size) noexcept {
     Arena *arena = open_arena;
-    if (__builtin_expect(arena != nullptr, 1)) return block_alloc(arena, size);
+    if (__builtin_expect(arena != nullptr, 1)) {
+        void *block = block_alloc(arena, size);
+        return __builtin_expect(block != nullptr, 1) ? block : spill(UNIT, size);
+    }
     void *block = __libc_malloc(size);
     return __builtin_expect(!block, 0) && spare_give(size) ? __libc_malloc(size) : block;
 }
@@ -520,7 +525,9 @@ __attribute__((visibility("default"))) void *memalign(size_t alignment, size_t s
     if (alignment <= UNIT) return malloc(size);
     // The block is a power of two in size and so in alignment, at least `alignment` rounded up to one, as glibc gives.
     size_t larger = size > alignment ? size : alignment;
-    return malloc(larger > CLASS_BYTES_MAX ? larger : size_t{1} << (64 - __builtin_clzll(larger - 1)));
+    if (larger <= CLASS_BYTES_MAX) larger = size_t{1} << (64 - __builtin_clzll(larger - 1));
+    void *block = block_alloc(open_arena, larger);
+    return block ? block : spill(alignment, size);
 }
 
 __attribute__((visibility("default"), alias("memalign"))) void *aligned_alloc(size_t alignment, size_t size) noexcept;

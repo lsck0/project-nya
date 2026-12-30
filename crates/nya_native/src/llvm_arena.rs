@@ -472,6 +472,35 @@ mod tests {
         });
     }
 
+    /// A block has its alignment once the slice is full too, when the system's allocator gives it.
+    #[test]
+    fn a_full_slice_keeps_the_alignment_it_is_asked_for() {
+        in_child("a_full_slice_keeps_the_alignment_it_is_asked_for", || {
+            arena_enable(ArenaSettings { slices: 1, protect: false, forget: false, stats: false });
+            let part = ArenaPart::open().expect("a slice is left");
+            // SAFETY: the arena is open, and no block is read, written or freed before the process ends.
+            unsafe {
+                // A block of half a slice has room once beside the arena itself, and those of a page fill what is left.
+                for bytes in [64 << 20, 1 << 20, 64 << 10, 4 << 10] {
+                    for _ in 0..(256 << 20) / bytes {
+                        std::hint::black_box(malloc(bytes));
+                    }
+                }
+                for alignment in (5..=16).map(|power| 1_usize << power) {
+                    for size in [1, 48, 100, 5_000, 40_000, 200_000] {
+                        // A block of glibc's own before each, so that none is aligned by chance.
+                        std::hint::black_box(malloc(24));
+                        let block = aligned_alloc(alignment, size);
+                        assert!(!block.is_null());
+                        assert_eq!(block as usize % alignment, 0, "alignment {alignment}, size {size}");
+                    }
+                }
+            }
+            drop(part);
+            assert!(arena_counters_take().spilled_calls > 0, "the slice was never full");
+        });
+    }
+
     /// An alignment that is no power of two is rounded up to one, as glibc's `memalign` does: 48 gives a block of 64. The
     /// block it gets is a power of two in size, so this held before; the test keeps it so.
     #[test]
