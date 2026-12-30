@@ -160,8 +160,15 @@ pub struct ScopeParameterUse {
 const _: () = assert!(size_of::<ScopeParameterUse>() == 2);
 
 impl ScopeParameterUse {
-    /// What a file with an outline does: its scope line waits for P5.
     pub(crate) const NONE: Self = Self { gives_arguments: false, takes_parameters: false };
+
+    /// What a file with an outline does: the parameters of its scope line wait for P5, its imports are read as any
+    /// file's are. A comment may stand between a path and its arguments, so one behind a path counts as they do.
+    fn of_outline(outline: &Outline, source: &[u8]) -> Self {
+        let behind = |import: &[u32; 2]| source[import[1] as usize..].trim_ascii_start().first();
+        let gives_arguments = outline.imports.iter().any(|import| matches!(behind(import), Some(b'(' | b'/')));
+        Self { gives_arguments, takes_parameters: false }
+    }
 
     pub(crate) fn of_summary(summary: &FileSummary) -> Self {
         Self { gives_arguments: summary.gives_arguments, takes_parameters: summary.scope_parameter_count > 0 }
@@ -4333,10 +4340,12 @@ impl Database {
         Program::get(self).set_held(self).with_durability(Durability::HIGH).to(held);
     }
 
-    fn parameter_file(&self, file: SourceFile) -> ParameterFile {
-        let is_outlined = self.is_outlined(file);
-        let of_summary = || ScopeParameterUse::of_summary(&file_summary(self, file));
-        ParameterFile { file, used: if is_outlined { ScopeParameterUse::NONE } else { of_summary() } }
+    pub(crate) fn parameter_file(&self, file: SourceFile) -> ParameterFile {
+        let used = match file_outline(self, file) {
+            Some(outline) => ScopeParameterUse::of_outline(&outline, file.text(self).bytes()),
+            None => ScopeParameterUse::of_summary(&file_summary(self, file)),
+        };
+        ParameterFile { file, used }
     }
 
     /// Holds what each file declares of precedence as an input from here on, for a program that will be edited: called
@@ -5215,7 +5224,11 @@ mod tests {
         ] {
             let source = SourceText::read(text.as_bytes().to_vec());
             let summary = summary_build(&tree_of(Path::new(MAIN), &source), source.bytes(), false);
-            assert_eq!(ScopeParameterUse::of_text(source.bytes()), ScopeParameterUse::of_summary(&summary), "{text}");
+            let by_summary = ScopeParameterUse::of_summary(&summary);
+            assert_eq!(ScopeParameterUse::of_text(source.bytes()), by_summary, "{text}");
+            let Some(outline) = outline::outline_read(source.bytes()) else { continue };
+            let by_outline = ScopeParameterUse::of_outline(&outline, source.bytes());
+            assert_eq!(by_outline.gives_arguments, by_summary.gives_arguments, "the outline of {text}");
         }
     }
 

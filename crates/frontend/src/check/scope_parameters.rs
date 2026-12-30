@@ -882,10 +882,12 @@ pub struct ProgramScopes {
 
 /// `program_scopes`' body: from each import of the files as written, in path and source order, to the end of all that it
 /// leads to before the next one, so that the same program gives the same order and one without an end is met first.
+/// An import of an outlined file is none of them: it costs and says something only where the program reads it.
 pub(crate) fn program_scopes_build(db: Db<'_>) -> ProgramScopes {
     let mut found = ProgramScopes::default();
     let giving = queries::parameter_files(db).iter().filter(|known| known.used.gives_arguments);
-    let giving: Vec<SourceFile> = giving.map(|known| known.file).collect();
+    let giving: Vec<SourceFile> =
+        giving.map(|known| known.file).filter(|&file| !queries::is_outlined(db, file)).collect();
     let mut made = ScopesMade::new(SCOPES_REPEATED_MAX);
     // The next one is the last.
     let mut open: Vec<Declaration> = Vec::new();

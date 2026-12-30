@@ -1095,12 +1095,10 @@ fn files_read(run: &LoadRun<'_>, database: &mut Database, files: &[SourceFile]) 
 /// thread's one cached tree and evicting it later costs no second parse. An outlined file has no tree and its
 /// declarations wait for their first use.
 fn file_load(database: &Database, file: SourceFile) -> FileLoad {
-    let mut scope_parameters = ScopeParameterUse::NONE;
     let declarations = match database.file_outline(file) {
         Some(outline) => outline.entries.len(),
         None => {
             let summary = database.file_summary(file);
-            scope_parameters = ScopeParameterUse::of_summary(&summary);
             for &declaration in &summary.declarations {
                 database.signature_syntax(declaration);
             }
@@ -1110,7 +1108,7 @@ fn file_load(database: &Database, file: SourceFile) -> FileLoad {
     database.file_diagnostics(file);
     harness::log!(Level::Debug, "load.file", database.text(file).bytes().len() as u64, declarations);
     harness::counter!("load.declarations", declarations);
-    FileLoad { head: database.file_head(file), scope_parameters }
+    FileLoad { head: database.file_head(file), scope_parameters: database.parameter_file(file).used }
 }
 
 /// A file to read. One that the program names may be a pipe, whose read may never end; a listing has left those out,

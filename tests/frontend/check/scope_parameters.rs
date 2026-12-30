@@ -4,12 +4,14 @@
 use std::path::Path;
 
 use frontend::check_ahead::program_check_ahead;
-use frontend::database::SourceFile;
+use frontend::database::{SourceFile, supported};
 use frontend::diagnostic::Code;
 use frontend::editor::describe;
 use frontend::loader::Loaded;
 use frontend::query::{self, Location};
 use frontend::rename::{Replacement, name_renamable, rename_replacements};
+use fuzz::checkout::library_path;
+use harness::NotSupported;
 use harness::jobs::SimulatedExecutor;
 use harness::sim::Seed;
 use serde_json::Value;
@@ -708,6 +710,32 @@ fn a_rename_of_a_parameter_changes_the_scope_line_its_uses_and_each_import() {
         let after = renamed(Spot { path, context, inside: "slots" }, "places");
         assert_eq!(after, [expected_main.clone(), expected_ring.clone()], "started at `{context}`");
     }
+}
+
+/// An import with arguments in a file of `std/` that is read by its outline costs and says something only where the
+/// program reads it, and what it then says is the phase that a scope line of such a file waits for.
+#[test]
+fn an_import_with_arguments_in_an_outlined_file_waits_for_its_reader() {
+    let schema = "scope schema(models: u64 = 1);\npub const Store := struct { items: u8[models] = .{}; };\n";
+    let base = "scope base;\npub const .{ Store } := scope \"std/schema\"(.{ models = MODELS });\n\
+                pub const MODELS: u64 = absent;\npub const LIMIT: u64 = 3;\n";
+    let check = |main: &str| {
+        let library = ["schema.nl", "base.nl"].map(|name| Path::new("/toolchain").join(library_path(name)));
+        let [schema_path, base_path] = library.each_ref().map(|path| path.to_str().expect("the path is text"));
+        let loaded = program(&[(MAIN, main), (schema_path, schema), (base_path, base)]);
+        let database = &loaded.database;
+        let base = database.file(Path::new(base_path)).expect("the file is loaded");
+        assert!(database.is_outlined(base), "the file is read by its outline");
+        supported(|| {
+            let errors_of = |&file: &SourceFile| database.file_check_diagnostics(file);
+            database.files().iter().flat_map(errors_of).map(|error| error.message).collect::<Vec<String>>()
+        })
+    };
+    let unread = "scope main;\nconst base := scope \"std/base\";\npub const limit: u64 = base.LIMIT;\n";
+    assert_eq!(check(unread), Ok(Vec::new()));
+    let read = "scope main;\nconst base := scope \"std/base\";\nconst Read := base.Store;\n\
+                const main := fn() { let store: ?*base.Store = .none; };\n";
+    assert_eq!(check(read), Err(NotSupported("P5")));
 }
 
 #[test]
