@@ -138,7 +138,14 @@ impl Script {
 
     /// Runs the session to its `shutdown` and `exit`, the server's jobs in the order `seed` draws. Panics when the
     /// server left a crash report, a broken live invariant's among them.
-    pub fn run(mut self, platform: &Platform, seed: Seed) -> Transcript {
+    pub fn run(self, platform: &Platform, seed: Seed) -> Transcript {
+        let transcript = self.run_crashing(platform, seed);
+        crash_absent_assert(platform);
+        transcript
+    }
+
+    /// `run` for a session whose jobs are made to crash.
+    pub fn run_crashing(mut self, platform: &Platform, seed: Seed) -> Transcript {
         self.end();
         let (server, client) = Connection::memory();
         for message in self.messages {
@@ -159,7 +166,6 @@ impl Script {
             version: String::new(),
         };
         let code = serve(server, platform, &(Arc::new(SimulatedExecutor::new(seed)) as _), settings);
-        crash_absent_assert(platform);
         Transcript { code, messages: client.receiver.iter().collect() }
     }
 }
@@ -202,6 +208,17 @@ impl Transcript {
     pub fn diagnostics(&self, uri: &str) -> Vec<Value> {
         let last = self.publishes().rfind(|params| params["uri"] == uri);
         last.and_then(|params| params["diagnostics"].as_array()).cloned().unwrap_or_default()
+    }
+
+    /// The id of each answer, in order.
+    pub fn answered(&self) -> Vec<String> {
+        let mut ids = Vec::new();
+        for message in &self.messages {
+            if let Message::Response(response) = message {
+                ids.push(response.id.to_string());
+            }
+        }
+        ids
     }
 
     /// The answer to request `id`, its error's message for one refused.

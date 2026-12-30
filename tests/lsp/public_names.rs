@@ -33,6 +33,10 @@ fn projects(files: &dyn FileSystem) -> Projects<'_> {
     Projects::new(files, Path::new("/toolchain/lib"))
 }
 
+fn scope_read(path: &Path, text: Vec<u8>) -> Option<OutsideScope> {
+    Some(OutsideScope::read(path, text))
+}
+
 /// The names of the index, by path.
 fn names(index: &PublicNames) -> Vec<String> {
     let scopes = index.scopes(&[Path::new(PROJECT)]);
@@ -44,10 +48,24 @@ fn a_request_reads_until_its_bytes_are_spent_and_the_next_one_goes_on() {
     let platform = platform_with(&[("a.nl", "first"), ("b.nl", "second"), ("inner/c.nl", "third")]);
     let index = PublicNames::default();
     index.directories_list(projects(platform.files.as_ref()), &[Path::new(PROJECT)]);
-    assert!(!index.files_read(platform.files.as_ref(), OutsideScope::read, 1), "one file is more than a byte");
+    assert!(!index.files_read(platform.files.as_ref(), scope_read, 1), "one file is more than a byte");
     assert_eq!(names(&index), ["first"], "a private name is in no index");
-    assert!(index.files_read(platform.files.as_ref(), OutsideScope::read, usize::MAX));
+    assert!(index.files_read(platform.files.as_ref(), scope_read, usize::MAX));
     assert_eq!(names(&index), ["first", "second", "third"]);
+}
+
+/// A file whose memory the machine refuses is no empty one: the next request reads it, and this one goes on.
+#[test]
+fn a_file_refused_its_memory_is_read_by_the_next_request() {
+    let platform = platform_with(&[("a.nl", "first"), ("b.nl", "second")]);
+    let files = platform.files.as_ref();
+    let index = PublicNames::default();
+    index.directories_list(projects(files), &[Path::new(PROJECT)]);
+    let first_refused = |read: &Path, text: Vec<u8>| if read == path("a.nl") { None } else { scope_read(read, text) };
+    assert!(index.files_read(files, first_refused, usize::MAX));
+    assert_eq!(names(&index), ["second"]);
+    assert!(index.files_read(files, scope_read, usize::MAX));
+    assert_eq!(names(&index), ["first", "second"]);
 }
 
 #[test]
@@ -56,7 +74,7 @@ fn a_changed_file_keeps_its_names_until_it_is_read_and_a_removed_one_goes() {
     let files = platform.files.as_ref();
     let index = PublicNames::default();
     index.directories_list(projects(files), &[Path::new(PROJECT)]);
-    index.files_read(files, OutsideScope::read, usize::MAX);
+    index.files_read(files, scope_read, usize::MAX);
     files.write(&path("a.nl"), file("renamed").as_bytes()).expect("the file writes");
     files.write(&path("c.nl"), file("added").as_bytes()).expect("the file writes");
     files.remove_file(&path("b.nl")).expect("the file is removed");
@@ -64,11 +82,11 @@ fn a_changed_file_keeps_its_names_until_it_is_read_and_a_removed_one_goes() {
     assert_eq!(names(&index), ["first", "second"]);
 
     let read = RefCell::new(Vec::new());
-    let scope_read = |path: &Path, text: Vec<u8>| {
+    let scope_noted = |path: &Path, text: Vec<u8>| {
         read.borrow_mut().push(path.to_path_buf());
-        OutsideScope::read(path, text)
+        scope_read(path, text)
     };
-    assert!(index.files_read(files, scope_read, usize::MAX));
+    assert!(index.files_read(files, scope_noted, usize::MAX));
     assert_eq!(names(&index), ["renamed", "added"]);
     assert_eq!(read.into_inner(), [path("a.nl"), path("c.nl")], "what did not change is not read again");
 }
@@ -96,11 +114,11 @@ fn a_file_that_changes_while_it_is_read_is_read_again() {
     let change_during = |path: &Path, text: Vec<u8>| {
         files.write(path, file("later").as_bytes()).expect("the file writes");
         index.files_changed(&BTreeSet::from([path.to_path_buf()]));
-        OutsideScope::read(path, text)
+        scope_read(path, text)
     };
     index.files_read(files, change_during, usize::MAX);
     assert_eq!(names(&index), ["first"]);
-    index.files_read(files, OutsideScope::read, usize::MAX);
+    index.files_read(files, scope_read, usize::MAX);
     assert_eq!(names(&index), ["later"]);
 }
 
@@ -110,7 +128,7 @@ fn a_closed_index_reads_no_more() {
     let index = PublicNames::default();
     index.directories_list(projects(platform.files.as_ref()), &[Path::new(PROJECT)]);
     index.close();
-    assert!(!index.files_read(platform.files.as_ref(), OutsideScope::read, usize::MAX));
+    assert!(!index.files_read(platform.files.as_ref(), scope_read, usize::MAX));
     assert!(names(&index).is_empty());
 }
 
@@ -123,11 +141,11 @@ fn a_file_of_two_directories_is_read_once_and_with_the_later() {
     let directories = [Path::new(PROJECT), &path("std")];
     index.directories_list(projects(platform.files.as_ref()), &directories);
     let read = RefCell::new(Vec::new());
-    let scope_read = |path: &Path, text: Vec<u8>| {
+    let scope_noted = |path: &Path, text: Vec<u8>| {
         read.borrow_mut().push(path.to_path_buf());
-        OutsideScope::read(path, text)
+        scope_read(path, text)
     };
-    assert!(index.files_read(platform.files.as_ref(), scope_read, usize::MAX));
+    assert!(index.files_read(platform.files.as_ref(), scope_noted, usize::MAX));
     assert_eq!(read.into_inner(), [path("z.nl"), path("std/a.nl")]);
     assert_eq!(index.scopes(&directories).len(), 2);
 }
@@ -140,9 +158,9 @@ fn a_file_past_a_requests_bytes_waits_for_the_next() {
     platform.files.write(&path("b.nl"), large.as_bytes()).expect("the file writes");
     let index = PublicNames::default();
     index.directories_list(projects(platform.files.as_ref()), &[Path::new(PROJECT)]);
-    assert!(!index.files_read(platform.files.as_ref(), OutsideScope::read, 100));
+    assert!(!index.files_read(platform.files.as_ref(), scope_read, 100));
     assert_eq!(names(&index), ["first"]);
-    assert!(index.files_read(platform.files.as_ref(), OutsideScope::read, 100), "alone it is read whatever its size");
+    assert!(index.files_read(platform.files.as_ref(), scope_read, 100), "alone it is read whatever its size");
     assert_eq!(names(&index), ["first", "second"]);
 }
 

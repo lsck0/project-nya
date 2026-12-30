@@ -49,7 +49,7 @@ use harness::sim::{
     Seed, SeededTest, SimulatedConsole, SimulatedEnvironment, SimulatedProcesses, SimulatedProgram,
     failed_reads_assert, files_remove, seeded_run, seeds_pick, wall_time_clause_runs,
 };
-use harness::trace::{SessionOptions, session_begin};
+use harness::trace::{FaultProbe, SessionOptions, session_begin};
 use lsp::language_server::ServerState;
 use serde_json::{Value, json};
 
@@ -3740,6 +3740,190 @@ fn lsp_shown(transcript: &Transcript) -> LspReported {
         last.values().flatten().map(|each| (text(&each["code"]), text(&each["message"]), line(each))).collect();
     shown.sort();
     shown
+}
+
+const LSP_CIRCLE_MAIN: &str = "scope main;\n\nconst helper := scope \"helper\";\n\npub const most: u8 = 7;\n\n\
+                               const main := fn() -> u8 {\n    return helper.one();\n};\n";
+/// `helper.nl` as it is opened, edited and opened again, each with an error of its own, in the file or in `main.nl`.
+const LSP_CIRCLE_HELPERS: [&str; 3] = [
+    "scope helper;\n\nconst main := scope \"main\";\n\npub const one := fn() -> u8 {\n    return missing;\n};\n",
+    "scope helper;\n\nconst main := scope \"main\";\n\npub const one := fn() -> u16 {\n    return main.most;\n};\n",
+    "scope helper;\n\nconst main := scope \"main\";\n\npub const one := fn() -> u8 {\n    return main.gone;\n};\n",
+];
+const LSP_APART_URI: &str = "file:///project/apart.nl";
+const LSP_APART: &str = "scope apart;\n\nconst value: u8 = 300;\n";
+const LSP_CRASHES: &str = "/project/out/crash/compiler";
+/// Where the last request asks, `helper.one` in `main.nl`.
+const LSP_CIRCLE_ASKED: &str = "one()";
+/// The messages of `CircleSession::play`, and the probes of the `shutdown` and the `exit` behind them.
+const LSP_CIRCLE_MESSAGES: usize = 16;
+const LSP_END_PROBES: u64 = 2;
+const LSP_CIRCLE_THREADS: usize = 8;
+
+/// A session over two files that import each other and one apart from them, with the text of each open document.
+struct CircleSession {
+    script: Script,
+    open: BTreeMap<&'static str, &'static str>,
+}
+
+impl CircleSession {
+    fn new() -> Self {
+        Self { script: Script::new(), open: BTreeMap::new() }
+    }
+
+    fn open(&mut self, uri: &'static str, text: &'static str) {
+        self.script.open(uri, 1, text);
+        self.open.insert(uri, text);
+    }
+
+    fn close(&mut self, uri: &'static str) {
+        self.script.close(uri);
+        self.open.remove(uri);
+    }
+
+    /// The session's first messages: each file opened, edited, saved, closed and opened again, a request after each.
+    fn play(messages: usize) -> Self {
+        let [opened, edited, reopened] = LSP_CIRCLE_HELPERS;
+        let mut session = Self::new();
+        for message in 0..messages {
+            let script = &mut session.script;
+            match message {
+                0 => session.open(MAIN_URI, LSP_CIRCLE_MAIN),
+                1 => drop(script.symbols(MAIN_URI)),
+                2 => session.open(LSP_APART_URI, LSP_APART),
+                3 => drop(script.hints(LSP_APART_URI)),
+                4 => session.open(LSP_HELPER_URI, opened),
+                5 => drop(script.actions(LSP_HELPER_URI)),
+                6 => {
+                    script.edit(LSP_HELPER_URI, 2, opened, edited);
+                    session.open.insert(LSP_HELPER_URI, edited);
+                }
+                7 => drop(script.signature_help(MAIN_URI, LSP_CIRCLE_MAIN, LSP_CIRCLE_MAIN.len() - 5)),
+                8 => script.notify("textDocument/didSave", json!({ "textDocument": { "uri": LSP_HELPER_URI } })),
+                9 => drop(script.formatting(LSP_HELPER_URI)),
+                10 => session.close(LSP_HELPER_URI),
+                11 => drop(script.semantic_tokens(MAIN_URI)),
+                12 => session.close(LSP_APART_URI),
+                13 => drop(script.hints(MAIN_URI)),
+                14 => session.open(LSP_HELPER_URI, reopened),
+                _ => drop(script.actions(LSP_HELPER_URI)),
+            }
+        }
+        session
+    }
+
+    /// Its last message: a hover, whose id it gives, or the end of the document `closed`.
+    fn end(&mut self, closed: Option<&'static str>) -> Option<i32> {
+        if let Some(closed) = closed {
+            self.close(closed);
+            return None;
+        }
+        let asked_at = LSP_CIRCLE_MAIN.find(LSP_CIRCLE_ASKED).expect("`main` calls it");
+        let [hover, ..] = self.script.place(MAIN_URI, LSP_CIRCLE_MAIN, asked_at);
+        Some(hover)
+    }
+
+    /// Runs it with the memory refused at the probe behind the `probe` first ones. Gives how many it met too.
+    fn run(self, probe: u64) -> (Transcript, u64, Platform) {
+        let files = [(MAIN_PATH, LSP_CIRCLE_MAIN), (LSP_HELPER_PATH, LSP_CIRCLE_HELPERS[1])];
+        let platform = platform_with(Seed(0), &files);
+        let probes_before = Arc::new(AtomicU64::new(probe));
+        let fault_probe = Some(FaultProbe::Refusal(probes_before.clone()));
+        let clock = platform.clock.clone();
+        let session = session_begin(SessionOptions { clock, fault_probe, log_level: Level::Error });
+        let transcript = self.script.run_crashing(&platform, Seed(0));
+        drop(session.end());
+        (transcript, probe.wrapping_sub(probes_before.load(Ordering::Relaxed)), platform)
+    }
+}
+
+/// A session's first messages and one more, a hover or the end of the document `closed`, with what a fresh server says of
+/// the documents open then.
+struct CircleEnd {
+    messages: usize,
+    closed: Option<&'static str>,
+    shown: BTreeMap<String, Value>,
+    hover: Option<Result<Value, String>>,
+}
+
+impl CircleEnd {
+    fn new(messages: usize, closed: Option<&'static str>) -> Self {
+        let mut session = CircleSession::play(messages);
+        let _asked = session.end(closed);
+        let mut fresh = CircleSession::new();
+        session.open.iter().for_each(|(&uri, &text)| fresh.open(uri, text));
+        let asked = closed.is_none().then(|| fresh.end(None)).flatten();
+        let (transcript, ..) = fresh.run(u64::MAX);
+        let hover = asked.map(|id| lsp_answer(&transcript, id));
+        Self { messages, closed, shown: lsp_shown_by_file(&transcript), hover }
+    }
+}
+
+fn lsp_answer(transcript: &Transcript, id: i32) -> Result<Value, String> {
+    transcript.response(id).cloned().map_err(str::to_owned)
+}
+
+/// What is wrong at the end of a session where the memory is refused at `probe`: the client shows what a fresh server shows of the documents open then and nothing of any other,
+/// the hover is the fresh server's, and each request was answered once.
+fn lsp_refused_session_judge(end: &CircleEnd, probe: u64) -> Result<(), String> {
+    let mut session = CircleSession::play(end.messages);
+    let asked = session.end(end.closed);
+    let (transcript, _, platform) = session.run(probe);
+    let place = format!("after {} messages, probe {probe} and closing {:?}", end.messages, end.closed);
+    let shown = lsp_shown_by_file(&transcript);
+    if shown != end.shown {
+        return Err(format!("{place} the client shows {shown:?}, of a fresh server {:?}", end.shown));
+    }
+    let hover = asked.map(|id| lsp_answer(&transcript, id));
+    if hover != end.hover {
+        return Err(format!("{place} the hover is {hover:?}, of a fresh server {:?}", end.hover));
+    }
+    let answered = transcript.answered();
+    let ids: BTreeSet<&String> = answered.iter().collect();
+    if ids.len() != answered.len() {
+        return Err(format!("{place} {} answers to {} requests", answered.len(), ids.len()));
+    }
+    let reports = platform.files.read_dir(Path::new(LSP_CRASHES)).unwrap_or_default();
+    for report in reports {
+        let text = platform.files.read(&report).map_err(|error| error.to_string())?;
+        let text = String::from_utf8_lossy(&text);
+        if !text.contains("no memory for") {
+            return Err(format!("{place} another crash: {text}"));
+        }
+    }
+    Ok(())
+}
+
+/// Wherever a session is refused memory once, its next message, a request or a close, makes the client whole again.
+#[test]
+fn a_session_refused_memory_at_any_probe_is_whole_after_the_next_message() {
+    let probes_of = |messages| CircleSession::play(messages).run(u64::MAX).1 - LSP_END_PROBES;
+    let mut cases = Vec::new();
+    for messages in 1..=LSP_CIRCLE_MESSAGES {
+        let closed = if (5..=10).contains(&messages) { LSP_HELPER_URI } else { MAIN_URI };
+        let ends = [None, Some(closed)].map(|closed| Arc::new(CircleEnd::new(messages, closed)));
+        for probe in probes_of(messages - 1)..probes_of(messages) {
+            cases.extend(ends.iter().map(|end| (end.clone(), probe)));
+        }
+    }
+    assert!(cases.len() > 100, "the session meets probes");
+    let count = cases.len();
+    let judge = |(end, probe): (Arc<CircleEnd>, u64)| lsp_refused_session_judge(&end, probe);
+    let judged = map(&ThreadExecutor::new(LSP_CIRCLE_THREADS), cases, Arc::new(judge));
+    let mut wrong = judged.into_iter().filter_map(|judged| judged.expect("no session panics").err());
+    if let Some(first) = wrong.next() {
+        panic!("{} of {count} sessions, the first {first}", 1 + wrong.count());
+    }
+}
+
+/// The diagnostics the client shows at a session's end by file, those with none left out.
+fn lsp_shown_by_file(transcript: &Transcript) -> BTreeMap<String, Value> {
+    let mut last = BTreeMap::new();
+    for params in transcript.publishes() {
+        last.insert(params["uri"].to_string(), params["diagnostics"].clone());
+    }
+    last.retain(|_, diagnostics| diagnostics.as_array().is_some_and(|found| !found.is_empty()));
+    last
 }
 
 /// The language server under seeded edits and schedules shows at the end what `nya check` reports for the same texts,

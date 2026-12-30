@@ -19,7 +19,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::io::{self, BufRead, Read as _};
 use std::panic::AssertUnwindSafe;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicU8, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU8, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
 
 use frontend::check::PRELUDE_FILE;
@@ -93,8 +93,8 @@ const LENGTH_HEADER: &str = "content-length";
 
 /// What `frame_read` read, `End` where the input ends. `Refused` is a whole frame whose content is no message, or one
 /// that was skipped for want of memory: `answer` is the frame that answers it, and the next one can still be read.
-/// `closes` tells the server in its place that the document closed whose change was skipped, since a later edit of a
-/// range would land in the wrong place of the text from before.
+/// `closes` tells the server in its place that the document closed whose change was skipped, `DOCUMENT_SKIPPED`, since a
+/// later edit of a range would land in the wrong place of the text from before.
 #[derive(Debug)]
 pub enum Frame {
     Message(Message),
@@ -168,6 +168,8 @@ fn content_parse(content: &[u8]) -> Frame {
     }
 }
 
+/// The notification that ends a document whose change was skipped: its `uri`, and why, its `message`. No client sends it.
+const DOCUMENT_SKIPPED: &str = "$/nya/documentSkipped";
 /// How much of the head and of the end of a skipped content is read: what is large is a document's text between them.
 const SKIPPED_PART_BYTES: usize = 4 << 10;
 
@@ -189,7 +191,8 @@ fn frame_skip(input: &mut dyn BufRead, length: u64) -> io::Result<(u64, Frame)> 
         content.consume(count);
     }
     let value_find = |key: &str| part_value(&head, key).or_else(|| part_value(&end, key));
-    let id = part_value(part_before(&head, "params"), "id");
+    let head_end = key_values(&head, "params").next().map_or(head.len(), |(place, _)| place);
+    let id = part_value(&head[..head_end], "id");
     let is_change = value_find("method").is_some_and(|method| method == "textDocument/didChange");
     let changed = value_find("textDocument").filter(|_| is_change).map(|document| document["uri"].clone());
     let mut message = format!("the machine refuses memory for a message of {length} bytes");
@@ -197,28 +200,26 @@ fn frame_skip(input: &mut dyn BufRead, length: u64) -> io::Result<(u64, Frame)> 
         message.push_str(&format!(", and {uri} is closed until the client opens it again"));
     }
     let closes = changed.map(|uri| {
-        let params = json!({ "textDocument": { "uri": uri } });
-        Notification { method: "textDocument/didClose".to_owned(), params }.into()
+        let params = json!({ "uri": uri, "message": message });
+        Notification { method: DOCUMENT_SKIPPED.to_owned(), params }.into()
     });
     let answer = frame_refusal(id, ErrorCode::InternalError, &message);
     Ok((length - content.limit(), Frame::Refused { answer, closes }))
 }
 
-/// Where `key` stands in a part of a message. No string of it reads the same, since its quotes are escaped there.
-fn key_place(part: &[u8], key: &str) -> Option<usize> {
+/// Where each `key` stands in a part of a message, with what follows its `:`. Nothing inside a string reads the same,
+/// since its quotes are escaped there.
+fn key_values<'part>(part: &'part [u8], key: &str) -> impl Iterator<Item = (usize, &'part [u8])> {
     let quoted = format!("\"{key}\"");
-    part.windows(quoted.len()).position(|bytes| bytes == quoted.as_bytes())
+    (0..part.len()).filter_map(move |place| {
+        let after_key = part[place..].strip_prefix(quoted.as_bytes())?;
+        Some((place, after_key.trim_ascii_start().strip_prefix(b":")?))
+    })
 }
 
-/// The value of the first `key` in a part of a message, `None` where the part ends inside it.
+/// The value of the first `key` in a part of a message that the part holds whole.
 fn part_value(part: &[u8], key: &str) -> Option<Value> {
-    let after_key = &part[key_place(part, key)? + key.len() + 2..];
-    let value = after_key.trim_ascii_start().strip_prefix(b":")?;
-    serde_json::Deserializer::from_slice(value).into_iter().next()?.ok()
-}
-
-fn part_before<'part>(part: &'part [u8], key: &str) -> &'part [u8] {
-    &part[..key_place(part, key).unwrap_or(part.len())]
+    key_values(part, key).find_map(|(_, value)| serde_json::Deserializer::from_slice(value).into_iter().next()?.ok())
 }
 
 /// Room for a content of `length` bytes, only where the machine itself gives as much three times more: the parse copies
@@ -359,6 +360,9 @@ struct Checked {
 }
 
 /// What the server's thread and its jobs share.
+///
+/// `has_refused` says that work was refused memory since the last message: a program may hold what it left undone, and
+/// the client shows the refusal, until `changes_take` begins every program's revision and checks again.
 struct Shared {
     platform: Platform,
     libraries: BTreeSet<String>,
@@ -377,6 +381,7 @@ struct Shared {
     revision: AtomicU64,
     /// What completion and code actions offer to import.
     public_names: Arc<PublicNames>,
+    has_refused: AtomicBool,
 }
 
 /// A running request.
@@ -445,7 +450,10 @@ impl Shared {
             match crash {
                 Crash::NotSupported(phase) => Stop::Later(phase),
                 Crash::Internal { message, report } => Stop::Failed(told(message, report)),
-                Crash::OutOfMemory { message, report } => Stop::OutOfMemory(told(message, report)),
+                Crash::OutOfMemory { message, report } => {
+                    self.has_refused.store(true, Ordering::Release);
+                    Stop::OutOfMemory(told(message, report))
+                }
             }
         })
     }
@@ -471,13 +479,14 @@ impl Shared {
     }
 
     /// The public names of a file; none of one that makes the parser panic, whose diagnostics say so once it is open.
-    fn scope_read(&self, library: &Library, path: &Path, text: Vec<u8>) -> OutsideScope {
+    /// `None` where the machine refuses their memory.
+    fn scope_read(&self, library: &Library, path: &Path, text: Vec<u8>) -> Option<OutsideScope> {
         let read = if library.is_std(path) { OutsideScope::read_of_std } else { OutsideScope::read };
-        self.catch(|| read(path, text)).unwrap_or_else(|_| OutsideScope {
-            path: path.to_path_buf(),
-            stated: String::new(),
-            names: Vec::new(),
-        })
+        match self.catch(|| read(path, text)) {
+            Ok(scope) => Some(scope),
+            Err(Stop::OutOfMemory(_)) => None,
+            Err(_) => Some(OutsideScope { path: path.to_path_buf(), stated: String::new(), names: Vec::new() }),
+        }
     }
 
     /// Sends a message; a client that closed its end reads no more.
@@ -601,6 +610,9 @@ impl OutlinedChecks {
 }
 
 /// One server's state, on the thread that handles its messages.
+///
+/// `documents_skipped` holds the files whose documents a skipped change ended, `DOCUMENT_SKIPPED`, under their URIs: the
+/// client shows why at each until it opens or closes it, and no check publishes there.
 struct LanguageServer {
     shared: Arc<Shared>,
     executor: Arc<dyn Executor>,
@@ -610,11 +622,12 @@ struct LanguageServer {
     client: Client,
     hint_kinds: HintKinds,
     documents: Documents,
+    documents_skipped: BTreeMap<PathBuf, Uri>,
     /// By root, the order in which a file takes its diagnostics from the first program that holds it.
     programs: BTreeMap<PathBuf, Program>,
     file_places: BTreeMap<PathBuf, FilePlace>,
-    /// What changed in an update that was refused memory, which the next message takes first, `changes_take`: until
-    /// then the server holds no program.
+    /// What changed in an update that stopped halfway, or in files whose reads were refused memory, which the next
+    /// message takes first, `changes_take`.
     changes_left: Option<BTreeSet<PathBuf>>,
     /// Counts the messages that started checks, so a later check's publish is never followed by an earlier one's.
     generation: u64,
@@ -640,6 +653,7 @@ impl LanguageServer {
                 requests_answered: AtomicU64::new(0),
                 revision: AtomicU64::new(0),
                 public_names: Arc::default(),
+                has_refused: AtomicBool::new(false),
             }),
             executor,
             version: settings.version,
@@ -647,6 +661,7 @@ impl LanguageServer {
             client: Client::new(&ClientCapabilities::default()),
             hint_kinds: hints::kinds_of(&Value::Null),
             documents: Documents::new(),
+            documents_skipped: BTreeMap::new(),
             programs: BTreeMap::new(),
             file_places: BTreeMap::new(),
             changes_left: None,
@@ -686,7 +701,8 @@ impl LanguageServer {
                 let id = request.id.clone();
                 let is_shutdown = request.method == "shutdown";
                 let mut checks = Vec::new();
-                if self.changes_left.is_some() && !is_shutdown {
+                let is_left = self.changes_left.is_some() || shared.has_refused.load(Ordering::Acquire);
+                if is_left && !is_shutdown {
                     match self.update_catch(|server, update| server.changes_take("", BTreeSet::new(), update)) {
                         Ok(started) => checks = started,
                         Err(stop) => {
@@ -866,9 +882,10 @@ impl LanguageServer {
             "textDocument/didClose" => {
                 notification_params::<notification::DidCloseTextDocument>(params).map(|params| {
                     let path = uri_path(&params.text_document.uri);
-                    path.filter(|path| self.documents.remove(path).is_some()).into_iter().collect()
+                    path.filter(|path| self.document_close(path)).into_iter().collect()
                 })
             }
+            DOCUMENT_SKIPPED => Ok(self.document_skip(&params)),
             // A client that watches no files says so by its saves alone, so each of them looks at every file on disk.
             "textDocument/didSave" if !self.client.watch_registration => Ok(self.files_on_disk()),
             "workspace/didChangeWatchedFiles" => notification_params::<notification::DidChangeWatchedFiles>(params)
@@ -887,8 +904,8 @@ impl LanguageServer {
         }
     }
 
-    /// Runs a message's work, which hands `changes_take` its last argument. An update that is refused memory leaves its
-    /// changes to the next message.
+    /// Runs a message's work, which hands `changes_take` its last argument. An update that stops halfway, refused memory
+    /// or by a panic, leaves its changes to the next message, since it left the programs half taken over.
     fn update_catch<Work>(&mut self, work: Work) -> Result<Vec<Job>, Stop>
     where
         Work: FnOnce(&mut Self, &mut Option<BTreeSet<PathBuf>>) -> Vec<Job>,
@@ -896,17 +913,18 @@ impl LanguageServer {
         let shared = self.shared.clone();
         let mut update = None;
         let started = shared.catch(|| work(self, &mut update));
-        if let Err(Stop::OutOfMemory(message)) = &started
+        if let Some(message) = started.as_ref().err().and_then(Stop::failure)
             && update.is_some()
         {
             self.changes_left = update;
-            self.programs_drop(message);
+            self.programs_drop(&message);
         }
         started
     }
 
     /// Brings the programs to what a message changed, and to what an update before it left, and returns the checks this
-    /// starts. `update` holds the changes from here on, for `update_catch`.
+    /// starts, all of them after one that left something and after any refusal. `update` holds the changes from here on,
+    /// for `update_catch`.
     fn changes_take(
         &mut self,
         method: &str,
@@ -914,16 +932,16 @@ impl LanguageServer {
         update: &mut Option<BTreeSet<PathBuf>>,
     ) -> Vec<Job> {
         let left = self.changes_left.take();
-        let is_left = left.is_some();
+        let is_left = self.shared.has_refused.swap(false, Ordering::AcqRel) || left.is_some();
         changed.extend(left.into_iter().flatten());
         let changed = &*update.insert(changed);
         // A save can tell of a `build.nl` that came or went although no program reads one.
         let has_moved = if is_left { self.file_places_find(true) } else { self.file_places_follow(method, changed) };
-        if changed.is_empty() && !has_moved {
+        if changed.is_empty() && !has_moved && !is_left {
             return Vec::new();
         }
         self.shared.public_names.files_changed(changed);
-        let updated = self.programs_update(changed);
+        let updated = self.programs_update(changed, is_left);
         if is_left || matches!(method, "textDocument/didOpen" | "textDocument/didChange") {
             self.checks_start_revision(&updated)
         } else {
@@ -932,18 +950,31 @@ impl LanguageServer {
     }
 
     /// Ends every program after an update that stopped halfway, so that nothing answers from the texts before it, and
-    /// says why at each open document. The next update loads them again.
+    /// says why at each open document, which stands as shown there for the next checks to replace or clear. The next
+    /// update loads them again.
     fn programs_drop(&mut self, message: &str) {
         self.programs.values_mut().for_each(Program::close);
         self.programs.clear();
-        let checked = std::mem::take(&mut *lock(&self.shared.checked));
-        for file in checked.into_values().filter(|file| file.shown) {
-            self.shared.publish_send(file.uri, None, Vec::new());
+        // No running check has it, so none publishes over the failure.
+        self.generation += 1;
+        let mut checked = lock(&self.shared.checked);
+        for (path, file) in std::mem::take(&mut *checked) {
+            let is_replaced = self.documents.get(&path).is_some_and(|document| document.uri == file.uri);
+            if file.shown && !is_replaced {
+                self.shared.publish_send(file.uri, None, Vec::new());
+            }
         }
-        for document in self.documents.values() {
+        for (path, document) in &self.documents {
             let failure = failure_published(lsp_types::Range::default(), message.to_owned());
             self.shared.publish_send(document.uri.clone(), Some(document.version), vec![failure]);
+            let (uri, root) = (document.uri.clone(), path.clone());
+            checked.insert(path.clone(), Checked { uri, root, generation: self.generation, shown: true });
         }
+    }
+
+    /// Whether every program ended with an update that the next message takes again.
+    fn is_dropped(&self) -> bool {
+        self.changes_left.is_some() && self.programs.is_empty()
     }
 
     /// Takes the client's setting and has a client that can ask for its hints again.
@@ -980,7 +1011,35 @@ impl LanguageServer {
             return BTreeSet::new();
         };
         harness::counter!("lsp.bytes", document.text.len() as u64);
+        // Its check publishes over why it was skipped, or this clears it under another URI.
+        if let Some(uri) = self.documents_skipped.remove(&path).filter(|uri| *uri != document.uri) {
+            self.shared.publish_send(uri, None, Vec::new());
+        }
         self.documents.insert(path.clone(), Document::new(document.uri, document.version, document.text));
+        BTreeSet::from([path])
+    }
+
+    /// Whether a document or a skipped one stood at `path`.
+    fn document_close(&mut self, path: &Path) -> bool {
+        let skipped = self.documents_skipped.remove(path);
+        let is_skipped = skipped.is_some();
+        if let Some(uri) = skipped {
+            self.shared.publish_send(uri, None, Vec::new());
+        }
+        self.documents.remove(path).is_some() || is_skipped
+    }
+
+    /// Ends the document of a `DOCUMENT_SKIPPED` and publishes why in the place of its diagnostics.
+    fn document_skip(&mut self, skipped: &Value) -> BTreeSet<PathBuf> {
+        let path = skipped["uri"].as_str().and_then(|uri| uri.parse().ok()).and_then(|uri| uri_path(&uri));
+        let Some((path, document)) = path.and_then(|path| self.documents.remove_entry(&path)) else {
+            return BTreeSet::new();
+        };
+        lock(&self.shared.checked).remove(&path);
+        let message = skipped["message"].as_str().unwrap_or_default().to_owned();
+        let failure = failure_published(lsp_types::Range::default(), message);
+        self.shared.publish_send(document.uri.clone(), None, vec![failure]);
+        self.documents_skipped.insert(path.clone(), document.uri);
         BTreeSet::from([path])
     }
 
@@ -1014,23 +1073,32 @@ impl LanguageServer {
     /// Brings the programs to the documents and the files on disk after `changed` changed: each program takes its
     /// changed files and follows its imports, a program whose root closed ends, an open file no program holds loads its
     /// own, and a program whose open files others hold ends, so opening an importer takes its imports over. Returns the
-    /// roots of the programs that changed or whose open documents did.
-    fn programs_update(&mut self, changed: &BTreeSet<PathBuf>) -> BTreeSet<PathBuf> {
+    /// roots of the programs that changed or whose open documents did, and of all where work was left, `is_left`, whose
+    /// queries then run again.
+    fn programs_update(&mut self, changed: &BTreeSet<PathBuf>, is_left: bool) -> BTreeSet<PathBuf> {
         let _span = harness::probe!("lsp.update");
         let platform = self.platform_overlaid();
+        let mut paths_refused = BTreeSet::new();
         let texts: Texts = changed
             .iter()
             .map(|path| {
-                // By itself, so that a file whose room is refused says so and the others are read.
+                // By itself, so that a file whose room is refused says so until the next message, and the others are
+                // read.
                 let text = match self.shared.catch(|| loader::file_read(platform.files.as_ref(), path)) {
                     Ok(Ok(bytes)) => Some(SourceText::read(bytes)),
                     Ok(Err(error)) if error.kind() == io::ErrorKind::NotFound => None,
                     Ok(Err(error)) => Some(SourceText::Failed(error.to_string())),
-                    Err(stop) => Some(SourceText::Failed(stop_error(stop).1)),
+                    Err(stop) => {
+                        paths_refused.extend(matches!(stop, Stop::OutOfMemory(_)).then(|| path.clone()));
+                        Some(SourceText::Failed(stop_error(stop).1))
+                    }
                 };
                 (path.clone(), text)
             })
             .collect();
+        if !paths_refused.is_empty() {
+            self.changes_left = Some(paths_refused);
+        }
         // Before the writes below, which wait for the jobs queued behind an outdated one.
         if texts.iter().any(|(path, text)| !self.programs.values().any(|program| program.read(path, text))) {
             self.shared.projects_outdate();
@@ -1043,6 +1111,10 @@ impl LanguageServer {
             if is_library_relisted || is_moved || !self.documents.contains_key(&root) {
                 program.close();
                 continue;
+            }
+            if is_left {
+                program.loaded.database.revision_begin();
+                updated.insert(root.clone());
             }
             if program.changed_by(changed) {
                 let edited = program.edit(&self.shared, &platform, self.executor.as_ref(), &texts);
@@ -1181,7 +1253,8 @@ impl LanguageServer {
             let mut imported_outlined = Vec::new();
             let mut documents_outlined = Vec::new();
             for path in program.files() {
-                if checked.contains_key(&path) || !self.answers_for(program, &path) {
+                let is_skipped = self.documents_skipped.contains_key(&path);
+                if is_skipped || checked.contains_key(&path) || !self.answers_for(program, &path) {
                     continue;
                 }
                 let earlier = before.remove(&path);
@@ -1999,9 +2072,9 @@ fn requests_answered(state: &ServerState<'_>, _: &Sample, broken: &mut Broken) {
     }
 }
 
-/// Every open document belongs to a program, but after an update that was refused memory, which ended them all.
+/// Every open document belongs to a program, but after an update that stopped, which ended them all.
 fn documents_held(state: &ServerState<'_>, sample: &Sample, broken: &mut Broken) {
-    if state.server.changes_left.is_some() {
+    if state.server.is_dropped() {
         return;
     }
     sample.each(&state.server.documents, |_, (path, _)| {
@@ -2011,10 +2084,13 @@ fn documents_held(state: &ServerState<'_>, sample: &Sample, broken: &mut Broken)
     });
 }
 
-/// Each file the server gives diagnostics of belongs to a program it holds, and no check is of a later revision.
+/// Each file the server gives diagnostics of belongs to a program it holds, or to an open document after an update that
+/// stopped, and no check is of a later revision.
 fn checks_current(state: &ServerState<'_>, sample: &Sample, broken: &mut Broken) {
     sample.each(&*lock(&state.server.shared.checked), |_, (path, file)| {
-        if !state.server.programs.contains_key(&file.root) || file.generation > state.server.generation {
+        let server = state.server;
+        let is_held = server.programs.contains_key(&file.root) || server.is_dropped();
+        if !is_held || file.generation > server.generation {
             broken.item(|| {
                 let (path, root) = (path.display(), file.root.display());
                 format!("{path} of {root} at {} of {}", file.generation, state.server.generation)
@@ -2041,7 +2117,8 @@ struct Program {
     /// Where its imports name a file that does not stand there: the directory beside it is the scope, or neither is
     /// there and the import is missing.
     unfiled: BTreeSet<ImportPath>,
-    /// Why following its imports failed, something a later phase brings or a panic: the root alone is shown then.
+    /// Why following its imports failed, something a later phase brings, a panic or refused memory: the root alone is
+    /// shown then, and the next update follows them again.
     failure: Option<Failed>,
 }
 
@@ -3869,6 +3946,35 @@ mod tests {
         let third = found(THIRD).unwrap_or_default();
         assert!(!third.is_empty(), "{shown:?}");
         assert!(!third.iter().any(|message| is_refusal(message)), "{shown:?}");
+        // The next message, a request, reads it again.
+        let place = json!({ "textDocument": { "uri": MAIN }, "position": { "line": 2, "character": 7 } });
+        let shown = steps.step(ask(1, "textDocument/hover", place));
+        let other = shown.iter().find(|(uri, ..)| uri == OTHER).map(|(.., found)| found.clone()).unwrap_or_default();
+        assert!(!other.is_empty(), "{shown:?}");
+        assert!(!other.iter().any(|message| is_refusal(message)), "{shown:?}");
+    }
+
+    /// Why a change was skipped stands at its document, whatever is checked meanwhile, until the client opens the
+    /// document again or closes it.
+    #[test]
+    fn a_skipped_change_says_why_at_its_document_until_it_opens_again_or_closes() {
+        const WHY: &str = "the machine refuses memory";
+        let mut steps = Steps::start(&platform(&[("/project/other.nl", "scope other;\n")]), watches());
+        let importer = "scope main;\n\nconst other := scope \"other\";\n";
+        steps.step(open(MAIN, importer));
+        steps.step(open(OTHER, WRONG));
+        let skip = || notify(DOCUMENT_SKIPPED, json!({ "uri": OTHER, "message": WHY }));
+        let of_other = |shown: Vec<(String, Option<i64>, Vec<String>)>| -> Vec<Vec<String>> {
+            shown.into_iter().filter(|(uri, ..)| uri == OTHER).map(|(.., found)| found).collect()
+        };
+        assert_eq!(of_other(steps.step(skip())), [[WHY.to_owned()]]);
+        let edited = of_other(steps.step(replace(MAIN, 2, &format!("{importer}\n"))));
+        assert!(edited.is_empty(), "{edited:?}");
+        let opened = of_other(steps.step(open(OTHER, WRONG)));
+        assert!(matches!(&opened[..], [found] if !found.is_empty() && found[0] != WHY), "{opened:?}");
+        steps.step(skip());
+        let close = notify("textDocument/didClose", json!({ "textDocument": { "uri": OTHER } }));
+        assert_eq!(of_other(steps.step(close)).last(), Some(&Vec::new()));
     }
 
     /// An edit whose update is refused memory says so at the document, and the next request answers from its text.
@@ -3901,6 +4007,58 @@ mod tests {
         assert!(is_refusal(&found[0]), "{found:?}");
     }
 
+    /// The refusal a document shows ends with the document, also where it closes before its new check has published, and
+    /// a skipped change shows its own reason in its place.
+    #[test]
+    fn a_refused_update_shows_nothing_at_a_document_that_ends_before_its_check() {
+        let ends = [
+            notify("textDocument/didClose", json!({ "textDocument": { "uri": MAIN } })),
+            notify(DOCUMENT_SKIPPED, json!({ "uri": MAIN, "message": "skipped" })),
+        ];
+        for (end, last) in ends.into_iter().zip([Vec::new(), vec!["skipped".to_owned()]]) {
+            for is_taken_again in [false, true] {
+                let plain = platform(&[("/toolchain/engine/window.nl", "scope window;\n")]);
+                plain.faults.paths_fail(vec![PathBuf::from("/toolchain/engine")]);
+                let files =
+                    WatchedFiles { files: plain.files.clone(), watched: "/toolchain", at_read: Mutex::new(None) };
+                let files = Arc::new(files);
+                let mut steps = Steps::start(&Platform { files: files.clone(), ..plain }, watches());
+                steps.step(open(MAIN, PUBLIC));
+                files.refuse();
+                let shown = steps.step(replace(MAIN, 2, WRONG));
+                assert!(shown.iter().any(|(.., found)| found.iter().any(|message| is_refusal(message))), "{shown:?}");
+                if is_taken_again {
+                    // Its checks end unrun, as those that the next message is faster than.
+                    let document = json!({ "textDocument": { "uri": MAIN } });
+                    drop(steps.server.handle(ask(1, "textDocument/documentSymbol", document)));
+                }
+                let shown = steps.step(end.clone());
+                assert_eq!(shown.last().map(|(uri, _, found)| (uri.as_str(), found)), Some((MAIN, &last)), "{shown:?}");
+            }
+        }
+    }
+
+    /// An update that panics halfway says so at the document and is taken with the next message.
+    #[test]
+    fn an_edit_whose_update_panics_is_taken_with_the_next_message() {
+        let platform = platform(&[]);
+        let mut steps = Steps::start(&platform, watches());
+        steps.step(open(MAIN, PUBLIC));
+        let session = session_begin(SessionOptions {
+            clock: platform.clock.clone(),
+            fault_probe: Some(FaultProbe::Panic("lsp.update".to_owned())),
+            log_level: Level::Error,
+        });
+        let shown = steps.step(replace(MAIN, 2, &PUBLIC.replace("u8", "u32")));
+        drop(session.end());
+        assert!(matches!(&shown[..], [(_, Some(2), found)] if found.len() == 1), "{shown:?}");
+        let place = json!({ "textDocument": { "uri": MAIN }, "position": { "line": 2, "character": 11 } });
+        let sent = steps.sent(ask(1, "textDocument/hover", place));
+        let answer = response(&sent, 1).expect("the hover answers").to_string();
+        assert!(answer.contains("u32"), "{answer}");
+        assert_eq!(publishes(&sent), [(MAIN.to_owned(), Some(2), Vec::new())]);
+    }
+
     /// What is skipped is told by its head and its end alone, in any order of its keys.
     #[test]
     fn a_skipped_message_is_answered_under_its_id_and_closes_the_document_it_would_have_changed() {
@@ -3917,11 +4075,11 @@ mod tests {
             let id = serde_json::from_str::<Value>(answer).expect("the answer is JSON")["id"].clone();
             let closes = closes.map(|message| {
                 let Message::Notification(sent) = message else { panic!("a notification closes a document") };
-                (sent.method, sent.params["textDocument"]["uri"].clone())
+                (sent.method, sent.params["uri"].clone())
             });
             (id, closes)
         };
-        let closed = Some(("textDocument/didClose".to_owned(), json!(MAIN)));
+        let closed = Some((DOCUMENT_SKIPPED.to_owned(), json!(MAIN)));
         for params in [format!("{document},{changes}"), format!("{changes},{document}")] {
             for content in
                 [format!(r#"{{{change},"params":{{{params}}}}}"#), format!(r#"{{"params":{{{params}}},{change}}}"#)]
@@ -3932,6 +4090,9 @@ mod tests {
         let asked =
             format!(r#"{{"id":7,"method":"textDocument/hover","params":{{{document},"id":8,"data":"{long}"}}}}"#);
         assert_eq!(closes(&asked), (json!(7), None));
+        // A value that reads as a key is none.
+        let named = format!(r#"{{"about":["id","textDocument"],"id":7,{change},"params":{{{document},{changes}}}}}"#);
+        assert_eq!(closes(&named), (json!(7), closed.clone()));
         // An id inside the parameters is not the request's.
         let asked = format!(r#"{{"method":"m","params":{{"id":8,"data":"{long}"}},"id":7}}"#);
         assert_eq!(closes(&asked), (Value::Null, None));

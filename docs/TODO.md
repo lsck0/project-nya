@@ -1436,7 +1436,8 @@ Language server:
   of them. The `main` of a `build.nl`, R-008, is refused as any program's is.
 - A request that the machine has no memory for is answered under `null`, and its client waits for its id for good, where
   the id stands behind its parameters or past the first 4 KiB, `frame_skip` in `language_server.rs`.
-- A changed file whose read is refused memory keeps that error as its text until it changes again.
+- While the machine refuses a program its memory each message loads or checks it once more, a hover too: nothing waits
+  longer after each refusal, `Shared::has_refused` in `language_server.rs`.
 - `textDocument/prepareRename` answers nothing where a rename is refused, and drops the reason, which the client shows
   only once the new name is typed. It also asks for no other file, so it can offer a name whose rename is refused.
 - A pipe named straight by an import hangs `nya check` and the server, A97; a rename leaves such a file out.

@@ -9,6 +9,7 @@
 //!    `PublicNames::directories_forget` has the directories listed again once their projects moved, R-442.
 
 use std::collections::{BTreeMap, BTreeSet};
+use std::io;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
@@ -121,12 +122,13 @@ impl PublicNames {
         }
     }
 
-    /// Reads unread files, `scope_read` giving a file's names and nothing for one that is gone, until `bytes_max` of
-    /// source are read. Says whether every file is read.
+    /// Reads unread files, `scope_read` giving a file's names, until `bytes_max` of source are read. One that is gone has
+    /// none, and one whose memory the machine refuses stays unread for the next request. Says whether it came to the
+    /// end of them.
     pub fn files_read(
         &self,
         files: &dyn FileSystem,
-        scope_read: impl Fn(&Path, Vec<u8>) -> OutsideScope,
+        scope_read: impl Fn(&Path, Vec<u8>) -> Option<OutsideScope>,
         bytes_max: usize,
     ) -> bool {
         let mut bytes_read = 0;
@@ -134,14 +136,19 @@ impl PublicNames {
             if bytes_read >= bytes_max || self.is_closed.load(Ordering::Acquire) {
                 return false;
             }
-            let text = file_read(files, &unread.path).ok();
+            let text = match file_read(files, &unread.path) {
+                Err(error) if error.kind() == io::ErrorKind::OutOfMemory => continue,
+                read => read.ok(),
+            };
             let bytes = text.as_ref().map_or(0, Vec::len);
             if bytes_read > 0 && bytes_read + bytes > bytes_max {
                 return false;
             }
             bytes_read += bytes;
-            let scope = text.map(|text| scope_read(&unread.path, text));
-            self.scope_set(&unread, scope);
+            match text.map(|text| scope_read(&unread.path, text)) {
+                Some(None) => {}
+                scope => self.scope_set(&unread, scope.flatten()),
+            }
         }
         true
     }
@@ -198,7 +205,7 @@ pub struct Filling<Read> {
 
 impl<Read> Filling<Read>
 where
-    Read: Fn(&Path, Vec<u8>) -> OutsideScope + Send + 'static,
+    Read: Fn(&Path, Vec<u8>) -> Option<OutsideScope> + Send + 'static,
 {
     /// Starts it unless one runs.
     pub fn start(self, spawner: &Spawner) {
