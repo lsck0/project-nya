@@ -715,19 +715,23 @@ impl BodyChecker<'_> {
         if checked.writing && fits.iter().any(writes) {
             fits.retain(writes);
         }
-        // An index that nothing writes through takes the reading overload of a pair, R-278, whatever else tells them apart.
-        let reads = |fit: &Fit| !writes(fit);
-        let is_index = checked.form == UseForm::Method
-            && checked.candidates.first().is_some_and(|first| {
-                matches!(&first.signature.kind, SignatureKind::Attached(attached) if name_text(self.db, attached.name) == "_[_]")
-            });
-        if !checked.writing && is_index && fits.iter().any(reads) {
-            fits.retain(reads);
+        // The writing one of a pair is out where nothing writes, R-278, however exactly it fits, and of what the first
+        // tier leaves, the reading ones are taken: "anything else reads".
+        let is_reading_index = !checked.writing && checked.is_index(self.db);
+        if is_reading_index {
+            self.paired_writing_drop(checked, &mut fits);
         }
+        let reads = |fit: &Fit| !writes(fit);
         let is_exact = |fit: &Fit| fit.passing == Passing::Exact;
         if fits.iter().any(is_exact) {
             fits.retain(is_exact);
+            if is_reading_index && fits.iter().any(reads) {
+                fits.retain(reads);
+            }
             return fits;
+        }
+        if is_reading_index && fits.iter().any(reads) {
+            fits.retain(reads);
         }
         if let Some(joined) = self.operands_join(checked.form, given) {
             let mut joined_fits: Scratch<Fit> = Scratch::new();
@@ -753,6 +757,20 @@ impl BodyChecker<'_> {
             fits.retain(is_converted);
         }
         fits
+    }
+
+    /// Drops each fit that writes through its receiver where another fit reads what it writes and differs in nothing else.
+    fn paired_writing_drop(&self, checked: &Use, fits: &mut Scratch<Fit>) {
+        let mut index = 0;
+        while index < fits.len() {
+            let writing = &fits[index];
+            let is_paired = fits.iter().any(|reading| reads_what_writes(self.db, checked, reading, writing));
+            if is_paired {
+                fits.remove(index);
+            } else {
+                index += 1;
+            }
+        }
     }
 
     /// Why each candidate that the arguments do not fit does not.
@@ -1220,6 +1238,16 @@ fn is_read_as(db: Db<'_>, reading: Type, writing: Type) -> bool {
     reading == writing || writing.narrows_to(db, reading)
 }
 
+/// Whether two fits are functions of one owner whose parameters differ, and only where `reading` reads through a pointer
+/// that `writing` writes through.
+fn reads_what_writes(db: Db<'_>, checked: &Use, reading: &Fit, writing: &Fit) -> bool {
+    let owner = |fit: &Fit| checked.candidates[fit.candidate].owner(db);
+    let (read, written) = (&reading.function.parameters, &writing.function.parameters);
+    read != written
+        && owner(reading) == owner(writing)
+        && read.iter().zip(written).all(|(&read, &written)| is_read_as(db, read, written))
+}
+
 impl Use {
     /// A use that names nothing yet, with nothing to choose from.
     pub(super) fn new(form: UseForm, site: CallSite) -> Self {
@@ -1235,6 +1263,12 @@ impl Use {
             node: None,
             fits: Scratch::new(),
         }
+    }
+
+    /// Whether it indexes, `values[i]`.
+    fn is_index(&self, db: Db<'_>) -> bool {
+        let Some(first) = self.candidates.first().filter(|_| self.form == UseForm::Method) else { return false };
+        matches!(&first.signature.kind, SignatureKind::Attached(attached) if name_text(db, attached.name) == "_[_]")
     }
 
     /// The types that its fits give, each once.
@@ -1457,16 +1491,9 @@ impl<'uses> FitChooser<'uses> {
     fn reads_where_writes(&self, pair: FitPair) -> bool {
         let checked = &self.uses[pair.index as usize];
         let [reading, writing] = [pair.reading, pair.writing].map(|fit| &checked.fits[fit as usize]);
-        let owner = |fit: &Fit| checked.candidates[fit.candidate].owner(self.db);
-        let (read, written) = (&reading.function, &writing.function);
-        read.parameters != written.parameters
-            && owner(reading) == owner(writing)
-            && read
-                .parameters
-                .iter()
-                .zip(&written.parameters)
-                .all(|(&read, &written)| is_read_as(self.db, read, written))
-            && (is_read_as(self.db, read.result, written.result) || is_read_as(self.db, written.result, read.result))
+        let (read, written) = (reading.function.result, writing.function.result);
+        reads_what_writes(self.db, checked, reading, writing)
+            && (is_read_as(self.db, read, written) || is_read_as(self.db, written, read))
     }
 
     /// Whether every derivation that takes the pair's writing fit has one with the reading fit that reads wherever it

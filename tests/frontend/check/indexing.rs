@@ -6,6 +6,7 @@ use harness::sim::{Platform, Seed};
 
 use super::super::check::{NUMBERS, check_run, codes_and_lines, platform_with_std, with_meta};
 use super::super::outline::{MAIN_PATH, program_load};
+use super::generics::assert_prints_ok;
 
 /// Checks a `main` of `body` over `NUMBERS` and `declarations`.
 pub(super) fn body_check(platform: &Platform, declarations: &str, body: &str) -> (u8, Vec<serde_json::Value>) {
@@ -140,4 +141,45 @@ fn nested_receiver_rows(depth: usize) -> usize {
 fn a_receiver_inside_another_s_index_is_checked_again_once() {
     let [half, whole] = [8, 16].map(nested_receiver_rows);
     assert!(whole < half * 5, "twice the depth is at most four times the rows: {half} and {whole}");
+}
+
+const TILES: &str = "scope main;
+
+const io := scope \"std/io\";
+
+const Board := struct {
+    x: u32;
+};
+
+";
+
+/// Two index operators whose index types differ are no reading and writing pair, R-278, so the one that takes the index
+/// as it is wins, R-186, as it does between two methods.
+#[test]
+fn an_index_that_only_a_conversion_reads_takes_the_exact_operator() {
+    for (name, declared, used) in [("operator", "(_[_])", "board[key]"), ("method", "at", "board.at(key)")] {
+        let source = format!(
+            "{TILES}const Board.{declared} := fn(board: *Board, index: u32) -> *u32 {{\n    return &board.x;\n}};\n\n\
+             const Board.{declared} := fn(board: *mut Board, index: u8) -> *mut u32 {{\n    io.println(\"ok\");\n    \
+             return &mut board.x;\n}};\n\nconst main := fn() {{\n    let mut board := Board.{{ x = 1 }};\n    let key: \
+             u8 = 1;\n    let value := {used};\n}};\n"
+        );
+        assert_prints_ok(&format!("index_exact_{name}"), &source);
+    }
+}
+
+/// Of a pair the reading one is taken where nothing writes, R-278, and an operator that fits exactly in both ways reads.
+#[test]
+fn an_index_reads_where_a_reading_operator_fits_as_well() {
+    let platform = platform_with_std(Seed(0));
+    let source = format!(
+        "{TILES}const Board.(_[_]) := fn(board: *Board, index: u32) -> *u32 {{\n    return &board.x;\n}};\n\n\
+         const Board.(_[_]) := fn(board: *mut Board, index: u32) -> *mut u32 {{\n    return &mut board.x;\n}};\n\n\
+         const Board.(_[_]) := fn(board: *mut Board, index: b8) -> *mut u32 {{\n    return &mut board.x;\n}};\n\n\
+         const main := fn() {{\n    let mut board := Board.{{ x = 1 }};\n    let key: u8 = 1;\n    let one := \
+         board[key];\n    let two := board[2];\n    let mut values: Array(u32, 2) = .{{ 1, 2 }};\n    let read: \
+         Slice(*u32) = values[..];\n}};\n"
+    );
+    let (_, code, diagnostics) = check_run(&platform, source.as_bytes());
+    assert_eq!((code, diagnostics.len()), (0, 0), "{diagnostics:?}");
 }
