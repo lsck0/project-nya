@@ -200,15 +200,16 @@ struct Readable<'read> {
     imports: u64,
 }
 
-/// A number that a file writes, of what it may read. Only a file that may call `f` itself calls that of another scope:
-/// one `f` that came back to itself would run to the limit of steps.
+/// A number that a file writes, of what it may read. Only a file that may call `f` itself calls what runs of another
+/// scope: one `f` that came back to itself would run to the limit of steps.
 fn number_draw(random: &mut Random, readable: Readable<'_>, depth: u32) -> String {
     let Readable { own, imports } = readable;
     let kinds = if depth == 0 { 3 } else { 7 };
     match random.below(kinds) {
         1 if imports > 0 => {
             let is_calling = own.contains(&"f()") || own.contains(&"m");
-            let member = ["v", "w", "f()"][random.below(if is_calling { 3 } else { 2 }) as usize];
+            let member =
+                ["v", "w", "f()", "over(true)", "read()"][random.below(if is_calling { 5 } else { 2 }) as usize];
             format!("s{}.{member}", random.below(imports))
         }
         2 | 6 if !own.is_empty() => own[random.below(own.len() as u64) as usize].to_owned(),
@@ -216,50 +217,107 @@ fn number_draw(random: &mut Random, readable: Readable<'_>, depth: u32) -> Strin
         4 => format!("({} % 3)", number_draw(random, readable, depth - 1)),
         5 => {
             let [tested, then, other] = [(); 3].map(|()| number_draw(random, readable, depth - 1));
-            format!("if {tested} == {} {{ {then} }} else {{ {other} }}", random.below(4))
+            format!("(if {tested} == {} {{ {then} }} else {{ {other} }})", random.below(4))
         }
         _ => random.below(5).to_string(),
     }
 }
 
-/// `count` imports of the files with parameters, whose arguments read `own` names and each other.
-fn imports_draw(random: &mut Random, own: &[&str], count: u64) -> String {
-    let import = |index: u64| {
-        let scope = SCOPES[random.below(2) as usize];
-        let set = ["n", "k"].into_iter().filter(|_| random.below(3) > 0).collect::<Vec<&str>>();
-        let set = set
-            .into_iter()
-            .map(|name| format!("{name} = {}", number_draw(random, Readable { own, imports: count }, 1)));
-        format!("const s{index} := scope \"{scope}\"(.{{ {} }});\n", set.collect::<Vec<String>>().join(", "))
-    };
-    (0..count).map(import).collect()
+/// An import's scope and arguments, of the first `parameters` of `PARAMETERS`.
+fn import_draw(random: &mut Random, readable: Readable<'_>, parameters: usize) -> String {
+    let scope = SCOPES[random.below(2) as usize];
+    let set = PARAMETERS[..parameters].iter().filter(|_| random.below(3) > 0).collect::<Vec<_>>();
+    let set = set.into_iter().map(|name| format!("{name} = {}", number_draw(random, readable, 1)));
+    format!("scope \"{scope}\"(.{{ {} }})", set.collect::<Vec<String>>().join(", "))
 }
 
-/// A file whose parameters, clause, imports, constants, functions and types read each other.
-fn scope_draw(random: &mut Random, name: &str) -> String {
-    let own = &["n", "k", "v", "w", "f()"];
+/// `count` imports of the files with parameters, whose arguments read `own` names and each other.
+fn imports_draw(random: &mut Random, readable: Readable<'_>, parameters: usize) -> String {
+    let import = |index: u64| format!("const s{index} := {};\n", import_draw(random, readable, parameters));
+    (0..readable.imports).map(import).collect()
+}
+
+const PARAMETERS: [&str; 3] = ["n", "k", "j"];
+
+/// A file whose parameters, clause, imports, constants, functions, templates and types read each other.
+fn scope_draw(random: &mut Random, name: &str, parameters: usize) -> String {
     let count = random.below(3);
+    let named = [&PARAMETERS[..parameters], &["v", "w"]].concat();
+    let has_pattern = random.below(3) == 0;
+    let own = [&named[..], &["f()"], if has_pattern { &["bound"] } else { &[] }].concat();
+    let pattern = match has_pattern {
+        true => {
+            let import = import_draw(random, Readable { own: &own, imports: count }, parameters);
+            format!("const .{{ v as bound }} := {import};\n")
+        }
+        false => String::new(),
+    };
     let mut number = |own: &[&str], depth: u32| number_draw(random, Readable { own, imports: count }, depth);
-    let defaults = [number(&[], 0), number(&["n", "v"], 0)];
-    let [first, second] = [2, 2].map(|depth| number(own, depth));
-    let returned = number(&["n", "k", "v", "w"], 2);
-    let held = number(&["n", "k", "v", "w"], 0);
+    let line = PARAMETERS[..parameters].iter().enumerate().map(|(index, parameter)| {
+        let default = number(if index == 0 { &[] } else { &["n", "v"] }, 0);
+        format!("{parameter}: u64 = {default}")
+    });
+    let line = line.collect::<Vec<String>>().join(", ");
+    let [first, second] = [2, 2].map(|depth| number(&own, depth));
+    let returned = number(&named, 2);
+    let held = number(&named, 0);
+    let [quoted, over] = [1, 1].map(|depth| number(&named, depth));
     let called = if count > 0 { "s0.g()" } else { "g()" };
-    let clause = number(&["n", "k", "f()"], 1);
+    let clause = number(&own, 1);
     let clause = if random.below(3) == 0 { format!(" requires {clause} < 9") } else { String::new() };
+    let single = if random.below(6) == 0 { "@single\n" } else { "" };
     let declared = if random.below(2) == 0 { ": u64 =" } else { " :=" };
     let inner = match random.below(3) {
         0 if count > 0 => "inner: s0.T; ",
         1 if count > 0 => "inner: ?*s0.T; ",
         _ => "",
     };
-    let imports = imports_draw(random, own, count);
+    let imports = imports_draw(random, Readable { own: &own, imports: count }, parameters);
     format!(
-        "scope {name}(n: u64 = {}, k: u64 = {}){clause};\n\n{imports}pub const v: u64 = {first};\n\
-         pub const w{declared} {second};\npub const f := fn() -> u64 {{ return {returned}; }};\n\
-         pub const g := fn() -> u64 {{ return {called}; }};\npub const T := struct {{ {inner}items: u8[{held}]; }};\n",
-        defaults[0], defaults[1]
+        "scope {name}({line}){clause};\n{single}\nconst meta := scope \"std/meta\";\n{imports}{pattern}\
+         pub const v: u64 = {first};\npub const w{declared} {second};\n\
+         pub const f := fn() -> u64 {{ return {returned}; }};\npub const g := fn() -> u64 {{ return {called}; }};\n\
+         pub const over := fn(value: $V) -> u64 {{ return {over}; }};\n\
+         pub const read := fn() -> meta.Code {{ return quote {{ {quoted} }}; }};\n\
+         pub const T := struct {{ {inner}items: u8[{held}]; }};\n"
     )
+}
+
+/// What is known of the errors that a drawn program gives: nothing, or the code of each.
+#[derive(Clone, Copy)]
+enum Known {
+    Nothing,
+    Codes(&'static [&'static str]),
+}
+
+/// Checks a program of scopes under arguments on one thread, whose errors are the known ones, and on more, which say
+/// the same. The error is why the seed that drew it fails.
+fn scopes_check(case: &str, files: &[(String, String)], known: Known) -> Result<(), String> {
+    let main = program_write(case, files);
+    let check = move |_| {
+        let run = |threads: &str| {
+            nya_run(&Platform::real(), &["check", &main, "-format", "short", "-compiler_threads", threads])
+        };
+        let expected = run("1");
+        assert!(expected.code <= 1, "{}{}", expected.output, expected.error);
+        if let Known::Codes(codes) = known {
+            let found: Vec<&str> = expected.output.split("error[").skip(1).map(|error| &error[..5]).collect();
+            assert_eq!(found, codes, "{}", expected.output);
+        }
+        for threads in ["2", "8"] {
+            assert_eq!(said(&run(threads)), said(&expected), "{threads} threads");
+        }
+    };
+    let clock = Platform::real().clock;
+    let ended = watched_run(Arc::new(check), 0, 1, clock.as_ref(), SCOPE_CHECK_NS_LIMIT).expect("a thread starts");
+    let program = || files.iter().map(|(_, text)| text.as_str()).collect::<String>();
+    if ended.hang.is_some() {
+        return Err(format!("it does not end:\n{}", program()));
+    }
+    match ended.panics.first() {
+        Some(panic) => Err(format!("{}\n{}", panic.message, program())),
+        None => Ok(()),
+    }
 }
 
 /// Programs whose scopes take arguments from each other, R-229: whatever needs whatever, the check ends without an
@@ -269,36 +327,80 @@ fn scopes_that_read_each_other_under_arguments_end_alike_on_every_count_of_threa
     let name = "check_ahead::scopes_that_read_each_other_under_arguments_end_alike_on_every_count_of_threads";
     seeded_run(&SeededTest::new("frontend", name, 300), |seed| {
         let mut random = Random::from_seed(seed);
-        let mut files = SCOPES.map(|name| (format!("{name}.nl"), scope_draw(&mut random, name))).to_vec();
-        let count = 1 + random.below(3);
-        let imports = imports_draw(&mut random, &["m"], count);
-        let read = number_draw(&mut random, Readable { own: &["m"], imports: count }, 2);
+        let parameters = 1 + random.below(3) as usize;
+        let mut files = SCOPES.map(|name| (format!("{name}.nl"), scope_draw(&mut random, name, parameters))).to_vec();
+        let readable = Readable { own: &["m"], imports: 1 + random.below(3) };
+        let imports = imports_draw(&mut random, readable, parameters);
+        let read = number_draw(&mut random, readable, 2);
         let text = format!(
             "scope main;\n\nconst m: u64 = 2;\n{imports}const read: u64 = {read};\n\
-             const main := fn() {{\n    let last := s0.f() + s0.g() + read;\n}};\n"
+             const main := fn() {{\n    let last := s0.f() + s0.g() + s0.over(true) + s0.read() + read;\n}};\n"
         );
         files.push(("main.nl".to_owned(), text));
-        let main = program_write(&format!("threads_scopes_{}", seed.0), &files);
-        let check = move |_| {
-            let run = |threads: &str| {
-                nya_run(&Platform::real(), &["check", &main, "-format", "short", "-compiler_threads", threads])
-            };
-            let expected = run("1");
-            assert!(expected.code <= 1, "{}{}", expected.output, expected.error);
-            for threads in ["2", "8"] {
-                assert_eq!(said(&run(threads)), said(&expected), "{threads} threads");
-            }
-        };
-        let clock = Platform::real().clock;
-        let ended = watched_run(Arc::new(check), 0, 1, clock.as_ref(), SCOPE_CHECK_NS_LIMIT).expect("a thread starts");
-        let program = || files.iter().map(|(_, text)| text.as_str()).collect::<String>();
-        if ended.hang.is_some() {
-            return Err(format!("it does not end:\n{}", program()));
-        }
-        match ended.panics.first() {
-            Some(panic) => Err(format!("{}\n{}", panic.message, program())),
-            None => Ok(()),
-        }
+        scopes_check(&format!("threads_scopes_{}", seed.0), &files, Known::Nothing)
+    });
+}
+
+/// What an import of `main.nl` sets, and the errors of the program, which is right where there is none.
+struct Import {
+    scope: &'static str,
+    set: &'static str,
+    errors: &'static [&'static str],
+}
+
+const IMPORTS: [Import; 7] = [
+    Import { scope: "ring", set: "n = 2", errors: &[] },
+    Import { scope: "grow", set: "n = 2", errors: &["N0050"] },
+    Import { scope: "ring", set: "n = true", errors: &["N0009"] },
+    Import { scope: "ring", set: "other = 2", errors: &["N0020"] },
+    Import { scope: "ring", set: "n = 60", errors: &["N0012"] },
+    Import { scope: "ring", set: "n = wrong.v", errors: &["N0041"] },
+    Import { scope: "one", set: "n = 3", errors: &["N0030"] },
+];
+
+const ONE: &str = "scope one(n: u64 = 1);\n@single\n\npub const v: u64 = n;\n";
+const GROW: &str = "scope grow(n: u64 = 1);\n\nconst down := scope \"ring\"(.{ n = n % 40 });\n\
+    const up := scope \"grow\"(.{ n = n + 1 });\npub const v: u64 = down.v;\n";
+
+/// A file that counts its first parameter down through its import, and hands on some of the others.
+fn counting_draw(random: &mut Random, name: &str, parameters: usize) -> String {
+    let others = &PARAMETERS[1..parameters];
+    let line: String = others.iter().map(|other| format!(", {other}: u64 = {}", random.below(4))).collect();
+    let handed: String =
+        others.iter().filter(|_| random.below(2) == 0).map(|other| format!(", {other} = {other}")).collect();
+    let scope = SCOPES[random.below(2) as usize];
+    let import = format!("scope \"{scope}\"(.{{ n = if n == 0 {{ 0 }} else {{ n - 1 }}{handed} }})");
+    let (binding, below) = match random.below(2) {
+        0 => ("const s", "s.v"),
+        _ => ("const .{ v as below }", "below"),
+    };
+    let sum: String = others.iter().map(|other| format!(" + {other}")).collect();
+    format!(
+        "scope {name}(n: u64 = {}{line}) requires n < 50;\n\n{binding} := {import};\n\
+         const twice := fn(value: $T) -> T {{ return value * 2 % 1000; }};\n\
+         pub const v: u64 = if n == 0 {{ 1{sum} }} else {{ twice({below}) + 1 }};\n",
+        random.below(40)
+    )
+}
+
+/// A mistake in an import is one error, whatever else the program's scopes give each other, and none is no error.
+#[test]
+fn one_mistake_among_scopes_under_arguments_is_one_error() {
+    let name = "check_ahead::one_mistake_among_scopes_under_arguments_is_one_error";
+    seeded_run(&SeededTest::new("frontend", name, 200), |seed| {
+        let mut random = Random::from_seed(seed);
+        let parameters = 1 + random.below(3) as usize;
+        let mut files =
+            SCOPES.map(|name| (format!("{name}.nl"), counting_draw(&mut random, name, parameters))).to_vec();
+        let Import { scope, set, errors } = IMPORTS[random.below(IMPORTS.len() as u64) as usize];
+        let text = format!(
+            "scope main;\n\nconst right := scope \"{scope}\"(.{{ n = 5 }});\n\
+             const wrong := scope \"{scope}\"(.{{ {set} }});\nconst read: u64 = right.v;\n\
+             const main := fn() {{\n    let last := read;\n}};\n"
+        );
+        files.push(("main.nl".to_owned(), text));
+        files.extend([("one.nl".to_owned(), ONE.to_owned()), ("grow.nl".to_owned(), GROW.to_owned())]);
+        scopes_check(&format!("threads_mistake_{}", seed.0), &files, Known::Codes(errors))
     });
 }
 
