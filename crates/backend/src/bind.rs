@@ -7,10 +7,12 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Write as _;
 use std::io;
 use std::path::Path;
-use std::sync::{Arc, Mutex, PoisonError};
+use std::sync::{Arc, LazyLock, Mutex, PoisonError};
 
 use frontend::diagnostic::{Code, Diagnostic, FileId, Severity, Span};
 use frontend::format::tree_format;
+use frontend::lang;
+use frontend::outline::outline_read;
 use frontend::syntax::{TokenKind, parse};
 use harness::crash::panic_resume;
 use harness::jobs::{Executor, map};
@@ -31,6 +33,8 @@ pub const INTERFACE_DIRECTORY: &str = "vendor";
 pub const INTERFACE_EXTENSION: &str = "ni";
 /// The extension of the C file that gives the header's inline functions names a linker sees.
 pub const WRAPPERS_EXTENSION: &str = "inline.c";
+/// The prelude this compiler ships.
+const PRELUDE: &str = include_str!("../../../lib/language/core.nl");
 /// The name of the directory a `<...>` include resolves against.
 const INCLUDE_DIRECTORY: &str = "include";
 /// The longest line of a comment the binder writes.
@@ -668,25 +672,24 @@ fn identifier(name: &str) -> Result<String, Unbound> {
     Ok(if TokenKind::keyword(name.as_bytes()).is_some() { format!("{name}_") } else { name.to_owned() })
 }
 
-/// Whether nya itself gives the name to a type, which a declaration of the scope would hide.
-fn is_type_name(name: &str) -> bool {
-    let is_sized = |name: &str| {
-        name.strip_prefix(['s', 'u', 'f', 'b'])
-            .is_some_and(|width| matches!(width, "1" | "8" | "16" | "32" | "64" | "128"))
-    };
-    let is_vector = name.split_once('x').is_some_and(|(element, lanes)| {
-        is_sized(element) && lanes.split('x').all(|count| matches!(count, "2" | "3" | "4" | "8" | "16" | "32" | "64"))
-    });
-    is_sized(name)
-        || is_vector
-        || matches!(name, "void" | "char" | "noreturn" | "c_int" | "c_long" | "c_ulong" | "c_char" | "c_fn" | "bits")
-        || matches!(name, "String" | "Slice" | "Option" | "Result")
+/// The names the prelude declares for every file, R-258, without those of its operators and members.
+static PRELUDE_NAMES: LazyLock<BTreeSet<&str>> = LazyLock::new(|| {
+    let outline = outline_read(PRELUDE.as_bytes()).expect("the prelude has an outline");
+    let named = outline.entries.iter().filter(|entry| entry.public && !entry.operator);
+    let unowned = named.filter(|entry| entry.owner_end == entry.name[0]);
+    unowned.map(|entry| &PRELUDE[entry.name[0] as usize..entry.name[1] as usize]).collect()
+});
+
+/// Whether every file sees the name already, the language's own or the prelude's, so no scope declares it, R-210. An
+/// interface has `bits` beside them, R-304.
+fn is_name_of_every_file(name: &str) -> bool {
+    lang::is_type_name(name) || PRELUDE_NAMES.contains(name) || name == "bits"
 }
 
-/// A C name as one of the scope's: `identifier`, and a type of nya's takes a `_` as a reserved word does.
+/// A C name as one of the scope's: `identifier`, and a name of every file takes a `_` as a reserved word does.
 fn scope_identifier(name: &str) -> Result<String, Unbound> {
     let own = identifier(name)?;
-    Ok(if is_type_name(&own) { own + "_" } else { own })
+    Ok(if is_name_of_every_file(&own) { own + "_" } else { own })
 }
 
 /// A C name as one of an enum's values: `identifier`, and `from_value`, which every enum has, takes a `_`, R-037.

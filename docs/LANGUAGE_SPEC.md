@@ -4115,11 +4115,11 @@ pub const version_get := fn() -> Version {
       `int f();`, an alignment below its type's, a name nya cannot spell. Only an object-like macro clang evaluates to
       no constant is left to `-compiler_dump bind`. A target the header does not compile for has no interface and is a
       `warning` naming it and clang's first error; the bind fails with clang's errors where no target compiles.
-      Names are upstream's whole, `SDL_CreateWindow`, `SDL_GPU_SHADERSTAGE_VERTEX`, with a `_` behind a reserved word or
-      a name nya gives a type, `s64_`, but a typedef that means the same type is that type; a tag whose name C also
-      gives something else takes its keyword in front, `struct_stat`. A name that is still taken gets one more `_`,
-      settled before anything is written, so every reference means the declaration it names, and is a `warning` at the C
-      name it no longer has. The library of each `@c_import` is the header's stem.
+      Names are upstream's whole, `SDL_CreateWindow`, `SDL_GPU_SHADERSTAGE_VERTEX`, with a `_` behind a reserved word, a
+      name nya gives a type, `s64_`, or one of the prelude, `Range_`, R-258, but a typedef that means the same type is
+      that type; a tag whose name C also gives something else takes its keyword in front, `struct_stat`. A name that is
+      still taken gets one more `_`, settled before anything is written, so every reference means the declaration it
+      names, and is a `warning` at the C name it no longer has. The library of each `@c_import` is the header's stem.
       A pointer is `?*mut T`, and `?*T` to `const`, since C never says whether it may be null, R-254. `void *` is `?*mut
       u8`, `const void *` is `?*u8`, and `char *` and an array of `char` are bytes in the same way, `?*mut u8` and
       `u8[16]`, as a string literal is, R-106; a `char` by itself is a `c_char`. A list is what C declares, a pointer

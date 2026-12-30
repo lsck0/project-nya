@@ -405,6 +405,21 @@ const EDGES: &[(&str, &[&str], &[&str])] = &[
         &["pub const Fits := enum open s128 {\n    LEAST = -1;\n};", "    bytes: u8[16] = .{};", "fn(fits: Fits)"],
         &["`Wide` is not bound", "`Deep` is not bound", "`HUGE` is not bound", "`Holds`", "`takes` is not bound"],
     ),
+    // Every file sees the prelude's names, so no scope declares one.
+    (
+        "struct Range { int a; };\ntypedef struct { struct Range *held; } Array;\nenum Branch { LEFT };\n\
+         #define PRECEDENCE 3\nstruct walk { int next; };\nint String(Array *of);",
+        &[
+            "pub const Range_ := struct {",
+            "    held: ?*mut Range_ = .none;",
+            "pub const Array_ := struct {",
+            "pub const Branch_ := enum",
+            "pub const PRECEDENCE_: c_int = 3;",
+            "pub const walk := struct {",
+            "symbol = \"String\" })\npub const String_: fn(of: ?*mut Array_) -> c_int;",
+        ],
+        &[],
+    ),
     // No name of C's stands between a wrapper's parameters and what they mean.
     (
         "typedef struct { int v; } a0;\nstatic inline int two(int x, a0 y) { return x + y.v; }\n\
