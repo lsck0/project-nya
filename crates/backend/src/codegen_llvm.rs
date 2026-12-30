@@ -797,8 +797,9 @@ fn part_generate(
     let handler = report.filter(|_| is_output && part.module.can_trap);
     let c_functions =
         u32::from(part.entry().is_some()) + part.wrapper_count() + handler.map_or(0, |_| HANDLER_FUNCTIONS);
+    let scratch = PartScratch::take();
     let mut generated = object_generate(&part.name, part.functions().len() as u32, c_functions, options, |writer| {
-        PartWriter::new(part, sharing, report, writer, options)?.part_write()?;
+        PartWriter::new(part, sharing, report, writer, options, scratch)?.part_write()?;
         match handler {
             Some(handler) => handler.write(writer),
             None => Ok(()),
@@ -917,8 +918,6 @@ fn generated_count(generated: &[Result<Generated, CodegenError>]) {
 
 /// Writes one part's functions into its LLVM module. What it gathers for a constant, a signature, a call or a C value it
 /// gathers in lists every later one reuses, and `values_reused` is what the function written last left for the next.
-/// `frame_slots` holds the address of each stack slot of the function being written, made at its first use, and
-/// `frame_scratch` the buffers its frame is found in.
 struct PartWriter<'part, 'writer, 'context> {
     /// The module of the function being written: the part's, or the one a copied function comes from.
     module: &'part Module,
@@ -946,8 +945,7 @@ struct PartWriter<'part, 'writer, 'context> {
     passed: Vec<ValueId>,
     c_values: Vec<ValueId>,
     values_reused: FunctionValues,
-    frame_slots: Vec<Option<ValueId>>,
-    frame_scratch: FrameScratch,
+    scratch: PartScratch,
 }
 
 /// A nya function the LLVM module declares. It is untyped where it was declared for its address, with no call to tell its
@@ -965,16 +963,29 @@ struct DirectCall<'call> {
     arguments: &'call [u32],
 }
 
+/// What a thread keeps from one part to the next, so that the allocator is called when a part needs more than any before
+/// it, never once for each part. `frame_slots` holds the address of each stack slot of the function being written, made
+/// at its first use, and `frame` the buffers its frame is found in. It is taken before LLVM's arena opens: the first take
+/// on a thread registers the destructors of the thread's scratch, which `ArenaCounts::thread_exits` counts inside a part.
+struct PartScratch {
+    frame_slots: Vec<Option<ValueId>>,
+    frame: FrameScratch,
+}
+
 thread_local! {
-    /// The list of addresses a part writer keeps its frame's slots in, which the thread keeps from one part to the next,
-    /// so that the allocator is called when a part needs more than any before it, never once for each part.
     static FRAME_SLOTS: std::cell::Cell<Vec<Option<ValueId>>> = const { std::cell::Cell::new(Vec::new()) };
 }
 
-impl Drop for PartWriter<'_, '_, '_> {
+impl PartScratch {
+    fn take() -> Self {
+        Self { frame_slots: FRAME_SLOTS.take(), frame: FrameScratch::take() }
+    }
+}
+
+impl Drop for PartScratch {
     fn drop(&mut self) {
         FRAME_SLOTS.set(std::mem::take(&mut self.frame_slots));
-        std::mem::take(&mut self.frame_scratch).give_back();
+        std::mem::take(&mut self.frame).give_back();
     }
 }
 
@@ -985,8 +996,8 @@ impl<'part, 'writer, 'context> PartWriter<'part, 'writer, 'context> {
         report: Option<&'part TrapReport>,
         writer: &'writer mut ModuleWriter<'context>,
         options: &'part CodegenOptions,
+        scratch: PartScratch,
     ) -> Result<Self, NativeError> {
-        let (frame_slots, frame_scratch) = (FRAME_SLOTS.take(), FrameScratch::take());
         Ok(Self {
             module: &part.module.module,
             ordered: &part.module,
@@ -1007,8 +1018,7 @@ impl<'part, 'writer, 'context> PartWriter<'part, 'writer, 'context> {
             passed: Vec::new(),
             c_values: Vec::new(),
             values_reused: FunctionValues::default(),
-            frame_slots,
-            frame_scratch,
+            scratch,
         })
     }
 
@@ -1158,7 +1168,7 @@ impl<'part, 'writer, 'context> PartWriter<'part, 'writer, 'context> {
             }
         }
         self.values_reused = function.values;
-        self.frame_scratch.frame_return(function.frame);
+        self.scratch.frame.frame_return(function.frame);
         Ok(())
     }
 
@@ -1196,8 +1206,8 @@ impl<'part, 'writer, 'context> PartWriter<'part, 'writer, 'context> {
         }
         let passed_without_copy = source.aggregates_passed_without_copy();
         let frame = self.frame_of(source, &passed_without_copy);
-        self.frame_slots.clear();
-        self.frame_slots.resize(frame.slot_count(), None);
+        self.scratch.frame_slots.clear();
+        self.scratch.frame_slots.resize(frame.slot_count(), None);
         let path = self.source_path(source);
         Ok(LlvmFunction {
             index,
@@ -2251,13 +2261,13 @@ impl<'part, 'writer, 'context> PartWriter<'part, 'writer, 'context> {
     /// where no two share a slot, and they drop most slots, so there only a frame past the largest shares them.
     fn frame_of(&mut self, function: &IrFunction, passed_without_copy: &[u32]) -> Frame {
         if self.optimization == Optimization::Default {
-            let separate = self.frame_scratch.separate(function, passed_without_copy);
+            let separate = self.scratch.frame.separate(function, passed_without_copy);
             if separate.bytes() <= FRAME_BYTES_MAX {
                 return separate;
             }
-            self.frame_scratch.frame_return(separate);
+            self.scratch.frame.frame_return(separate);
         }
-        self.frame_scratch.shared(function, passed_without_copy)
+        self.scratch.frame.shared(function, passed_without_copy)
     }
 
     /// The address of the slot that holds what `held` says of the instruction at `index`.
@@ -2268,11 +2278,11 @@ impl<'part, 'writer, 'context> PartWriter<'part, 'writer, 'context> {
 
     /// The address of a slot of the function being written, allocated at its first use.
     fn slot_address(&mut self, slot: FrameSlot) -> Result<ValueId, NativeError> {
-        if let Some(address) = self.frame_slots[slot.index as usize] {
+        if let Some(address) = self.scratch.frame_slots[slot.index as usize] {
             return Ok(address);
         }
         let address = self.writer.stack_slot(slot.size, slot.align)?;
-        self.frame_slots[slot.index as usize] = Some(address);
+        self.scratch.frame_slots[slot.index as usize] = Some(address);
         Ok(address)
     }
 
