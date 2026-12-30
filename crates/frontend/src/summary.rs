@@ -1963,7 +1963,7 @@ mod tests {
     use std::path::PathBuf;
 
     use super::*;
-    use crate::database::{Database, name_intern, shaders_refused};
+    use crate::database::{Database, SourceInput, name_intern, shaders_refused};
     use crate::loader::{Layout, Library};
 
     #[test]
@@ -1974,7 +1974,8 @@ mod tests {
         let layout =
             Layout { library: Library::of_scopes("/", &["engine", "std"]), project: PathBuf::from("/project") };
         let database = Database::new(layout, 1, shaders_refused);
-        let file = SourceFile::new(&database, PathBuf::from("/project/main.nl"), SourceText::read(Vec::new()));
+        let input = SourceInput::new(&database, PathBuf::from("/project/main.nl"), SourceText::read(Vec::new()));
+        let file = SourceFile::Written(input);
         for (ordinal, name) in sorted.iter().enumerate() {
             let name_id = name_intern(&database, name);
             table.entries.push(NameEntry {

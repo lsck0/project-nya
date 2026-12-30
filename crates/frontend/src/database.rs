@@ -88,12 +88,11 @@ impl SourceText {
     }
 }
 
-/// A source file, the input whose id is the table's `FileId`, keyed by its path, COMPILER_SPEC, Interned ids. salsa
-/// 0.29's input takes no `id =`, so it holds salsa's 8-byte id, its generation always 0, since inputs are never
-/// deleted. The path is of `NEVER_CHANGE` durability whatever the text's, since it is never written again and `std`'s
-/// queries read every path of the program to find `std`'s files.
+/// A source file as it is on disk, keyed by its path. salsa 0.29's input takes no `id =`, so it holds salsa's 8-byte id,
+/// its generation always 0, since inputs are never deleted. The path is of `NEVER_CHANGE` durability whatever the
+/// text's, since it is never written again and `std`'s queries read every path of the program to find `std`'s files.
 #[salsa::input(debug)]
-pub struct SourceFile {
+pub struct SourceInput {
     #[returns(ref)]
     pub path: PathBuf,
     #[returns(ref)]
@@ -199,6 +198,11 @@ macro_rules! immortal_id {
 }
 
 immortal_id! {
+    /// The id of a file under arguments: the index of its interned key.
+    ScopeInstanceId
+}
+
+immortal_id! {
     /// A declaration's id: the index of its interned key.
     DeclarationId
 }
@@ -206,6 +210,79 @@ immortal_id! {
 immortal_id! {
     /// An instance's id: the index of its interned key.
     InstanceId
+}
+
+/// What an import gives one parameter of a file's scope line, R-229.
+#[derive(Clone, PartialEq, Eq, Hash, Debug)]
+pub struct ScopeArgument {
+    pub name: NameId,
+    pub value: interpret::Value,
+}
+
+/// A source file under the arguments that an import gives its scope line, R-238, one or more in the order of the
+/// parameters.
+#[salsa::interned(unsafe(no_lifetime), revisions = usize::MAX, id = ScopeInstanceId, constructor = interned, debug)]
+pub struct ScopeInstance {
+    #[returns(copy)]
+    pub input: SourceInput,
+    #[returns(ref)]
+    pub arguments: Vec<ScopeArgument>,
+}
+
+/// A source file as one scope, its id the table's `FileId`, COMPILER_SPEC, Interned ids: the file as it is written, whose
+/// parameters take their defaults, or it under arguments, R-238. Every declaration's key holds it, so what a file
+/// declares under other arguments is another declaration, with types and symbols of its own. A file as written is its
+/// input alone, so a program that sets no parameter interns nothing for it.
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug, salsa::Supertype)]
+pub enum SourceFile {
+    Written(SourceInput),
+    Instance(ScopeInstance),
+}
+
+impl SourceFile {
+    /// The file under `arguments`, as written where there are none.
+    pub fn new(db: &dyn salsa::Database, input: SourceInput, arguments: Vec<ScopeArgument>) -> Self {
+        if arguments.is_empty() {
+            return Self::Written(input);
+        }
+        Self::Instance(salsa_ask(|| ScopeInstance::interned(db, input, arguments)))
+    }
+
+    pub fn input(self, db: &dyn salsa::Database) -> SourceInput {
+        match self {
+            Self::Written(input) => input,
+            Self::Instance(instance) => instance.input(db),
+        }
+    }
+
+    pub fn arguments(self, db: &dyn salsa::Database) -> &[ScopeArgument] {
+        match self {
+            Self::Written(_) => &[],
+            Self::Instance(instance) => instance.arguments(db),
+        }
+    }
+
+    pub fn written(self, db: &dyn salsa::Database) -> Self {
+        Self::Written(self.input(db))
+    }
+
+    /// Whether an import set a parameter of its scope line, so that it is another scope than the file as written.
+    pub fn is_instance(self) -> bool {
+        matches!(self, Self::Instance(_))
+    }
+
+    /// The file whose id has `index`.
+    fn from_index(db: &dyn salsa::Database, index: u32) -> Self {
+        salsa::plumbing::FromIdWithDb::from_id(salsa::Id::from_index(index), db.zalsa())
+    }
+
+    pub fn path(self, db: &dyn salsa::Database) -> &PathBuf {
+        self.input(db).path(db)
+    }
+
+    pub fn text(self, db: &dyn salsa::Database) -> &SourceText {
+        self.input(db).text(db)
+    }
 }
 
 /// A declaration by its stable symbol, R-025: its file, the function whose body declares it, `None` for one of the file's
@@ -321,7 +398,10 @@ pub fn instance_index(instance: Instance) -> u32 {
 }
 
 const _: () = assert!(size_of::<SourceText>() == 24);
+const _: () = assert!(size_of::<SourceInput>() == 8);
+const _: () = assert!(size_of::<ScopeInstance>() == 4);
 const _: () = assert!(size_of::<SourceFile>() == 8);
+const _: () = assert!(size_of::<ScopeArgument>() == 32);
 const _: () = assert!(size_of::<Declaration>() == 4);
 const _: () = assert!(size_of::<TemplateCopyId>() == 4);
 const _: () = assert!(size_of::<Instance>() == 4);
@@ -480,8 +560,8 @@ struct NameLedger {
 }
 
 /// The file a note holds by its index.
-pub(crate) fn file_of_index(index: u32) -> SourceFile {
-    salsa::plumbing::FromId::from_id(salsa::Id::from_index(index))
+pub(crate) fn file_of_index(db: &dyn salsa::Database, index: u32) -> SourceFile {
+    SourceFile::from_index(db, index)
 }
 
 /// What the round noted, for a caller that asks no query while it holds it.
@@ -2617,7 +2697,7 @@ impl Database {
                 break;
             }
             for &(id, key) in noted.difference(&keys) {
-                let file = file_of_index(id);
+                let file = file_of_index(self, id);
                 let outline = self.file_outline(file);
                 let is_kept = names_noted(self).clean.contains(&(id, key));
                 for entry in outline.iter().flat_map(|outline| outline.named(key)) {
@@ -2645,7 +2725,7 @@ impl Database {
         let mut mistakes: BTreeMap<u32, Vec<Diagnostic>> = BTreeMap::new();
         for keys in keys.iter().copied().collect::<Vec<_>>().chunk_by(|left, right| left.0 == right.0) {
             let id = keys[0].0;
-            let file = file_of_index(id);
+            let file = file_of_index(self, id);
             let Some(outline) = self.file_outline(file) else { continue };
             let checked = self.names_check(file, &outline, keys);
             if checked.is_whole && checked.diagnostics.is_empty() {
@@ -3383,7 +3463,7 @@ impl Database {
     pub fn diagnostic_file(&self, own: SourceFile, id: FileId) -> SourceFile {
         assert!(id.0 & DECLARATION_FILE_BIT == 0, "a declaration's place is moved into its file before it is shown");
         match id.0.checked_sub(1) {
-            Some(index) => salsa::plumbing::FromId::from_id(salsa::Id::from_index(index)),
+            Some(index) => SourceFile::from_index(self, index),
             None => own,
         }
     }
@@ -3632,7 +3712,7 @@ impl Database {
         }
         for (file, text, _) in &changed_files {
             let durability = self.durability(file.path(self));
-            salsa_ask(|| file.set_text(self).with_durability(durability).to(text.clone()));
+            salsa_ask(|| file.input(self).set_text(self).with_durability(durability).to(text.clone()));
         }
         let added: Vec<SourceFile> = added_paths
             .into_iter()
@@ -3640,14 +3720,14 @@ impl Database {
                 let durability = self.durability(path);
                 if let Some(file) = Arc::make_mut(&mut self.files_left).remove(path) {
                     if *file.text(self) != text {
-                        salsa_ask(|| file.set_text(self).with_durability(durability).to(text));
+                        salsa_ask(|| file.input(self).set_text(self).with_durability(durability).to(text));
                     }
                     return file;
                 }
-                let input = SourceFile::builder(path.clone(), text)
+                let input = SourceInput::builder(path.clone(), text)
                     .path_durability(Durability::NEVER_CHANGE)
                     .text_durability(durability);
-                salsa_ask(|| input.new(self))
+                SourceFile::Written(salsa_ask(|| input.new(self)))
             })
             .collect();
         if !added.is_empty() {

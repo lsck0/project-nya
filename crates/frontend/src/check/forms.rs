@@ -69,7 +69,7 @@ fn instances_known(database: &Database) -> Vec<Instance> {
     let mut instances: Vec<Instance> = declared.map(|declaration| Instance::of(database, declaration)).collect();
     instances.extend(database.instances_found().reached.iter().map(|&(_, instance)| instance));
     for &(id, key) in &database.names_held().keys {
-        let file = file_of_index(id);
+        let file = file_of_index(database, id);
         let outline = database.file_outline(file);
         let named = outline.iter().flat_map(|outline| outline.named(key));
         instances.extend(named.map(|entry| Instance::of(database, outline_declaration(database, file, entry))));

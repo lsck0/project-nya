@@ -411,7 +411,7 @@ pub struct Hint {
     pub shown: HintShown,
 }
 
-const _: () = assert!(size_of::<Hint>() == 104);
+const _: () = assert!(size_of::<Hint>() == 112);
 
 #[derive(Clone, PartialEq, Eq, Debug)]
 pub enum HintShown {
