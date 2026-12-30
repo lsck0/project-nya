@@ -422,6 +422,32 @@ fn the_spirv_of_an_entry_is_a_constant_slice_of_bytes() {
     }
 }
 
+/// R-337: the constant waits for what the entry does, wherever the entry reaches it.
+#[test]
+fn the_spirv_of_an_entry_that_waits_for_a_later_phase_waits() {
+    let range = "switch vertex { case 5..9 {} case _ {} }";
+    let entry = |statement: &str| {
+        format!(
+            "@shader(.vertex)\nconst waiting := fn(@gpu.vertex_index vertex: u32) -> @gpu.position f32x4 {{\n    \
+             {statement}\n    return {AT_ORIGIN};\n}};\n"
+        )
+    };
+    let platform = platform_with_std(Seed(0));
+    let taken = "const MODULE := gpu.spirv(waiting);\nconst main := fn() { let count := MODULE.count; };\n";
+    let programs = [
+        format!("{}{taken}", entry(range)),
+        format!("const helper := fn(vertex: u32) {{ {range} }};\n{}{taken}", entry("helper(vertex);")),
+        format!("{}const main := fn() {{ let count := gpu.spirv(waiting).count; }};\n", entry(range)),
+        entry(range),
+    ];
+    for program in programs {
+        let (code, errors) = check_error_text(&platform, format!("{HEAD}{program}").as_bytes());
+        assert_eq!((code, errors.as_str()), (2, "nya check: not supported yet: P6\n"), "{program}");
+    }
+    let wrong = format!("{}{taken}", entry(&format!("{range} let wrong: b8 = 3;")));
+    assert_eq!(errors_of(&platform, &wrong).len(), 1, "a mistake beside it is told");
+}
+
 #[test]
 fn what_has_no_spirv_is_one_error() {
     let big = "const Big := struct { cells: Camera[300]; };\nconst helper := fn(big: *Big) -> f32 {\n    \

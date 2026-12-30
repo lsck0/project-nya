@@ -2873,7 +2873,7 @@ impl Database {
     /// What the lowering reads for a `@shader` entry that checked and all it reaches, `None` for another declaration.
     pub fn shader_input(&self, entry: Declaration) -> Option<ShaderInput> {
         let _owner = owner_enter(Owner::Check);
-        check::shader_input_build(self, entry)
+        check::shader_input_build(self, entry).ok()
     }
 
     /// The errors within the declaration's `requires`, R-084, positioned in its copy.

@@ -1068,12 +1068,13 @@ pub struct ShaderRefusal {
 
 const _: () = assert!(size_of::<ShaderRefusal>() == 32);
 
-/// What compiling an entry gave. It is its SPIR-V, the rule of the back end that it breaks as the error at its name, or
-/// `Broken` where it or what it calls has errors, reported where they stand.
+/// What compiling an entry gave. It is its SPIR-V, the rule of the back end that it breaks as the error at its name, the
+/// phase that it or what it calls waits for, or `Broken` where these have errors, reported where they stand.
 #[derive(Clone, PartialEq, Eq, Debug)]
 pub(crate) enum ShaderCode {
     Spirv(Arc<[u8]>),
     Refused(Arc<Diagnostic>),
+    Awaits(&'static str),
     Broken,
 }
 
@@ -1081,7 +1082,10 @@ const _: () = assert!(size_of::<ShaderCode>() == 24);
 
 /// `shader_code`'s body: the entry through the back end.
 pub(crate) fn shader_code_build(db: Db<'_>, compiler: ShaderCompiler, entry: Declaration) -> ShaderCode {
-    let Some(input) = shader_input_build(db, entry) else { return ShaderCode::Broken };
+    let input = match shader_input_build(db, entry) {
+        Ok(input) => input,
+        Err(phase) => return phase.map_or(ShaderCode::Broken, ShaderCode::Awaits),
+    };
     let functions: Vec<Instance> = input.functions.iter().map(|function| function.instance).collect();
     match compiler(input) {
         Ok(bytes) => ShaderCode::Spirv(bytes.into()),
@@ -1122,6 +1126,7 @@ impl BodyChecker<'_> {
                 self.body.diagnostics.push(Diagnostic::clone(&error).with_secondary(call, "its SPIR-V is taken here"));
                 self.error_expression()
             }
+            ShaderCode::Awaits(phase) => self.value_waits(phase),
             ShaderCode::Broken => self.error_expression(),
         }
     }

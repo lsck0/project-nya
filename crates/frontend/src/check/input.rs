@@ -700,12 +700,14 @@ pub enum ParameterRole {
     InstanceIndex,
 }
 
-/// The input of an entry that checked, with all it reaches; `None` for any other declaration and for one with errors.
-pub(crate) fn shader_input_build(db: Db<'_>, entry: Declaration) -> Option<ShaderInput> {
+/// The input of an entry that checked, with all it reaches. The error of one that did not is the phase its bodies wait
+/// for, `None` where they or its signature have errors.
+pub(crate) fn shader_input_build(db: Db<'_>, entry: Declaration) -> Result<ShaderInput, Option<&'static str>> {
     let signature = queries::declaration_signature(db, entry);
-    let (shader, function) = (signature.shader.as_ref()?, signature.function()?);
+    let shader = signature.shader.as_ref().ok_or(None)?;
+    let function = signature.function().ok_or(None)?;
     if !signature.diagnostics.is_empty() || !queries::shader_diagnostics(db, entry).is_empty() {
-        return None;
+        return Err(None);
     }
     let mut reached = vec![Instance::of(db, entry)];
     let mut functions = Vec::new();
@@ -715,7 +717,8 @@ pub(crate) fn shader_input_build(db: Db<'_>, entry: Declaration) -> Option<Shade
         if functions.is_empty() {
             parameters = parameters_build(shader, function, &mut shapes);
         }
-        let mut input = input_build(db, instance, &mut shapes).ok()?;
+        let mut input =
+            input_build(db, instance, &mut shapes).map_err(|_| queries::body_check(db, instance).waits_for)?;
         symbols_name(db, instance, &mut input);
         for &callee in &input.body.callees {
             if !reached.contains(&callee) {
@@ -724,7 +727,7 @@ pub(crate) fn shader_input_build(db: Db<'_>, entry: Declaration) -> Option<Shade
         }
         functions.push(ShaderFunction { instance, input, structs: shapes.struct_names() });
     }
-    Some(ShaderInput {
+    Ok(ShaderInput {
         name: declaration_name(db, entry).to_owned(),
         stage: shader.stage,
         functions,
