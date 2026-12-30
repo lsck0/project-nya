@@ -11487,11 +11487,13 @@ Requirement ids point to where the rule lives now.
   since a refused shader is reported by what the program reaches, which stands outside salsa. For them
   `component.queries` is raised from 3,637 to 3,670 lines and `component.linking` lowered from 11,118 to 11,085, the
   total unchanged, as COMPILER_SPEC, Line budgets, allows; linking measures 868 and has the most room. A name in which
-  the search after an edit finds a mistake is no longer held clean. Which names are clean and read is forgotten at every
-  edit where a clean one may get a mistake: an edit of the toolchain's files, and any edit of a program that holds a
-  project file whose scope path stands below that of `std` or `language`, `scope_paths`, since such a file may take the
-  symbol of a member, by an edit of its own or of what its signatures name. Without that the language server reports a
-  mistake of a name whose last use the same edit takes, which `nya check` does not.
+  the search after an edit finds a mistake is no longer held clean. Which names are clean and read is forgotten at the
+  edits where a clean one commonly gets a mistake: an edit of the toolchain's files, and any edit of a program that
+  holds a project file whose scope path stands below that of `std` or `language`, `scope_paths`, since such a file may
+  take the symbol of a member, by an edit of its own or of what its signatures name. Without that the language server
+  reports a mistake of a name whose last use the same edit takes, which `nya check` does not. One case is left, on the
+  to-do list: a file of `std` that imports a file by a name the project has too, `scope "tomcrypt"`; there the mistake
+  stands until the next edit.
 - 2026-12-30, the frozen gate test `a_binary_that_does_not_name_the_arena_does_not_have_it`, decided by the agent, under
   the principles of Development's honesty rules: the test turns the arena on, is refused, and wanted every counter at 0,
   while COMPILER_SPEC, The memory system, counts that refusal, so it could never pass. It now wants `refused: 1` and

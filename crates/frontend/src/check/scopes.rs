@@ -1813,13 +1813,12 @@ fn cycle_diagnostic(db: Db<'_>, reporter: Declaration, steps: &[Step], needs_fol
 
 // ------------------------------------------------------------------------------------------------------------ symbols
 
-/// The program's files by scope path, R-025.
+/// The program's files by scope path, R-025: the first by path where several have one. `takes_members` says that one
+/// that is not the toolchain's has a path below that of `std` or `language`, where a type's members have their symbols:
+/// `std.parts.Point.nl` beside `std/parts.nl`.
 #[derive(Clone, PartialEq, Eq, Debug)]
 pub(crate) struct ScopePaths {
-    /// The first by path of several with one.
     pub(crate) files: BTreeMap<String, SourceFile>,
-    /// Whether a file that is not the toolchain's has a path below that of `std` or `language`, where a type's members
-    /// have their symbols: `std.parts.Point.nl` beside `std/parts.nl`.
     pub(crate) takes_members: bool,
 }
 

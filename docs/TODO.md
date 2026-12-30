@@ -1441,6 +1441,10 @@ Language server:
 - The sessions that are refused memory, `lsp_refused_session_judge`, run each message's jobs to their end before the
   next one, since the harness seeds no order of messages and jobs on several threads. One unit test holds a job over
   the next message.
+- A mistake of a name of `std` that is left standing until the next edit, `std_may_mistake`: `std/crypto/rsa.nl` imports
+  `scope "tomcrypt"`, the project has a `tomcrypt.nl` of its own, and one edit of it turns `rsa_key` from a struct into
+  `3` and drops the last use of `LoadedKey`: `nya lsp` shows N0017 in `rsa.nl`, a cold `nya check` nothing. The flag of
+  `scope_paths_build` is to stand also where a file of `std` or `language` imports one that is not the toolchain's.
 - Where the text of an open document is itself refused its memory at every message, its path stays in `changes_left`,
   and each message begins a revision in every program that holds it, `has_new_version` in `programs_update`: their
   requests end with "the document changed". To leave out the paths that `read_again` was refused once more closes it.
