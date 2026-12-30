@@ -58,7 +58,7 @@ place and its test. Steps 1 to 4 are small changes and make the refactor safe; s
 
 1. **Crashes, wrong results, red tests.** Bugs, its first three groups, each its own commit with its failing test first:
    the `b1` literal, A29, A32, A33, memory that is refused, the self call; then the order
-   of `Option`, two builds at once, the lost error of the server, the arena's alignment; then the red tests.
+   of `Option`, the arena's alignment; then the red tests.
 2. **Correct programs refused.** One design for how an argument is judged, `check/uses.rs`, `candidates.rs` and
    `operator_uses.rs`: by its place, by the type already bound, with literals kept open until a type is known. It closes
    `a[..]`, the `for` variable, tuples as an index, inherited operators, the branches of an `if`, and the rest of
@@ -215,13 +215,6 @@ Wrong code or wrong results, before anything else but a crash:
 - [ ] `Option` declares `none` first, `lib/language/core.nl` and `crates/frontend/src/lang.rs`, where R-034 gives `some`
   the first place and tag 0. It moves the tag of each optional in every object and golden, so it comes before more
   goldens are written (COMPILER-SPEC-2).
-- [ ] Two builds of one project at once, `debug` beside `release`: 18 times of 60 the release build exits 0 and
-  `out/bin/main` does not exist, A51 and A52. `backend/link.rs:304` writes each object in place under one name for both
-  modes, and a failed link removes the executable the other build made. A directory for each mode, written beside and
-  renamed, and a failed link removes only its own (TRIAGE-3).
-- [ ] `nya lsp` loses a cycle error after a cancelled edit and shows the file clean until a function is added, A12: 1 of
-  300 sessions, then 1 of 1,784. A simulated session that cancels at each query in turn, against a fresh database
-  (TRIAGE-4).
 - [ ] LLVM's arena gives misaligned memory once a slice of 256 MiB is full: `memalign` falls back to a `malloc` that
   aligns to 16, `crates/nya_native/src/llvm_arena.cpp`. 1,500 of 2,000 calls in a driver (HARNESS-3).
 
@@ -274,7 +267,10 @@ Wrong behaviour of a command:
 - [ ] `nya query symbols` ignores `*` and matches any part of a path, `crates/frontend/src/query.rs:781`, R-340. Its
   unit test holds the wrong form, and `r222_query_symbols_lists_every_attachment_of_a_type` the right one
   (LANGUAGE-2-1).
-- [ ] `nya run` waits for a process the program left behind: 6.1 s against 0.00 s (HARNESS-5).
+- [ ] `nya run` starts `out/bin/<name>` after its link, so another build that ends in between has it start that one's
+  program: run the file that the link made.
+- [ ] A build that is killed leaves its files of 16 hexadecimal digits in `out/cache/`, and nothing removes them: with
+  the cache of R-017.
 - [ ] `file.embed` calls a file of the same git repository foreign where there is no `build.nl`, `loader.rs:965`: say
   which root was taken and why (PROGRAMS-8).
 - [ ] A program under `nya run` never sees a terminal on its output, so colour, prompts and `std/terminal` cannot be
@@ -291,8 +287,8 @@ Wrong behaviour of a command:
   too, and at 12 to 14 GB, where it is granted, 32 threads no longer start. Reserve it at the first code generation,
   halved down to one slice, and go on with the threads that started (HARNESS-12, LSP-MEM-7).
 - [ ] `NYA_LLVM_ARENA=protct`, a misspelt word, is ignored in silence (HARNESS-13).
-- [ ] `nya format` and `nya fix` give their temporary file its rights after its text, so a file of mode 0600 is open to
-  others for a moment, `sim.rs:1238` (HARNESS-14).
+- [ ] `resolve::r186_return_type_overloads_carry_their_return_type_in_the_stable_symbol` expects one event for each
+  write and fails when two arrive as one: join the texts first.
 
 `nya bind` and clang:
 
@@ -748,8 +744,7 @@ parentheses, a 50 MB string and 5,000 imports in a row. The whole table with pla
 - [ ] Which circle is reported follows from the order of the declarations, and three mechanisms answer one circle. Find
   all circles from the syntax first and report from there alone (COMPILER-SPEC-11, To try).
 - [ ] `ir.rs` holds the types, the builder, the verifier, the hash and the dump in 3,903 lines: the verifier and the
-  dump become files of their own (BACKEND-10). A failed check keeps the old executable and a failed link removes it: one
-  rule for both (BACKEND-9).
+  dump become files of their own (BACKEND-10).
 - [ ] `database.rs`, 4,477 lines: the assembly of diagnostics and the edit path become modules, with the refactor's step
   for `file_syntax`; `Loader::refresh`, 145 lines, one function for each step (QUERIES-9, A66). Five queries with a
   `cycle_result` do not give up a circle met beside other threads, where COMPILER_SPEC says all do: one helper
@@ -1502,8 +1497,6 @@ refactor's wave 5 ends.
 - R-188's trap on a pointer into a list's buffer that is kept across its growth does not exist yet. The old block is
   poisoned where growth copies, and `Snapshot` skips it. Once the interpreter runs `std`.
 - `io.println`'s one write for each line uses a form the lowering takes from P5.
-- One input takes more than 10 s in the fuzz build, so `cargo xtask fuzz-smoke` can end its target with a timeout:
-  `lib/std/text/bidi_table.nl` in `query`. A release `nya check` of it takes about 50 ms.
 - `examples/hello_cli/main.nl` in `language_server` takes 4.6 s in the fuzz build, under half its limit. It timed out
   the gate of 2026-12-26: a rename of a name without a meaning read the syntax of every declaration of each file that
   holds the name, the library's too. It reads that of the types alone now, in the files that hold an enum, and a program
