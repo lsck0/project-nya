@@ -776,6 +776,43 @@ fn memory_limited(nya: &str, words: &[&str], address_bytes: u64) -> ProcessComma
     })
 }
 
+/// The least address space that `nya` starts in, where the dynamic loader finds room for its libraries.
+fn address_bytes_least(platform: &Platform, nya: &str) -> u64 {
+    let starts = |address_bytes: &u64| {
+        let output = platform.processes.run(&memory_limited(nya, &["version"], *address_bytes));
+        output.expect("the shell runs").code == Some(0)
+    };
+    (1..100).map(|step| step * LIMIT_STEP_BYTES).find(starts).expect("the libraries of nya fit 1.6 GB")
+}
+
+/// A check reserves nothing for LLVM and goes on with the threads the machine starts, and a build under a limit gets
+/// as many slices of LLVM's arena as fit: none of them ends or says a word.
+#[test]
+fn a_command_takes_what_a_limit_leaves_of_threads_and_of_the_arena() {
+    const ROOM_BYTES: u64 = 2 << 30;
+    let platform = Platform::real();
+    let nya = nya_path(&platform);
+    let directory = Path::new(PROGRAM_DIRECTORY).join("memory_shared");
+    files_remove(platform.files.as_ref(), &directory).expect("the last run's project is removed");
+    let path = directory.join("main.nl");
+    platform.files.write(&path, b"scope main;\n\nconst main := fn() {\n};\n").expect("the program writes");
+    let trace = directory.join("trace.json");
+    let address_bytes = address_bytes_least(&platform, &nya) + ROOM_BYTES;
+    for (command, threads) in [("check", "64"), ("build", "2")] {
+        let source = path.to_string_lossy();
+        let trace_path = trace.to_string_lossy();
+        let words = [command, &source, "-compiler_threads", threads, "-compiler_trace", &trace_path];
+        let output = platform.processes.run(&memory_limited(&nya, &words, address_bytes)).expect("the shell runs");
+        let error = String::from_utf8_lossy(&output.stderr);
+        assert_eq!(output.code, Some(0), "nya {command}: {error}");
+        assert!(!error.contains("arena"), "nya {command}: {error}");
+        let events = platform.files.read(&trace).expect("the trace is written");
+        let events = String::from_utf8(events).expect("the trace is UTF-8");
+        assert_eq!(events.contains("executor.threads_refused"), command == "check", "nya {command}");
+        assert_eq!(events.contains("arena.slices"), command == "build", "nya {command}");
+    }
+}
+
 /// Under any limit on its address space `nya` answers or ends as Failure modes 9 says, exit 4 with the bytes it asked
 /// for and a report, or exit 3 where its threads cannot start: never by a signal, and never in silence. The limits begin
 /// where the dynamic loader finds room for the libraries.
@@ -794,10 +831,7 @@ fn memory_the_machine_refuses_ends_in_an_exit_code_that_says_so() {
     let limited_run = |words: &[&str], address_bytes: u64| {
         platform.processes.run(&memory_limited(&nya, words, address_bytes)).expect("nya runs under a limit")
     };
-    let least = (1..100)
-        .map(|step| step * LIMIT_STEP_BYTES)
-        .find(|bytes| limited_run(&["version"], *bytes).code == Some(0))
-        .expect("the libraries of nya fit 1.6 GB");
+    let least = address_bytes_least(&platform, &nya);
     let mut refusals_named = 0;
     for (command, threads) in [("check", "1"), ("check", "3"), ("build", "1")] {
         for step in 1..=LIMIT_STEPS {

@@ -11510,3 +11510,10 @@ Requirement ids point to where the rule lives now.
   `component.nya_native`, 5,850 to 6,250, and 200 to `component.harness`, 4,501 to 4,701. Rejected: a larger reserve in
   every command, which a limit on the address space counts though nothing uses it; and to end the refused thread, whose
   locks the others would wait for.
+- 2026-12-30, a command takes what the machine gives, decided by the agent, under the principles of COMPILER_SPEC, The
+  memory system: LLVM's arena is reserved at the first part and not at the start, so `check` and `lsp` ask for none of
+  its 8.5 GiB, and a refused reservation is halved down to the slices of one thread, as the block's is halved to 64 MiB.
+  An executor whose threads the system refuses starts half as many, down to 1, 2 in `nya lsp`, and the trace says how
+  many are missing, where the command ended with exit 3. Halves, since the last thread that starts under a limit leaves
+  the work no memory. The transport of `nya lsp` needs its 3 threads and still ends with exit 3 without them. Rejected:
+  a line on standard error for fewer threads, since the answer is the same and only later.

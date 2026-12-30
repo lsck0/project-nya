@@ -475,7 +475,8 @@ from an arena between the start and the end of a module's part, which is reset w
 to glibc under its internal names. Its slices of 256 MiB lie in one range apart from the block, so `free` knows its
 memory by one comparison. There are as many as the run has workers, `-compiler_threads` or the host's count, and one for
 the calling thread, twice that under `protect`, and 256 MiB more to align them: 8.5 GiB of address space at 32 threads
-and 64.25 GiB at the 255 that `-compiler_threads` allows, reserved and not used. A thread that finds no slice runs its
+and 64.25 GiB at the 255 that `-compiler_threads` allows, reserved and not used. The first part reserves them, so a command that generates no code does without; where the machine
+refuses, half as many are asked for, down to those of one thread. A thread that finds no slice runs its
 part on the system's allocator and is counted, `no_slice`, and the gate wants 0. A full slice spills to the system's
 allocator, which gives the alignment asked for, `spilled_calls`. The target machine is made once inside a slice, and its image, only the bytes in use, is
 copied back after each reset. What LLVM makes once and keeps, statics, `pthread_once` and thread-local destructors, goes
@@ -488,7 +489,7 @@ that does not use it a tenth or more of the instructions of its allocator-heavy 
 member of an archive that no Rust symbol names: `crates/nya` links it by a `-u` of its table, `nya_arena_functions`,
 from its build script, as do the unit tests of `nya_native` under its `arena` feature; every other binary, the benches
 among them, has glibc's `malloc` unchanged. Rust finds the table by `dlsym`, so a binary without it runs every part on
-the system's allocator. `crates/nya`'s `main` then turns the arena on with `arena_enable` before any thread runs: its
+the system's allocator. `crates/nya`'s `main` prepares the arena with `arena_prepare` for the first part: its
 Rust allocator is mimalloc, and a block of Rust's made during a part would lie in its slice, so the fuzz builds under
 AddressSanitizer never have the arena, and the unit tests that run a part do so over glibc's internal names,
 `GlibcAllocator`. The words of `NYA_LLVM_ARENA` choose how it runs: `off` leaves LLVM on the system's allocator,
@@ -500,7 +501,8 @@ trace as the counters `arena.parts`, `arena.slices`, `arena.no_slice`, `arena.sp
 `arena.foreign_frees`, `arena.foreign_reallocs`, `arena.peak_pages`, `arena.images`, `arena.image_bytes`,
 `arena.guards`, `arena.once_calls`, `arena.thread_exits` and `arena.refused`, and logs `codegen.arena` at `warn` where a
 part found no slice, spilled, freed or grew a block of a part that was over, or the arena was refused. `nya` also prints
-a line to standard error when `arena_enable` fails, and the run goes on over the system's allocator. `nya query
+a line to standard error at its end when not one thread's slices were had, and the run went on over the system's
+allocator. `nya query
 compiler-stats`, P2, reads the same counters from the trace. A free of a block that lies past what its slice has taken
 is one of an earlier part of the slice and is counted as `foreign_frees` and dropped, in a build without `protect` too;
 one that lies inside what the part has taken since is not told from its own, which `protect` catches by making the slice
@@ -2355,7 +2357,8 @@ that failed is kept as a row of `KEPT_SEEDS` in `sim.rs`, target, test, seed and
 test's range from then on. The `nya` binary takes the hidden flag `-compiler_seed <n>`, which runs the command on the
 `SimulatedExecutor` from seed `n` and seeds the fault points from `n`. Without it, a real platform runs on the
 `ThreadExecutor` and a simulated one on the `SimulatedExecutor` from the platform's own seed. `-compiler_threads <n>`
-sets the `ThreadExecutor`'s worker count, the host's thread count read through `Environment` by default, 1 running every
+sets the `ThreadExecutor`'s worker count, the host's thread count read through `Environment` by default, half as many
+each time the system refuses to start them, down to 1 and to 2 in `nya lsp`, `executor.threads_refused` in the trace, 1 running every
 job on the calling thread and 255 the most, what one trace session records beside the calling thread, and
 `-compiler_fault <probe>` panics at that probe for the crash-funnel test. Simulated editor sessions, a seeded sequence
 of edits, opens and requests, check every incremental answer against what a fresh database computes from the same files.

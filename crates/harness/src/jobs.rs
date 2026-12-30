@@ -331,6 +331,10 @@ pub trait Executor: Send + Sync {
     /// leaves the work is raised on the caller, the one caught first in time.
     fn ranges_run(&self, run: RangeRun);
     fn thread_count(&self) -> usize;
+    /// How many threads the OS refused of those asked for.
+    fn threads_refused(&self) -> usize {
+        0
+    }
     /// Whether work runs in another order than its own, on several threads or by a seed. Work that is done ahead only so
     /// that several threads share it asks this, since one thread that takes everything in order gains nothing by it.
     fn varies_order(&self) -> bool {
@@ -747,6 +751,7 @@ impl Drop for WorkerLeave<'_> {
 /// A persistent work-stealing pool; with one thread it runs every job on the calling thread.
 pub struct ThreadExecutor {
     thread_count: usize,
+    threads_refused: usize,
     pool: Option<Arc<Pool>>,
     workers: Vec<JoinHandle<()>>,
 }
@@ -760,6 +765,24 @@ impl ThreadExecutor {
             .unwrap_or_else(|error| panic!("the executor's worker threads cannot start: {error}"))
     }
 
+    /// `try_new` with fewer threads where the OS refuses so many: half as many each time, so that the work keeps what
+    /// the other half would have taken, and `thread_count_min` at least.
+    pub fn try_new_most(thread_count: usize, thread_count_min: usize) -> io::Result<Self> {
+        let mut asked = thread_count;
+        loop {
+            match Self::try_new(asked) {
+                Ok(mut executor) => {
+                    executor.threads_refused = thread_count.saturating_sub(asked);
+                    return Ok(executor);
+                }
+                Err(error) if error.kind() == io::ErrorKind::InvalidInput || asked <= thread_count_min => {
+                    return Err(error);
+                }
+                Err(_) => asked = (asked / 2).max(thread_count_min),
+            }
+        }
+    }
+
     /// `new`, with the OS's refusal of a worker thread as its error, and a count above `THREAD_COUNT_MAX` as an
     /// `InvalidInput` one.
     pub fn try_new(thread_count: usize) -> io::Result<Self> {
@@ -771,11 +794,11 @@ impl ThreadExecutor {
         }
         let thread_count = thread_count.max(1);
         if thread_count == 1 {
-            return Ok(Self { thread_count, pool: None, workers: Vec::new() });
+            return Ok(Self { thread_count, threads_refused: 0, pool: None, workers: Vec::new() });
         }
         let deques: Vec<Worker<Task>> = (0..thread_count).map(|_| Worker::new_lifo()).collect();
         let pool = Arc::new(Pool { stealers: deques.iter().map(Worker::stealer).collect(), ..Pool::default() });
-        let mut executor = Self { thread_count, pool: Some(pool.clone()), workers: Vec::new() };
+        let mut executor = Self { thread_count, threads_refused: 0, pool: Some(pool.clone()), workers: Vec::new() };
         for (index, deque) in (1..).zip(deques) {
             let pool = pool.clone();
             let worker = std::thread::Builder::new()
@@ -822,6 +845,10 @@ impl Executor for ThreadExecutor {
         }
         let mut ranges = 0..run.range_count;
         ranges_run_here(run.work, || ranges.next());
+    }
+
+    fn threads_refused(&self) -> usize {
+        self.threads_refused
     }
 
     fn thread_count(&self) -> usize {

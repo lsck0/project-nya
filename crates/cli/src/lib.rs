@@ -262,7 +262,7 @@ pub fn language_server(connection: lsp_server::Connection, platform: &Platform) 
     let executor: io::Result<Arc<dyn Executor>> = if platform.simulated {
         Ok(Arc::new(SimulatedExecutor::new(platform.seed)))
     } else {
-        ThreadExecutor::try_new(platform.environment.thread_count().max(SERVER_THREADS_MIN))
+        ThreadExecutor::try_new_most(platform.environment.thread_count().max(SERVER_THREADS_MIN), SERVER_THREADS_MIN)
             .map(|executor| -> Arc<dyn Executor> { Arc::new(executor) })
     };
     match executor {
@@ -290,6 +290,7 @@ fn language_server_serve(
     seed: Seed,
 ) -> u8 {
     crash::hook_install();
+    threads_refused_log(executor.as_ref());
     let root = platform.environment.current_directory().unwrap_or_default();
     let context = CrashContext { compiler_version: build_metadata.line(), command: vec!["lsp".to_owned()], seed, root };
     let settings = Settings {
@@ -370,7 +371,8 @@ fn language_server_command(
         Some(threads) => usize::try_from(threads).unwrap_or(usize::MAX),
         None => platform.environment.thread_count(),
     };
-    let executor: Arc<dyn Executor> = Arc::new(ThreadExecutor::try_new(threads.max(SERVER_THREADS_MIN))?);
+    let executor: Arc<dyn Executor> =
+        Arc::new(ThreadExecutor::try_new_most(threads.max(SERVER_THREADS_MIN), SERVER_THREADS_MIN)?);
     let transport = ThreadExecutor::try_new(TRANSPORT_THREADS)?;
     let code = Arc::new(AtomicU8::new(EXIT_INTERNAL));
     let ended = code.clone();
@@ -555,6 +557,7 @@ fn invocation_run(
         fault_probe: invocation.text("compiler_fault").map(str::to_owned),
         log_level: invocation.log_level().unwrap_or(LOG_LEVEL_DEFAULT),
     });
+    threads_refused_log(executor.as_ref());
     let result = crash::catch(
         &context,
         platform,
@@ -596,7 +599,15 @@ fn executor_build(invocation: &Invocation, platform: &Platform, seed: Seed) -> i
         Some(threads) => usize::try_from(threads).unwrap_or(usize::MAX),
         None => platform.environment.thread_count().min(THREAD_COUNT_MAX),
     };
-    Ok(Box::new(ThreadExecutor::try_new(threads)?))
+    Ok(Box::new(ThreadExecutor::try_new_most(threads, 1)?))
+}
+
+/// Records in the trace that the run has fewer threads than it asked for, and how many are missing.
+fn threads_refused_log(executor: &dyn Executor) {
+    if executor.threads_refused() > 0 {
+        let threads = [executor.threads_refused(), executor.thread_count()].map(|count| count as u64);
+        harness::log!(Level::Warn, "executor.threads_refused", threads[0], threads[1]);
+    }
 }
 
 /// The failing line as a shell command that reruns it: each word that is not plain quoted, then `-compiler_seed`

@@ -1,7 +1,7 @@
 //! The nya CLI, R-001: `cli::process_run` on the real platform, with the metadata `build.rs` records and mimalloc as
 //! the allocator of this binary alone, COMPILER_SPEC, Dependencies, a reserve behind it for memory the machine refuses,
-//! and LLVM's arena turned on before any thread runs a
-//! part, which only a binary whose Rust allocator is not the C one may do, COMPILER_SPEC, The memory system.
+//! and LLVM's arena prepared for the first part, which only a binary whose Rust allocator is not the C one may do,
+//! COMPILER_SPEC, The memory system.
 
 use std::process::ExitCode;
 
@@ -9,7 +9,7 @@ use cli::BuildMetadata;
 use harness::jobs::deep_stack_run;
 use harness::sim::Platform;
 use nya_native::reserve::ReservedAllocator;
-use nya_native::{ArenaSettings, SLICES_PER_THREAD, arena_enable};
+use nya_native::{ArenaSettings, SLICES_PER_THREAD, arena_is_refused, arena_prepare};
 
 #[global_allocator]
 static ALLOCATOR: ReservedAllocator<mimalloc::MiMalloc> = ReservedAllocator(mimalloc::MiMalloc);
@@ -47,13 +47,16 @@ fn arena_settings(words: Option<&str>, threads: usize) -> Option<ArenaSettings> 
 fn main() -> ExitCode {
     let platform = Platform::real();
     let words = platform.environment.variable(ARENA_VARIABLE);
-    let settings = arena_settings(words.as_deref(), workers_wanted(&platform));
-    // The build's trace counts a refusal too, `arena.refused`; code generation then runs on the system's allocator.
-    if settings.is_some_and(|settings| !arena_enable(settings)) {
-        let message = b"nya: LLVM's arena could not be turned on, code generation uses the system's allocator\n";
+    if let Some(settings) = arena_settings(words.as_deref(), workers_wanted(&platform)) {
+        arena_prepare(settings);
+    }
+    let exit_code = deep_stack_run(|| cli::process_run(&platform, &BUILD));
+    // The build's trace counts a refusal too, `arena.refused`; code generation then ran on the system's allocator.
+    if arena_is_refused() {
+        let message = b"nya: LLVM's arena could not be turned on, code generation used the system's allocator\n";
         platform.console.error_write(message);
     }
-    ExitCode::from(deep_stack_run(|| cli::process_run(&platform, &BUILD)))
+    ExitCode::from(exit_code)
 }
 
 #[cfg(test)]

@@ -21,7 +21,10 @@ mod llvm_arena;
 #[cfg(feature = "llvm")]
 pub use llvm::*;
 #[cfg(feature = "llvm")]
-pub use llvm_arena::{ArenaCounts, ArenaPart, ArenaSettings, SLICES_PER_THREAD, arena_counters_take, arena_enable};
+pub use llvm_arena::{
+    ArenaCounts, ArenaPart, ArenaSettings, SLICES_PER_THREAD, arena_counters_take, arena_enable, arena_is_refused,
+    arena_prepare,
+};
 #[cfg(feature = "signal")]
 pub use signal::*;
 

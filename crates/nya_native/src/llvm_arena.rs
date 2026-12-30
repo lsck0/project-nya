@@ -10,8 +10,8 @@ use std::cell::RefCell;
 use std::ffi::{c_char, c_int, c_void};
 use std::marker::PhantomData;
 use std::ptr::null_mut;
-use std::sync::OnceLock;
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Once, OnceLock};
 
 #[path = "../arena_counts.rs"]
 mod arena_counts;
@@ -77,8 +77,39 @@ pub fn arena_enable(settings: ArenaSettings) -> bool {
     stands
 }
 
-/// Whether the last `arena_enable` found no arena to turn on, which the first `arena_counters_take` reports once.
+/// Keeps `settings` for the first part of the process, which turns the arena on as `arena_enable` does, so that a command
+/// that generates no code reserves nothing. Where the machine refuses the slices, half as many are asked for, down to
+/// those of one thread, and a thread that then finds none runs its parts on the system's allocator.
+pub fn arena_prepare(settings: ArenaSettings) {
+    let _kept_before = PREPARED.set(settings);
+}
+
+/// `SLICES_PER_THREAD`, the least that `protect` works with.
+const SLICES_PROTECTED_MIN: u32 = 2;
+const _: () = assert!(SLICES_PROTECTED_MIN as usize == SLICES_PER_THREAD);
+
+static PREPARED: OnceLock<ArenaSettings> = OnceLock::new();
+
+fn arena_prepared_enable() {
+    static ONCE: Once = Once::new();
+    ONCE.call_once(|| {
+        let Some(mut settings) = PREPARED.get().copied() else { return };
+        let slices_min = if settings.protect { SLICES_PROTECTED_MIN } else { 1 };
+        while !arena_enable(settings) && settings.slices > slices_min {
+            settings.slices = (settings.slices / 2).max(slices_min);
+        }
+    });
+}
+
+/// Whether the last `arena_enable` found no arena to turn on.
+pub fn arena_is_refused() -> bool {
+    REFUSED.load(Ordering::Relaxed)
+}
+
 static REFUSED: AtomicBool = AtomicBool::new(false);
+/// Whether `arena_counters_take` has reported it.
+static REFUSED_IS_COUNTED: AtomicBool = AtomicBool::new(false);
+
 /// What every counter gained since the last call, and `refused` as 1 once where `arena_enable` was refused: the build puts
 /// them in the trace as counters, so a run's arena is read from its trace and not from the line that `stats` prints. All
 /// 0 in a binary without the arena.
@@ -87,7 +118,8 @@ pub fn arena_counters_take() -> ArenaCounts {
     if let Some(functions) = functions() {
         (functions.counts)(&raw mut gained);
     }
-    ArenaCounts { refused: u64::from(REFUSED.swap(false, Ordering::Relaxed)), ..gained }
+    let refused = arena_is_refused() && !REFUSED_IS_COUNTED.swap(true, Ordering::Relaxed);
+    ArenaCounts { refused: u64::from(refused), ..gained }
 }
 
 /// The slices of a thread, given back when it ends; what machines they hold is memory of theirs alone.
@@ -135,6 +167,7 @@ pub struct ArenaPart {
 impl ArenaPart {
     /// `None` where the process runs without the arena, or no slice is left.
     pub fn open() -> Option<Self> {
+        arena_prepared_enable();
         let functions = functions()?;
         let count = usize::try_from((functions.slices_per_thread)())
             .ok()
