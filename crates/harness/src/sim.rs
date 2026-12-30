@@ -1171,8 +1171,14 @@ fn file_sync(file: &std::fs::File) -> io::Result<()> {
 impl FileSystem for RealFileSystem {
     fn read_into(&self, path: &Path, bytes: &mut Vec<u8>) -> io::Result<()> {
         bytes.clear();
+        let mut file = std::fs::File::open(path)?;
         // It reserves the file's length.
-        std::fs::File::open(path)?.read_to_end(bytes)?;
+        file.read_to_end(bytes).inspect_err(|error| {
+            if error.kind() == io::ErrorKind::OutOfMemory {
+                let length = file.metadata().map_or(0, |metadata| metadata.len());
+                crate::crash::read_refusal_raise(usize::try_from(length).unwrap_or(usize::MAX));
+            }
+        })?;
         crate::trace::input_hash_record(path, bytes);
         Ok(())
     }

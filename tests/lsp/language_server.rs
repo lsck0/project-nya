@@ -738,45 +738,53 @@ fn functions_text(count: usize) -> String {
     format!("scope big;\n\n{}", functions.collect::<String>())
 }
 
-/// Memory the machine refuses ends that check alone, Failure modes 9: the server says so at the file, answers the next
-/// request, and exits 0 after `exit`. mimalloc reserves nothing ahead in this server, so that a file of a few MB meets
-/// the limit.
-#[test]
-fn a_check_refused_its_memory_ends_alone_and_the_next_request_is_answered() {
-    const BIG_FUNCTIONS: usize = 20_000;
-    let platform = Platform::real();
-    let nya = platform.environment.variable("NYA_BIN").expect("cargo xtask ci builds nya into NYA_BIN");
-    let directory = Path::new(env!("CARGO_TARGET_TMPDIR")).join("lsp_refused");
-    let uri = |name: &str| format!("file://{}", directory.join(name).display());
-    let write = |name: &str, bytes: &[u8]| platform.files.write(&directory.join(name), bytes).expect("written");
-    let notification = |method: &str, params: Value| json!({ "jsonrpc": "2.0", "method": method, "params": params });
-    let request = |id: i32, method: &str, params: Value| json!({ "jsonrpc": "2.0", "id": id, "method": method, "params": params });
-    let opened = |name: &str, text: &str| {
-        let document = json!({ "uri": uri(name), "languageId": "nya", "version": 1, "text": text });
-        notification("textDocument/didOpen", json!({ "textDocument": document }))
-    };
-    let hover = |id: i32, name: &str, line: u32| {
-        let position = json!({ "line": line, "character": 8 });
-        request(id, "textDocument/hover", json!({ "textDocument": { "uri": uri(name) }, "position": position }))
-    };
-    let small = "scope main;\n\nconst value := fn(left: u64) -> u64 {\n    return left;\n};\n";
-    let big = functions_text(BIG_FUNCTIONS);
-    let initialize = json!({ "processId": null, "rootUri": uri(""), "capabilities": {} });
-    let mut refusals = 0;
-    for more_bytes in [4_u64 << 20, 32 << 20, 96 << 20] {
-        write("main.nl", small.as_bytes());
-        write("big.nl", big.as_bytes());
+/// A server that `REFUSED_SCRIPT` drives in `directory`, over `SMALL` in `main.nl`.
+struct RefusedServer {
+    directory: PathBuf,
+}
+
+impl RefusedServer {
+    const SMALL: &str = "scope main;\n\nconst value := fn(left: u64) -> u64 {\n    return left;\n};\n";
+
+    fn uri(&self, name: &str) -> String {
+        format!("file://{}", self.directory.join(name).display())
+    }
+
+    fn opened(&self, name: &str, text: &str) -> Value {
+        let document = json!({ "uri": self.uri(name), "languageId": "nya", "version": 1, "text": text });
+        json!({ "jsonrpc": "2.0", "method": "textDocument/didOpen", "params": { "textDocument": document } })
+    }
+
+    /// A hover over the name of the first function of `SMALL`, or of a text that begins as it does.
+    fn hover(&self, id: i32, name: &str) -> Value {
+        let position = json!({ "line": 2, "character": 8 });
+        let params = json!({ "textDocument": { "uri": self.uri(name) }, "position": position });
+        json!({ "jsonrpc": "2.0", "id": id, "method": "textDocument/hover", "params": params })
+    }
+
+    /// What the server wrote where it may hold `more_bytes` more once `main.nl` is checked. `more` holds the requests 2
+    /// and 3 of the script, the last a hover over `main.nl`, which the server answers whatever became of what stands
+    /// before, and it exits 0. mimalloc reserves nothing ahead, so that a text of a few MB meets the limit.
+    fn messages(&self, more_bytes: u64, more: &[Value]) -> Vec<Value> {
+        let platform = Platform::real();
+        let nya = platform.environment.variable("NYA_BIN").expect("cargo xtask ci builds nya into NYA_BIN");
+        let write =
+            |name: &str, bytes: &[u8]| platform.files.write(&self.directory.join(name), bytes).expect("written");
+        let initialize = json!({ "processId": null, "rootUri": self.uri(""), "capabilities": {} });
         let open = [
-            request(0, "initialize", initialize.clone()),
-            notification("initialized", json!({})),
-            opened("main.nl", small),
-            hover(1, "main.nl", 2),
+            json!({ "jsonrpc": "2.0", "id": 0, "method": "initialize", "params": initialize }),
+            json!({ "jsonrpc": "2.0", "method": "initialized", "params": {} }),
+            self.opened("main.nl", Self::SMALL),
+            self.hover(1, "main.nl"),
         ];
+        let close =
+            [json!({ "jsonrpc": "2.0", "id": 4, "method": "shutdown" }), json!({ "jsonrpc": "2.0", "method": "exit" })];
+        write("main.nl", Self::SMALL.as_bytes());
         write("open.frames", &stdio_frame(&open));
-        write("more.frames", &stdio_frame(&[opened("big.nl", &big), hover(2, "big.nl", 2), hover(3, "main.nl", 2)]));
-        write("close.frames", &stdio_frame(&[request(4, "shutdown", Value::Null), notification("exit", Value::Null)]));
-        let arguments =
-            ["60", "bash", "-c", REFUSED_SCRIPT, &nya, &directory.to_string_lossy(), &more_bytes.to_string()];
+        write("more.frames", &stdio_frame(more));
+        write("close.frames", &stdio_frame(&close));
+        let directory = self.directory.to_string_lossy();
+        let arguments = ["60", "bash", "-c", REFUSED_SCRIPT, &nya, &directory, &more_bytes.to_string()];
         let command = crate::process::core_limited(&ProcessCommand {
             program: "timeout".into(),
             arguments: arguments.map(str::to_owned).to_vec(),
@@ -793,6 +801,21 @@ fn a_check_refused_its_memory_ends_alone_and_the_next_request_is_answered() {
         }
         let next = messages.iter().find(|message| message["id"] == 3).expect("found above");
         assert!(next["result"]["contents"].to_string().contains("u64"), "the next request is answered: {next}");
+        messages
+    }
+}
+
+/// Memory the machine refuses ends that check alone, Failure modes 9: the server says so at the file, answers the next
+/// request, and exits 0 after `exit`.
+#[test]
+fn a_check_refused_its_memory_ends_alone_and_the_next_request_is_answered() {
+    const BIG_FUNCTIONS: usize = 20_000;
+    let server = RefusedServer { directory: Path::new(env!("CARGO_TARGET_TMPDIR")).join("lsp_refused") };
+    let big = functions_text(BIG_FUNCTIONS);
+    let mut refusals = 0;
+    for more_bytes in [4_u64 << 20, 32 << 20, 96 << 20] {
+        let more = [server.opened("big.nl", &big), server.hover(2, "big.nl"), server.hover(3, "main.nl")];
+        let messages = server.messages(more_bytes, &more);
         for published in messages.iter().filter(|message| message["method"] == "textDocument/publishDiagnostics") {
             let refused = published.to_string().matches("internal error: no memory for ").count();
             assert!(refused <= 1, "the check went on after a refusal and met {refused}, with {more_bytes} bytes more");
@@ -800,6 +823,39 @@ fn a_check_refused_its_memory_ends_alone_and_the_next_request_is_answered() {
         }
     }
     assert!(refusals > 0, "no check was refused memory");
+}
+
+/// A message larger than the machine has room for is answered as refused and skipped, and the next one is read.
+#[test]
+fn a_message_refused_its_memory_is_answered_and_the_next_one_is_read() {
+    const COMMENT_BYTES: usize = 140 << 20;
+    let server = RefusedServer { directory: Path::new(env!("CARGO_TARGET_TMPDIR")).join("lsp_message_refused") };
+    let opened = server.opened("big.nl", &format!("scope big;\n\n// {}\n", "x".repeat(COMMENT_BYTES)));
+    let length = opened.to_string().len();
+    let messages = server.messages(4 << 20, &[opened, server.hover(2, "main.nl"), server.hover(3, "main.nl")]);
+    let refused = messages.iter().find(|message| message.get("error").is_some()).expect("the message is refused");
+    assert_eq!(refused["id"], Value::Null);
+    let error = refused["error"]["message"].as_str().expect("an error has a message");
+    assert_eq!(error, format!("the machine refuses memory for a message of {length} bytes"));
+}
+
+/// A source whose room the machine refuses, and the server's reserve too, ends the check that reads it as refused
+/// memory and not as an unreadable file. No byte of it is on the disk.
+#[test]
+fn a_refused_read_of_a_source_ends_its_check_alone() {
+    const SOURCE_BYTES: u64 = 300 << 20;
+    let server = RefusedServer { directory: Path::new(env!("CARGO_TARGET_TMPDIR")).join("lsp_read_refused") };
+    let path = server.directory.join("huge.nl");
+    let platform = Platform::real();
+    platform.files.write(&path, b"").expect("written");
+    let size = SOURCE_BYTES.to_string();
+    let arguments = ["-s", &size, &path.to_string_lossy()].map(str::to_owned).to_vec();
+    let truncate = ProcessCommand { program: "truncate".into(), arguments, directory: None, environment: Vec::new() };
+    assert_eq!(platform.processes.run(&truncate).expect("truncate runs").code, Some(0));
+    let importer = server.opened("importer.nl", "scope importer;\n\nconst huge := scope \"huge\";\n");
+    let messages = server.messages(4 << 20, &[importer, server.hover(2, "importer.nl"), server.hover(3, "main.nl")]);
+    let named = format!("internal error: no memory for {SOURCE_BYTES} bytes");
+    assert!(messages.iter().any(|message| message.to_string().contains(&named)), "{messages:?}");
 }
 
 /// The sections `ATTACHED_SCRIPT` printed, by name, each its lines.

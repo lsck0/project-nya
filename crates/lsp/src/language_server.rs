@@ -103,7 +103,8 @@ pub enum Frame {
 
 /// Reads one frame of the protocol. `lsp_server::Message::read` allocates whatever length the header names and ends
 /// the session at a content that is no message; this reads what is there, up to `FRAME_BYTES_MAX`, and answers such a
-/// content, COMPILER_SPEC, LSP and the tool surface. An error is a header after which no next frame can be found.
+/// content, COMPILER_SPEC, LSP and the tool surface, and skips one the machine has no memory for. An error is a header
+/// after which no next frame can be found.
 pub fn frame_read(input: &mut dyn BufRead) -> io::Result<Frame> {
     let _owner = owner_enter(Owner::LanguageServer);
     let invalid = |message: String| io::Error::new(io::ErrorKind::InvalidData, message);
@@ -136,11 +137,18 @@ pub fn frame_read(input: &mut dyn BufRead) -> io::Result<Frame> {
         }
     }
     let Some(length) = length else { return Err(invalid("a header without `Content-Length`".to_owned())) };
-    let mut content = Vec::new();
-    input.take(length).read_to_end(&mut content)?;
-    if (content.len() as u64) < length {
-        return Err(invalid(format!("the input ends after {} of {length} bytes", content.len())));
+    let mut content = content_room(length);
+    let read = match &mut content {
+        Some(content) => input.take(length).read_to_end(content)? as u64,
+        None => io::copy(&mut input.take(length), &mut io::sink())?,
+    };
+    if read < length {
+        return Err(invalid(format!("the input ends after {read} of {length} bytes")));
     }
+    let Some(content) = content else {
+        let message = format!("the machine refuses memory for a message of {length} bytes");
+        return Ok(Frame::Refused(frame_refusal(&Value::Null, ErrorCode::InternalError, &message)));
+    };
     let message = {
         let _exempt = exempt_enter(Exemption::IncomingMessages);
         serde_json::from_slice(&content)
@@ -155,6 +163,21 @@ pub fn frame_read(input: &mut dyn BufRead) -> io::Result<Frame> {
             let id = id.filter(|id| id.is_string() || id.is_number()).unwrap_or(Value::Null);
             Frame::Refused(frame_refusal(&id, code, &error.to_string()))
         }
+    })
+}
+
+/// Room for a content of `length` bytes, only where the machine itself gives as much three times more: the parse copies
+/// a document's text while it reads its escapes, and once for each form of message it tries, and could not be refused.
+fn content_room(length: u64) -> Option<Vec<u8>> {
+    let length = usize::try_from(length).ok()?;
+    let room = |bytes: usize| {
+        let mut room = Vec::new();
+        room.try_reserve_exact(bytes).ok().map(|()| room)
+    };
+    harness::reserve::without(|| {
+        let content = room(length)?;
+        let _parsed = room(length.checked_mul(3)?)?;
+        Some(content)
     })
 }
 
@@ -308,8 +331,8 @@ struct Running {
     project: bool,
 }
 
-/// Why a job gives no answer. `Refused` holds why what the client asks for would be wrong. After `OutOfMemory` the machine
-/// would refuse the rest of the work too.
+/// Why a job gives no answer. `Refused` holds why what the client asks for would be wrong. After `OutOfMemory` the
+/// machine would refuse the rest of the work too.
 enum Stop {
     /// `$/cancelRequest` reached it.
     Cancelled,

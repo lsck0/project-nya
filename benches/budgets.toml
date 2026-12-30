@@ -724,7 +724,7 @@ references = 10
 renames = 10
 
 [scaling.language_server]
-requests = 162060
+requests = 157060
 references = 38180
 renames = 63000
 

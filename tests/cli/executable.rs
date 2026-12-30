@@ -834,9 +834,33 @@ fn a_command_takes_what_a_limit_leaves_of_threads_and_of_the_arena() {
     }
 }
 
+/// A source file whose room the machine refuses is no unreadable file: the command ends in exit 4 and names its bytes.
+#[test]
+fn a_refused_read_of_a_source_ends_in_an_internal_error_that_names_its_bytes() {
+    const COMMENT_BYTES: usize = 40 << 20;
+    let platform = Platform::real();
+    let nya = nya_path(&platform);
+    let directory = Path::new(PROGRAM_DIRECTORY).join("memory_read_refused");
+    files_remove(platform.files.as_ref(), &directory).expect("the last run's project is removed");
+    let path = directory.join("main.nl");
+    let source = format!("scope main;\n\n// {}\nconst main := fn() {{\n}};\n", "x".repeat(COMMENT_BYTES));
+    platform.files.write(&path, source.as_bytes()).expect("the program writes");
+    let named = format!("internal error: no memory for {} bytes", source.len());
+    let least = address_bytes_least(&platform, &nya);
+    for command in ["check", "build"] {
+        let words = [command, &path.to_string_lossy(), "-compiler_threads", "1"];
+        let limited = memory_limited(&nya, &words, least + LIMIT_STEP_BYTES);
+        let output = platform.processes.run(&limited).expect("nya runs under a limit");
+        let error = String::from_utf8_lossy(&output.stderr);
+        assert_eq!(output.code, Some(4), "nya {command}: {error}");
+        assert!(error.contains(&named), "nya {command}: {error}");
+    }
+    files_remove(platform.files.as_ref(), &directory).expect("the project is removed");
+}
+
 /// Under any limit on its address space `nya` answers or ends as Failure modes 9 says, exit 4 with the bytes it asked
-/// for and a report, or exit 3 where its threads cannot start: never by a signal, and never in silence. The limits begin
-/// where the dynamic loader finds room for the libraries.
+/// for and a report, or exit 3 where its threads cannot start: never by a signal, and never in silence. The limits
+/// begin where the dynamic loader finds room for the libraries.
 #[test]
 fn memory_the_machine_refuses_ends_in_an_exit_code_that_says_so() {
     let platform = Platform::real();

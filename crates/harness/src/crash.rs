@@ -226,6 +226,18 @@ fn refusal_is_raised() -> bool {
     reporter_capture() == PanicReporter::Work && !std::thread::panicking()
 }
 
+/// Unwinds with the memory the calling thread's work was refused for a file of `wanted_bytes`, which std gives back as
+/// an error of the read. It returns where `memory_refusal_raise` does, and the read's error stands.
+#[cold]
+pub(crate) fn read_refusal_raise(wanted_bytes: usize) {
+    let _told = reserve::unanswered_take();
+    if refusal_is_raised()
+        && let Some(refusal) = reserve::refusal_of(wanted_bytes)
+    {
+        std::panic::panic_any(refusal);
+    }
+}
+
 /// Runs `work`, turning a panic into its record: the one its payload carries when a job's panic was resumed, else the
 /// hook's when it saw this payload's message, else the message alone, so a panic `work` caught itself is never taken
 /// for the one that ended it.
