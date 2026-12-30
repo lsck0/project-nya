@@ -568,7 +568,7 @@ fn a_linker_that_cannot_write_refuses_no_object() {
         let length = builder.call_c(address, Type::class(Class::U64), &[start]);
         builder.unary(Opcode::ConvertWrap, Type::class(Class::S32), length)
     });
-    let platform = Platform::real();
+    let platform = crate::process::platform_limited();
     let killed = Module { name: "killed".to_owned(), ..small.clone() };
     for (module, blocks, signal) in
         [(small, 1, "trap '' XFSZ"), (padded, LITERAL_BYTES / 1024 / 2, "trap '' XFSZ"), (killed, 1, "trap - XFSZ")]

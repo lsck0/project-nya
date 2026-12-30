@@ -42,6 +42,10 @@ mod hook;
 mod layout;
 mod lines;
 mod parent;
+#[cfg(test)]
+#[path = "../../tests/process.rs"]
+#[allow(dead_code, reason = "these tests start their processes through scripts and cargo's configuration")]
+mod process;
 mod queue;
 mod same;
 mod scaling;

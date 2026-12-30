@@ -9,6 +9,10 @@ pub mod c_abi;
 pub mod clang;
 pub mod memory;
 pub mod meter;
+#[cfg(test)]
+#[path = "../../../tests/process.rs"]
+#[allow(dead_code, reason = "these tests start their processes themselves, not through `cli::run`")]
+mod process;
 
 #[cfg(feature = "llvm")]
 mod llvm_arena;

@@ -418,7 +418,7 @@ mod tests {
             directory: None,
             environment: vec![(CHILD.to_owned(), "1".to_owned())],
         };
-        let output = platform.processes.run(&command).expect("the test runs itself");
+        let output = platform.processes.run(&crate::process::core_limited(&command)).expect("the test runs itself");
         assert_eq!(output.code, Some(0), "{}", String::from_utf8_lossy(&output.stdout));
     }
 

@@ -1,6 +1,7 @@
 //! How every test target starts `nya` and the programs `nya` built, shared through `#[path]`: they crash on purpose,
 //! and a core dump of each would bury a real crash among the machine's. `core_limited` is for a command a test starts,
-//! `platform_limited` for the commands `cli::run` starts inside the test's process.
+//! `platform_limited` for the commands `cli::run` starts inside the test's process, `core_limit_words` for a command that
+//! a script or a configuration file starts.
 
 use std::io;
 use std::path::Path;
@@ -19,24 +20,26 @@ const CORE_LIMIT_ARGUMENT: &str = "--core=1";
 const LIMITS_PATH: &str = "/proc/self/limits";
 
 /// `command` started through `prlimit`, so neither it nor what it starts leaves a core dump. `prlimit` becomes the
-/// program, whose process id, exit code and signal stay its own. Without a `prlimit`, or where no process may raise its
-/// limit from 0, the command as it is.
+/// program, whose process id, exit code and signal stay its own. Without the words that limit it, the command as it is.
 pub fn core_limited(command: &ProcessCommand) -> ProcessCommand {
-    let started = |program: &Path, arguments: Vec<String>| ProcessCommand {
-        program: program.to_path_buf(),
-        arguments,
+    let program = command.program.to_str().expect("a test's program has a path in UTF-8").to_owned();
+    let mut words = core_limit_words().into_iter().chain([program]).chain(command.arguments.iter().cloned());
+    ProcessCommand {
+        program: words.next().expect("the program is a word").into(),
+        arguments: words.collect(),
         directory: command.directory.clone(),
         environment: command.environment.clone(),
-    };
-    let plain = || started(&command.program, command.arguments.clone());
-    let Some(prlimit) = RealEnvironment::new().variable(PRLIMIT_VARIABLE) else { return plain() };
-    if !RealFileSystem::new().exists(Path::new(&prlimit)) || core_limit_most().is_none_or(|most| most == "0") {
-        return plain();
     }
-    let mut arguments = vec![CORE_LIMIT_ARGUMENT.to_owned(), "--".to_owned()];
-    arguments.push(command.program.to_str().expect("a test's program has a path in UTF-8").to_owned());
-    arguments.extend(command.arguments.iter().cloned());
-    started(Path::new(&prlimit), arguments)
+}
+
+/// The words before a command line that keep it from leaving a core dump. None without a `prlimit`, or where no process
+/// may raise its limit from 0.
+pub fn core_limit_words() -> Vec<String> {
+    let Some(prlimit) = RealEnvironment::new().variable(PRLIMIT_VARIABLE) else { return Vec::new() };
+    if !RealFileSystem::new().exists(Path::new(&prlimit)) || core_limit_most().is_none_or(|most| most == "0") {
+        return Vec::new();
+    }
+    vec![prlimit, CORE_LIMIT_ARGUMENT.to_owned(), "--".to_owned()]
 }
 
 /// The real platform, but every process it starts is `core_limited`.

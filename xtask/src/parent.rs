@@ -896,6 +896,10 @@ mod tests {
             format!("#[cfg(any())]\n{}", test("r7_left_out", holds)),
         ]
         .concat();
+        let limited = crate::process::core_limit_words();
+        if !limited.is_empty() {
+            write(root, ".cargo/config.toml", &format!("[target.'cfg(all())']\nrunner = {limited:?}\n"));
+        }
         write(root, ".gitignore", "target/\n");
         write(root, MANIFEST_PATH, manifest);
         write(root, "lib.rs", "pub fn holds() -> bool { true }\n");

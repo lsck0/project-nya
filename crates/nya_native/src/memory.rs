@@ -2723,7 +2723,7 @@ mod tests {
                 directory: None,
                 environment: vec![(HANDLES_VARIABLE.to_owned(), handles.to_string())],
             };
-            platform.processes.run(&command).expect("the test runs itself").code
+            platform.processes.run(&crate::process::core_limited(&command)).expect("the test runs itself").code
         };
         assert_eq!(code_with(HANDLES_MAX), Some(0));
         assert_eq!(code_with(HANDLES_MAX + 1), None, "a signal ended it");

@@ -1056,10 +1056,10 @@ echo "{\"event\":\"summary\",\"time_ms\":$$}"
 "#;
 
     /// What a failing stand-in ends with, and what the failure of the run says of it.
-    struct Alike {
-        name: &'static str,
-        end: &'static str,
-        said: &'static str,
+    struct Alike<'text> {
+        name: &'text str,
+        end: &'text str,
+        said: &'text str,
     }
 
     /// The two files of a diagnostic's spans, the primary one first.
@@ -1142,10 +1142,12 @@ echo "{\"event\":\"summary\",\"time_ms\":$$}"
     #[test]
     fn compilers_that_fail_alike_fail_the_run() {
         let summary = "echo \"{\\\"event";
+        let limited = crate::process::core_limit_words().join(" ");
+        let segfault = format!("exec {limited} sh -c 'kill -SEGV $$'");
         let ends = [
             Alike { name: "limit", end: "exit 124", said: "took longer than 600s on the parent" },
             Alike { name: "killed", end: "exit 137", said: "took longer than 600s on the parent" },
-            Alike { name: "signal", end: "kill -SEGV $$", said: "ended by signal 11 on the parent" },
+            Alike { name: "signal", end: &segfault, said: "ended by signal 11 on the parent" },
             Alike {
                 name: "usage",
                 end: "echo 'nya: no flag `x`' >&2; exit 2",

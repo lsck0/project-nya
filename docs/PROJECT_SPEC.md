@@ -11355,3 +11355,9 @@ Requirement ids point to where the rule lives now.
   coverage. Rejected: a `certain` fix that writes a second `:`, which made a wrong program of a slip. Two gate tests of
   `tests/frontend/syntax.rs` ask this beside what they asked and are hashed again:
   `r046_a_missing_colon_or_semicolon_is_one_error_with_a_certain_fix` and `r212_a_mark_is_no_name_for_the_whole`.
+- 2026-12-30, no core dumps of the processes that end by a signal in a test of any crate, decided by the agent, under
+  the same principle as the entry of 2026-12-24 on core dumps, which left some out. Those are a test process that starts
+  itself to crash, a linker that a file size limit ends, and the crashing programs in the tests of `cargo xtask`. They
+  take the limit from `tests/process.rs` as well, and `core_limit_words` gives it to a program that a script or cargo's
+  configuration starts. Measured over the tests concerned: 29 dumps in a run before, none after. A test process that
+  crashes without meaning to still leaves its dump. Rejected: nothing, since the entry of 2026-12-24 had chosen the way.
