@@ -34,7 +34,7 @@ pub const TEXT_CAPACITY: usize = 1 << 20;
 /// The open spans a thread's ring has room for before their list grows, past the 10 000 deep chains of queries a worker's
 /// stack holds.
 const OPEN_SPAN_CAPACITY: usize = 1 << 14;
-/// The events the crash funnel writes, the last of every thread's ring.
+/// The events the crash funnel writes, the last ones of all threads' rings together.
 pub const CRASH_EVENT_COUNT: usize = 4096;
 /// The bytes of their texts it writes, the last ones, so that the whole report fits its reserve.
 const CRASH_TEXT_BYTES: usize = 1 << 20;
@@ -222,8 +222,8 @@ impl ThreadSession {
         Self { session: Arc::clone(session), ring: None, ring_is_missing: false }
     }
 
-    /// The thread's ring, looked up at its first event; `None` past `SESSION_THREAD_LIMIT` threads and where the machine
-    /// refuses its memory: the thread then records nothing and its work goes on.
+    /// The thread's ring, looked up at its first event; `None` past `SESSION_THREAD_LIMIT` threads and where the
+    /// machine refuses its memory: the thread then records nothing and its work goes on.
     fn ring_or_register(&mut self) -> Option<&SharedRing> {
         if self.ring.is_none() && !self.ring_is_missing {
             self.ring = thread_ring_find_or_register(&self.session);
@@ -433,9 +433,9 @@ struct RegisteredRing {
 }
 
 impl SessionShared {
-    /// The calling thread's ring, registered at its first event; `None` past `SESSION_THREAD_LIMIT` threads and where the
-    /// machine refuses the ring's memory. The ring is made while no lock is held: a thread that stops in the allocator
-    /// would keep it, and a crash report reads the list.
+    /// The calling thread's ring, registered at its first event; `None` past `SESSION_THREAD_LIMIT` threads and where
+    /// the machine refuses the ring's memory. The ring is made while no lock is held: a thread that stops in the
+    /// allocator would keep it, and a crash report reads the list.
     fn ring_register(&self) -> Option<SharedRing> {
         let _owner = owner_enter(Owner::Harness);
         let thread_id = std::thread::current().id();
@@ -457,10 +457,10 @@ impl SessionShared {
     }
 
     /// Gives the ring its thread's number; `None` where other threads took the last places meanwhile.
-    fn ring_add(&self, thread_id: ThreadId, mut ring: ThreadRing) -> Option<SharedRing> {
-        let mut rings = lock(&self.rings);
-        ring.thread = u8::try_from(rings.len()).ok()?;
+    fn ring_add(&self, thread_id: ThreadId, ring: ThreadRing) -> Option<SharedRing> {
         let ring = Arc::new(Mutex::new(ring));
+        let mut rings = lock(&self.rings);
+        lock(&ring).thread = u8::try_from(rings.len()).ok()?;
         rings.push(RegisteredRing { thread_id, ring: Arc::clone(&ring) });
         Some(ring)
     }
@@ -651,6 +651,12 @@ struct TextRing {
 pub struct ThreadStack {
     pub thread: u8,
     pub probes: Vec<&'static str>,
+}
+
+/// `ThreadStack` before its names are looked up.
+struct OpenSpans {
+    thread: u8,
+    names: Vec<TraceName>,
 }
 
 /// A session's events in recording order per thread, threads in order of first event.
@@ -921,23 +927,24 @@ impl SessionReader {
     pub(crate) fn open_spans(&self) -> Vec<ThreadStack> {
         let Some(session) = &self.session else { return Vec::new() };
         let rings = session.rings_registered(self.patience);
+        let spans: Vec<OpenSpans> = rings.iter().filter_map(|ring| self.open_spans_copy(ring)).collect();
+        // Copied last, so it holds the name of every span; none is known where the lock is held for good.
         let names = names_snapshot(self.patience);
-        rings.iter().filter_map(|ring| self.open_spans_read(ring, &names)).collect()
-    }
-
-    fn open_spans_read(&self, ring: &SharedRing, names: &[&'static str]) -> Option<ThreadStack> {
-        let ring = self.patience.lock(ring)?;
-        // A name registered after `names` was read is looked up, but not where its lock may be held for good.
-        let name_find = |name: &TraceName| match names.get(name.0 as usize) {
-            Some(text) => text,
-            None if self.patience == LockPatience::Endless => name_text(*name),
-            None => "unknown",
+        let name_find = |name: &TraceName| names.get(name.0 as usize).copied().unwrap_or("unknown");
+        let stack = |spans: &OpenSpans| ThreadStack {
+            thread: spans.thread,
+            probes: spans.names.iter().map(name_find).collect(),
         };
-        Some(ThreadStack { thread: ring.thread, probes: ring.open_spans.iter().map(name_find).collect() })
+        spans.iter().map(stack).collect()
     }
 
-    /// Gives `read` each file the session read, in path order, with the xxh3 of its bytes. The files are not copied, since
-    /// their number has no bound.
+    fn open_spans_copy(&self, ring: &SharedRing) -> Option<OpenSpans> {
+        let ring = self.patience.lock(ring)?;
+        Some(OpenSpans { thread: ring.thread, names: ring.open_spans.clone() })
+    }
+
+    /// Gives `read` each file the session read, in path order, with the xxh3 of its bytes. The files are not copied,
+    /// since their number has no bound.
     pub(crate) fn inputs_read<Output, Read>(&self, read: Read) -> Output
     where
         Read: FnOnce(&mut dyn Iterator<Item = (&PathBuf, &u64)>) -> Output,
