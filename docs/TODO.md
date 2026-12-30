@@ -299,6 +299,9 @@ Wrong behaviour of a command:
 - [ ] The `.ni` it writes to `vendor/` cannot be imported before P5, and the error says that the file does not exist,
   `loader.rs:289`. An `extern const` binds as an import that the checker refuses for good, `check/signatures.rs:2312`;
   R-057 speaks of functions alone and has to say when a constant comes (SPIRV-BIND-6, SPIRV-BIND-7).
+- [ ] Tokens of a `__VA_OPT__( ... )` that a call without variadic arguments skips are not counted, so a header made for
+  it, 60,000 of them used in thousands of calls, keeps `nya bind` busy for minutes; it ends. Count 1 for each,
+  `expansion_count` in `clang.cpp`.
 - [ ] A header named with a `-` or a second `.` cannot be bound at all, 287 of 2,746: a `-name` option (SPIRV-BIND-15).
 - [ ] clang's driver gives `riscv64-android` `+v`, `+b` and more, and `clang_arguments` of the binder only `+m`, `+a`,
   `+f`, `+d` and `+c`, so a header with `#ifdef __riscv_vector` binds differently there.

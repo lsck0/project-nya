@@ -425,7 +425,7 @@ fn the_spirv_of_an_entry_is_a_constant_slice_of_bytes() {
 /// R-337: the constant waits for what the entry does, wherever the entry reaches it.
 #[test]
 fn the_spirv_of_an_entry_that_waits_for_a_later_phase_waits() {
-    let range = "switch vertex { case 5..9 {} case _ {} }";
+    let range = "switch vertex { case 5..9: {}; case _: {}; }";
     let entry = |statement: &str| {
         format!(
             "@shader(.vertex)\nconst waiting := fn(@gpu.vertex_index vertex: u32) -> @gpu.position f32x4 {{\n    \
