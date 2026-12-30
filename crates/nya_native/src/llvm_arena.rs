@@ -687,6 +687,29 @@ mod tests {
         });
     }
 
+    /// clang is refused the copy it makes of a file: it aborts, and the report names the copy's bytes.
+    #[cfg(all(feature = "signal", feature = "clang"))]
+    #[test]
+    fn a_refused_copy_of_a_header_aborts_with_its_bytes() {
+        use crate::clang::{HeaderFile, header_read};
+        const HEADER_BYTES: usize = 64 << 20;
+        in_child("a_refused_copy_of_a_header_aborts_with_its_bytes", || {
+            let _watch = crate::SignalWatch::install().expect("the handler is installed");
+            let named = abort_refused_bytes(|| {
+                let bytes: Arc<[u8]> = vec![b' '; HEADER_BYTES].into();
+                let held = crate::reserve::address_space_bytes();
+                address_space_limit((held + HEADER_BYTES / 2) as u64);
+                let arguments = ["-triple", "x86_64-unknown-linux-gnu", "-fsyntax-only", "-x", "c", "-I", "/include"];
+                header_read("/include/large.h", "/include", &arguments.map(str::to_owned), &|path| match path {
+                    "/include" => HeaderFile::Directory,
+                    "/include/large.h" => HeaderFile::File(bytes.clone()),
+                    _ => HeaderFile::Missing,
+                });
+            });
+            assert!((HEADER_BYTES..HEADER_BYTES + (1 << 20)).contains(&named), "{named} bytes");
+        });
+    }
+
     /// An alignment that is no power of two is rounded up to one, as glibc's `memalign` does: 48 gives a block of 64. The
     /// block it gets is a power of two in size, so this held before; the test keeps it so.
     #[test]

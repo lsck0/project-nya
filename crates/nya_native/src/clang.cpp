@@ -34,6 +34,7 @@
 #include "llvm/ADT/DenseMap.h"
 #include "llvm/ADT/DenseSet.h"
 #include "llvm/ADT/StringSet.h"
+#include "llvm/Support/ErrorHandling.h"
 #include "llvm/Support/MemoryBuffer.h"
 #include "llvm/Support/Path.h"
 #include "llvm/Support/VirtualFileSystem.h"
@@ -114,7 +115,10 @@ public:
 
     llvm::ErrorOr<llvm::vfs::Status> status() override { return known; }
     llvm::ErrorOr<std::unique_ptr<llvm::MemoryBuffer>> getBuffer(const llvm::Twine &name, int64_t, bool, bool) override {
-        return llvm::MemoryBuffer::getMemBufferCopy(bytes, name);
+        auto copy = llvm::MemoryBuffer::getMemBufferCopy(bytes, name);
+        // Null where the machine refuses it, and clang reads it unasked.
+        if (!copy) llvm::report_bad_alloc_error("no memory for the copy of a header");
+        return copy;
     }
     std::error_code close() override { return {}; }
 
