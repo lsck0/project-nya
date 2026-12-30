@@ -195,6 +195,8 @@ struct MacroFound {
     uint32_t order;
     // `Integer` for one that the parse evaluates, which says what it is.
     MacroKind kind;
+    // Why an `Oversized` one is.
+    std::string excess;
 };
 
 uint32_t order_of(const clang::SourceManager &sources, clang::SourceLocation location) {
@@ -254,17 +256,21 @@ public:
 
     // Limits what follows to the size of one macro.
     void macro_begin() {
-        tokens_end = std::min<uint64_t>(tokens + MACRO_SIZE_MAX, HEADER_SIZE_MAX);
-        text_end = std::min<uint64_t>(text + MACRO_SIZE_MAX, HEADER_SIZE_MAX);
+        excess.clear();
+        tokens_end = tokens + MACRO_SIZE_MAX;
+        text_end = text + MACRO_SIZE_MAX;
+        limits_check();
     }
 
-    // Gives back the macros a cut took.
+    // Gives back the macros and the `##` a cut took.
     void macro_end() {
+        for (auto *token : unjoined) token->setKind(clang::tok::hashhash);
+        unjoined.clear();
         for (auto *identifier : undefined) identifier->setHasMacroDefinition(true);
         undefined.clear();
     }
 
-    bool is_over() const { return tokens > tokens_end || text > text_end; }
+    bool is_over() const { return !excess.empty(); }
 
     void MacroExpands(
         const clang::Token &name, const clang::MacroDefinition &definition, clang::SourceRange,
@@ -273,12 +279,24 @@ public:
         auto *macro = definition.getMacroInfo();
         if (!macro) return;
         auto *arguments = const_cast<clang::MacroArgs *>(used);
+        if (!is_over() && depth == CALL_DEPTH_MAX) {
+            excess = "the calls of macros here nest more than " + std::to_string(CALL_DEPTH_MAX) + " deep";
+        }
+        // Expanding an argument comes back here for each call in it.
+        depth++;
         if (!is_over()) expansion_count(*macro, arguments);
+        depth--;
         if (!is_over()) return;
         if (!crossed) crossed = name.getLocation();
         // What the header lacks from here on is no mistake of its own.
         preprocessor.getDiagnostics().setSuppressAllDiagnostics(true);
         arguments_empty(arguments);
+        // Clang still builds this one's body, and writes the text so far anew at each `##` of a row.
+        for (const auto &token : macro->tokens()) {
+            if (token.isNot(clang::tok::hashhash)) continue;
+            unjoined.push_back(const_cast<clang::Token *>(&token));
+            unjoined.back()->setKind(clang::tok::unknown);
+        }
         // Every macro goes at the first cut, and one defined after it at its first use.
         if (undefined.empty()) {
             for (const auto &entry : preprocessor.macros()) undefine(const_cast<clang::IdentifierInfo *>(entry.first));
@@ -288,30 +306,81 @@ public:
 
     // The use that passed the limit first.
     std::optional<clang::SourceLocation> crossed;
+    // What was counted and the limit it passed.
+    std::string excess;
 
 private:
+    void limits_check() {
+        if (is_over()) return;
+        auto told = [&](llvm::StringRef subject, const char *verb, uint64_t limit, const char *counted) {
+            excess = (subject + verb + " more than " + llvm::Twine(limit) + counted).str();
+        };
+        llvm::StringRef header = "the macros up to here ";
+        if (tokens > HEADER_TOKENS_MAX) return told(header, "take", HEADER_TOKENS_MAX, " tokens to expand");
+        if (text > HEADER_TEXT_MAX) return told(header, "spell", HEADER_TEXT_MAX, " bytes of text by `#` and `##`");
+        if (tokens > tokens_end) return told("it ", "takes", MACRO_SIZE_MAX, " tokens to expand");
+        if (text > text_end) told("it ", "spells", MACRO_SIZE_MAX, " bytes of text by `#` and `##`");
+    }
+
     // An argument beside `#` or `##` stands as it was written, any other one expanded.
     void expansion_count(const clang::MacroInfo &macro, clang::MacroArgs *arguments) {
+        using namespace clang::tok;
+        // Clang holds each argument as it was written, however deep the calls in it nest.
+        for (unsigned index = 0; arguments && index < arguments->getNumMacroArguments(); index++) {
+            tokens += arguments->getArgLength(arguments->getUnexpArgument(index));
+        }
+        limits_check();
         // `__FILE__` and its like spell a path.
         if (macro.isBuiltinMacro()) text += BUILTIN_TEXT;
         auto body = macro.tokens();
-        bool spells = llvm::any_of(body, [](const auto &token) {
-            return token.isOneOf(clang::tok::hash, clang::tok::hashhash);
+        bool spells = llvm::any_of(body, [](const auto &token) { return token.isOneOf(hash, hashhash); });
+        // One `#` or `##` may take all that a `__VA_OPT__` holds, so its whole body counts as one result.
+        bool is_one_result = llvm::any_of(body, [](const auto &token) {
+            return token.getIdentifierInfo() && token.getIdentifierInfo()->isStr("__VA_OPT__");
         });
+        uint64_t result = 0;
         for (size_t index = 0; index < body.size() && !is_over(); index++) {
             int parameter = arguments ? macro.getParameterNum(body[index].getIdentifierInfo()) : -1;
             llvm::ArrayRef<clang::Token> made = body[index];
+            bool is_quoted = index > 0 && body[index - 1].is(hash);
+            bool is_joined = is_quoted || (index > 0 && body[index - 1].is(hashhash));
             if (parameter >= 0) {
-                bool is_written = index > 0 && body[index - 1].isOneOf(clang::tok::hash, clang::tok::hashhash);
-                is_written |= index + 1 < body.size() && body[index + 1].is(clang::tok::hashhash);
+                bool is_written = is_joined || (index + 1 < body.size() && body[index + 1].is(hashhash));
                 const auto *written = arguments->getUnexpArgument(parameter);
                 made = is_written ? llvm::ArrayRef(written, arguments->getArgLength(written))
                                   : llvm::ArrayRef(arguments->getPreExpArgument(parameter, preprocessor));
             }
             tokens += made.size();
-            // `#` puts a `\` before each quote and `\` of a string, and a space between tokens.
-            for (size_t each = 0; spells && each < made.size(); each++) text += 2 * made[each].getLength() + 1;
+            bool is_too_long = false;
+            if (spells && body[index].isNot(hashhash)) {
+                uint64_t added = spelled_size(made, is_quoted || is_one_result);
+                result = is_joined || is_one_result ? result + added : added;
+                // Clang writes the text anew at each `##` of a row.
+                if (is_joined) text += result;
+                else if (is_one_result) text += added;
+                is_too_long = (is_joined || is_one_result) && result > SPELLING_SIZE_MAX;
+            }
+            limits_check();
+            if (is_too_long && !is_over()) {
+                excess = "a `#` or `##` here spells more than " + std::to_string(SPELLING_SIZE_MAX) + " bytes";
+            }
         }
+    }
+
+    // The bytes `#` writes for all of the tokens, or those of the longest one, the most that `##` takes of them.
+    static uint64_t spelled_size(llvm::ArrayRef<clang::Token> made, bool is_quoted) {
+        uint64_t size = 0;
+        for (const auto &token : made) {
+            uint64_t length = token.getLength();
+            // `#` puts a `\` before each quote and `\` of a string, and a space between tokens.
+            bool is_escaped = clang::tok::isStringLiteral(token.getKind()) || token.is(clang::tok::char_constant);
+            if (is_quoted && is_escaped) {
+                llvm::StringRef written(token.getLiteralData(), token.getLength());
+                length += written.count('"') + written.count('\\');
+            }
+            size = is_quoted ? size + length + 1 : std::max(size, length);
+        }
+        return size;
     }
 
     void arguments_empty(clang::MacroArgs *arguments) {
@@ -333,20 +402,24 @@ private:
     }
 
     static constexpr uint64_t BUILTIN_TEXT = 256;
+    // Clang goes down its stack for each call in an argument of another.
+    static constexpr unsigned CALL_DEPTH_MAX = 1000;
 
     clang::Preprocessor &preprocessor;
     std::vector<clang::IdentifierInfo *> undefined;
+    std::vector<clang::Token *> unjoined;
     uint64_t tokens = 0;
     uint64_t text = 0;
-    uint64_t tokens_end = HEADER_SIZE_MAX;
-    uint64_t text_end = HEADER_SIZE_MAX;
+    uint64_t tokens_end = HEADER_TOKENS_MAX;
+    uint64_t text_end = HEADER_TEXT_MAX;
+    unsigned depth = 0;
 };
 
 class MacrosAction final : public clang::PreprocessOnlyAction {
 public:
     MacrosAction(llvm::StringRef root, std::vector<MacroFound> &found) : root(root), found(found) {}
 
-    // What clang itself would not end at: a declarator past `DECLARATOR_DEPTH_MAX`, macros past `HEADER_SIZE_MAX`, or
+    // What clang itself would not end at: a declarator past `DECLARATOR_DEPTH_MAX`, macros past a limit of the meter, or
     // a `::` where an expression or a type starts, which clang 23.1.7 looks for a C++ scope behind for good.
     struct Refusal {
         std::string message;
@@ -365,7 +438,8 @@ public:
             is_start = token.is(l_paren) || (token.getIdentifierInfo() && !token.is(identifier));
             if (token.isOneOf(semi, comma, l_brace, r_brace)) depth = 0;
             if (token.isOneOf(star, l_square) && ++depth > DECLARATOR_DEPTH_MAX) {
-                refuse(token.getLocation(), "a declarator holds more than " + std::to_string(DECLARATOR_DEPTH_MAX) + " `*` and `[`");
+                auto limit = std::to_string(DECLARATOR_DEPTH_MAX);
+                refuse(token.getLocation(), "a declarator holds more than " + limit + " `*` and `[`");
             }
         };
         preprocessor.setTokenWatcher(std::move(token_watch));
@@ -374,7 +448,8 @@ public:
         preprocessor.addPPCallbacks(std::move(owned));
         clang::PreprocessOnlyAction::ExecuteAction();
         is_header_read = true;
-        if (meter.crossed && !refusal) refuse(*meter.crossed, "the macros up to here take too much to expand");
+        // What stands behind the cut says nothing true of the header.
+        if (meter.crossed) refuse(*meter.crossed, meter.excess);
         if (refusal) return;
         auto &sources = preprocessor.getSourceManager();
         // Expanding one may define another.
@@ -383,21 +458,21 @@ public:
             auto *name = const_cast<clang::IdentifierInfo *>(entry.first);
             if (const auto *information = preprocessor.getMacroInfo(name)) defined.emplace_back(name, information);
         }
+        // The first ones of the header take what all share, where clang's own table is in the order of addresses.
+        std::sort(defined.begin(), defined.end(), [&](const auto &left, const auto &right) {
+            return order_of(sources, left.second->getDefinitionLoc()) < order_of(sources, right.second->getDefinitionLoc());
+        });
         for (const auto &[name, information] : defined) {
             uint32_t offset = 0;
             auto path = path_of(sources, information->getDefinitionLoc(), offset);
             // A macro without a value, an include guard among them, is no constant.
             bool is_function_like = information->isFunctionLike();
             if (!is_under(path, root) || (!is_function_like && information->tokens_empty())) continue;
-            found.push_back(
-                {name->getName().str(), path, offset, order_of(sources, information->getDefinitionLoc()),
-                 is_function_like ? MacroKind::FunctionLike
-                                  : macro_weigh(preprocessor, meter, name, information->getDefinitionLoc())}
-            );
+            auto location = information->getDefinitionLoc();
+            auto kind = is_function_like ? MacroKind::FunctionLike : macro_weigh(preprocessor, meter, name, location);
+            auto excess = kind == MacroKind::Oversized ? meter.excess : std::string();
+            found.push_back({name->getName().str(), path, offset, order_of(sources, location), kind, excess});
         }
-        std::sort(found.begin(), found.end(), [](const MacroFound &left, const MacroFound &right) {
-            return left.order < right.order;
-        });
     }
 
 private:
@@ -694,6 +769,7 @@ private:
         row.symbol = {header.text_add(macro.name), header.file_find(macro.file), macro.offset, macro.order, true};
         row.kind = macro.kind == MacroKind::Integer ? MacroKind::Unevaluated : macro.kind;
         row.type_id = NONE;
+        row.text = header.text_add(macro.excess);
         row.fixed_bits = fixed_bits == USE_DEPENDENT ? 0 : fixed_bits;
         const clang::Expr *value = variable && !variable->isInvalidDecl() ? variable->getInit() : nullptr;
         clang::Expr::EvalResult result;

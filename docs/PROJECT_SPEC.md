@@ -11230,10 +11230,13 @@ Requirement ids point to where the rule lives now.
   of R-304, "nothing is left out in silence", and of R-337, by which a valid header never ends the compiler. A macro
   that takes more than 65,536 tokens to expand, or as many bytes of text by `#` and `##`, is left out with a warning,
   since 30 lines that each double the one before took all memory. Both are counted as clang makes them: clang tells of
-  each use before it builds it, and past the limit no name expands any more. All macros of a header have 4,194,304 of
-  each together, since clang keeps what it makes, and a header whose own lines pass that is refused at the use. A single
-  constant needs little text, so its limit is low: clang takes the square of its length to put a `\` before each quote.
-  It takes the square of an unknown name's length to look for one like it as well, so its spelling hints are off.
+  each use before it builds it, and past the limit no name expands any more. All macros of a header have 4,194,304
+  tokens and 67,108,864 bytes together, since clang keeps what it makes, and a header whose own lines pass that is
+  refused at the use, with what was counted. Its constants are weighed in the order of the header, so the last ones are
+  lost, the same on every target and in every run. The text of a constant and the result of any one `#` or `##` are held
+  to 65,536 bytes, since clang takes the square of its length to put a `\` before each quote, where a table of names
+  spells more over all its rows. Clang goes down its stack for each call in an argument of another, so 1,000 is the
+  most. It takes the square of an unknown name's length to look for one like it as well, so its spelling hints are off.
   Rejected: an estimate from the definitions, which was too low for a name that a call gives, `F()(A0)`, and too high
   for `MAX(1, MAX(2, MAX(3, MAX(4, 5))))`. A macro whose expansion holds a `::` is no constant, as C has none, and a
   header that itself writes one before a name is refused: clang 23.1.7 never ends over `(::f)` and `sizeof ::f` in C. An
@@ -11254,8 +11257,8 @@ Requirement ids point to where the rule lives now.
   end, and is the error of a file that does not read, `N0002`. The root file may be one, as a shell's `<(...)` is, and a
   directory's scope still passes over them. Rejected: to read one up to a limit of time or bytes, by which the same
   sources would give another result from run to run.
-- 2026-12-30, `component.nya_native` raised from 5,850 to 6,100 lines, `component.bind` from 1,500 to 1,550 and
+- 2026-12-30, `component.nya_native` raised from 5,850 to 6,130 lines, `component.bind` from 1,500 to 1,520 and
   `component.linking` lowered from 11,548 to 11,248, the total unchanged, decided by the agent as COMPILER_SPEC, Line
   budgets, allows. The fixes of `nya bind` stand in `clang.cpp`, where alone clang's tokens and types are seen, and
-  bring the crate to 6,044 lines and the binder to 1,514. Linking measures 868 and has the most room. Rejected: a raise
+  bring the crate to 6,109 lines and the binder to 1,508. Linking measures 868 and has the most room. Rejected: a raise
   of 2%, 117 and 30 lines, which is not enough for the crate.

@@ -21,8 +21,12 @@ pub const WRAPPER_PREFIX: &str = "nya_inline_";
 /// Clang holds a syntax tree of them all, and macros that each name the one before twice double it at each step, so a few
 /// lines of a header would take all memory.
 pub const MACRO_SIZE_MAX: u32 = 1 << 16;
-/// The same of all macros of a header together, those its own lines use among them.
-pub const HEADER_SIZE_MAX: u32 = 1 << 22;
+/// The most tokens of all macros of a header together, those its own lines use among them.
+pub const HEADER_TOKENS_MAX: u32 = 1 << 22;
+/// The most bytes of text of them all, which clang keeps too, and which a table of names takes more of.
+pub const HEADER_TEXT_MAX: u32 = 1 << 26;
+/// The most bytes one `#` or `##` spells: clang takes the square of them to put a `\` before each quote.
+pub const SPELLING_SIZE_MAX: u32 = 1 << 16;
 /// No row, no file or no width.
 pub const NONE: u32 = u32::MAX;
 
@@ -255,7 +259,7 @@ pub struct Macro {
     pub symbol: Symbol,
     /// An integer's two's complement bits or an `f64`'s.
     pub bits: u64,
-    /// A string's bytes, without its closing zero.
+    /// A string's bytes, without its closing zero, or why an `Oversized` one is.
     pub text: Text,
     pub kind: MacroKind,
     /// Its value's type, `NONE` for a kind without a number.

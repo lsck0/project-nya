@@ -79,29 +79,44 @@ fn r304_a_macro_too_large_for_clang_is_told_of() {
         format!("#define G{defined}\n#define A0 {first}\n{steps}")
     };
     let long = format!("(x{})", " + x".repeat(200));
+    let nesting = |depth: u32| {
+        let steps: String = (1..=depth).map(|index| format!("#define A{index} ID(A{})\n", index - 1)).collect();
+        format!("#define ID(x) x\n#define A0 1\n{steps}")
+    };
+    let tokens = "it takes more than 65536 tokens to expand";
+    let text = "it spells more than 65536 bytes of text by `#` and `##`";
     let headers = [
-        (chain(&|before| format!("F()(A{before})")), "A40"),
-        (chain(&|before| format!("CALL(TW, A{before})")), "A40"),
-        (format!("#define T(x) {long}\n#define CALL(f, x) f(x)\n#define TALL CALL(T, CALL(T, CALL(T, 1)))\n"), "TALL"),
-        (format!("#define T(x) {long}\n#define U(x) T(T(x))\n#define TALL U(U(U(U(U(1)))))\n"), "TALL"),
-        (format!("#define TALL {}\n", "1 +".repeat(70_000) + "1"), "TALL"),
+        (chain(&|before| format!("F()(A{before})")), "A40", tokens),
+        (chain(&|before| format!("CALL(TW, A{before})")), "A40", tokens),
+        (
+            format!("#define T(x) {long}\n#define CALL(f, x) f(x)\n#define TALL CALL(T, CALL(T, CALL(T, 1)))\n"),
+            "TALL",
+            tokens,
+        ),
+        (format!("#define T(x) {long}\n#define U(x) T(T(x))\n#define TALL U(U(U(U(U(1)))))\n"), "TALL", tokens),
+        (format!("#define TALL {}\n", "1 +".repeat(70_000) + "1"), "TALL", tokens),
         // One token whose text doubles.
-        (doubling("(a) G_(a)\n#define G_(a) a##a", "x"), "A40"),
-        (doubling("(a) G_(a)\n#define G_(a) #a", "\"x\""), "A40"),
-        (doubling("(a) G_(a, 1)\n#define G_(a, ...) #__VA_OPT__(a a)", "\"x\""), "A40"),
+        (doubling("(a) G_(a)\n#define G_(a) a##a", "x"), "A40", text),
+        (doubling("(a) G_(a)\n#define G_(a) #a", "\"x\""), "A40", text),
+        (doubling("(a) G_(a, 1)\n#define G_(a, ...) #__VA_OPT__(a a)", "\"x\""), "A40", text),
         // A name that an argument still open repeats.
         (
             format!("#define X {}\n#define ID(x) x\n#define TALL ID({})\n", "1 ".repeat(10_000), "X ".repeat(1_000)),
             "TALL",
+            tokens,
         ),
+        // Clang holds the whole argument again at each call.
+        (format!("#define ID(x) x\n#define DEEP {}1{}\n", "ID(".repeat(10_000), ")".repeat(10_000)), "DEEP", tokens),
+        // Clang goes down its stack for each call in an argument of another.
+        (nesting(1_010), "A1010", "the calls of macros here nest more than 1000 deep"),
     ];
-    for (header, last) in headers {
+    for (header, last, reason) in headers {
         let binding = bind_text("tall", &format!("{header}#define KEPT 7\n"));
         let text = &binding.interfaces[0].text;
         assert!(text.contains("pub const KEPT: c_int = 7;"), "{header:.200}: {text}");
         assert!(!text.contains(&format!("{last}:")), "{header:.200}: {text}");
-        let told = format!("`{last}` is not bound: it takes more than 65536 tokens or bytes of text to expand");
-        let is_told = binding.diagnostics.iter().any(|found| found.message.starts_with(&told));
+        let told = format!("`{last}` is not bound: {reason}");
+        let is_told = binding.diagnostics.iter().any(|found| found.message == told);
         assert!(is_told, "{header:.200}: {:?}", binding.diagnostics);
     }
 }
@@ -112,18 +127,58 @@ fn r304_a_header_whose_own_uses_are_too_large_is_an_error() {
     let steps: String = (1..=40).map(|index| format!("#define A{index} (A{0} + A{0})\n", index - 1)).collect();
     let uses: String = (0..200).map(|index| format!("static const int x{index} = A16;\n")).collect();
     let table: String = (0..20_000).map(|index| format!("ROW({index}) ")).collect();
-    let enumerated = format!("#define ROWS {table}\n#define ROW(x) NAME_##x,\nenum Row {{ ROWS }};\n");
-    for (header, is_refused) in [
-        (format!("#define A0 1\n{steps}static const int x = A40;\n#ifndef A0\n#error lost\n#endif\n"), true),
-        (format!("#define A0 1\n{steps}{uses}"), true),
-        (enumerated, false),
+    let enums: String = (0..8)
+        .map(|index| format!("#define ROW(x) NAME_{index}_##x,\nenum Row{index} {{ ROWS }};\n#undef ROW\n"))
+        .collect();
+    let string =
+        |length: usize| format!("#define S(x) #x\nstatic const char *const s = S(\"{}\");\n", "a".repeat(length));
+    let deep = |depth: usize| {
+        format!("#define ID(x) x\nstatic const int x = {}1{};\n", "ID(".repeat(depth), ")".repeat(depth))
+    };
+    let tokens = "the macros up to here take more than 4194304 tokens to expand";
+    let text = "the macros up to here spell more than 67108864 bytes of text by `#` and `##`";
+    let result = "a `#` or `##` here spells more than 65536 bytes";
+    for (header, reason) in [
+        (format!("#define A0 1\n{steps}static const int x = A40;\n#ifndef A0\n#error lost\n#endif\n"), Some(tokens)),
+        (format!("#define A0 1\n{steps}{uses}"), Some(tokens)),
+        // What the cut leaves is no mistake of the header.
+        (format!("#define A0 1\n{steps}int x = A40;\nint y = (::f);\n"), Some(tokens)),
+        (string(65_536), Some(result)),
+        (string(65_000), None),
+        (format!("#define P(x) {}x\nint P(1);\n", "abc##".repeat(30_000)), Some(text)),
+        (format!("#define P(x) {}x\nint P(1);\n", ("a".repeat(64) + "##").repeat(1_100)), Some(result)),
+        (deep(10_000), Some(tokens)),
+        (deep(1_000), None),
+        (format!("#define ROWS {table}\n{enums}"), None),
     ] {
         let binding = bind_text("used", &header);
-        assert_eq!(binding.interfaces.is_empty(), is_refused, "{header:.80}: {:?}", binding.diagnostics);
+        assert_eq!(binding.interfaces.is_empty(), reason.is_some(), "{header:.80}: {:?}", binding.diagnostics);
         let messages: Vec<&str> = binding.diagnostics.iter().map(|found| found.message.as_str()).collect();
-        let is_told = messages == ["the macros up to here take too much to expand"];
-        assert_eq!(is_told, is_refused, "{header:.80}: {messages:?}");
+        assert!(reason.is_none_or(|reason| messages == [reason]), "{header:.80}: {messages:?}");
     }
+}
+
+/// All macros of a header share one size, which its first ones take, on every target and in every run alike.
+#[test]
+fn r304_a_header_past_its_size_loses_its_last_macros() {
+    let steps: String = (1..=12).map(|index| format!("#define A{index} (A{0} + A{0})\n", index - 1)).collect();
+    let values: String = (0..200).map(|index| format!("#define V{index} A12\n")).collect();
+    let header = format!("#define A0 1\n{steps}{values}");
+    let binding = bind_text("shared", &header);
+    let [interface] = binding.interfaces.as_slice() else {
+        panic!("the targets differ: {:?}", binding.diagnostics);
+    };
+    let is_bound = |index: usize| interface.text.contains(&format!("pub const V{index}: c_int = 4096;"));
+    let count = (0..200).take_while(|&index| is_bound(index)).count();
+    assert!((100..200).contains(&count), "{count} are bound");
+    for index in count..200 {
+        let told = format!("`V{index}` is not bound: the macros up to here take more than 4194304 tokens to expand");
+        assert!(!is_bound(index), "V{index}");
+        assert!(binding.diagnostics.iter().any(|found| found.message == told), "{told}");
+    }
+    let again = bind_text("shared", &header);
+    assert_eq!(again.interfaces, binding.interfaces);
+    assert_eq!(format!("{:?}", again.diagnostics), format!("{:?}", binding.diagnostics));
 }
 
 /// A macro is as large as what it expands to and not as what its text might, whatever it leaves unused.

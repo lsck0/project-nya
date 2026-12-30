@@ -21,8 +21,8 @@ use harness::log::Level;
 use harness::meter::{Owner, owner_enter};
 use harness::sim::{FileSystem, Platform};
 use nya_native::clang::{
-    self, C_LIBRARY_HEADERS, Enum, Field, Function, HEADER_SIZE_MAX, Header, HeaderFile, MACRO_SIZE_MAX, Macro,
-    MacroKind, NONE, Obstacle, Record, Symbol, Text, Type, TypeKind, WRAPPER_PREFIX, header_read,
+    self, C_LIBRARY_HEADERS, Enum, Field, Function, Header, HeaderFile, Macro, MacroKind, NONE, Obstacle, Record,
+    Symbol, Text, Type, TypeKind, WRAPPER_PREFIX, header_read,
 };
 use serde_json::{Map, Value};
 
@@ -1739,13 +1739,7 @@ impl<'header> Writer<'header> {
                 let reason = "clang evaluates it to no constant";
                 return self.tell(found.symbol, written, ItemKind::Valueless, reason);
             }
-            MacroKind::Oversized => {
-                let reason = format!(
-                    "it takes more than {MACRO_SIZE_MAX} tokens or bytes of text to expand, or its header more than \
-                     {HEADER_SIZE_MAX}"
-                );
-                return self.skip(found.symbol, written, &reason);
-            }
+            MacroKind::Oversized => return self.skip(found.symbol, written, self.header.text(found.text)),
             MacroKind::Formless => None,
             MacroKind::String => {
                 string_literal(self.header.bytes(found.text)).map(|literal| ("*u8".to_owned(), literal))
