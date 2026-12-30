@@ -30,6 +30,7 @@
 #include "clang/Lex/Preprocessor.h"
 #include "llvm/ADT/DenseMap.h"
 #include "llvm/ADT/StringSet.h"
+#include "llvm/Support/MathExtras.h"
 #include "llvm/Support/MemoryBuffer.h"
 #include "llvm/Support/Path.h"
 #include "llvm/Support/VirtualFileSystem.h"
@@ -100,6 +101,9 @@ constexpr unsigned VALUES_LINE = 3;
 constexpr uint32_t USE_DEPENDENT = UINT32_MAX;
 // The most `*` and `[` one declarator holds; clang bounds its parentheses alone, and recurses over each.
 constexpr unsigned DECLARATOR_DEPTH_MAX = 1000;
+// The most tokens a macro that is evaluated expands to. Clang holds a syntax tree of them all, and macros that each name
+// the one before twice double it at each step, so a few lines of a header would take all memory.
+constexpr uint64_t MACRO_TOKENS_MAX = 1 << 16;
 // `clang::WRAPPER_PREFIX` of `clang.rs`.
 constexpr llvm::StringLiteral WRAPPER_PREFIX = "nya_inline_";
 
@@ -239,6 +243,65 @@ private:
     Header &header;
 };
 
+// How many tokens each macro expands to, never fewer than clang makes: what stands in the parentheses behind a macro's
+// name counts once for each token of that macro, as if every one were its parameter.
+class MacroSizes {
+public:
+    explicit MacroSizes(clang::Preprocessor &preprocessor) : preprocessor(preprocessor) {}
+
+    // The macros that `asked` names are weighed before it, by a list and not by recursion, since a header chains any
+    // number of them.
+    uint64_t size_of(const clang::MacroInfo &asked) {
+        struct Pending {
+            const clang::MacroInfo *macro;
+            size_t token;
+        };
+        std::vector<Pending> pending;
+        if (sizes.try_emplace(&asked, UINT64_MAX).second) pending.push_back({&asked, 0});
+        while (!pending.empty()) {
+            auto &[macro, token] = pending.back();
+            const clang::MacroInfo *unweighed = nullptr;
+            for (; token < macro->getNumTokens() && !unweighed; token++) {
+                const auto *named = macro_named(macro->tokens()[token]);
+                // One that is met again before it is weighed names itself through others and keeps no bound.
+                if (named && sizes.try_emplace(named, UINT64_MAX).second) unweighed = named;
+            }
+            if (unweighed) {
+                pending.push_back({unweighed, 0});
+                continue;
+            }
+            sizes[macro] = tokens_weigh(*macro);
+            pending.pop_back();
+        }
+        return sizes.lookup(&asked);
+    }
+
+private:
+    const clang::MacroInfo *macro_named(const clang::Token &token) {
+        auto *identifier = token.getIdentifierInfo();
+        return identifier ? preprocessor.getMacroInfo(identifier) : nullptr;
+    }
+
+    uint64_t tokens_weigh(const clang::MacroInfo &macro) {
+        uint64_t total = 0;
+        uint64_t before = 1;
+        llvm::SmallVector<uint64_t> factors{1};
+        for (const auto &token : macro.tokens()) {
+            const auto *named = macro_named(token);
+            // C does not expand a macro's own name inside it.
+            uint64_t own = named && named != &macro ? std::max<uint64_t>(sizes.lookup(named), 1) : 1;
+            if (token.is(clang::tok::r_paren) && factors.size() > 1) factors.pop_back();
+            total = llvm::SaturatingMultiplyAdd(factors.back(), own, total);
+            if (token.is(clang::tok::l_paren)) factors.push_back(llvm::SaturatingMultiply(factors.back(), before));
+            before = own;
+        }
+        return total;
+    }
+
+    clang::Preprocessor &preprocessor;
+    llvm::DenseMap<const clang::MacroInfo *, uint64_t> sizes;
+};
+
 class MacrosAction final : public clang::PreprocessOnlyAction {
 public:
     MacrosAction(llvm::StringRef root, std::vector<MacroFound> &found) : root(root), found(found) {}
@@ -284,6 +347,7 @@ public:
                 }
             }
         }
+        MacroSizes sizes(preprocessor);
         for (const auto &[name, information] : defined) {
             uint32_t offset = 0;
             auto path = path_of(sources, information->getDefinitionLoc(), offset);
@@ -292,7 +356,7 @@ public:
             if (!is_under(path, root) || (!is_function_like && information->tokens_empty())) continue;
             found.push_back(
                 {name, path, offset, order_of(sources, information->getDefinitionLoc()), is_function_like,
-                 !is_function_like && !unbalanced.contains(name)}
+                 !is_function_like && !unbalanced.contains(name) && sizes.size_of(*information) <= MACRO_TOKENS_MAX}
             );
         }
         std::sort(found.begin(), found.end(), [](const MacroFound &left, const MacroFound &right) {

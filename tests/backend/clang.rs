@@ -42,3 +42,26 @@ fn r304_a_header_that_ends_inside_a_declaration_is_an_error() {
         assert!(binding.diagnostics.iter().any(|found| found.severity == Severity::Error), "{header}");
     }
 }
+
+/// C allows each of these, since none is ever used.
+#[test]
+fn r304_a_macro_of_more_tokens_than_clang_can_hold_is_no_constant() {
+    let plain = |before: u32| format!("(A{before} + A{before})");
+    let called = |before: u32| format!("TWICE(A{before})");
+    let nested = format!("#define NESTED {}1{}\n", "TWICE(".repeat(40), ")".repeat(40));
+    let mut mutual = String::new();
+    for index in 0..40 {
+        let _ = writeln!(mutual, "#define A{index} (A{} + A{})", (index + 1) % 40, (index + 7) % 40);
+    }
+    let doubled = |double: &dyn Fn(u32) -> String| {
+        let steps: String = (1..40).map(|index| format!("#define A{index} {}\n", double(index - 1))).collect();
+        format!("#define A0 1\n{steps}")
+    };
+    for hostile in [doubled(&plain), doubled(&called), nested, mutual] {
+        let header = format!("#define TWICE(x) (x + x)\n{hostile}#define KEPT TWICE(TWICE(2))\n#define SELF SELF\n");
+        let binding = bind_text("doubled", &header);
+        let text = &binding.interfaces[0].text;
+        assert!(text.contains("pub const KEPT: c_int = 8;"), "{hostile:.80}: {text}");
+        assert!(!text.contains("A39") && !text.contains("NESTED"), "{hostile:.80}: {text}");
+    }
+}
