@@ -129,6 +129,39 @@ fn a_type_past_the_largest_size_is_one_error() {
     }
 }
 
+/// A pointer to a type past the largest size is no error until something reaches a part of what it points to, steps over
+/// it or gives it to a generic function, whose own body then has none, R-330.
+#[test]
+fn a_part_of_a_type_past_the_largest_size_is_one_error_behind_a_pointer() {
+    let declarations = "const Large := struct(T: type) {\n    items: T[18446744073709551615];\n    last: u8;\n};\n\n\
+                        const Either := union(T: type) {\n    items: T[18446744073709551615];\n    none;\n};\n";
+    let generics = "const last_read := fn(large: $P) -> u8 {\n    return large.last;\n};\n\n\
+                    const passed := fn(large: $P) -> u8 {\n    return last_read(large);\n};\n\n\
+                    const own_read := fn(large: *Large($T)) -> u8 {\n    return large.last;\n};\n";
+    for (statement, errors) in [
+        ("let kept := large;", 0),
+        ("let item := plain[1];", 1),
+        ("let last := large.last;", 1),
+        ("large.last = 3;", 1),
+        ("let last := &large.last;", 1),
+        ("let item := large.items[1];", 1),
+        ("let next := meta.element(large, 1);", 1),
+        ("let taken := many[1..];", 1),
+        ("let last := passed(large);", 1),
+        ("let last := own_read(large);", 1),
+        ("switch either { case .items: { }; case .none: { }; }", 1),
+    ] {
+        let source = format!(
+            "{TYPES}\n{declarations}\n{generics}\nconst f := fn(large: *mut Large(u8), many: Slice(*Large(u8)), \
+             either: *Either(u8), plain: *u8[18446744073709551615]) {{\n    {statement}\n}};\n"
+        );
+        let (_, code, diagnostics) = check_run(&platform_with_std(Seed(0)), source.as_bytes());
+        assert_eq!((code, diagnostics.len()), (errors as u8, errors), "{statement}: {diagnostics:?}");
+        let codes = diagnostics.iter().all(|diagnostic| diagnostic["code"] == Code::TypeTooLarge.to_string());
+        assert!(codes, "{statement}: {diagnostics:?}");
+    }
+}
+
 /// A default's own mistake stands beside the cycle it is part of, R-142.
 #[test]
 fn a_default_of_a_cycle_keeps_its_other_error() {

@@ -3785,8 +3785,9 @@ const Permissions := flags(Permission);
       offsets on every executor and target. Padding has no value: nothing reads it but a byte copy, and a copy of a
       value moves its padding bytes as they are. A type is at most 2^61 - 1 bytes on every target, so its bits fit a
       `u64`; a larger one is one error at the name of the first declaration whose parts each have a size, never at a
-      type that holds it. The values one function keeps on its stack take at most 2^31 - 1 bytes on every target, an
-      error at its name past it; a larger value is reached through a pointer.
+      type that holds it. An instance of a type constructor has no declaration of its own, so the function that holds
+      one, or that reads a part of one behind a pointer, has the error. The values one function keeps on its stack take
+      at most 2^31 - 1 bytes on every target, an error at its name past it; a larger value is reached through a pointer.
 - [ ] **R-331** `meta.bytes(&value)` views a value as a `Slice(*u8)`, and `meta.bytes_mut(&mut value)` as a
       `Slice(*mut u8)`, only for a type in the induced shape `Plain`, R-237: no padding, no pointer and every bit
       pattern valid, R-329, so `u32[4]`, `f32x4` and a padless `@c_layout` struct are members and a struct with an enum

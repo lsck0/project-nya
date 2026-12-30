@@ -11438,3 +11438,9 @@ Requirement ids point to where the rule lives now.
   one's program, as it did before; to be mended by running the file the link made. A killed build leaves its `<16 hex
   digits>` files in `out/cache/`, and nothing removes them, so they add up until `out/` is deleted; the cache of R-017,
   which has to know what no build uses any more, is to remove them too.
+- 2026-12-30, where a type of a type constructor past the largest size is reported, decided by the agent under the
+  principles of R-330, R-337 (no crash on a program) and R-142: a pointer to one is no error. A body that reads a part
+  of what it points to, steps over it or gives it to a generic function has the one error, `N0025`. An instance whose
+  arguments or parameters bring such a type has none, since its caller has it, so no error stands in `std` for a type of
+  the program. Rejected: the error wherever such a pointer is written, since a declaration that only passes one on needs
+  no size.

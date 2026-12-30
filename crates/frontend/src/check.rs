@@ -1475,7 +1475,7 @@ fn body_copy_read<'read>(
         let _owner = owner_enter(meter::Owner::Assertion);
         checker.rows_complete_assert(block);
     }
-    sizes_checked(db, instance, Some(function.result), checker.body)
+    sizes_checked(db, instance, &function.parameters, Some(function.result), checker.body)
 }
 
 /// `body_check`'s body: `body_build` with why an entry that the body asked for has no answer.
@@ -1531,19 +1531,73 @@ pub(crate) fn constant_body_build(db: Db<'_>, declaration: Declaration, seen: Se
     };
     let statements = [checker.body.statements.len() as u32; 2];
     checker.body.blocks.push(Block { statements, value: Some(value) });
-    sizes_checked(db, holder, declared, checker.body)
+    sizes_checked(db, holder, &[], declared, checker.body)
+}
+
+/// The arguments of an instance and what those that are pointers point to.
+fn types_named(db: Db<'_>, instance: Instance) -> impl Iterator<Item = Type> + Clone + '_ {
+    let named = instance.arguments(db).iter();
+    named.flat_map(move |&argument| std::iter::once(argument).chain(argument.pointee(db).map(|(pointee, _)| pointee)))
+}
+
+/// Whether the arguments or the `parameters` of an instance bring a type past the largest size, which its caller reports.
+fn is_large_type_given(db: Db<'_>, holder: Instance, parameters: &[Type]) -> bool {
+    let taken = parameters.iter().filter_map(|&parameter| Some(parameter.pointee(db)?.0));
+    !holder.arguments(db).is_empty()
+        && types_named(db, holder).chain(taken).any(|given| layout::type_passes_size_max(db, given))
+}
+
+/// The types that a body reaches through a pointer, reading a part of one, stepping over one or giving one to a generic
+/// function.
+fn types_reached<'body>(db: Db<'body>, body: &'body CheckedBody) -> impl Iterator<Item = Type> + Clone + 'body {
+    let pointee = move |pointer: Type| Some(pointer.pointee(db)?.0);
+    let is_generic =
+        move |callee: u32| body.callees.get(callee as usize).is_some_and(|callee| !callee.arguments(db).is_empty());
+    let places = body.places.iter().zip(&body.place_types);
+    let read = places.filter(|(place, _)| matches!(place, Place::Pointee(_))).map(|(_, &written)| written);
+    let steps = body.expressions.iter().zip(&body.types);
+    let steps = steps.filter(|(row, _)| matches!(row, Expression::Element { .. } | Expression::Dangling));
+    let stepped = steps.filter_map(move |(_, &pointer)| pointee(pointer));
+    let passed = body.expressions.iter().flat_map(move |&row| match row {
+        Expression::Call { callee, arguments } if is_generic(callee) => body.list(arguments),
+        _ => &[],
+    });
+    let passed = passed.filter_map(move |&argument| pointee(body.converted[argument as usize]));
+    let given = body.callees.iter().flat_map(move |&callee| types_named(db, callee));
+    read.chain(body.pattern_types.iter().copied()).chain(stepped).chain(passed).chain(given)
 }
 
 /// The body with the error of a generic type past the largest size or nested too deep, which has no declaration of its
-/// own to report it, so the first body that holds it does; `written` is the type its declaration writes for its value.
-fn sizes_checked(db: Db<'_>, holder: Instance, written: Option<Type>, mut body: CheckedBody) -> CheckedBody {
+/// own to report it, so the first body that holds it does; `parameters` are those of its function, and `written` is the
+/// type its declaration writes for its value.
+fn sizes_checked(
+    db: Db<'_>,
+    holder: Instance,
+    parameters: &[Type],
+    written: Option<Type>,
+    mut body: CheckedBody,
+) -> CheckedBody {
+    let error = size_diagnostic(db, holder, parameters, written, &body);
+    body.diagnostics.extend(error);
+    body
+}
+
+fn size_diagnostic(
+    db: Db<'_>,
+    holder: Instance,
+    parameters: &[Type],
+    written: Option<Type>,
+    body: &CheckedBody,
+) -> Option<Diagnostic> {
     let declaration = holder.declaration(db);
     let locals = body.locals.iter().map(|local| local.local_type);
     let is_written = || written.is_some_and(|written| layout::deep_type_within(db, written).is_some());
-    let held = written.into_iter().chain(locals).chain(body.types.iter().copied());
-    let error = held.clone().filter(|&written| layout::type_passes_size_max(db, written)).find_map(|large| {
+    let own = written.into_iter().chain(locals).chain(body.types.iter().copied());
+    let held = own.chain(types_reached(db, body));
+    held.clone().filter(|&written| layout::type_passes_size_max(db, written)).find_map(|large| {
         let Some(deep) = layout::deep_type_within(db, large) else {
-            return too_large(db, declaration, &type_name(db, large));
+            let is_given = is_large_type_given(db, holder, parameters);
+            return if is_given { None } else { too_large(db, declaration, &type_name(db, large)) };
         };
         if depth::is_deep_type_reported(db, held.clone())
             || depth::is_over_deep_type(db, holder)
@@ -1552,9 +1606,7 @@ fn sizes_checked(db: Db<'_>, holder: Instance, written: Option<Type>, mut body: 
             return None;
         }
         depth::deep_type_diagnostic(db, declaration, deep)
-    });
-    body.diagnostics.extend(error);
-    body
+    })
 }
 
 impl<'checker> BodyChecker<'checker> {
