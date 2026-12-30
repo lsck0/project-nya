@@ -450,6 +450,28 @@ mod tests {
         });
     }
 
+    /// The first small call that glibc refuses is answered from the spare, as glibc itself needs it.
+    #[test]
+    fn a_small_call_that_glibc_refuses_is_answered_from_the_spare() {
+        const RLIMIT_AS: c_int = 9;
+        unsafe extern "C" {
+            fn setrlimit(resource: c_int, limits: *const [u64; 2]) -> c_int;
+            fn __libc_malloc(bytes: usize) -> *mut c_void;
+        }
+        in_child("a_small_call_that_glibc_refuses_is_answered_from_the_spare", || {
+            let held = crate::reserve::address_space_bytes() as u64;
+            // SAFETY: the limits are the soft and the hard one, and the blocks are kept until the process ends.
+            unsafe {
+                assert_eq!(setrlimit(RLIMIT_AS, &[held, u64::MAX]), 0);
+                while !__libc_malloc(1_000).is_null() {}
+                while !__libc_malloc(16).is_null() {}
+                let answered = [malloc(1_000), malloc(1_000)];
+                assert_eq!(setrlimit(RLIMIT_AS, &[u64::MAX; 2]), 0);
+                assert!(answered.iter().all(|block| !block.is_null()), "{answered:?}");
+            }
+        });
+    }
+
     /// An alignment that is no power of two is rounded up to one, as glibc's `memalign` does: 48 gives a block of 64. The
     /// block it gets is a power of two in size, so this held before; the test keeps it so.
     #[test]

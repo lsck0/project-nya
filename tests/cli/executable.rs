@@ -760,6 +760,60 @@ fn a_signal_in_the_compiler_exits_4_with_its_report() {
     }
 }
 
+const LIMIT_STEP_BYTES: u64 = 16 << 20;
+const LIMIT_STEPS: u64 = 20;
+
+/// `nya` with `words`, stopped after a minute, where it may hold `address_bytes` of address space.
+fn memory_limited(nya: &str, words: &[&str], address_bytes: u64) -> ProcessCommand {
+    let script = "ulimit -S -v $(($1 / 1024)) && shift && exec timeout 60 \"$0\" \"$@\"";
+    let limit = address_bytes.to_string();
+    let arguments = ["-c", script, nya, &limit].into_iter().chain(words.iter().copied());
+    crate::process::core_limited(&ProcessCommand {
+        program: "bash".into(),
+        arguments: arguments.map(str::to_owned).collect(),
+        directory: None,
+        environment: Vec::new(),
+    })
+}
+
+/// Under any limit on its address space `nya` answers or ends as Failure modes 9 says, exit 4 with the bytes it asked
+/// for and a report, or exit 3 where its threads cannot start: never by a signal, and never in silence. The limits begin
+/// where the dynamic loader finds room for the libraries.
+#[test]
+fn memory_the_machine_refuses_ends_in_an_exit_code_that_says_so() {
+    let platform = Platform::real();
+    let nya = nya_path(&platform);
+    let directory = Path::new(PROGRAM_DIRECTORY).join("memory_refused");
+    files_remove(platform.files.as_ref(), &directory).expect("the last run's project is removed");
+    let functions: String = (0..4_000)
+        .map(|index| format!("const value_{index} := fn(left: u64) -> u64 {{\n    return left + {index};\n}};\n\n"))
+        .collect();
+    let path = directory.join("main.nl");
+    let source = format!("scope main;\n\n{functions}const main := fn() {{\n}};\n");
+    platform.files.write(&path, source.as_bytes()).expect("the program writes");
+    let limited_run = |words: &[&str], address_bytes: u64| {
+        platform.processes.run(&memory_limited(&nya, words, address_bytes)).expect("nya runs under a limit")
+    };
+    let least = (1..100)
+        .map(|step| step * LIMIT_STEP_BYTES)
+        .find(|bytes| limited_run(&["version"], *bytes).code == Some(0))
+        .expect("the libraries of nya fit 1.6 GB");
+    let mut refusals_named = 0;
+    for (command, threads) in [("check", "1"), ("check", "3"), ("build", "1")] {
+        for step in 1..=LIMIT_STEPS {
+            let address_bytes = least + step * LIMIT_STEP_BYTES;
+            let output = limited_run(&[command, &path.to_string_lossy(), "-compiler_threads", threads], address_bytes);
+            let error = String::from_utf8_lossy(&output.stderr);
+            let run =
+                format!("nya {command} on {threads} threads in {address_bytes} bytes: {:?}: {error}", output.code);
+            assert!(matches!(output.code, Some(0 | 1 | 3 | 4)), "{run}");
+            assert!(output.code != Some(4) || error.contains("internal error: "), "{run}");
+            refusals_named += u32::from(output.code == Some(4) && error.contains("no memory for "));
+        }
+    }
+    assert!(refusals_named > 0, "no limit refused the compiler's own work");
+}
+
 #[test]
 fn r267_core_program_compiles_to_a_native_executable() {
     let run = program_run("r267_core", CORE);

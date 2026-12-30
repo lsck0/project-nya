@@ -308,7 +308,8 @@ struct Running {
     project: bool,
 }
 
-/// Why a job gives no answer. `Refused` holds why what the client asks for would be wrong.
+/// Why a job gives no answer. `Refused` holds why what the client asks for would be wrong. After `OutOfMemory` the machine
+/// would refuse the rest of the work too.
 enum Stop {
     /// `$/cancelRequest` reached it.
     Cancelled,
@@ -318,6 +319,7 @@ enum Stop {
     Later(&'static str),
     /// It panicked.
     Failed(String),
+    OutOfMemory(String),
     Refused(String),
 }
 
@@ -326,7 +328,7 @@ impl Stop {
     fn failure(&self) -> Option<String> {
         match self {
             Self::Later(phase) => Some(later_message(phase)),
-            Self::Failed(message) | Self::Refused(message) => Some(message.clone()),
+            Self::Failed(message) | Self::OutOfMemory(message) | Self::Refused(message) => Some(message.clone()),
             Self::Cancelled | Self::Edited => None,
         }
     }
@@ -356,13 +358,15 @@ impl Shared {
 
     /// Runs `work` in the crash funnel, COMPILER_SPEC, The crash funnel.
     fn catch<Answer>(&self, work: impl FnOnce() -> Answer) -> Result<Answer, Stop> {
+        let told = |message: String, report: PathBuf| {
+            harness::log!(Level::Error, "lsp.crash", text = &message);
+            format!("internal error: {message}, the crash report: {}", report.display())
+        };
         crash::catch_once(&self.context, &self.platform, &self.crashes, AssertUnwindSafe(work)).map_err(|crash| {
             match crash {
                 Crash::NotSupported(phase) => Stop::Later(phase),
-                Crash::Internal { message, report } => {
-                    harness::log!(Level::Error, "lsp.crash", text = &message);
-                    Stop::Failed(format!("internal error: {message}, the crash report: {}", report.display()))
-                }
+                Crash::Internal { message, report } => Stop::Failed(told(message, report)),
+                Crash::OutOfMemory { message, report } => Stop::OutOfMemory(told(message, report)),
             }
         })
     }
@@ -1800,7 +1804,7 @@ fn stop_error(stop: Stop) -> (ErrorCode, String) {
         Stop::Cancelled => (ErrorCode::RequestCanceled, "cancelled by the client".to_owned()),
         Stop::Edited => (ErrorCode::ContentModified, "the document changed".to_owned()),
         Stop::Later(phase) => (ErrorCode::InternalError, later_message(phase)),
-        Stop::Failed(message) => (ErrorCode::InternalError, message),
+        Stop::Failed(message) | Stop::OutOfMemory(message) => (ErrorCode::InternalError, message),
         Stop::Refused(reason) => (ErrorCode::RequestFailed, reason),
     }
 }
@@ -2225,6 +2229,7 @@ impl Reader {
                 }
                 Ok(Some(found))
             }
+            Err(stop @ Stop::OutOfMemory(_)) => Err(stop),
             Err(stop) => {
                 let Some(message) = stop.failure() else { return Err(stop) };
                 report.fail(at, message);

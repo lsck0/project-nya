@@ -23,6 +23,7 @@ mod memory;
 mod meter;
 #[path = "../process.rs"]
 mod process;
+mod reserve;
 mod trap_report;
 mod triangle;
 #[path = "../../benches/watch_session.rs"]

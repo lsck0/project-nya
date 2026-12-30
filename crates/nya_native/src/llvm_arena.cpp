@@ -226,6 +226,20 @@ inline bool is_stale(Arena *arena, const void *block) {
 // Whether the slice is the calling thread's, its part still running, though a door may have it paused.
 inline bool is_own(Arena *arena) { return arena == open_arena || arena == paused_arena; }
 
+// Kept back on glibc's heap from the start: glibc registers a thread-local destructor with a `calloc` whose refusal it
+// takes for fatal, so the first refused call gives this back and asks once more.
+constexpr size_t SPARE_BYTES = 64 << 10;
+std::atomic<void *> spare;
+
+__attribute__((constructor)) void spare_take() { spare.store(__libc_malloc(SPARE_BYTES)); }
+
+bool spare_give(size_t wanted) {
+    if (wanted >= SPARE_BYTES) return false;
+    void *kept = spare.exchange(nullptr);
+    __libc_free(kept);
+    return kept != nullptr;
+}
+
 [[noreturn]] void escape_abort(const char *message) {
     (void)!write(STDERR_FILENO, message, strlen(message));
     abort();
@@ -455,8 +469,9 @@ void nya_arena_close(int index) {
 
 __attribute__((visibility("default"))) void *malloc(size_t size) noexcept {
     Arena *arena = open_arena;
-    if (__builtin_expect(arena == nullptr, 0)) return __libc_malloc(size);
-    return block_alloc(arena, size);
+    if (__builtin_expect(arena != nullptr, 1)) return block_alloc(arena, size);
+    void *block = __libc_malloc(size);
+    return __builtin_expect(!block, 0) && spare_give(size) ? __libc_malloc(size) : block;
 }
 
 __attribute__((visibility("default"))) void free(void *block) noexcept {
@@ -467,7 +482,10 @@ __attribute__((visibility("default"))) void free(void *block) noexcept {
 }
 
 __attribute__((visibility("default"))) void *calloc(size_t number, size_t size) noexcept {
-    if (!open_arena) return __libc_calloc(number, size);
+    if (!open_arena) {
+        void *block = __libc_calloc(number, size);
+        return __builtin_expect(!block, 0) && number < SPARE_BYTES && spare_give(number * size) ? __libc_calloc(number, size) : block;
+    }
     size_t bytes;
     if (__builtin_mul_overflow(number, size, &bytes)) {
         errno = ENOMEM;

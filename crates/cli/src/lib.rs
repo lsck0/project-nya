@@ -12,7 +12,7 @@ use std::borrow::Cow;
 use std::cell::Cell;
 use std::collections::{BTreeMap, BTreeSet};
 use std::io;
-use std::panic::AssertUnwindSafe;
+use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU8, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
@@ -42,10 +42,11 @@ use harness::crash::{self, Crash, CrashContext, NotSupported, PanicRecord};
 use harness::invariant::{Broken, Invariants, Law, LawCheck, MEMORY_LAWS, Sample};
 use harness::jobs::{
     self, BatchItems, Claims, Executor, SimulatedExecutor, THREAD_COUNT_MAX, ThreadExecutor, batch_run,
-    batch_worker_count, item_count, lock,
+    batch_worker_count, item_count, lock, lock_for_a_moment,
 };
 use harness::log::Level;
 use harness::meter::{Owner, owner_enter};
+use harness::reserve;
 use harness::sim::{ArgumentsNotUtf8, Console, Platform, ProcessCommand, ProcessStream, Seed, StreamEnd};
 use harness::trace::{self, SessionOptions};
 use lsp::language_server::{self, Frame, Settings};
@@ -153,7 +154,11 @@ fn signal_watch(
     let (arguments, platform, counts) = (arguments.to_vec(), platform.clone(), counts.clone());
     jobs::detached_thread_start("nya-signals", move || {
         if let Some(signal) = nya_native::signal_wait() {
-            nya_native::process_exit(signal_end(signal, &arguments, &platform, build_metadata, started_ns, counts));
+            // The thread the signal stopped may have been refused memory, and this one after it.
+            let _reserve = reserve::report_begin();
+            let end = || signal_end(signal, &arguments, &platform, build_metadata, started_ns, counts);
+            // A panic would leave nobody to end the process.
+            nya_native::process_exit(catch_unwind(AssertUnwindSafe(end)).unwrap_or(EXIT_INTERNAL));
         }
     })?;
     Ok(watch)
@@ -294,7 +299,7 @@ fn language_server_serve(
         context,
         version: build_metadata.commit.to_owned(),
     };
-    language_server::serve(connection, platform, executor, settings)
+    crash::server_run(|| language_server::serve(connection, platform, executor, settings))
 }
 
 /// Standard input as `lsp_server` reads its frames.
@@ -376,6 +381,7 @@ fn language_server_command(
             frames_read(&console, |message| sender.send(message).is_ok());
         }));
         spawner.spawn(Box::new(move |_| receiver.iter().for_each(|message| frame_write(&output, &message))));
+        reserve::server_reserve_make();
         ended
             .store(language_server_serve(server, &server_platform, build_metadata, &executor, seed), Ordering::Release);
     }));
@@ -465,8 +471,9 @@ impl Counts {
         self.lock().database = Some(database);
     }
 
+    /// Every count; none where a thread that a signal stopped holds them.
     fn all(&self) -> Counted {
-        self.lock().clone()
+        lock_for_a_moment(&self.0).map(|counted| counted.clone()).unwrap_or_default()
     }
 }
 
@@ -553,20 +560,20 @@ fn invocation_run(
         platform,
         AssertUnwindSafe(|| command_run(invocation, &target, platform, build_metadata, executor.as_ref(), output)),
     );
-    let trace = session.end();
+    let traced = invocation.text("compiler_trace").map(|path| (path, session.end()));
     let mut exit_code = match result {
         Ok(exit_code) => exit_code,
         Err(Crash::NotSupported(phase)) => {
             output.error(&format!("nya {name}: not supported yet: {phase}"));
             EXIT_USAGE
         }
-        Err(Crash::Internal { message, report }) => {
+        Err(Crash::Internal { message, report } | Crash::OutOfMemory { message, report }) => {
             let replay = replay_line(arguments, seed_given.is_none().then_some(seed));
             output.internal_error(&format!("nya {name}"), &message, &report, &replay);
             EXIT_INTERNAL
         }
     };
-    if let Some(path) = invocation.text("compiler_trace")
+    if let Some((path, trace)) = traced
         && let Err(error) =
             platform.files.write(Path::new(path), trace.chrome_json(&context.compiler_version, seed).as_bytes())
     {

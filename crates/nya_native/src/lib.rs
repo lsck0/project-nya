@@ -13,6 +13,7 @@ pub mod meter;
 #[path = "../../../tests/process.rs"]
 #[allow(dead_code, reason = "these tests start their processes themselves, not through `cli::run`")]
 mod process;
+pub mod reserve;
 
 #[cfg(feature = "llvm")]
 mod llvm_arena;

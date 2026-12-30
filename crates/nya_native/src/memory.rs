@@ -63,7 +63,7 @@ fn lock<Value>(mutex: &Mutex<Value>) -> MutexGuard<'_, Value> {
 /// The three calls of the operating system: `map` gives zeros at a multiple of `UNIT_BYTES`, `unmap` ends a mapping,
 /// and `give_back` returns pages that read as zeros afterwards.
 #[cfg(not(all(test, miri)))]
-mod pages {
+pub(crate) mod pages {
     use super::{NonNull, UNIT_BYTES, ptr};
     use std::ffi::c_int;
 
@@ -115,7 +115,7 @@ mod pages {
 
 /// The same three over the allocator, for the tests under Miri, which runs no such call of the operating system.
 #[cfg(all(test, miri))]
-mod pages {
+pub(crate) mod pages {
     use super::{NonNull, UNIT_BYTES};
     use std::alloc::{Layout, alloc_zeroed, dealloc};
 

@@ -39,19 +39,20 @@ use std::io;
 use std::ops::Range;
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
-use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError, RwLock};
+use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError, RwLock, TryLockError};
 use std::thread::JoinHandle;
 use std::time::Duration;
 
 use crossbeam_deque::{Injector, Stealer, Worker};
 
 use crate::crash::{
-    Caught, NotSupported, PanicRecord, context_panic_catch, panic_catch, panic_message_or_phase, panic_resume,
+    Caught, NotSupported, PanicRecord, PanicReporter, context_panic_catch, panic_catch, panic_message_or_phase,
+    panic_resume,
 };
 use crate::memory::{self, Memory};
 use crate::meter::{Owned, Owner, OwnerGuard, owned_capture, owned_install, owner_enter};
 use crate::sim::{Clock, Random, Seed, SimulatedClock};
-use crate::trace::SESSION_THREAD_LIMIT;
+use crate::trace::{SESSION_THREAD_LIMIT, SessionReader};
 
 /// A job; it may spawn more through the `Spawner` it is given, and its run waits for all of them.
 pub type Job = Box<dyn FnOnce(&Spawner) + Send>;
@@ -69,6 +70,33 @@ pub const SIMULATED_JOB_NS: u64 = 1000;
 /// Locks `mutex`, whatever a thread that panicked under the lock left in it.
 pub fn lock<Value>(mutex: &Mutex<Value>) -> MutexGuard<'_, Value> {
     mutex.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+/// How often and how long apart `tried_for_a_moment` asks: 200 ms at most.
+const MOMENT_TRIES: u32 = 200;
+const MOMENT_WAIT: Duration = Duration::from_millis(1);
+
+/// What `ask` answers within a moment, for a thread that waits for one that may be stopped for good.
+pub(crate) fn tried_for_a_moment<Answer, Ask>(mut ask: Ask) -> Option<Answer>
+where
+    Ask: FnMut() -> Option<Answer>,
+{
+    for _ in 0..MOMENT_TRIES {
+        if let Some(answer) = ask() {
+            return Some(answer);
+        }
+        std::thread::park_timeout(MOMENT_WAIT);
+    }
+    None
+}
+
+/// `lock`, given up after a moment: a thread that a signal stopped keeps its locks for good.
+pub fn lock_for_a_moment<Value>(mutex: &Mutex<Value>) -> Option<MutexGuard<'_, Value>> {
+    tried_for_a_moment(|| match mutex.try_lock() {
+        Ok(value) => Some(value),
+        Err(TryLockError::Poisoned(poisoned)) => Some(poisoned.into_inner()),
+        Err(TryLockError::WouldBlock) => None,
+    })
 }
 
 /// A value on cache lines of its own, a pair of them, since the processor fetches lines by twos: threads that write it
@@ -342,7 +370,7 @@ where
 pub struct JobContext {
     trace: crate::trace::SpawnerSession,
     memory: Option<Memory>,
-    panic_reported: bool,
+    panic_reporter: PanicReporter,
     owned: Owned,
 }
 
@@ -353,9 +381,14 @@ impl JobContext {
         Self {
             trace: crate::trace::spawner_session_capture(),
             memory: memory::current_if_entered(),
-            panic_reported: crate::crash::reported_capture(),
+            panic_reporter: crate::crash::reporter_capture(),
             owned: owned_capture(),
         }
+    }
+
+    /// What a crash report reads of the session of a thread that a signal stopped.
+    pub(crate) fn stopped_session_reader(&self) -> SessionReader {
+        SessionReader::of_stopped(&self.trace)
     }
 
     /// Makes the calling thread run under this context until the guard drops.
@@ -363,7 +396,7 @@ impl JobContext {
         JobContextGuard {
             _trace: crate::trace::spawner_session_install(&self.trace),
             _memory: memory::current_replace(self.memory.as_ref()),
-            _reported: crate::crash::reported_enter(self.panic_reported),
+            _reporter: crate::crash::reporter_enter(self.panic_reporter),
             _owner: owned_install(self.owned),
         }
     }
@@ -373,7 +406,7 @@ impl JobContext {
 pub struct JobContextGuard {
     _trace: Option<crate::trace::PreviousSession>,
     _memory: Option<memory::CurrentGuard>,
-    _reported: crate::crash::ReportedGuard,
+    _reporter: crate::crash::ReporterGuard,
     _owner: OwnerGuard,
 }
 

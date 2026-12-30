@@ -13,10 +13,14 @@
 // What LLVM or lld ends a process with: a bad access, a trap instruction, and the `abort` of a fatal error.
 static const int FATAL[] = {SIGSEGV, SIGBUS, SIGILL, SIGFPE, SIGABRT, SIGTRAP};
 enum { FATAL_COUNT = sizeof(FATAL) / sizeof(FATAL[0]) };
-// How long the report may take before SIGALRM ends the process: a lock the stopped thread held would hang it.
+// How long the report may take before SIGALRM ends the process, should it wait for what the stopped thread holds.
 enum { REPORT_SECONDS_MAX = 30 };
+// `cli::EXIT_INTERNAL`.
+enum { EXIT_CODE_INTERNAL = 4 };
+static const char REPORT_LATE[] = "nya: internal error: a signal stopped the compiler, and its crash report hangs\n";
 
 static struct sigaction previous[FATAL_COUNT];
+static struct sigaction previous_alarm;
 static int channel[2] = {-1, -1};
 
 static void signal_hand_over(int number) {
@@ -32,11 +36,18 @@ static void signal_hand_over(int number) {
     }
 }
 
+static void report_give_up(int number) {
+    (void)number;
+    (void)!write(STDERR_FILENO, REPORT_LATE, sizeof(REPORT_LATE) - 1);
+    _exit(EXIT_CODE_INTERNAL);
+}
+
 // Puts back the handlers of before; the channel stays open for the waiting thread.
 void nya_signals_release(void) {
     for (size_t index = 0; index < FATAL_COUNT; index++) {
         sigaction(FATAL[index], &previous[index], NULL);
     }
+    sigaction(SIGALRM, &previous_alarm, NULL);
 }
 
 // Installs the handler, returning 0 or the errno of what failed.
@@ -48,6 +59,12 @@ int nya_signals_watch(void) {
         if (fcntl(channel[end], F_SETFD, FD_CLOEXEC) != 0) {
             return errno;
         }
+    }
+    struct sigaction late = {0};
+    late.sa_handler = report_give_up;
+    late.sa_flags = SA_ONSTACK;
+    if (sigaction(SIGALRM, &late, &previous_alarm) != 0) {
+        return errno;
     }
     struct sigaction action = {0};
     action.sa_handler = signal_hand_over;

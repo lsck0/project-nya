@@ -694,6 +694,114 @@ echo "== exit"
 echo "$status"
 "#;
 
+/// Drives a real `nya lsp` in `$1` as `ATTACHED_SCRIPT` does: once it has answered request 1 over `open.frames`, it may
+/// hold `$2` bytes more of address space than it holds then. It takes `more.frames`, whose requests are 2 and 3, and
+/// `close.frames`, and the script prints the messages and exits with the server's code.
+const REFUSED_SCRIPT: &str = r#"nya=$0 dir=$1 more_bytes=$2 server=
+trap 'if [ -n "$server" ]; then kill "$server" 2>/dev/null; fi; rm -rf "$dir"' EXIT
+trap '' PIPE
+cd "$dir" || exit 92
+mkfifo input || exit 93
+"$nya" lsp -compiler_threads 2 < input > lsp.out 2> lsp.err &
+server=$!
+exec 3> input
+wait_for() {
+    tries=0
+    until grep -q "\"id\":$1[,}]" lsp.out; do
+        kill -0 "$server" 2>/dev/null || break
+        tries=$((tries + 1))
+        [ "$tries" -lt 200 ] || { cat lsp.err >&2; exit 91; }
+        sleep 0.1
+    done
+}
+cat open.frames >&3
+wait_for 1
+read -r pages _ < "/proc/$server/statm"
+"$NYA_PRLIMIT" --pid "$server" --as=$((pages * $(getconf PAGESIZE) + more_bytes)): || exit 94
+cat more.frames >&3
+wait_for 2
+wait_for 3
+cat close.frames >&3
+exec 3>&-
+status=0
+wait "$server" || status=$?
+server=
+cat lsp.out
+cat lsp.err >&2
+exit "$status"
+"#;
+
+/// The text of the file whose check needs more than the limit leaves.
+fn functions_text(count: usize) -> String {
+    let functions = (0..count)
+        .map(|index| format!("const value_{index} := fn(left: u64) -> u64 {{\n    return left + {index};\n}};\n\n"));
+    format!("scope big;\n\n{}", functions.collect::<String>())
+}
+
+/// Memory the machine refuses ends that check alone, Failure modes 9: the server says so at the file, answers the next
+/// request, and exits 0 after `exit`. mimalloc reserves nothing ahead in this server, so that a file of a few MB meets
+/// the limit.
+#[test]
+fn a_check_refused_its_memory_ends_alone_and_the_next_request_is_answered() {
+    const BIG_FUNCTIONS: usize = 20_000;
+    let platform = Platform::real();
+    let nya = platform.environment.variable("NYA_BIN").expect("cargo xtask ci builds nya into NYA_BIN");
+    let directory = Path::new(env!("CARGO_TARGET_TMPDIR")).join("lsp_refused");
+    let uri = |name: &str| format!("file://{}", directory.join(name).display());
+    let write = |name: &str, bytes: &[u8]| platform.files.write(&directory.join(name), bytes).expect("written");
+    let notification = |method: &str, params: Value| json!({ "jsonrpc": "2.0", "method": method, "params": params });
+    let request = |id: i32, method: &str, params: Value| json!({ "jsonrpc": "2.0", "id": id, "method": method, "params": params });
+    let opened = |name: &str, text: &str| {
+        let document = json!({ "uri": uri(name), "languageId": "nya", "version": 1, "text": text });
+        notification("textDocument/didOpen", json!({ "textDocument": document }))
+    };
+    let hover = |id: i32, name: &str, line: u32| {
+        let position = json!({ "line": line, "character": 8 });
+        request(id, "textDocument/hover", json!({ "textDocument": { "uri": uri(name) }, "position": position }))
+    };
+    let small = "scope main;\n\nconst value := fn(left: u64) -> u64 {\n    return left;\n};\n";
+    let big = functions_text(BIG_FUNCTIONS);
+    let initialize = json!({ "processId": null, "rootUri": uri(""), "capabilities": {} });
+    let mut refusals = 0;
+    for more_bytes in [4_u64 << 20, 32 << 20, 96 << 20] {
+        write("main.nl", small.as_bytes());
+        write("big.nl", big.as_bytes());
+        let open = [
+            request(0, "initialize", initialize.clone()),
+            notification("initialized", json!({})),
+            opened("main.nl", small),
+            hover(1, "main.nl", 2),
+        ];
+        write("open.frames", &stdio_frame(&open));
+        write("more.frames", &stdio_frame(&[opened("big.nl", &big), hover(2, "big.nl", 2), hover(3, "main.nl", 2)]));
+        write("close.frames", &stdio_frame(&[request(4, "shutdown", Value::Null), notification("exit", Value::Null)]));
+        let arguments =
+            ["60", "bash", "-c", REFUSED_SCRIPT, &nya, &directory.to_string_lossy(), &more_bytes.to_string()];
+        let command = crate::process::core_limited(&ProcessCommand {
+            program: "timeout".into(),
+            arguments: arguments.map(str::to_owned).to_vec(),
+            directory: None,
+            environment: vec![("MIMALLOC_ARENA_RESERVE".to_owned(), "0".to_owned())],
+        });
+        let output = platform.processes.run(&command).expect("the script runs");
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert_eq!(output.code, Some(0), "nya lsp with {more_bytes} bytes more: {stderr}");
+        let messages = stdio_unframe(&output.stdout);
+        for id in 0..=4 {
+            let answer = messages.iter().find(|message| message["id"] == id);
+            assert!(answer.is_some(), "no answer to request {id} with {more_bytes} bytes more: {stderr}");
+        }
+        let next = messages.iter().find(|message| message["id"] == 3).expect("found above");
+        assert!(next["result"]["contents"].to_string().contains("u64"), "the next request is answered: {next}");
+        for published in messages.iter().filter(|message| message["method"] == "textDocument/publishDiagnostics") {
+            let refused = published.to_string().matches("internal error: no memory for ").count();
+            assert!(refused <= 1, "the check went on after a refusal and met {refused}, with {more_bytes} bytes more");
+            refusals += refused;
+        }
+    }
+    assert!(refusals > 0, "no check was refused memory");
+}
+
 /// The sections `ATTACHED_SCRIPT` printed, by name, each its lines.
 fn sections(output: &str) -> BTreeMap<String, Vec<String>> {
     let mut found: BTreeMap<String, Vec<String>> = BTreeMap::new();

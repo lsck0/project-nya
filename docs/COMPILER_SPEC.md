@@ -559,6 +559,14 @@ those held, exit 4, Failure modes 9. The refusal unwinds as a crash does and is 
 language server ends that check alone and answers the next request. LLVM's arena never unwinds through C++: it falls
 back to the system's allocator. An evaluation over its own budget is the program's error, Failure modes 5.
 
+Rust's own allocator must not unwind, so `nya` holds reserves behind it, `crates/nya_native/src/reserve.rs`. A refused
+call of the compiler's work is answered from 8 MiB, and the thread's next probe raises the refusal where a panic may be
+raised, inside a `catch` of that work. A call too large for it aborts, and the signal's report names its bytes. `nya
+lsp` must outlive that one too: once its threads run it maps up to 256 MiB more, halved down to 16 MiB, and only what
+the machine gives twice. What a crash report allocates comes from 24 MiB of its own; where those are full, or the
+report hangs, one fixed line goes to standard error by `write(2)` and the process ends with exit 4. A trace ring is made
+while no lock is held, and a thread refused one records nothing: the trace says how many, `threads_not_recorded`.
+
 **The language server** gives the pages of free units back to the system when idle. It renews its database only if the
 seeded long session shows it holding more than twice what is alive plus 64 MiB.
 
@@ -2645,8 +2653,10 @@ modes 9, and the summary with what the command counted until then. A signal that
 or an overflowed stack, is caught by a handler on an alternate stack in `crates/nya_native`, its C half `signal.c`. The
 handler hands the signal's number to a thread that has waited since `main`, and stops its own thread for good, since
 nothing the signal interrupted can be trusted to unwind. The waiting thread writes the same report, with the events and
-open spans of the run, the replay command and the summary, and ends the process with exit 4 and no exit handler. A
-report that takes 30 seconds, one waiting on a lock the stopped thread holds, is ended by `SIGALRM`.
+open spans of the run, the replay command and the summary, and ends the process with exit 4 and no exit handler. It asks
+for each lock 200 ms at most, since the stopped thread keeps those it held, and leaves out what lies behind one it does
+not get. A report that takes 30 seconds all the same is ended by `SIGALRM`, whose handler writes one fixed line and
+exits 4.
 
 ### Data-oriented layout
 
@@ -2766,12 +2776,13 @@ to raise." The brute-force overload oracle of R-186 and R-282 brought the genera
 total to 151.157k, the designer's approval of 2026-12-26. The headers that clang does not end on brought `nya_native`
 from 5.85k to 6.16k and `nya bind` from 1.5k to 1.52k on 2026-12-30, 330 lines taken from linking, the total unchanged.
 The rules by which an argument, a constant of a shape and a name of a parameter are judged brought the type checker from
-24,448 to 24,900 on 2026-12-30, 452 lines taken from linking, the total unchanged, and the errors of a type too large
-or nested too deep that a call brings to 25,000 on the same day, 100 more taken from linking.
-The queries that keep the mistakes of each name of an outlined file brought the queries from 3,637 to 3,670 on
-2026-12-30, 33 lines taken from linking, the total unchanged.
-The arms and patterns of 2026-12-30 moved 700 lines out of the diagnostics, which count 1,062 of the 3,000 they had: 600
-to the syntax and 100 to the generator, at the same total.
+24,448 to 24,900 on 2026-12-30, 452 lines taken from linking, the total unchanged, and the errors of a type too large or
+nested too deep that a call brings to 25,000 on the same day, 100 more taken from linking. The queries that keep the
+mistakes of each name of an outlined file brought the queries from 3,637 to 3,670 on 2026-12-30, 33 lines taken from
+linking, the total unchanged. The arms and patterns of 2026-12-30 moved 700 lines out of the diagnostics, which count
+1,062 of the 3,000 they had: 600 to the syntax and 100 to the generator, at the same total. What answers memory the
+machine refuses took 769 more of linking's lines the same day, 485 for `nya_native`, 6,645, and 284 for the harness,
+4,785.
 
 Each row is calibrated against the prototypes' code lines per component, counted by `tokei` over `src/`, code only,
 set against how much of that component's v1 scope they cover, then the v1 scope bottom-up (design repo:
@@ -2782,7 +2793,7 @@ unmeasured is reset at its first measurement, P3's spikes or P10.
 | component | paths | lines | basis |
 | :-- | :-- | --: | :-- |
 | CLI and driver: commands, output forms, query table, `nya mcp`, `nya-sim` | `crates/cli/src/{lib,commands,queries,format_command,fix_command,bind_command}.rs`, `crates/cli/src/bin/**`, `crates/nya/src/main.rs` | 4.5k | measured 250 to 820 for 7 to 8 commands without JSON; v1 has about 30 commands with R-178's flag forms, help and completions 0.8k, dispatch 1k, R-336's three forms and R-341's trust section 0.5k, R-351's query table generating four surfaces 0.6k, `nya mcp` 0.4k, the warm database attach 0.3k, test and fuzz orchestration 0.5k, `nya-sim` 0.3k |
-| harness: simulation, executor, interners, tracing, logger and counters, crash funnel | `crates/harness/src/**` | 4.5k | measured 0.72 to 0.99k with interner, both executors, trace, crash, log and simulated files; adds the lock-free `TypeId` pool 0.4k, `GitRemote` and its seeded remote 0.5k, the watcher with its polling fallback 0.3k, the five traits of processes, environment, sockets, terminal and entropy 0.4k, the shuttle facade, `Budget` and fault probes 0.3k |
+| harness: simulation, executor, interners, tracing, logger and counters, crash funnel | `crates/harness/src/**` | 4.785k | measured 0.72 to 0.99k with interner, both executors, trace, crash, log and simulated files; adds the lock-free `TypeId` pool 0.4k, `GitRemote` and its seeded remote 0.5k, the watcher with its polling fallback 0.3k, the five traits of processes, environment, sockets, terminal and entropy 0.4k, the shuttle facade, `Budget` and fault probes 0.3k |
 | lexer, parser, tree, fold, precedence and shape families | `crates/frontend/src/{syntax,precedence}.rs` | 6.6k | measured 1.1 to 1.5k for the P1a grammar, about a third of v1's; 4.5k for the grammar and tree, 1k for the group graph, families and import rules, 0.5k for recovery, dumps and asserts; Zig's tokenizer, parser and AST are about 8k for a larger grammar |
 | formatter | `crates/frontend/src/format.rs` | 2.5k | measured 307 for a slice without width breaking; R-004's 120-column list and pipeline breaking, clause placement and kept comments over the whole grammar; Zig's `render.zig` is about 3k; its own row, since the formatter is a deliverable with its own users |
 | scopes, modules, packages, `.ni` | `crates/frontend/src/{loader,project,checkout,summary,interface,outline}.rs` | 6k | measured 0.06 to 0.36k without packages; summaries and scope tables 1.5k, the loader fixpoint and import graph 1k, fetch, repository keys, R-291 and `nya update` 1.2k, the checkout writer about 1k, `.ni` 0.8k, `file.embed` and R-306 0.3k |
@@ -2795,9 +2806,9 @@ unmeasured is reset at its first measurement, P3's spikes or P10.
 | IR and lowering | `crates/backend/src/{ir,lower}.rs`, `crates/backend/src/{ir,lower}/**` | 7.5k | measured 0.97 to 1.08k with a verifier over scalars, structs, calls, loops, unions and `tail`, 15 to 20% of v1's |
 | LLVM backend, native macros | `crates/backend/src/{codegen_llvm,macro_native,trap_report}.rs`, `crates/backend/src/codegen_llvm/**` | 10.5k | measured 0.45 to 0.76k with ORC, tier-up and an object cache; tier-up sharing the step counter, `linkonce_odr` placement |
 | SPIR-V backend | `crates/backend/src/codegen_spirv.rs`, `crates/backend/src/codegen_spirv/**` | 5k | unmeasured; reset after P3's compute shader spike |
-| linking, targets, C import, packaging, runners | `crates/backend/src/{link,package,asm,c_import}.rs`, `crates/cli/src/runner.rs` | 11.085k | unmeasured beyond the lld shim; 1.5k of it the runners of R-287, qemu-user, qemu-system with the serial state channel, Wine, adb, WebDriver BiDi and the WebSocket |
+| linking, targets, C import, packaging, runners | `crates/backend/src/{link,package,asm,c_import}.rs`, `crates/cli/src/runner.rs` | 10.316k | unmeasured beyond the lld shim; 1.5k of it the runners of R-287, qemu-user, qemu-system with the serial state channel, Wine, adb, WebDriver BiDi and the WebSocket |
 | `nya bind`, C headers to `.ni` | `crates/backend/src/bind.rs` | 1.52k | unmeasured; reset after P3's SDL3 spike |
-| `nya_native`: LLVM facade, C++ shims, signal handler, memory, counter of allocator calls | `crates/nya_native/**` | 6.16k | measured 0.6 to 0.7k of Rust and up to 101 lines of C for a facade over the slice, ORC and lld; the `SimpleRemoteEPC` and `MemoryAccess` shims, `CodeGenABITypes` and the temporary `OrcTargetProcess`; the memory system, the counting allocator, LLVM's arena and TPDE's shim |
+| `nya_native`: LLVM facade, C++ shims, signal handler, memory, counter of allocator calls | `crates/nya_native/**` | 6.645k | measured 0.6 to 0.7k of Rust and up to 101 lines of C for a facade over the slice, ORC and lld; the `SimpleRemoteEPC` and `MemoryAccess` shims, `CodeGenABITypes` and the temporary `OrcTargetProcess`; the memory system, the counting allocator, LLVM's arena and TPDE's shim |
 | debug info: the origin policy, inlined frames | `crates/backend/src/debug_info.rs` | 2.5k | unmeasured |
 | debug adapter, record and replay | `crates/backend/src/debug_adapter.rs` | 4k | unmeasured; reset at P10 |
 | hot reload, compiler side | `crates/backend/src/hot.rs` | 2.5k | measured 0.1 to 0.17k for one patch path; revisions, coalescing, deleted-function stubs, signature patches with the caller frame check, the socket and token |

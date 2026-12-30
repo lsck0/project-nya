@@ -75,9 +75,8 @@ tests mirror the source tree, each `crates/<crate>/src/<part>.rs` but a crate ro
 `bin/`, tested by `tests/<crate>/<part>.rs` beside the cross-cutting suites listed; a crate root's items are tested
 through the parts that call them, `cli::run` in `tests/cli/commands.rs`, and `crates/nya_native` through its callers:
 the LLVM facade, `memory.rs` and the meter through `tests/backend/`, `memory.rs` also through unit tests that Miri
-runs, LLVM's arena through unit tests of its own, `tests/backend/` for a binary without it and the real `nya` in
-`tests/determinism.rs`,
-the signal handler through `tests/cli/executable.rs` and the grammar's parser through `tests/fuzz/grammar.rs`. Unit
+runs, LLVM's arena and the reserves through unit tests of their own, `tests/backend/` for a binary without them and the real
+`nya` in `tests/determinism.rs`, `tests/cli/executable.rs` and `tests/lsp/language_server.rs`, the signal handler through `tests/cli/executable.rs` and the grammar's parser through `tests/fuzz/grammar.rs`. Unit
 tests of private items stay in a `#[cfg(test)] mod tests` beside the code; each `tests/<crate>/` is one integration
 target, `tests/<crate>/main.rs` holding `mod <part>;`, and the root package sets `autotests = false` and declares every
 target, each named for its path: `tests/<name>.rs` is the target `<name>`, and `tests/<dir>/main.rs` the target `<dir>`,
@@ -345,6 +344,7 @@ crates/
     src/c_abi.rs c_abi.cpp  C signatures classified by clang into flat tables, behind the `clang` feature, R-303
     src/clang.rs clang.cpp  a C header read by clang into flat tables, behind the `clang` feature, R-304
     src/memory.rs           the compiler's memory: units of reserved address space, scratch columns, kept answers
+    src/reserve.rs          behind the allocator of `nya`, what it answers from once the machine refuses memory
     src/llvm_arena.rs llvm_arena.cpp
                             behind `arena`, LLVM's arena: the C malloc family answered from a slice while a codegen
                             part runs, the doors of the state LLVM keeps, its counters, R-378
@@ -11497,3 +11497,16 @@ Requirement ids point to where the rule lives now.
   other counter at 0, and it runs in a process of its own, since the counters are the process's and a build of another
   test takes them. Its hash in `benches/budgets.toml` is new. Rejected: to leave the refusal out of the counters, which
   would hide from a trace that LLVM ran on the system's allocator.
+- 2026-12-30, memory the machine refuses, decided by the agent, under the principles of COMPILER_SPEC, The memory system
+  and Failure modes 9, which want an internal error that names the bytes and a server that ends the check alone. Rust's
+  allocator must not unwind and its failure hook is unstable, so `crates/nya_native/src/reserve.rs` answers a refused
+  call from a reserve and the thread's next probe raises the refusal. A call too large for the 8 MiB aborts a command,
+  whose report names its bytes, while `nya lsp` maps up to 256 MiB more for itself. In the server one refusal ends the
+  whole check of a file, where a crash ends that of one declaration, since each of 20,000 would be refused in turn. The
+  reader of a stopped session waits 200 ms for a lock, and the `SIGALRM` of a report that hangs exits 4 with a fixed
+  line instead of 142. 64 KiB stay back on glibc's heap, whose own refusal ends the process. A report is written once
+  for a message without its digits, so that refusals of many sizes make one. The trace of a run is copied out only for
+  `-compiler_trace`. `component.linking` gives 600 lines at an unchanged total, 12,000 to 11,400: 400 to
+  `component.nya_native`, 5,850 to 6,250, and 200 to `component.harness`, 4,501 to 4,701. Rejected: a larger reserve in
+  every command, which a limit on the address space counts though nothing uses it; and to end the refused thread, whose
+  locks the others would wait for.

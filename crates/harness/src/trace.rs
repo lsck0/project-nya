@@ -10,19 +10,21 @@
 //! 5. `Session::end` stops the recording, and `Trace::from_rings` collects every thread's events.
 //! 6. `Trace::chrome_json` writes them in Chrome's trace format, under the build and the seed they come from.
 //!
-//! A crash report reads a session that still runs, through `crash_trace`, `open_spans_snapshot` and
-//! `input_hashes_snapshot`; a seeded test that fails reads the last sessions its case began through `sessions_watch`.
+//! A crash report reads a session that still runs, through a `SessionReader`; a seeded test that fails reads the last
+//! sessions its case began through `sessions_watch`.
 
 use std::cell::RefCell;
 use std::collections::{BTreeMap, VecDeque};
 use std::marker::PhantomData;
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, Mutex, MutexGuard, PoisonError, RwLock, Weak};
+use std::sync::atomic::{AtomicU32, Ordering};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError, RwLock, TryLockError, Weak};
 use std::thread::ThreadId;
 
-use crate::jobs::lock;
+use crate::jobs::{lock, lock_for_a_moment, tried_for_a_moment};
 use crate::log::Level;
 use crate::meter::{Owner, owner_enter};
+use crate::reserve;
 use crate::sim::{Clock, Seed};
 
 /// The events a thread's ring keeps before it overwrites its oldest, 32 MiB of events.
@@ -94,8 +96,17 @@ pub fn name_register(name: &'static str) -> TraceName {
     TraceName(index as u32)
 }
 
-fn names_snapshot() -> Vec<&'static str> {
-    NAMES.read().unwrap_or_else(PoisonError::into_inner).clone()
+/// Every registered name, none where a stopped thread holds their lock.
+fn names_snapshot(patience: LockPatience) -> Vec<&'static str> {
+    let read = match patience {
+        LockPatience::Endless => Some(NAMES.read().unwrap_or_else(PoisonError::into_inner)),
+        LockPatience::Moment => tried_for_a_moment(|| match NAMES.try_read() {
+            Ok(names) => Some(names),
+            Err(TryLockError::Poisoned(poisoned)) => Some(poisoned.into_inner()),
+            Err(TryLockError::WouldBlock) => None,
+        }),
+    };
+    read.map(|names| names.clone()).unwrap_or_default()
 }
 
 fn name_text(name: TraceName) -> &'static str {
@@ -124,6 +135,7 @@ struct SessionShared {
     fault_probe: Option<String>,
     log_level: Level,
     rings: Mutex<Vec<RegisteredRing>>,
+    rings_missing: AtomicU32,
     /// The xxh3 of each file's bytes at its last read, for the crash report.
     inputs: Mutex<BTreeMap<PathBuf, u64>>,
 }
@@ -133,7 +145,9 @@ pub fn session_begin(options: SessionOptions) -> Session {
         clock: options.clock,
         fault_probe: options.fault_probe,
         log_level: options.log_level,
-        rings: Mutex::new(Vec::new()),
+        // Room for every thread at once, so that a push never calls the allocator under the lock.
+        rings: Mutex::new(Vec::with_capacity(SESSION_THREAD_LIMIT)),
+        rings_missing: AtomicU32::new(0),
         inputs: Mutex::new(BTreeMap::new()),
     });
     session_watched_add(&shared);
@@ -144,7 +158,7 @@ pub fn session_begin(options: SessionOptions) -> Session {
 impl Session {
     pub fn end(self) -> Trace {
         drop(self.previous);
-        Trace::from_rings(&self.shared, None)
+        Trace::from_rings(&self.shared, None, LockPatience::Endless)
     }
 }
 
@@ -184,7 +198,7 @@ fn session_watched_add(shared: &Arc<SessionShared>) {
 impl SessionsWatched {
     /// Each session's last `event_limit` events.
     pub(crate) fn traces(&self, event_limit: usize) -> Vec<Trace> {
-        self.0.iter().map(|session| Trace::from_rings(session, Some(event_limit))).collect()
+        self.0.iter().map(|session| Trace::from_rings(session, Some(event_limit), LockPatience::Endless)).collect()
     }
 }
 
@@ -192,6 +206,7 @@ impl SessionsWatched {
 struct ThreadSession {
     session: Arc<SessionShared>,
     ring: Option<SharedRing>,
+    ring_is_missing: bool,
 }
 
 thread_local! {
@@ -201,13 +216,16 @@ thread_local! {
 
 impl ThreadSession {
     fn new(session: &Arc<SessionShared>) -> Self {
-        Self { session: Arc::clone(session), ring: None }
+        Self { session: Arc::clone(session), ring: None, ring_is_missing: false }
     }
 
-    /// The thread's ring, looked up at its first event; `None` past `SESSION_THREAD_LIMIT` threads.
+    /// The thread's ring, looked up at its first event; `None` past `SESSION_THREAD_LIMIT` threads and where the machine
+    /// refuses its memory: the thread then records nothing and its work goes on.
     fn ring_or_register(&mut self) -> Option<&SharedRing> {
-        if self.ring.is_none() {
-            self.ring = Some(thread_ring_find_or_register(&self.session)?);
+        if self.ring.is_none() && !self.ring_is_missing {
+            self.ring = thread_ring_find_or_register(&self.session);
+            self.ring_is_missing = self.ring.is_none();
+            self.session.rings_missing.fetch_add(u32::from(self.ring_is_missing), Ordering::Relaxed);
         }
         self.ring.as_ref()
     }
@@ -312,8 +330,12 @@ struct OpenSpan {
 }
 
 /// Opens a span and injects the session's fault there, inside the span, so its unwinding closes it; `probe!` registers
-/// the name once per call site.
+/// the name once per call site. Where the thread's work was refused memory it unwinds instead,
+/// `crash::memory_refusal_raise`.
 pub fn span_begin(name: TraceName, argument: u64) -> SpanGuard {
+    if reserve::is_refused() {
+        crate::crash::memory_refusal_raise();
+    }
     let mut is_fault_probe = false;
     let open = thread_session_with(|thread| {
         let open = span_open(thread, name, argument)?;
@@ -409,23 +431,32 @@ struct RegisteredRing {
 }
 
 impl SessionShared {
-    /// The calling thread's ring, registered at its first event; `None` past `SESSION_THREAD_LIMIT` threads.
+    /// The calling thread's ring, registered at its first event; `None` past `SESSION_THREAD_LIMIT` threads and where the
+    /// machine refuses the ring's memory. The ring is made while no lock is held: a thread that stops in the allocator
+    /// would keep it, and a crash report reads the list.
     fn ring_register(&self) -> Option<SharedRing> {
         let _owner = owner_enter(Owner::Harness);
         let thread_id = std::thread::current().id();
-        let mut rings = lock(&self.rings);
+        let rings = lock(&self.rings);
         if let Some(registered) = rings.iter().find(|registered| registered.thread_id == thread_id) {
             return Some(Arc::clone(&registered.ring));
         }
-        let thread = u8::try_from(rings.len()).ok()?;
-        let ring = Arc::new(Mutex::new(ThreadRing::new(thread, RING_CAPACITY, TEXT_CAPACITY)));
+        if rings.len() == SESSION_THREAD_LIMIT {
+            return None;
+        }
+        drop(rings);
+        let ring = reserve::without(|| ThreadRing::new(RING_CAPACITY, TEXT_CAPACITY))?;
+        let ring = Arc::new(Mutex::new(ring));
+        let mut rings = lock(&self.rings);
+        lock(&ring).thread = u8::try_from(rings.len()).ok()?;
         rings.push(RegisteredRing { thread_id, ring: Arc::clone(&ring) });
         Some(ring)
     }
 
     /// Every registered thread's ring, in order of first event; the list is free again when this returns.
-    fn rings_registered(&self) -> Vec<SharedRing> {
-        lock(&self.rings).iter().map(|registered| Arc::clone(&registered.ring)).collect()
+    fn rings_registered(&self, patience: LockPatience) -> Vec<SharedRing> {
+        let Some(rings) = patience.lock(&self.rings) else { return Vec::new() };
+        rings.iter().map(|registered| Arc::clone(&registered.ring)).collect()
     }
 }
 
@@ -492,19 +523,23 @@ struct ThreadRing {
 }
 
 impl ThreadRing {
-    /// An empty ring with all its memory reserved, so that recording never allocates. The system gives a page of it at
-    /// the first event written there.
-    fn new(thread: u8, event_capacity: usize, text_capacity: usize) -> Self {
-        Self {
-            thread,
+    /// An empty ring of thread 0 with all its memory reserved, so that recording never allocates, or `None` where the
+    /// machine refuses it. The system gives a page of it at the first event written there.
+    fn new(event_capacity: usize, text_capacity: usize) -> Option<Self> {
+        let mut ring = Self {
+            thread: 0,
             event_capacity,
-            events: Vec::with_capacity(event_capacity),
+            events: Vec::new(),
             events_written: 0,
             text_capacity,
-            text: Vec::with_capacity(text_capacity),
+            text: Vec::new(),
             text_written: 0,
-            open_spans: Vec::with_capacity(OPEN_SPAN_CAPACITY),
-        }
+            open_spans: Vec::new(),
+        };
+        ring.events.try_reserve_exact(event_capacity).ok()?;
+        ring.text.try_reserve_exact(text_capacity).ok()?;
+        ring.open_spans.try_reserve_exact(OPEN_SPAN_CAPACITY).ok()?;
+        Some(ring)
     }
 
     /// Keeps the record as an event of this thread, its text in the text ring. Inlined into its one caller.
@@ -578,6 +613,7 @@ impl ThreadRing {
 // ------------------------------------------------------------------------------------------------------------ trace
 
 /// One thread's kept text bytes; `offset` is the ring offset of `bytes[0]`.
+#[derive(Default)]
 struct TextRing {
     offset: u64,
     bytes: Vec<u8>,
@@ -595,18 +631,24 @@ pub struct Trace {
     pub events: Vec<Event>,
     names: Vec<&'static str>,
     texts: Vec<TextRing>,
+    rings_missing: u32,
 }
 
 impl Trace {
-    /// Every thread's events, or, with a `limit`, the last that many over all threads, merged by time.
-    fn from_rings(shared: &SessionShared, limit: Option<usize>) -> Self {
-        let rings = shared.rings_registered();
+    /// Every thread's events, or, with a `limit`, the last that many over all threads, merged by time. A thread whose
+    /// ring stays locked past `patience` has none.
+    fn from_rings(shared: &SessionShared, limit: Option<usize>, patience: LockPatience) -> Self {
+        let rings = shared.rings_registered(patience);
         let limit_per_ring = limit.unwrap_or(usize::MAX);
-        let kept: usize = rings.iter().map(|ring| lock(ring).events.len().min(limit_per_ring)).sum();
+        let kept_in = |ring: &SharedRing| patience.lock(ring).map_or(0, |ring| ring.events.len().min(limit_per_ring));
+        let kept: usize = rings.iter().map(kept_in).sum();
         let mut events: Vec<Event> = Vec::with_capacity(kept);
         let mut texts = Vec::with_capacity(rings.len());
         for ring in &rings {
-            let ring = lock(ring);
+            let Some(ring) = patience.lock(ring) else {
+                texts.push(TextRing::default());
+                continue;
+            };
             ring.events_copy_last(limit_per_ring, &mut events);
             texts.push(ring.text_ordered());
         }
@@ -614,7 +656,8 @@ impl Trace {
             events.sort_by_key(|event| (event.timestamp_ns, event.thread));
             events.drain(..events.len().saturating_sub(limit));
         }
-        Self { events, names: names_snapshot(), texts }
+        let rings_missing = shared.rings_missing.load(Ordering::Relaxed);
+        Self { events, names: names_snapshot(patience), texts, rings_missing }
     }
 
     pub fn name(&self, event: &Event) -> &'static str {
@@ -734,7 +777,7 @@ impl Trace {
 
 /// The Chrome trace format, which Perfetto loads: spans as `B` and `E`, log events as thread instants, counters as `C`
 /// events of their running total in time order, `ts` in microseconds. Each trace is a process, numbered from 1, and
-/// `otherData` names the build and the seed all of them come from.
+/// `otherData` names the build and the seed all of them come from, and how often a thread had no ring to record in.
 pub fn traces_chrome_json(traces: &[Trace], build_line: &str, seed: Seed) -> String {
     let mut events: Vec<serde_json::Value> = Vec::with_capacity(traces.iter().map(|trace| trace.events.len()).sum());
     for (index, trace) in traces.iter().enumerate() {
@@ -742,7 +785,11 @@ pub fn traces_chrome_json(traces: &[Trace], build_line: &str, seed: Seed) -> Str
         events
             .extend(trace.events.iter().zip(totals).map(|(event, total)| trace.chrome_event(event, index + 1, total)));
     }
-    let run = serde_json::json!({ "build": build_line, "seed": seed.0 });
+    let mut run = serde_json::json!({ "build": build_line, "seed": seed.0 });
+    let rings_missing: u32 = traces.iter().map(|trace| trace.rings_missing).sum();
+    if rings_missing > 0 {
+        run["threads_not_recorded"] = rings_missing.into();
+    }
     serde_json::json!({ "traceEvents": events, "displayTimeUnit": "ns", "otherData": run }).to_string()
 }
 
@@ -759,31 +806,79 @@ pub fn chrome_counter_total(chrome: &serde_json::Value, counter: &str) -> Option
 
 // ----------------------------------------------------------------------------------------------------- crash report
 
-/// The last `CRASH_EVENT_COUNT` events of the calling thread's session, `None` outside one.
-pub(crate) fn crash_trace() -> Option<Trace> {
-    let session = thread_session_shared()?;
-    Some(Trace::from_rings(&session, Some(CRASH_EVENT_COUNT)))
+/// How long a reader of a running session waits for a lock: until it has it where every thread runs, or for a moment,
+/// `lock_for_a_moment`, where a signal stopped one, which may hold it for good.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub(crate) enum LockPatience {
+    Endless,
+    Moment,
 }
 
-/// Every thread's open spans in the calling thread's session. The panic hook calls this, and it waits for each lock it
-/// takes: a thread holds the ring list, a ring or the names only for a few copies that cannot panic outside an event's
-/// recording, and a panic inside that finds no session here, the thread's being borrowed, so the hook never waits for
-/// its own thread. It holds one lock at a time, so threads that panic together wait for each other and none loses a
-/// stack.
-pub(crate) fn open_spans_snapshot() -> Vec<ThreadStack> {
-    let Some(session) = thread_session_shared() else {
-        return Vec::new();
-    };
-    session.rings_registered().iter().map(open_spans_read).collect()
+impl LockPatience {
+    fn lock<Value>(self, mutex: &Mutex<Value>) -> Option<MutexGuard<'_, Value>> {
+        match self {
+            Self::Endless => Some(lock(mutex)),
+            Self::Moment => lock_for_a_moment(mutex),
+        }
+    }
 }
 
-fn open_spans_read(ring: &SharedRing) -> ThreadStack {
-    let thread_ring = lock(ring);
-    let thread = thread_ring.thread;
-    let open_spans = thread_ring.open_spans.clone();
-    // The names have a lock of their own.
-    drop(thread_ring);
-    ThreadStack { thread, probes: open_spans.into_iter().map(name_text).collect() }
+/// What a crash report reads of a session that still runs; nothing outside one.
+pub(crate) struct SessionReader {
+    session: Option<Arc<SessionShared>>,
+    patience: LockPatience,
+}
+
+impl SessionReader {
+    /// The calling thread's session.
+    pub(crate) fn of_thread() -> Self {
+        Self { session: thread_session_shared(), patience: LockPatience::Endless }
+    }
+
+    /// The session a thread worked in that a signal stopped.
+    pub(crate) fn of_stopped(spawner: &SpawnerSession) -> Self {
+        Self { session: spawner.session.clone(), patience: LockPatience::Moment }
+    }
+
+    /// Outside every session.
+    pub(crate) fn of_none() -> Self {
+        Self { session: None, patience: LockPatience::Moment }
+    }
+
+    /// The session's last `CRASH_EVENT_COUNT` events.
+    pub(crate) fn trace(&self) -> Option<Trace> {
+        let session = self.session.as_deref()?;
+        Some(Trace::from_rings(session, Some(CRASH_EVENT_COUNT), self.patience))
+    }
+
+    /// Every thread's open spans. The panic hook calls this, and it waits for each lock it takes: a thread holds the
+    /// ring list, a ring or the names only for a few copies that cannot panic outside an event's recording, and a panic
+    /// inside that finds no session here, the thread's being borrowed, so the hook never waits for its own thread. It
+    /// holds one lock at a time, so threads that panic together wait for each other and none loses a stack.
+    pub(crate) fn open_spans(&self) -> Vec<ThreadStack> {
+        let Some(session) = &self.session else { return Vec::new() };
+        let rings = session.rings_registered(self.patience);
+        let names = names_snapshot(self.patience);
+        rings.iter().filter_map(|ring| self.open_spans_read(ring, &names)).collect()
+    }
+
+    fn open_spans_read(&self, ring: &SharedRing, names: &[&'static str]) -> Option<ThreadStack> {
+        let ring = self.patience.lock(ring)?;
+        // A name registered after `names` was read is looked up, but not where its lock may be held for good.
+        let name_find = |name: &TraceName| match names.get(name.0 as usize) {
+            Some(text) => text,
+            None if self.patience == LockPatience::Endless => name_text(*name),
+            None => "unknown",
+        };
+        Some(ThreadStack { thread: ring.thread, probes: ring.open_spans.iter().map(name_find).collect() })
+    }
+
+    /// Each file the session read, in path order.
+    pub(crate) fn input_hashes(&self) -> Vec<InputHash> {
+        let Some(session) = &self.session else { return Vec::new() };
+        let Some(inputs) = self.patience.lock(&session.inputs) else { return Vec::new() };
+        inputs.iter().map(|(path, xxh3)| InputHash { path: path.clone(), xxh3: *xxh3 }).collect()
+    }
 }
 
 /// Keeps the hash of a file the calling thread's session read, for the crash report; outside a session, nothing. The
@@ -803,18 +898,13 @@ pub(crate) struct InputHash {
     pub(crate) xxh3: u64,
 }
 
-/// Each file the calling thread's session read, in path order.
-pub(crate) fn input_hashes_snapshot() -> Vec<InputHash> {
-    let Some(session) = thread_session_shared() else {
-        return Vec::new();
-    };
-    let inputs = lock(&session.inputs);
-    inputs.iter().map(|(path, xxh3)| InputHash { path: path.clone(), xxh3: *xxh3 }).collect()
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn ring_of(event_capacity: usize, text_capacity: usize) -> ThreadRing {
+        ThreadRing::new(event_capacity, text_capacity).expect("the machine gives a small ring")
+    }
 
     fn event_at(timestamp_ns: u64) -> Event {
         Event {
@@ -830,7 +920,7 @@ mod tests {
 
     #[test]
     fn ring_overwrites_oldest_events_in_order() {
-        let mut ring = ThreadRing::new(0, 4, 8);
+        let mut ring = ring_of(4, 8);
         for timestamp in 0..6 {
             ring.event_push(event_at(timestamp));
         }
@@ -853,7 +943,7 @@ mod tests {
             session_begin(SessionOptions { clock: Arc::new(ZeroClock), fault_probe: None, log_level: Level::Trace });
         let name = name_register("trace.unit.room");
         (0..100).for_each(|value| counter_record(name, value));
-        let second = Arc::new(Mutex::new(ThreadRing::new(1, 4, 4)));
+        let second = Arc::new(Mutex::new(ThreadRing { thread: 1, ..ring_of(4, 4) }));
         lock(&second).event_push(event_at(1));
         let thread_id = lock(&session.shared.rings)[0].thread_id;
         lock(&session.shared.rings).push(RegisteredRing { thread_id, ring: second });
@@ -864,7 +954,7 @@ mod tests {
     /// A ring that grew while it recorded would make the allocator calls of a run depend on its events.
     #[test]
     fn ring_never_grows_while_it_records() {
-        let mut ring = ThreadRing::new(0, 1000, 1000);
+        let mut ring = ring_of(1000, 1000);
         let places = |ring: &ThreadRing| (ring.events.as_ptr(), ring.text.as_ptr(), ring.open_spans.as_ptr());
         let reserved = places(&ring);
         for timestamp in 0..2000 {
@@ -880,7 +970,7 @@ mod tests {
 
     #[test]
     fn ring_text_keeps_newest_bytes_with_their_offsets() {
-        let mut ring = ThreadRing::new(0, 4, 8);
+        let mut ring = ring_of(4, 8);
         assert_eq!(ring.text_push("abcdef"), (0, 6));
         assert_eq!(ring.text_push("ghij"), (6, 4));
         let text = ring.text_ordered();
@@ -892,7 +982,7 @@ mod tests {
     #[test]
     fn ring_text_is_the_newest_bytes_of_all_texts() {
         let capacity = 7;
-        let mut ring = ThreadRing::new(0, 4, capacity);
+        let mut ring = ring_of(4, capacity);
         let mut written: Vec<u8> = Vec::new();
         for index in 0..200_usize {
             let length = index * 5 % (capacity + 1);
@@ -908,7 +998,7 @@ mod tests {
 
     #[test]
     fn ring_text_cuts_at_character_boundary() {
-        let mut ring = ThreadRing::new(0, 4, 5);
+        let mut ring = ring_of(4, 5);
         assert_eq!(ring.text_push("ääää"), (0, 4));
     }
 
@@ -966,13 +1056,35 @@ mod tests {
         let inside = span_begin(name, 0);
         drop(span);
         assert_eq!(lock(&ring).open_spans.len(), 1, "the outer span stays open");
-        assert_eq!(open_spans_snapshot()[0].probes.len(), 1, "the other session's span stays open");
+        assert_eq!(SessionReader::of_thread().open_spans()[0].probes.len(), 1, "the other session's span stays open");
         drop(inside);
-        assert_eq!(open_spans_snapshot()[0].probes.len(), 0);
+        assert_eq!(SessionReader::of_thread().open_spans()[0].probes.len(), 0);
         assert_eq!(inner.end().events.len(), 3, "both ends are recorded where they happened");
         drop(outermost);
         assert_eq!(lock(&ring).open_spans.len(), 0);
         assert_eq!(outer.end().events.len(), 3);
+    }
+
+    /// A crash report reads what a stopped thread's locks leave free, and waits for none of them for good.
+    #[test]
+    fn a_stopped_session_is_read_past_the_locks_its_threads_keep() {
+        let options = || SessionOptions { clock: Arc::new(ZeroClock), fault_probe: None, log_level: Level::Trace };
+        let session = session_begin(options());
+        let span = span_begin(name_register("trace.unit.stopped"), 0);
+        let reader = SessionReader::of_stopped(&spawner_session_capture());
+        assert_eq!(reader.trace().map(|trace| trace.events.len()), Some(1));
+        assert_eq!(reader.open_spans().len(), 1);
+        let ring = last_ring_in_session(&session.shared).expect("the span registered a ring");
+        let kept_ring = lock(&ring);
+        assert_eq!(reader.trace().map(|trace| (trace.events.len(), trace.texts.len())), Some((0, 1)));
+        assert_eq!(reader.open_spans().len(), 0);
+        let kept_rings = lock(&session.shared.rings);
+        let kept_inputs = lock(&session.shared.inputs);
+        assert_eq!(reader.trace().map(|trace| trace.texts.len()), Some(0));
+        assert!(reader.input_hashes().is_empty());
+        drop((kept_ring, kept_rings, kept_inputs));
+        drop(span);
+        assert_eq!(session.end().events.len(), 2);
     }
 
     #[test]

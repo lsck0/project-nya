@@ -1,5 +1,6 @@
 //! The nya CLI, R-001: `cli::process_run` on the real platform, with the metadata `build.rs` records and mimalloc as
-//! the allocator of this binary alone, COMPILER_SPEC, Dependencies, and LLVM's arena turned on before any thread runs a
+//! the allocator of this binary alone, COMPILER_SPEC, Dependencies, a reserve behind it for memory the machine refuses,
+//! and LLVM's arena turned on before any thread runs a
 //! part, which only a binary whose Rust allocator is not the C one may do, COMPILER_SPEC, The memory system.
 
 use std::process::ExitCode;
@@ -7,10 +8,11 @@ use std::process::ExitCode;
 use cli::BuildMetadata;
 use harness::jobs::deep_stack_run;
 use harness::sim::Platform;
+use nya_native::reserve::ReservedAllocator;
 use nya_native::{ArenaSettings, SLICES_PER_THREAD, arena_enable};
 
 #[global_allocator]
-static ALLOCATOR: mimalloc::MiMalloc = mimalloc::MiMalloc;
+static ALLOCATOR: ReservedAllocator<mimalloc::MiMalloc> = ReservedAllocator(mimalloc::MiMalloc);
 
 const BUILD: BuildMetadata = BuildMetadata {
     commit: env!("NYA_BUILD_COMMIT"),
