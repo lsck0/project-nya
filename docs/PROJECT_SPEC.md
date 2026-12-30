@@ -11625,3 +11625,7 @@ Requirement ids point to where the rule lives now.
   is not in the source; and refusing to check a file with a parameter that has no default, which would leave a library
   unchecked until something imports it. Still at P5: the parameters of a file that is read by its outline, those of
   `std/` among them, a `scope` as a parameter, a scope in place in a body and `meta.declarations`, R-238.
+- 2026-12-30, `component.type_checker` raised from 25,000 to 26,460 lines and `component.queries` from 3,700 to 4,220,
+  and `component.linking` lowered from 10,298 to 8,318, the total unchanged, decided by the agent as COMPILER_SPEC, Line
+  budgets, allows. Scope parameters bring the checker to 26,447 lines and the queries to 4,213. Linking measures 969 and
+  has the most room. Rejected: a raise of the total.
