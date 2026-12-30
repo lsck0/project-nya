@@ -363,6 +363,10 @@ Limits met, each a dead end that names a phase which will not lift it:
   b { c } else { d } and e;` and `f(if a { b } and c)`, and the hand parser refuses them; likely `_word_after_block`,
   which matches reserved words.
 - [ ] The tree-sitter grammar takes `unroll for:a b in c { }`, and the hand parser refuses the label.
+- [ ] After an error in an arm that has no `certain` fix, what follows the arm is silent, an independent slip too,
+  R-142: `case 0: switch k { case 1; 2; }; bad; case _: 3;` says nothing of `bad`, `cases_push` in `syntax.rs`.
+- [ ] `case 0 const f := fn(T: type) requires T: Numeric { };` lacks the arm's `:` alone and gets no fix, since the `:`
+  of the clause is taken for the arm's.
 - [ ] An `else if` chain of 265 arms is "nesting deeper than 256": parse the chain in a loop (SYN-14, LSP-MEM-12).
 - [ ] A source past 4 GiB is an internal error of `nya check`, `syntax.rs:28` (LSP-MEM-9).
 - [ ] `nya check` of an empty program does not start under an address space of 4 GB, "worker threads cannot start"

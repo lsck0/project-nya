@@ -4694,8 +4694,8 @@ impl<'source> Parser<'source> {
         self.skipped_tokens_node_add(start)
     }
 
-    /// Where the `:` of the arm stands, from the token `offset` ahead on and before anything that ends the arm. A label's `:`, which touches the
-    /// word before it, is none, nor is the one of a declaration's type, before its `:=` or `=`.
+    /// Where the `:` of the arm stands, from the token `offset` ahead on and before anything that ends the arm. A label's
+    /// `:`, which touches the word before it, is none, nor is the one of a declaration's type, before its `:=` or `=`.
     fn arm_colon_find(&self, mut offset: usize) -> Option<usize> {
         let mut depth = 0u32;
         let mut declares = false;

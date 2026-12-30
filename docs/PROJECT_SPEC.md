@@ -11270,8 +11270,9 @@ Requirement ids point to where the rule lives now.
   of the repository, 6,185 arms, by the `:` and the `;` alone, and 900 arms in the blocks of `tests/golden/language.md`
   follow. Nine arms of `lib/` that hold one value or statement grew past 120 columns by them and lost their braces, and
   `nya format` broke the lines of `lib/engine/story/quest.nl` anew. Decided by the agent, under the principles of R-046,
-  R-141, R-212 and R-004: a missing `:` and a missing `;` of one arm are one error with both edits; the `:` is `certain`
-  wherever a body starts behind the pattern, and where none does the error has no `certain` fix; an arm with nothing
+  R-141, R-212 and R-004: a missing `:` and a missing `;` of one arm are one error with both edits where the body is a
+  value or a block, and two, each with its own, where a statement lacks its `;`; the `:` is `certain` where a body
+  starts behind the pattern and nothing more follows it on its line, and else has no `certain` fix; an arm with nothing
   behind its `:` is an error whose `certain` fix writes `{}`; the one statement of a body may be a declaration or a
   `defer`, whose `;` is the arm's; `nya fix` keeps the braces of a block that holds one value, since both forms are
   legal; `nya format` puts the body on the line of its `case`; `a @ b @ .ok(_)` names a value twice, since `b @ .ok(_)`
