@@ -3998,26 +3998,25 @@ pub const version_get := fn() -> Version {
 - [ ] **R-057** A C function is declared where it is used, as Jai's `#foreign` does: a typed constant with no value,
       marked `@c_import`, `@c_import(.{ library = "c" }) const getenv: fn(name: *u8) -> ?*u8;`. The symbol is the
       constant's name unless `symbol` names another; one that is empty, holds a blank, a parenthesis or anything but
-      printable ASCII, starts with `.`, the assembler's labels and sections, or with `llvm.`, or is `main`, the C `main`
-      around the program's own, is an error at the symbol, or at the mark that states none. The library is one
-      `build.nl` links, R-013, one `nya` ships, R-403, or the platform's C library in a single file. A call uses the C
-      calling convention. A C function that takes further arguments states `variadic = true`, `@c_import(.{ library =
-      "sdl", variadic = true }) const SDL_Log: fn(format: *u8);`, its type holding the fixed parameters alone. A call
-      then takes any number of arguments behind them, each of a type C can pass, promoted as R-303 says, an untyped
-      literal taking R-261's default. Such a function is only called by its name: as a value, or in a `c_fn`, it is an
-      error, since that type could not say it. A C pointer that may be null is `?*T`, R-254, and a string literal
-      passes as `*u8` as it is, R-106. One C symbol may be imported under two nya types when both have the same C ABI on
-      the target, as `write` over a `*u8` and over a `*Header`; two that C would pass differently, in other registers,
-      in other bytes, or one of them variadic, are an error naming both imports, whether a program calls them or not,
-      R-197. On `wasm64-web`, R-285, an object types each function it imports, so there a pointer and an integer differ
-      too.
-      Every `@c_import` is an effect a grant names, those of the `std` modules R-130 lists excepted: a module
-      that reaches one is granted its library as `"c/<library>"`, so a simulation lists every C call and swaps or fixes
-      it. An `@c_import` is a constant like any other, so `const world_step := box2d.b2World_Step;` names the same
-      function, its call the same direct call with the same effect. A symbol a library exports and no header declares is
-      declared by hand where it is used, its types the binding's, `@c_import(.{ library = "box3d" }) const
-      b3GetWorldFromId: fn(id: box3d.b3WorldId) -> ?*mut b3World;`, a type no header declares `@opaque`; nothing checks
-      such a signature, R-325.
+      printable ASCII, starts with `.`, the assembler's labels and sections, with `llvm.` or with `__nya_`, the
+      compiler's own functions, or is `main`, the C `main` around the program's own, is an error at the symbol, or at
+      the mark that states none. The library is one `build.nl` links, R-013, one `nya` ships, R-403, or the platform's C
+      library in a single file. A call uses the C calling convention. A C function that takes further arguments states
+      `variadic = true`, `@c_import(.{ library = "sdl", variadic = true }) const SDL_Log: fn(format: *u8);`, its type
+      holding the fixed parameters alone. A call then takes any number of arguments behind them, each of a type C can
+      pass, promoted as R-303 says, an untyped literal taking R-261's default. Such a function is only called by its
+      name: as a value, or in a `c_fn`, it is an error, since that type could not say it. A C pointer that may be null
+      is `?*T`, R-254, and a string literal passes as `*u8` as it is, R-106. One C symbol may be imported under two nya
+      types when both have the same C ABI on the target, as `write` over a `*u8` and over a `*Header`; two that C would
+      pass differently, in other registers, in other bytes, or one of them variadic, are an error naming both imports,
+      whether a program calls them or not, R-197. On `wasm64-web`, R-285, an object types each function it imports, so
+      there a pointer and an integer differ too. Every `@c_import` is an effect a grant names, those of the `std`
+      modules R-130 lists excepted: a module that reaches one is granted its library as `"c/<library>"`, so a simulation
+      lists every C call and swaps or fixes it. An `@c_import` is a constant like any other, so `const world_step :=
+      box2d.b2World_Step;` names the same function, its call the same direct call with the same effect. A symbol a
+      library exports and no header declares is declared by hand where it is used, its types the binding's,
+      `@c_import(.{ library = "box3d" }) const b3GetWorldFromId: fn(id: box3d.b3WorldId) -> ?*mut b3World;`, a type no
+      header declares `@opaque`; nothing checks such a signature, R-325.
 - [ ] **R-058** A function marked `@c_export("symbol")` is callable from C, and a struct marked `@c_layout` has C
       layout, computed as clang lays out the same struct for the target, R-303. A `@c_layout` struct with a `b1`
       field is an error, since C bit-fields exist only in a `.ni` as `bits(n)`, R-227, R-239, and so is one with no

@@ -11444,3 +11444,6 @@ Requirement ids point to where the rule lives now.
   arguments or parameters bring such a type has none, since its caller has it, so no error stands in `std` for a type of
   the program. Rejected: the error wherever such a pointer is written, since a declaration that only passes one on needs
   no size.
+- 2026-12-30, the prefix `__nya_`, decided by the agent under the principles of R-057 and R-337: codegen names its own
+  functions under it, so a `@c_import` of such a symbol is the error a `llvm.` one is, `N0013`. Rejected: to rename what
+  codegen makes where a program takes the name, since the runtime's own symbols would differ by program.

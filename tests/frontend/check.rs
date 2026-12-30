@@ -363,6 +363,24 @@ fn r057_scalar_c_import_calls_check() {
     assert_eq!(diagnostics[0]["spans"][0]["line"].as_u64(), Some(6), "the error is at the argument");
 }
 
+/// Codegen names functions of its own under `__nya_`, so no `@c_import` calls one, by its mark or by its name, R-057.
+#[test]
+fn a_c_import_of_a_symbol_the_compiler_keeps_is_refused_at_its_mark() {
+    for (import, place) in [
+        ("@c_import(.{ symbol = \"__nya_yield\" }) const kept: fn();", (3, 23)),
+        ("@c_import const __nya_kept: fn();", (3, 1)),
+    ] {
+        let source = format!("scope main;\n\n{import}\n\nconst main := fn() {{ }};\n");
+        let (_, code, diagnostics) = check_run(&platform_with_std(Seed(0)), source.as_bytes());
+        assert_eq!((code, diagnostics.len()), (1, 1), "{import}: {diagnostics:?}");
+        assert_eq!(checker_codes(&diagnostics), [frontend::diagnostic::Code::MarkInvalid.to_string()], "{import}");
+        assert_eq!(diagnostic_positions(&diagnostics), [place], "{import}");
+    }
+    let source = b"scope main;\n\n@c_import const _nya_free: fn();\n\nconst main := fn() { };\n";
+    let (_, code, diagnostics) = check_run(&platform_with_std(Seed(0)), source);
+    assert_eq!((code, diagnostics.len()), (0, 0), "{diagnostics:?}");
+}
+
 #[test]
 fn r106_string_literal_is_utf8_with_escapes_and_alone_takes_a_pointer() {
     let platform = platform_with_std(Seed(0));

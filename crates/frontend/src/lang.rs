@@ -529,6 +529,9 @@ pub const C_MAIN_SYMBOL: &str = "main";
 /// The prefix LLVM keeps for its intrinsics.
 pub const LLVM_RESERVED_PREFIX: &str = "llvm.";
 
+/// The prefix of the symbols codegen names itself.
+pub const NYA_RESERVED_PREFIX: &str = "__nya_";
+
 /// How a name the assembler keeps opens: a private label, `.L`, or a section, `.text`.
 pub const ASSEMBLER_RESERVED_PREFIX: char = '.';
 
@@ -545,6 +548,9 @@ pub fn c_symbol_problem(symbol: &str) -> Option<&'static str> {
     }
     if symbol.starts_with(LLVM_RESERVED_PREFIX) {
         return Some("LLVM keeps the prefix `llvm.` for its intrinsics");
+    }
+    if symbol.starts_with(NYA_RESERVED_PREFIX) {
+        return Some("the compiler keeps the prefix `__nya_` for its own functions");
     }
     if symbol == C_MAIN_SYMBOL {
         return Some("it is the C `main` the compiler writes around the program's own");

@@ -355,7 +355,7 @@ const RANGE_WORDS: usize = 8;
 /// R-350; the build's scheduler defines it, R-314.
 pub const YIELD_SYMBOL: &str = "__nya_yield";
 /// The prefix of the symbols codegen names itself, so no other function defines one.
-pub const NYA_RESERVED_PREFIX: &[u8] = b"__nya_";
+pub const NYA_RESERVED_PREFIX: &[u8] = lang::NYA_RESERVED_PREFIX.as_bytes();
 
 /// A symbol's index in its module's table.
 #[repr(transparent)]
