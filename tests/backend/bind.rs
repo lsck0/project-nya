@@ -580,7 +580,8 @@ fn r304_each_target_has_its_own_char() {
         let letter = if is_unsigned { "Letter := enum open u8 {" } else { "Letter := enum open s8 {" };
         let whole =
             if target.pair.ends_with("windows") { "Whole := enum open s32 {" } else { "Whole := enum open s64 {" };
-        assert!(text.contains(letter) && text.contains(whole), "{}: {text}", target.pair);
+        assert!(text.contains(letter), "{}: {text}", target.pair);
+        assert!(text.contains(whole), "{}: {text}", target.pair);
         let has_vectors = is_arm || target.pair.starts_with("x86_64");
         assert_eq!(text.contains("VECTORS"), has_vectors, "{}: {text}", target.pair);
     }

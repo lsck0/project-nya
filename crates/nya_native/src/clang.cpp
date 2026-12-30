@@ -745,18 +745,14 @@ private:
         Enum enumeration{};
         enumeration.symbol = symbol_of(tag_name(placed), placed.getLocation());
         enumeration.is_anonymous = enumeration.symbol.name.length == 0;
-
         enumeration.enumerators_start = static_cast<uint32_t>(header.enumerators.size());
         if (complete) {
             for (const auto *enumerator : complete->enumerators()) {
                 const auto &value = enumerator->getInitVal();
-                uint64_t bits = 0;
-                if (value.isUnsigned() ? value.isIntN(64) : value.isSignedIntN(64)) {
-                    bits = value.isUnsigned() ? value.getZExtValue() : static_cast<uint64_t>(value.getSExtValue());
-                } else {
-                    enumeration.is_wide = true;
-                }
-                header.enumerators.push_back({header.text_add(enumerator->getName()), bits});
+                enumeration.is_wide |= !(value.isUnsigned() ? value.isIntN(64) : value.isSignedIntN(64));
+                header.enumerators.push_back(
+                    {header.text_add(enumerator->getName()), value.extOrTrunc(64).getZExtValue()}
+                );
                 enumeration.enumerators_count++;
             }
             // An enum over `_Bool` holds a byte in memory, where the type itself says 1 bit of value.

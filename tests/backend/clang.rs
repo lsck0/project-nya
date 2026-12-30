@@ -62,7 +62,8 @@ fn r304_a_macro_of_more_tokens_than_clang_can_hold_is_no_constant() {
         let binding = bind_text("doubled", &header);
         let text = &binding.interfaces[0].text;
         assert!(text.contains("pub const KEPT: c_int = 8;"), "{hostile:.80}: {text}");
-        assert!(!text.contains("A39") && !text.contains("NESTED"), "{hostile:.80}: {text}");
+        assert!(!text.contains("A39"), "{hostile:.80}: {text}");
+        assert!(!text.contains("NESTED"), "{hostile:.80}: {text}");
     }
 }
 

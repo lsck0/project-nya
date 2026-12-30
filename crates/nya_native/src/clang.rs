@@ -162,18 +162,17 @@ pub struct Enumerator {
     pub value: u64,
 }
 
+/// An enum over the integer type clang gives it: its bits, 0 for an enum only declared, and its sign, which `char` has as
+/// the target does. A wide one names a value past 64 bits, of which the row holds the low ones.
 #[repr(C)]
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub struct Enum {
     pub symbol: Symbol,
-    /// The bits of the integer type clang gives it, 0 for one only declared.
     pub integer_bits: u32,
     pub enumerators_start: u32,
     pub enumerators_count: u32,
     pub is_anonymous: bool,
-    /// Whether its integer type is signed on the target, as `char` may be.
     pub is_signed: bool,
-    /// Whether it names a value past 64 bits, whose row holds 0.
     pub is_wide: bool,
 }
 
@@ -192,20 +191,17 @@ impl Alias {
     }
 }
 
-/// What keeps every library from exporting a declaration, or C from calling it on.
+/// What keeps every library from exporting a declaration, or C from calling it on: a local function that takes `...`,
+/// one with a type no second declaration can write, a `static` one without a body, another `overloadable` function of
+/// the name before it, and a variable each thread has its own of.
 #[repr(u8)]
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Obstacle {
     None,
-    /// A local function that takes `...`.
     InlineVariadic,
-    /// A local function with a type no second declaration can write.
     InlineUnnamed,
-    /// A `static` function without a body.
     Bodiless,
-    /// Another `overloadable` function has its name before it.
     Overloaded,
-    /// A variable each thread has its own of.
     ThreadLocal,
 }
 
@@ -228,7 +224,6 @@ pub struct Function {
     pub is_local: bool,
     /// Whether it is a variable C never writes.
     pub is_constant: bool,
-    /// Whether it is a function that C says never returns.
     pub is_noreturn: bool,
     pub obstacle: Obstacle,
 }
