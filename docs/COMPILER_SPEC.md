@@ -132,7 +132,7 @@ nya <command>
        fetch: each missing git import's commit through `GitRemote`, never in `nya lsp`  R-286 R-291
        checkout: write its tree under vendor/, no hooks, no escaping paths              R-292
   -> database (salsa), names resolved on demand in any order                             R-003 R-198
-       SourceFile, SourceDirectory, EmbeddedFile (inputs) -> file_syntax: one parse, chains flat, + diagnostics
+       SourceInput, SourceDirectory, EmbeddedFile (inputs) -> file_syntax: one parse, chains flat, + diagnostics
        file_precedence -> precedence_table -> expression_fold per declaration, syntax only  R-269 R-270
        file_summary -> declaration_syntax -> signature_syntax -> declaration_signature -> constant_value
        file_summary -> scope_declarations, names resolved per scope
@@ -151,7 +151,7 @@ so an inserted line leaves every result below it equal and salsa backdates it.
 
 | stage            | query                                | output data                                                  | parallel grain   |
 | :--------------- | :----------------------------------- | :----------------------------------------------------------- | :--------------- |
-| load             | inputs `SourceFile`, `SourceDirectory`, `EmbeddedFile` | bytes through `FileSystem`, git clones through `GitRemote`   | per file         |
+| load             | inputs `SourceInput`, `SourceDirectory`, `EmbeddedFile` | bytes through `FileSystem`, git clones through `GitRemote`   | per file         |
 | lex and parse    | `file_syntax(file)`                  | one parse in scratch, and of it the summary, the diagnostics and a position-free copy of each declaration | per file |
 | whole tree       | `file_parse(file)`                   | `SyntaxTree`: token and node arrays and `extra`, for the formatter, the dumps and the language server alone | per file |
 | summary          | `file_summary(file)`                 | a part of `file_syntax`: scope line, declaration names and kinds (type, function, constant, import), signature syntax hashes, tags | per file         |
@@ -362,7 +362,7 @@ until the checker types it; the hygiene fuzz target compares the resolver with a
 | :-------------- | :---- | :---------------------------------- | :------------------------------- |
 | `NameId`        | u32   | sharded interner in `crates/harness/src/intern.rs`, each shard keeping every name's hash beside it, behind a per-thread cache kept across files; names in append-only chunks of doubling size that never move, their bytes in append-only text, a read two acquire loads and no lock | the string |
 | `PathId`        | u32   | the interner of `NameId`, with ids of its own | the path, compared by components |
-| `FileId`        | u32   | salsa input                         | the path                         |
+| `FileId`        | u32   | salsa, a `SourceFile`: a source input, or one interned with the arguments of its scope line | the path, then the arguments as its symbols write them |
 | `DeclarationId` | u32   | salsa, the immortal adapter below   | its file, the function whose body declares it, its name, for a function its signature syntax hash, for a declaration of `std/` its name's hash, and its ordinal among equals; ordered by path, name, signature and ordinal |
 | `TypeId`        | u32   | hash-consed pool in `crates/harness/src/intern.rs`, the interner of `NameId`, interned lock-free, never behind a mutex | canonical type key |
 | `TypeList`, `OffsetsId` | u32 | `ListPool` in `crates/harness/src/intern.rs`, one append-only pool of lists of types, integers and arguments; equal lists have one id | the keys of its items |
@@ -421,7 +421,8 @@ Instance keys are canonicalized before interning: phantom parameters erased, R-0
 class, so R-085's sharing happens at the key, where rustc's abandoned polymorphization showed it must.
 
 An interned key holds ids alone, never a list or a text of its own: an instance's key is 8 bytes, its declaration and
-its `TypeList`.
+its `TypeList`. The arguments of a scope line are the one exception, *Scope parameters*: a program has few such lists,
+and every other key names their file by its id.
 
 ### The memory system
 
@@ -726,7 +727,7 @@ LTO against 1.90 s with thin, and fat is kept. Cranelift for the compiler's own 
 
 ## Incremental model and queries
 
-Salsa inputs are `SourceFile { path, text }`, `SourceDirectory { path, held }` for R-021, `EmbeddedFile { key, content
+Salsa inputs are `SourceInput { path, text }`, `SourceDirectory { path, held }` for R-021, `EmbeddedFile { key, content
 }` for R-105, the calling directory and the path as written with the bytes or why there are none, and the singleton
 `Program`: the files, directories and embedded files, the layout and the roots. Beside them stand singletons for the
 precedence held, the names noted, the shipped libraries, the installed lowering, the shader compiler of the back end,
@@ -822,7 +823,8 @@ whole, as a test does with every file of `std/`, and a file whose shape the pass
 bench `check_grown_std` checks the program of the `check` bench over a `language/core` of ten times the size, so its
 budget is what an unused declaration costs.
 
-The `scope name;` first line, R-238, is part of `file_summary`. A directory's scope reads the stated names of its files'
+The `scope name;` first line, R-238, is part of `file_summary`, its parameters and its `requires` are declarations of
+it, *Scope parameters*. A directory's scope reads the stated names of its files'
 summaries, R-021, so renaming a scope is a summary change and a body edit never is.
 
 Default arguments, R-063, belong to the declaration. Their expressions are checked once with the signature, a generic
@@ -841,23 +843,24 @@ iterates each component to its fixed point; salsa's `cycle_fn` is not used, sinc
 component's size, measured at 4.2 s for a ring of 10 000 functions against 24 ms for the same chain without its back
 edge. Every query that may cycle as an error, `constant_value`, `constant_count_value`, `constant_body`,
 `declaration_signature`, `body_check`, `function_bytecode`, `declaration_lowers`, `declaration_layout`,
-`shape_requirement`, `shape_constant_types`, `shader_diagnostics` and `shader_code`, and `variant_order` if a cycle is
-found that its head is met at, declares `cycle_result`, salsa's immediate fallback, which becomes the diagnostic of
-R-198; a cycle salsa does not handle would panic. Salsa gives the fallback to every query on a cycle, whichever thread
-entered it, as long as each declares one. Each fallback reports an untracked read, so every member of a cycle runs again
-in each revision and meets the cycle again. Salsa ends the members after the cycle's first query, so an edit that comes
-between leaves that one alone with an answer to reuse, beside which the others would run again as members of no cycle,
-and the error would be lost. A template's own cycle is `template_cycle`'s, and a macro's expansion, P5, will declare
-`cycle_result`. Name and type resolution read a declaration's kind, type, function, constant or import, from its file's
-summary, never from its signature, so `const f := fn(a: f)` never asks `f`'s signature from inside it. Every query user
-text reaches is acyclic by construction or declares `cycle_result`, and the `check` fuzz target gates it: measured
-2026-12-22, it found that panic in 30 s where the kind came from the signature (design repo: `experiments/mini-a/`). The
-fallback marks its result cyclic, and the steps are the shortest way of names back to it, found by `cycles` and
-`instance_cycle_diagnostic` over what each declaration needs and the names in the bodies; the cycles of constants
-through their values have their steps from the suspended evaluations instead, `constants_failed`, which asks for no
-constant that needs itself, and `constant_count_value` for a count, whose own cycle through signatures ends in the
-fallback. Which query meets a cycle first depends on thread timing, so the diagnostic is rotated to start at the step
-with the smallest stable key and reported once per cycle, from whichever query found it, R-198.
+`shape_requirement`, `shape_constant_types`, `alias_target`, `import_prefix`, `import_instance`, `shader_diagnostics`
+and `shader_code`, and `variant_order` if a cycle is found that its head is met at, declares `cycle_result`, salsa's
+immediate fallback, which becomes the diagnostic of R-198; a cycle salsa does not handle would panic. Salsa gives the
+fallback to every query on a cycle, whichever thread entered it, as long as each declares one. Each fallback reports an
+untracked read, so every member of a cycle runs again in each revision and meets the cycle again. Salsa ends the members
+after the cycle's first query, so an edit that comes between leaves that one alone with an answer to reuse, beside which
+the others would run again as members of no cycle, and the error would be lost. A template's own cycle is
+`template_cycle`'s, and a macro's expansion, P5, will declare `cycle_result`. Name and type resolution read a
+declaration's kind, type, function, constant or import, from its file's summary, never from its signature, so `const f
+:= fn(a: f)` never asks `f`'s signature from inside it. Every query user text reaches is acyclic by construction or
+declares `cycle_result`, and the `check` fuzz target gates it: measured 2026-12-22, it found that panic in 30 s where
+the kind came from the signature (design repo: `experiments/mini-a/`). The fallback marks its result cyclic, and the
+steps are the shortest way of names back to it, found by `cycles` and `instance_cycle_diagnostic` over what each
+declaration needs and the names in the bodies; the cycles of constants through their values have their steps from the
+suspended evaluations instead, `constants_failed`, which asks for no constant that needs itself, and
+`constant_count_value` for a count, whose own cycle through signatures ends in the fallback. Which query meets a cycle
+first depends on thread timing, so the diagnostic is rotated to start at the step with the smallest stable key and
+reported once per cycle, from whichever query found it, R-198.
 
 The machine code cache, R-017, keys on the hash of the function's nya IR, which already contains the bodies it inlines,
 plus target and compiler version. A fresh process reads `out/cache/` and skips every unchanged function. Constant
@@ -885,6 +888,77 @@ bincode 343 ms, salsa's `persistence` 2.8 s, 82% of it erased-serde dispatch (de
       process runs no unchanged compile time code; each entry keeps the steps and bytes it charged, R-080. A file
       `file.embed` reads is hashed once at its first read in a build, and the build uses those bytes; a different hash
       at the end of the build is a warning that the result is stale.
+
+### Scope parameters
+
+A file with parameters on its scope line, R-229, R-238, is one scope for each set of arguments that the program's
+imports give it, and the file as written is the scope with the defaults.
+
+- The key. A `SourceFile` is either a `SourceInput`, the salsa input of a path and its text, which is the file as
+  written, or a `ScopeInstance`, the interned id of 4 bytes of such an input and its arguments, each a name and a value
+  in the canonical form of R-289. Both fit the 8 bytes of the input's id, and a file as written is never interned. A
+  declaration's key holds its `SourceFile`, and the keys of instances, types and symbols hold the declaration, so all
+  that a scope declares differs from what another scope of the file declares, and none of those keys grew. The list
+  holds only the arguments that differ from what the parameter's default gives beside the others. So an import without
+  arguments, one with `.{ }`, one that writes a default out and the file as written are one id, in whatever order an
+  import sets the parameters.
+- A parameter is a declaration, a constant of its declared type, whose copy is made from the parameter's node, so names,
+  needs, counts and the tools find it as they find any constant. Its value is its default's, and in a scope that has an
+  argument for it the argument, `argument_given`, in place of its body and of its evaluation. Its name follows R-210 as
+  any parameter's does: one that a constant of the file, the prelude or a type of the language has is one error, at the
+  parameter.
+- The clause is a declaration too, of the kind `clause` and the name `requires`, a reserved word, so that no name in the
+  source finds it. Its entries are constants that it holds, as those of a function's clause are, R-240. The file as
+  written reports the entries that its defaults do not meet, at the entry. Under arguments the import reports them.
+- The import. `import_instance(import)` finds the file under the arguments, or what is wrong with them. It matches the
+  literal's names with the parameters as a struct's literal is matched with its fields, R-117. Each argument is a
+  constant that the import holds, checked against its parameter's type and evaluated as any constant.
+  `import_prefix(import, count)` gives the arguments of the first parameters, under which the type of the next is read,
+  so `scope ring(slots: u64, first: u8[slots])` takes an array of the length the import sets. Then it checks the clause
+  in the file under the arguments. The import's `declaration_signature` names the file it found, so an edit that leaves
+  the arguments equal executes nothing of what names the import. `scope_head(file)` is what an import reads of the
+  scope line, so an edit of the file's bodies executes nothing of the import.
+- The program. `program_scopes` finds the files under arguments breadth first from the files whose `FilePrecedence`,
+  which an edit holds already, says that one of their imports sets parameters, in the order of the path and of the
+  source. What reads every declaration, constant or function of the program reads `scopes_all`, the files and those.
+  What reads syntax alone reads the files: the precedence table, the language items, the scope paths, the directories. A
+  file that imports itself under ever new arguments ends at 256 scopes with an error at the import.
+- Syntax is shared. The copies, the folded chains and the summary of a file under arguments are those of the file as
+  written with the ids of its own declarations, and no text is parsed twice.
+- The report. The check of a file runs the steps of its scopes under arguments after its own. A mistake that stands in
+  the file as written too is one error, R-142, and one that only the arguments bring has a note that names them, ``in
+  `ring(slots = 1024)` ``.
+- `@single`, R-229, is checked in the file of the later import: the imports are read depth first from the root file in
+  the order of their lines, and the first that names the scope under other arguments than an earlier one is the error.
+  An import of a directory gives the scope as written only where a name leads through the directory into the file.
+- What a whole file is asked for, the templates and macros it sees and the scopes whose attachments it reads, takes an
+  import with arguments as the file as written and finds the scope under the arguments where a use takes a name from it.
+  So an argument may use a template of the file that holds the import, and no table waits for the value of an argument.
+  Such an import, and a scope pattern over one, is `"lib/ring"()` in the summary, which marks that its arguments are
+  read lazily.
+- The tools answer in the file as written: a name found through an import with arguments is the declaration that the
+  text holds, so its uses, its rename and its definition take in every scope of the file, and its type is that of the
+  scope the import gives. A rename of a parameter changes the names in the literals of the imports too.
+- The symbols. The scope path of a file under arguments is the file's with the arguments, `lib.ring(slots = 1024)`,
+  R-025: a number, an enum's value and a string of at most 64 bytes as text, any other value as `#` and the hash of its
+  encoding. Its functions lower to a module of their own, whose name ends in the hash of that list.
+- A parameter without a default has a type and no value in the file as written. All else of the file is checked, R-197,
+  and what needs the value says nothing and is checked under the arguments that an import gives. An import that leaves
+  such a parameter unset is an error at the import, and a name that leads into the file through a directory's scope is
+  one at the name. The functions of such a file lower under arguments alone, and as the root of a build it is an error.
+
+A program without parameters pays one empty list beside its file set, in one field of `Program`: the files whose scope
+line takes parameters or whose imports set some. The job that loads a file tells what that file does, so the load asks
+nothing for the list and writes it only in a program that uses parameters. An edit writes it where a file it changed
+does other than before, and the tokens of a file added outside a load tell what that one does. All else asks the list
+first. What reads the file set has it with it, and what asks for one file asks `takes_parameters`, whose answer stays
+the same when a file is added or gone. So no other query of this section runs. What is left is the look at which of its
+two kinds a `SourceFile` is, and the queries' own tables, once for each database: measured on 2026-12-30, 0.7% more
+instructions in `check_program`, 0.1% in `nya check` of `examples/hello`, and no difference in time. A body edit in a
+file with parameters parses it once and checks the edited body once for each scope of the file.
+
+A file of `std/` or of a binding is read declaration by declaration, and its outline holds no scope line yet, so an
+import that sets the parameters of one waits for P5, as does one in such a file.
 
 ### Salsa, with a fence around it
 

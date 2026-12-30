@@ -11607,3 +11607,19 @@ Requirement ids point to where the rule lives now.
   ready` the `and` stays while `si` is completed. `r122_a_padded_name_is_offered_joined_and_completed_as_a_whole` puts
   the cursor at every byte and is hashed again. A quotation of source keeps its padding, since it shows what stands in
   the file. Rejected: a completion that ends at the cursor inside padding, which leaves half of the old name behind.
+- 2026-12-30, scope parameters are built now, ahead of their phase P5 and of the refactor, by the designer: "I run 2
+  special work trees on the shorthand case and if syntax and then on scope parameters (ie scope name(config: asdf =...
+  );". A file under arguments is a `SourceFile` of its own, interned by the source input and the arguments, beside the
+  input that is the file as written, COMPILER_SPEC, Scope parameters. Decided by the agent, under the principles of one
+  mechanism for each thing and of a program that pays only for what it uses: the arguments stand in the file's key alone
+  and leave out what a default gives, so that equal arguments are one scope by construction. Decided by the agent, under
+  the principles of R-197 and of one error for one mistake: a file whose parameter has no default is checked whole with
+  that parameter's type and without its value, what needs the value is checked under the arguments of each import, an
+  import that leaves the parameter unset is the error, and so is a name that leads into the file through a directory,
+  and building the file as the root. Rejected: the arguments in the key of every declaration, which makes every key of
+  every program larger; every file interned with an empty list, which costs each program the interner's tables; the full
+  list of values as the key, by which an import that writes a default out would be another scope; a copy of the file's
+  text with the arguments as its defaults, which parses it once more for each scope and gives every error a place that
+  is not in the source; and refusing to check a file with a parameter that has no default, which would leave a library
+  unchecked until something imports it. Still at P5: the parameters of a file that is read by its outline, those of
+  `std/` among them, a `scope` as a parameter, a scope in place in a body and `meta.declarations`, R-238.
