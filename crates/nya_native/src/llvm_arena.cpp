@@ -186,11 +186,21 @@ inline void *block_alloc(Arena *arena, size_t size) {
     return class_page_begin(arena, size_class);
 }
 
+// The bytes of the last call of the family that glibc refused, 0 for none: LLVM and clang end the process for most of
+// them by an `abort` of their own, whose report names it.
+std::atomic<size_t> refused_bytes;
+
+__attribute__((cold, noinline)) void *refused(size_t size) {
+    refused_bytes.store(size, std::memory_order_release);
+    return nullptr;
+}
+
 // What a full slice cannot give comes from glibc, with the alignment the caller asked for.
 __attribute__((noinline)) void *spill(size_t alignment, size_t size) {
     count(SPILLED_CALLS);
     count(SPILLED_BYTES, size);
-    return alignment <= UNIT ? __libc_malloc(size) : __libc_memalign(alignment, size);
+    void *block = alignment <= UNIT ? __libc_malloc(size) : __libc_memalign(alignment, size);
+    return block ? block : refused(size);
 }
 
 inline bool in_range(const void *pointer) {
@@ -244,6 +254,7 @@ bool spare_give(size_t wanted) {
 
 [[noreturn]] void escape_abort(const char *message) {
     (void)!write(STDERR_FILENO, message, strlen(message));
+    refused_bytes.store(0); // of an earlier call, which this abort is not for
     abort();
 }
 
@@ -299,6 +310,14 @@ void arena_empty(Arena *arena) {
     arena->top_page = 1;
 }
 
+// Room for a part of an image on glibc's heap; a machine without its image cannot go on.
+void *image_alloc(size_t size) {
+    void *block = __libc_malloc(size);
+    if (block) return block;
+    refused(size);
+    abort();
+}
+
 void image_drop(Slice &slice) {
     __libc_free(slice.image);
     __libc_free(slice.extents);
@@ -313,6 +332,20 @@ size_t page_used_bytes(Arena *arena, uint32_t page) {
     if (page_class >= RUN_CLASS) return PAGE_BYTES << (page_class - RUN_CLASS);
     char *begin = slice_base(arena) + size_t{page} * PAGE_BYTES;
     return arena->bump_end[page_class] == begin + PAGE_BYTES ? size_t(arena->bump[page_class] - begin) : PAGE_BYTES;
+}
+
+// `bytes` at a multiple of a slice, only where twice as much could be mapped, so that a limit leaves the rest of the
+// build as much as the arena takes.
+char *range_map(size_t bytes) {
+    size_t mapped_bytes = 2 * bytes + SLICE_BYTES;
+    void *mapped =
+        mmap(nullptr, mapped_bytes, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS | MAP_NORESERVE, -1, 0);
+    if (mapped == MAP_FAILED) return nullptr;
+    char *start = static_cast<char *>(mapped);
+    size_t before = -reinterpret_cast<uintptr_t>(mapped) & (SLICE_BYTES - 1);
+    if (before) munmap(start, before);
+    munmap(start + before + bytes, mapped_bytes - before - bytes);
+    return start + before;
 }
 
 int futex(std::atomic<int> *word, int operation, int value) {
@@ -337,16 +370,14 @@ extern "C" {
 int nya_arena_enable(uint32_t slices_wanted, int protect, int forget, int stats) {
     if (range_bytes.load(std::memory_order_acquire) != 0 || slices_wanted == 0) return range_bytes.load() != 0;
     size_t bytes = size_t{slices_wanted} * SLICE_BYTES;
-    void *mapped =
-        mmap(nullptr, bytes + SLICE_BYTES, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS | MAP_NORESERVE, -1, 0);
     void *table = __libc_calloc(slices_wanted, sizeof(Slice));
-    if (mapped == MAP_FAILED || !table) {
-        if (mapped != MAP_FAILED) munmap(mapped, bytes + SLICE_BYTES);
+    char *base = table ? range_map(bytes) : nullptr;
+    if (!base) {
         __libc_free(table);
         return 0;
     }
     slices = static_cast<Slice *>(table);
-    range_base = reinterpret_cast<char *>((reinterpret_cast<uintptr_t>(mapped) + SLICE_BYTES - 1) & ~(SLICE_BYTES - 1));
+    range_base = base;
     mode_protect = protect;
     mode_forget = forget;
     if (stats) atexit(counters_print);
@@ -356,6 +387,8 @@ int nya_arena_enable(uint32_t slices_wanted, int protect, int forget, int stats)
 
 int nya_arena_slices_per_thread() { return range_bytes.load(std::memory_order_acquire) == 0 ? 0 : mode_protect ? 2 : 1; }
 int nya_arena_forgets() { return mode_forget; }
+size_t nya_arena_refused_bytes() { return refused_bytes.load(std::memory_order_acquire); }
+
 // What every counter gained since the last call, into `out`, a `uint64_t` for each field of `ArenaCounts` in its order.
 void nya_arena_counts_take(ArenaCounts *out) {
     static std::atomic<uint64_t> taken[COUNTER_COUNT];
@@ -418,8 +451,7 @@ void nya_arena_empty(int index) {
 void nya_arena_image_save(int index) {
     Slice &slice = slices[index];
     Arena *arena = arena_at(index);
-    slice.extents = static_cast<Extent *>(__libc_malloc(size_t{arena->top_page} * sizeof(Extent)));
-    if (!slice.extents) abort();
+    slice.extents = static_cast<Extent *>(image_alloc(size_t{arena->top_page} * sizeof(Extent)));
     // The arena itself, with the classes of the pages the image holds.
     slice.extents[0] = {0, uint32_t(offsetof(Arena, page_class) + arena->top_page)};
     slice.extent_count = 1;
@@ -431,8 +463,7 @@ void nya_arena_image_save(int index) {
         uint32_t page_class = arena->page_class[page];
         page += page_class >= RUN_CLASS ? 1u << (page_class - RUN_CLASS) : 1;
     }
-    slice.image = static_cast<char *>(__libc_malloc(bytes));
-    if (!slice.image) abort();
+    slice.image = static_cast<char *>(image_alloc(bytes));
     char *copy = slice.image;
     for (uint32_t extent = 0; extent < slice.extent_count; extent++) {
         memcpy(copy, slice_base(arena) + slice.extents[extent].offset, slice.extents[extent].bytes);
@@ -476,25 +507,30 @@ __attribute__((visibility("default"))) void *malloc(size_t size) noexcept {
         return __builtin_expect(block != nullptr, 1) ? block : spill(UNIT, size);
     }
     void *block = __libc_malloc(size);
-    return __builtin_expect(!block, 0) && spare_give(size) ? __libc_malloc(size) : block;
+    if (__builtin_expect(block != nullptr, 1)) return block;
+    if (spare_give(size)) block = __libc_malloc(size);
+    return block ? block : refused(size);
 }
 
 __attribute__((visibility("default"))) void free(void *block) noexcept {
     if (!in_range(block)) return __libc_free(block);
     Arena *arena = arena_of(block);
-    if (__builtin_expect(!is_own(arena) || is_stale(arena, block), 0)) return foreign_block(FOREIGN_FREES, "llvm arena: a free of a block of a part that is over\n");
+    if (__builtin_expect(!is_own(arena) || is_stale(arena, block), 0))
+        return foreign_block(FOREIGN_FREES, "llvm arena: a free of a block of a part that is over\n");
     block_free(arena, block);
 }
 
 __attribute__((visibility("default"))) void *calloc(size_t number, size_t size) noexcept {
-    if (!open_arena) {
-        void *block = __libc_calloc(number, size);
-        return __builtin_expect(!block, 0) && number < SPARE_BYTES && spare_give(number * size) ? __libc_calloc(number, size) : block;
-    }
     size_t bytes;
     if (__builtin_mul_overflow(number, size, &bytes)) {
         errno = ENOMEM;
-        return nullptr;
+        return refused(SIZE_MAX);
+    }
+    if (!open_arena) {
+        void *block = __libc_calloc(number, size);
+        if (__builtin_expect(block != nullptr, 1)) return block;
+        if (spare_give(bytes)) block = __libc_calloc(number, size);
+        return block ? block : refused(bytes);
     }
     void *block = malloc(bytes);
     return block ? memset(block, 0, bytes) : nullptr;
@@ -503,7 +539,10 @@ __attribute__((visibility("default"))) void *calloc(size_t number, size_t size) 
 __attribute__((visibility("default"))) void *realloc(void *block, size_t size) noexcept {
     if (!block) return malloc(size);
     // A block of glibc's stays there, whoever asks: it may be state that outlives the part.
-    if (!in_range(block)) return __libc_realloc(block, size);
+    if (!in_range(block)) {
+        void *moved = __libc_realloc(block, size);
+        return moved || size == 0 ? moved : refused(size);
+    }
     if (size == 0) {
         free(block); // counted there, once, if the block is of a part that is over
         return nullptr;
@@ -521,7 +560,10 @@ __attribute__((visibility("default"))) void *realloc(void *block, size_t size) n
 }
 
 __attribute__((visibility("default"))) void *memalign(size_t alignment, size_t size) noexcept {
-    if (!open_arena || alignment > PAGE_BYTES) return __libc_memalign(alignment, size);
+    if (!open_arena || alignment > PAGE_BYTES) {
+        void *block = __libc_memalign(alignment, size);
+        return block ? block : refused(size);
+    }
     if (alignment <= UNIT) return malloc(size);
     // The block is a power of two in size and so in alignment, at least `alignment` rounded up to one, as glibc gives.
     size_t larger = size > alignment ? size : alignment;
@@ -597,6 +639,7 @@ struct ArenaFunctions {
     int (*enable)(uint32_t, int, int, int);
     int (*slices_per_thread)();
     int (*forgets)();
+    size_t (*refused_bytes)();
     void (*counts)(ArenaCounts *);
     long (*counter_offset)(const char *);
     int (*slice_take)();
@@ -608,6 +651,6 @@ struct ArenaFunctions {
 };
 
 extern "C" __attribute__((visibility("default"), used)) const ArenaFunctions nya_arena_functions = {
-    nya_arena_enable,     nya_arena_slices_per_thread, nya_arena_forgets,    nya_arena_counts_take, nya_arena_counter_offset,
-    nya_arena_slice_take, nya_arena_slice_give, nya_arena_open, nya_arena_empty,
-    nya_arena_image_save, nya_arena_close};
+    nya_arena_enable,         nya_arena_slices_per_thread, nya_arena_forgets,    nya_arena_refused_bytes,
+    nya_arena_counts_take,    nya_arena_counter_offset,    nya_arena_slice_take, nya_arena_slice_give,
+    nya_arena_open,           nya_arena_empty,             nya_arena_image_save, nya_arena_close};

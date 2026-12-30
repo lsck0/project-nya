@@ -28,6 +28,7 @@ struct ArenaFunctions {
     enable: extern "C" fn(slices: u32, protect: c_int, forget: c_int, stats: c_int) -> c_int,
     slices_per_thread: extern "C" fn() -> c_int,
     forgets: extern "C" fn() -> c_int,
+    refused_bytes: extern "C" fn() -> usize,
     counts: extern "C" fn(out: *mut ArenaCounts),
     counter_offset: extern "C" fn(name: *const c_char) -> isize,
     slice_take: extern "C" fn() -> c_int,
@@ -99,6 +100,11 @@ fn arena_prepared_enable() {
             settings.slices = (settings.slices / 2).max(slices_min);
         }
     });
+}
+
+/// The bytes of the last call of the C `malloc` family that the machine refused; 0 for none.
+pub(crate) fn call_refused_bytes() -> usize {
+    functions().map_or(0, |functions| (functions.refused_bytes)())
 }
 
 /// Whether the last `arena_enable` found no arena to turn on.
@@ -322,6 +328,7 @@ mod tests {
     //! its internal names, `memory.rs`'s counting allocator over `GlibcAllocator`, which the arena does not answer.
 
     use std::ffi::{c_int, c_void};
+    use std::hint::black_box;
     use std::sync::Arc;
     use std::sync::atomic::{AtomicU32, Ordering};
 
@@ -483,23 +490,49 @@ mod tests {
         });
     }
 
-    /// The first small call that glibc refuses is answered from the spare, as glibc itself needs it.
-    #[test]
-    fn a_small_call_that_glibc_refuses_is_answered_from_the_spare() {
+    /// Sets the soft limit on the process's address space; the hard one stays.
+    fn address_space_limit(bytes: u64) {
         const RLIMIT_AS: c_int = 9;
         unsafe extern "C" {
             fn setrlimit(resource: c_int, limits: *const [u64; 2]) -> c_int;
+        }
+        // SAFETY: the limits are the soft and the hard one.
+        assert_eq!(unsafe { setrlimit(RLIMIT_AS, &[bytes, u64::MAX]) }, 0);
+    }
+
+    /// Under a limit the arena takes its slices alone, and only where it leaves as much to the rest of the build.
+    #[test]
+    fn a_limit_leaves_a_build_as_much_as_the_arena_takes() {
+        in_child("a_limit_leaves_a_build_as_much_as_the_arena_takes", || {
+            const SLICE_BYTES: usize = 256 << 20;
+            let held = crate::reserve::address_space_bytes;
+            let before = held();
+            let one_slice = ArenaSettings { slices: 1, protect: false, forget: false, stats: false };
+            address_space_limit((before + (520 << 20)) as u64);
+            assert!(!arena_enable(one_slice), "one slice took {} bytes", held() - before);
+            assert!(held() - before < 1 << 20, "the refused arena kept {} bytes", held() - before);
+            address_space_limit((before + 3 * SLICE_BYTES + (1 << 20)) as u64);
+            assert!(arena_enable(one_slice));
+            assert!(held() - before < SLICE_BYTES + (1 << 20), "one slice took {} bytes", held() - before);
+            drop(ArenaPart::open().expect("the slice is left"));
+        });
+    }
+
+    /// The first small call that glibc refuses is answered from the spare, as glibc itself needs it.
+    #[test]
+    fn a_small_call_that_glibc_refuses_is_answered_from_the_spare() {
+        unsafe extern "C" {
             fn __libc_malloc(bytes: usize) -> *mut c_void;
         }
         in_child("a_small_call_that_glibc_refuses_is_answered_from_the_spare", || {
             let held = crate::reserve::address_space_bytes() as u64;
-            // SAFETY: the limits are the soft and the hard one, and the blocks are kept until the process ends.
+            address_space_limit(held);
+            // SAFETY: the blocks are kept until the process ends.
             unsafe {
-                assert_eq!(setrlimit(RLIMIT_AS, &[held, u64::MAX]), 0);
                 while !__libc_malloc(1_000).is_null() {}
                 while !__libc_malloc(16).is_null() {}
                 let answered = [malloc(1_000), malloc(1_000)];
-                assert_eq!(setrlimit(RLIMIT_AS, &[u64::MAX; 2]), 0);
+                address_space_limit(u64::MAX);
                 assert!(answered.iter().all(|block| !block.is_null()), "{answered:?}");
             }
         });
@@ -516,13 +549,13 @@ mod tests {
                 // A block of half a slice has room once beside the arena itself, and those of a page fill what is left.
                 for bytes in [64 << 20, 1 << 20, 64 << 10, 4 << 10] {
                     for _ in 0..(256 << 20) / bytes {
-                        std::hint::black_box(malloc(bytes));
+                        black_box(malloc(bytes));
                     }
                 }
                 for alignment in (5..=16).map(|power| 1_usize << power) {
                     for size in [1, 48, 100, 5_000, 40_000, 200_000] {
                         // A block of glibc's own before each, so that none is aligned by chance.
-                        std::hint::black_box(malloc(24));
+                        black_box(malloc(24));
                         let block = aligned_alloc(alignment, size);
                         assert!(!block.is_null());
                         assert_eq!(block as usize % alignment, 0, "alignment {alignment}, size {size}");
@@ -531,6 +564,42 @@ mod tests {
             }
             drop(part);
             assert!(arena_counters_take().spilled_calls > 0, "the slice was never full");
+        });
+    }
+
+    /// Whatever LLVM or clang asked for last and was refused, inside a part and outside one, is there for the report of
+    /// the abort that follows.
+    #[test]
+    fn a_refused_call_of_the_c_family_is_kept_for_the_report() {
+        // More than the address space of a process, and another size for each call.
+        const WANTED_BYTES: usize = 1 << 47;
+        unsafe extern "C" {
+            fn calloc(count: usize, bytes: usize) -> *mut c_void;
+            fn realloc(block: *mut c_void, bytes: usize) -> *mut c_void;
+        }
+        in_child("a_refused_call_of_the_c_family_is_kept_for_the_report", || {
+            let kept = || crate::reserve::refusal_aborted("SIGABRT").map(|refusal| refusal.wanted_bytes);
+            let refused_each = || {
+                // SAFETY: each call is refused, so it gives no block and leaves the small one as it is.
+                unsafe {
+                    assert!(black_box(malloc(WANTED_BYTES + 1)).is_null());
+                    assert_eq!(kept(), Some(WANTED_BYTES + 1));
+                    assert!(black_box(calloc(2, WANTED_BYTES + 2)).is_null());
+                    assert_eq!(kept(), Some(2 * (WANTED_BYTES + 2)));
+                    assert!(black_box(aligned_alloc(64, WANTED_BYTES + 64)).is_null());
+                    assert_eq!(kept(), Some(WANTED_BYTES + 64));
+                    let small = black_box(malloc(24));
+                    assert!(black_box(realloc(small, WANTED_BYTES + 3)).is_null());
+                    assert_eq!(kept(), Some(WANTED_BYTES + 3));
+                    free(small);
+                }
+            };
+            assert_eq!(kept(), None);
+            refused_each();
+            arena_test_enable();
+            let part = ArenaPart::open().expect("a slice is left");
+            refused_each();
+            drop(part);
         });
     }
 
@@ -565,7 +634,7 @@ mod tests {
             drop(part);
             let part = ArenaPart::open().expect("a slice is left");
             // SAFETY: the part that made the block is over, which the arena meets and counts; nothing reads the block.
-            let _ = std::hint::black_box(unsafe { realloc(block, 0) });
+            let _ = black_box(unsafe { realloc(block, 0) });
             drop(part);
             let counts = arena_counters_take();
             assert_eq!((counts.foreign_frees, counts.foreign_reallocs), (1, 0));

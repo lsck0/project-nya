@@ -5,8 +5,9 @@
 //! 2. A refused call of the compiler's work is answered from the work's reserve, and the thread keeps what was refused.
 //!    `refusal_take` tells the thread's next probe, which unwinds: an allocator itself must not. What is too large for
 //!    it comes from the server's reserve, which `server_reserve_make` maps, and without one the thread aborts.
-//! 3. A refused call of a crash report is answered from the report's reserve. Where that is full too, `report_give_up`
-//!    writes one fixed line and ends the process.
+//! 3. A refused call of a crash report is answered from the report's reserve, then from the server's. The report asks
+//!    `report_has_room` before it begins and takes what grows with the run inside `report_part`, where a call stays
+//!    refused. For any other call `report_give_up` writes one fixed line and ends the process.
 //! 4. A refused call that a thread makes inside `without`, for what it can do without, stays refused.
 //!
 //! The other two reserves lie in the executable's zeroed data, so they cost address space until they are used, and no
@@ -18,12 +19,16 @@ use std::ffi::{c_char, c_int, c_void};
 use std::ptr::null_mut;
 use std::sync::atomic::{AtomicBool, AtomicPtr, AtomicUsize, Ordering};
 
+#[cfg(feature = "llvm")]
+use crate::llvm_arena::call_refused_bytes;
 use crate::memory::{OutOfMemory, pages};
 
 /// Room for what a thread allocates between a refusal and its next probe, and for what the unwinding allocates.
 const WORK_BYTES: usize = 8 << 20;
-/// Room for a report of 4096 events, each a tree of JSON of some 2 KiB, with the texts of every thread.
+/// Room for a report of 4096 events with 1 MiB of texts, whose bytes double while they are written.
 const REPORT_BYTES: usize = 24 << 20;
+/// What a report takes beside its bytes: the events, their texts and every thread's open probes.
+const REPORT_BYTES_MIN: usize = 8 << 20;
 /// Room for the largest single request of a check, a message or a table that doubles, over sources of some 100 MB.
 const SERVER_BYTES_MAX: usize = 256 << 20;
 const SERVER_BYTES_MIN: usize = 16 << 20;
@@ -249,6 +254,7 @@ static HAS_ANSWERED: AtomicBool = AtomicBool::new(false);
 enum ReserveUse {
     Work,
     Report,
+    ReportPart,
     None,
 }
 
@@ -287,6 +293,25 @@ pub fn report_begin() -> ReserveGuard {
     ReserveGuard { previous: USE.replace(ReserveUse::Report) }
 }
 
+/// Whether the reserves have room for a report's fixed parts, asked under `report_begin`. Without it the report is left
+/// out and the process goes on.
+pub fn report_has_room() -> bool {
+    let layout = Layout::new::<[u8; REPORT_BYTES_MIN]>();
+    let Some((reserve, block)) = report_answer(layout) else { return false };
+    reserve.give_back(block, layout);
+    true
+}
+
+/// Runs `take` for a part of a report that grows with the run: a call that the report's reserves cannot answer stays
+/// refused.
+pub fn report_part<Taken, Take>(take: Take) -> Taken
+where
+    Take: FnOnce() -> Taken,
+{
+    let _guard = ReserveGuard { previous: USE.replace(ReserveUse::ReportPart) };
+    take()
+}
+
 /// Maps the reserve that lets a server outlive one request that the work's reserve cannot hold. It takes address space
 /// only where the machine gives twice as much, so that the checks keep the most of it, and it is halved until then. The
 /// server calls it once, after its threads have started.
@@ -315,10 +340,23 @@ pub fn refusal_take() -> Option<OutOfMemory> {
     (wanted_bytes != 0).then(|| OutOfMemory { wanted_bytes, taken_bytes: address_space_bytes() })
 }
 
-/// The refusal that a thread aborts for, if one does.
-pub fn refusal_aborted() -> Option<OutOfMemory> {
-    let wanted_bytes = ABORTED_BYTES.load(Ordering::Acquire);
+/// The refusal that a thread stopped by `signal` aborted for, if it did: of Rust's allocator, which aborts at once, else
+/// the last of the C one.
+pub fn refusal_aborted(signal: &str) -> Option<OutOfMemory> {
+    if signal != "SIGABRT" {
+        return None;
+    }
+    let wanted_bytes = match ABORTED_BYTES.load(Ordering::Acquire) {
+        0 => call_refused_bytes(),
+        bytes => bytes,
+    };
     (wanted_bytes != 0).then(|| OutOfMemory { wanted_bytes, taken_bytes: address_space_bytes() })
+}
+
+/// A build without LLVM has no `malloc` of its own that would keep them.
+#[cfg(not(feature = "llvm"))]
+fn call_refused_bytes() -> usize {
+    0
 }
 
 /// The address space the process holds, what a limit on it and the system's own accounting count; 0 where the system
@@ -355,15 +393,17 @@ fn refused_answer(layout: Layout) -> *mut u8 {
     HAS_ANSWERED.store(true, Ordering::Relaxed);
     match USE.get() {
         ReserveUse::None => null_mut(),
-        ReserveUse::Report => {
-            let block = REPORT.take(layout);
-            if block.is_null() {
-                report_give_up();
-            }
-            block
-        }
+        ReserveUse::Report => match report_answer(layout) {
+            Some((_, block)) => block,
+            None => report_give_up(),
+        },
+        ReserveUse::ReportPart => report_answer(layout).map_or(null_mut(), |(_, block)| block),
         ReserveUse::Work => refused_answer_work(layout),
     }
+}
+
+fn report_answer(layout: Layout) -> Option<(&'static Reserve, *mut u8)> {
+    [&REPORT, &SERVER].into_iter().map(|reserve| (reserve, reserve.take(layout))).find(|(_, block)| !block.is_null())
 }
 
 fn refused_answer_work(layout: Layout) -> *mut u8 {
@@ -552,12 +592,28 @@ mod tests {
             drop(report);
             allocator.dealloc(zeroed, layout(5_000, 64));
             assert!(allocator.alloc(layout(WORK_BYTES + 1, 8)).is_null());
-            assert_eq!(refusal_aborted().map(|refusal| refusal.wanted_bytes), Some(WORK_BYTES + 1));
+            assert_eq!(refusal_aborted("SIGABRT").map(|refusal| refusal.wanted_bytes), Some(WORK_BYTES + 1));
+            assert_eq!(refusal_aborted("SIGSEGV"), None, "a bad access is no refusal");
             server_reserve_make();
             let large = allocator.alloc(layout(WORK_BYTES + 1, 8));
             assert!(SERVER.contains(large));
             assert_eq!(refusal_take().map(|refusal| refusal.wanted_bytes), Some(WORK_BYTES + 1));
             allocator.dealloc(large, layout(WORK_BYTES + 1, 8));
+            let _report = report_begin();
+            let large = allocator.alloc(layout(REPORT_BYTES + 1, 8));
+            assert!(SERVER.contains(large), "a report larger than its reserve draws on the server's");
+            assert!(report_part(|| allocator.alloc(layout(SERVER_BYTES_MAX + 1, 8))).is_null());
+            assert!(report_has_room());
+            let kept = [REPORT_BYTES, SERVER.bytes() - REPORT_BYTES - UNIT_BYTES].map(|bytes| {
+                let block = allocator.alloc(layout(bytes, 8));
+                assert!(!block.is_null());
+                (block, layout(bytes, 8))
+            });
+            assert!(!report_has_room());
+            for (block, layout) in kept {
+                allocator.dealloc(block, layout);
+            }
+            allocator.dealloc(large, layout(REPORT_BYTES + 1, 8));
         }
     }
 }

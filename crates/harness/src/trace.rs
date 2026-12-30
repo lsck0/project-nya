@@ -16,8 +16,8 @@
 use std::cell::RefCell;
 use std::collections::{BTreeMap, VecDeque};
 use std::marker::PhantomData;
+use std::ops::Range;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError, RwLock, TryLockError, Weak};
 use std::thread::ThreadId;
 
@@ -36,6 +36,8 @@ pub const TEXT_CAPACITY: usize = 1 << 20;
 const OPEN_SPAN_CAPACITY: usize = 1 << 14;
 /// The events the crash funnel writes, the last of every thread's ring.
 pub const CRASH_EVENT_COUNT: usize = 4096;
+/// The bytes of their texts it writes, the last ones, so that the whole report fits its reserve.
+const CRASH_TEXT_BYTES: usize = 1 << 20;
 /// The threads one session records: `Event::thread` is a `u8`, and a further thread's events are dropped.
 pub const SESSION_THREAD_LIMIT: usize = 256;
 
@@ -135,7 +137,7 @@ struct SessionShared {
     fault_probe: Option<String>,
     log_level: Level,
     rings: Mutex<Vec<RegisteredRing>>,
-    rings_missing: AtomicU32,
+    threads_without_ring: Mutex<Vec<ThreadId>>,
     /// The xxh3 of each file's bytes at its last read, for the crash report.
     inputs: Mutex<BTreeMap<PathBuf, u64>>,
 }
@@ -147,7 +149,7 @@ pub fn session_begin(options: SessionOptions) -> Session {
         log_level: options.log_level,
         // Room for every thread at once, so that a push never calls the allocator under the lock.
         rings: Mutex::new(Vec::with_capacity(SESSION_THREAD_LIMIT)),
-        rings_missing: AtomicU32::new(0),
+        threads_without_ring: Mutex::new(Vec::with_capacity(SESSION_THREAD_LIMIT)),
         inputs: Mutex::new(BTreeMap::new()),
     });
     session_watched_add(&shared);
@@ -198,7 +200,8 @@ fn session_watched_add(shared: &Arc<SessionShared>) {
 impl SessionsWatched {
     /// Each session's last `event_limit` events.
     pub(crate) fn traces(&self, event_limit: usize) -> Vec<Trace> {
-        self.0.iter().map(|session| Trace::from_rings(session, Some(event_limit), LockPatience::Endless)).collect()
+        let limit = TraceLimit { events: event_limit, text_bytes: usize::MAX };
+        self.0.iter().map(|session| Trace::from_rings(session, Some(limit), LockPatience::Endless)).collect()
     }
 }
 
@@ -225,7 +228,6 @@ impl ThreadSession {
         if self.ring.is_none() && !self.ring_is_missing {
             self.ring = thread_ring_find_or_register(&self.session);
             self.ring_is_missing = self.ring.is_none();
-            self.session.rings_missing.fetch_add(u32::from(self.ring_is_missing), Ordering::Relaxed);
         }
         self.ring.as_ref()
     }
@@ -441,16 +443,35 @@ impl SessionShared {
         if let Some(registered) = rings.iter().find(|registered| registered.thread_id == thread_id) {
             return Some(Arc::clone(&registered.ring));
         }
-        if rings.len() == SESSION_THREAD_LIMIT {
+        let has_place = rings.len() < SESSION_THREAD_LIMIT;
+        drop(rings);
+        if lock(&self.threads_without_ring).contains(&thread_id) {
             return None;
         }
-        drop(rings);
-        let ring = reserve::without(|| ThreadRing::new(RING_CAPACITY, TEXT_CAPACITY))?;
-        let ring = Arc::new(Mutex::new(ring));
+        let ring = has_place.then(|| reserve::without(|| ThreadRing::new(RING_CAPACITY, TEXT_CAPACITY))).flatten();
+        let registered = ring.and_then(|ring| self.ring_add(thread_id, ring));
+        if registered.is_none() {
+            self.thread_missing_add(thread_id);
+        }
+        registered
+    }
+
+    /// Gives the ring its thread's number; `None` where other threads took the last places meanwhile.
+    fn ring_add(&self, thread_id: ThreadId, mut ring: ThreadRing) -> Option<SharedRing> {
         let mut rings = lock(&self.rings);
-        lock(&ring).thread = u8::try_from(rings.len()).ok()?;
+        ring.thread = u8::try_from(rings.len()).ok()?;
+        let ring = Arc::new(Mutex::new(ring));
         rings.push(RegisteredRing { thread_id, ring: Arc::clone(&ring) });
         Some(ring)
+    }
+
+    /// Keeps a thread that has no ring, so that its next job in the session does not ask for one again. The list never
+    /// grows under its lock: past its room, as many threads as a session records, no further one is counted.
+    fn thread_missing_add(&self, thread_id: ThreadId) {
+        let mut threads = lock(&self.threads_without_ring);
+        if threads.len() < threads.capacity() {
+            threads.push(thread_id);
+        }
     }
 
     /// Every registered thread's ring, in order of first event; the list is free again when this returns.
@@ -600,13 +621,19 @@ impl ThreadRing {
         (offset, bytes.len() as u64)
     }
 
-    /// The kept text bytes, oldest first, with the offset of the first.
-    fn text_ordered(&self) -> TextRing {
+    /// The kept text bytes with an offset in `wanted`, oldest first, with the offset of the first.
+    fn text_ordered(&self, wanted: &Range<u64>) -> TextRing {
+        let oldest = self.text_written - self.text.len() as u64;
+        let begin = wanted.start.clamp(oldest, self.text_written);
+        let end = wanted.end.clamp(begin, self.text_written);
         let start = ring_start(self.text.len(), self.text_capacity, self.text_written);
-        let mut bytes = Vec::with_capacity(self.text.len());
-        bytes.extend_from_slice(&self.text[start..]);
-        bytes.extend_from_slice(&self.text[..start]);
-        TextRing { offset: self.text_written - self.text.len() as u64, bytes }
+        let (newer, older) = self.text.split_at(start);
+        let skipped = (begin - oldest) as usize;
+        let taken = (end - oldest) as usize;
+        let mut bytes = Vec::with_capacity(taken - skipped);
+        bytes.extend_from_slice(&older[skipped.min(older.len())..taken.min(older.len())]);
+        bytes.extend_from_slice(&newer[skipped.saturating_sub(older.len())..taken.saturating_sub(older.len())]);
+        TextRing { offset: begin, bytes }
     }
 }
 
@@ -631,33 +658,68 @@ pub struct Trace {
     pub events: Vec<Event>,
     names: Vec<&'static str>,
     texts: Vec<TextRing>,
-    rings_missing: u32,
+    threads_without_ring: usize,
 }
 
-impl Trace {
-    /// Every thread's events, or, with a `limit`, the last that many over all threads, merged by time. A thread whose
-    /// ring stays locked past `patience` has none.
-    fn from_rings(shared: &SessionShared, limit: Option<usize>, patience: LockPatience) -> Self {
-        let rings = shared.rings_registered(patience);
-        let limit_per_ring = limit.unwrap_or(usize::MAX);
-        let kept_in = |ring: &SharedRing| patience.lock(ring).map_or(0, |ring| ring.events.len().min(limit_per_ring));
-        let kept: usize = rings.iter().map(kept_in).sum();
-        let mut events: Vec<Event> = Vec::with_capacity(kept);
-        let mut texts = Vec::with_capacity(rings.len());
-        for ring in &rings {
-            let Some(ring) = patience.lock(ring) else {
-                texts.push(TextRing::default());
-                continue;
-            };
-            ring.events_copy_last(limit_per_ring, &mut events);
-            texts.push(ring.text_ordered());
-        }
+/// The events of `rings`, thread by thread, or the last `limit` of all, merged by time. After each ring only the last
+/// `limit` stay, so a report never holds more than twice as many.
+fn events_collect(rings: &[SharedRing], limit: Option<usize>, patience: LockPatience) -> Vec<Event> {
+    let limit_per_ring = limit.unwrap_or(usize::MAX);
+    let kept_in = |ring: &SharedRing| patience.lock(ring).map_or(0, |ring| ring.events.len().min(limit_per_ring));
+    let kept: usize = rings.iter().map(kept_in).sum();
+    let mut events: Vec<Event> = Vec::with_capacity(kept.min(limit_per_ring.saturating_mul(2)));
+    for ring in rings {
+        let Some(ring) = patience.lock(ring) else { continue };
+        ring.events_copy_last(limit_per_ring, &mut events);
+        drop(ring);
         if let Some(limit) = limit {
             events.sort_by_key(|event| (event.timestamp_ns, event.thread));
             events.drain(..events.len().saturating_sub(limit));
         }
-        let rings_missing = shared.rings_missing.load(Ordering::Relaxed);
-        Self { events, names: names_snapshot(patience), texts, rings_missing }
+    }
+    events
+}
+
+/// Where the texts of `events`, which are in order of time, lie in each thread's ring: the newest that make `bytes_max`
+/// together.
+fn text_ranges_select(events: &[Event], thread_count: usize, bytes_max: usize) -> Vec<Range<u64>> {
+    let mut ranges = vec![0..0; thread_count];
+    let mut bytes_left = bytes_max as u64;
+    for event in events.iter().rev().filter(|event| event.has_text) {
+        let [length, offset] = event.arguments;
+        let Some(left) = bytes_left.checked_sub(length) else { break };
+        bytes_left = left;
+        let Some(range) = ranges.get_mut(usize::from(event.thread)) else { continue };
+        range.start = offset;
+        range.end = range.end.max(offset + length);
+    }
+    ranges
+}
+
+/// The most that a reader takes of a session's events, over all threads, and of their texts, the last ones of both.
+#[derive(Clone, Copy)]
+struct TraceLimit {
+    events: usize,
+    text_bytes: usize,
+}
+
+impl Trace {
+    /// Every thread's events and texts, or the last of them that `limit` allows, merged by time. A thread whose ring
+    /// stays locked past `patience` has none.
+    fn from_rings(shared: &SessionShared, limit: Option<TraceLimit>, patience: LockPatience) -> Self {
+        let rings = shared.rings_registered(patience);
+        let events = events_collect(&rings, limit.map(|limit| limit.events), patience);
+        let ranges = match limit {
+            Some(limit) => text_ranges_select(&events, rings.len(), limit.text_bytes),
+            None => vec![0..u64::MAX; rings.len()],
+        };
+        let text_read = |(ring, wanted): (&SharedRing, &Range<u64>)| match patience.lock(ring) {
+            Some(ring) => ring.text_ordered(wanted),
+            None => TextRing::default(),
+        };
+        let texts = rings.iter().zip(&ranges).map(text_read).collect();
+        let threads_without_ring = patience.lock(&shared.threads_without_ring).map_or(0, |threads| threads.len());
+        Self { events, names: names_snapshot(patience), texts, threads_without_ring }
     }
 
     pub fn name(&self, event: &Event) -> &'static str {
@@ -777,7 +839,7 @@ impl Trace {
 
 /// The Chrome trace format, which Perfetto loads: spans as `B` and `E`, log events as thread instants, counters as `C`
 /// events of their running total in time order, `ts` in microseconds. Each trace is a process, numbered from 1, and
-/// `otherData` names the build and the seed all of them come from, and how often a thread had no ring to record in.
+/// `otherData` names the build and the seed all of them come from, and how many threads had no ring to record in.
 pub fn traces_chrome_json(traces: &[Trace], build_line: &str, seed: Seed) -> String {
     let mut events: Vec<serde_json::Value> = Vec::with_capacity(traces.iter().map(|trace| trace.events.len()).sum());
     for (index, trace) in traces.iter().enumerate() {
@@ -786,9 +848,9 @@ pub fn traces_chrome_json(traces: &[Trace], build_line: &str, seed: Seed) -> Str
             .extend(trace.events.iter().zip(totals).map(|(event, total)| trace.chrome_event(event, index + 1, total)));
     }
     let mut run = serde_json::json!({ "build": build_line, "seed": seed.0 });
-    let rings_missing: u32 = traces.iter().map(|trace| trace.rings_missing).sum();
-    if rings_missing > 0 {
-        run["threads_not_recorded"] = rings_missing.into();
+    let threads_without_ring: usize = traces.iter().map(|trace| trace.threads_without_ring).sum();
+    if threads_without_ring > 0 {
+        run["threads_not_recorded"] = threads_without_ring.into();
     }
     serde_json::json!({ "traceEvents": events, "displayTimeUnit": "ns", "otherData": run }).to_string()
 }
@@ -848,7 +910,8 @@ impl SessionReader {
     /// The session's last `CRASH_EVENT_COUNT` events.
     pub(crate) fn trace(&self) -> Option<Trace> {
         let session = self.session.as_deref()?;
-        Some(Trace::from_rings(session, Some(CRASH_EVENT_COUNT), self.patience))
+        let limit = TraceLimit { events: CRASH_EVENT_COUNT, text_bytes: CRASH_TEXT_BYTES };
+        Some(Trace::from_rings(session, Some(limit), self.patience))
     }
 
     /// Every thread's open spans. The panic hook calls this, and it waits for each lock it takes: a thread holds the
@@ -873,11 +936,14 @@ impl SessionReader {
         Some(ThreadStack { thread: ring.thread, probes: ring.open_spans.iter().map(name_find).collect() })
     }
 
-    /// Each file the session read, in path order.
-    pub(crate) fn input_hashes(&self) -> Vec<InputHash> {
-        let Some(session) = &self.session else { return Vec::new() };
-        let Some(inputs) = self.patience.lock(&session.inputs) else { return Vec::new() };
-        inputs.iter().map(|(path, xxh3)| InputHash { path: path.clone(), xxh3: *xxh3 }).collect()
+    /// Gives `read` each file the session read, in path order, with the xxh3 of its bytes. The files are not copied, since
+    /// their number has no bound.
+    pub(crate) fn inputs_read<Output, Read>(&self, read: Read) -> Output
+    where
+        Read: FnOnce(&mut dyn Iterator<Item = (&PathBuf, &u64)>) -> Output,
+    {
+        let inputs = self.session.as_ref().and_then(|session| self.patience.lock(&session.inputs));
+        read(&mut inputs.iter().flat_map(|inputs| inputs.iter()))
     }
 }
 
@@ -892,15 +958,10 @@ pub(crate) fn input_hash_record(path: &Path, bytes: &[u8]) {
     }
 }
 
-/// A file a session read, with the xxh3 of its bytes.
-pub(crate) struct InputHash {
-    pub(crate) path: PathBuf,
-    pub(crate) xxh3: u64,
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::jobs::deep_stack_run;
 
     fn ring_of(event_capacity: usize, text_capacity: usize) -> ThreadRing {
         ThreadRing::new(event_capacity, text_capacity).expect("the machine gives a small ring")
@@ -951,6 +1012,70 @@ mod tests {
         assert_eq!((trace.events.len(), trace.events.capacity()), (101, 101));
     }
 
+    /// A crash report has 24 MiB for the events of up to 256 threads: it holds little more than the events and texts it
+    /// takes, the last ones over all threads.
+    #[test]
+    fn a_crash_report_copies_the_events_and_texts_it_takes_alone() {
+        const RINGS: u8 = 16;
+        const TEXT: &str = "a text of a thread";
+        let session =
+            session_begin(SessionOptions { clock: Arc::new(ZeroClock), fault_probe: None, log_level: Level::Trace });
+        let thread_id = std::thread::current().id();
+        for thread in 0..RINGS {
+            let mut ring = ThreadRing { thread, ..ring_of(CRASH_EVENT_COUNT, TEXT_CAPACITY) };
+            for index in 0..CRASH_EVENT_COUNT as u64 {
+                let text = format!("{TEXT} {thread} {index}");
+                let record = EventRecord {
+                    kind: EventKind::Log,
+                    level: Level::Info,
+                    name: TraceName(0),
+                    arguments: [0, 0],
+                    text: Some(&text),
+                };
+                ring.event_record(index * u64::from(thread + 1), &record);
+            }
+            lock(&session.shared.rings).push(RegisteredRing { thread_id, ring: Arc::new(Mutex::new(ring)) });
+        }
+        let trace = SessionReader::of_thread().trace().expect("the session runs");
+        let all = Trace::from_rings(&session.shared, None, LockPatience::Endless);
+        let mut last: Vec<(u64, u8, Option<&str>)> =
+            all.events.iter().map(|event| (event.timestamp_ns, event.thread, all.text(event))).collect();
+        last.sort_by_key(|(timestamp_ns, thread, _)| (*timestamp_ns, *thread));
+        let taken: Vec<(u64, u8, Option<&str>)> =
+            trace.events.iter().map(|event| (event.timestamp_ns, event.thread, trace.text(event))).collect();
+        assert_eq!(taken, last[last.len() - CRASH_EVENT_COUNT..]);
+        assert!(trace.events.capacity() <= 2 * CRASH_EVENT_COUNT, "{} events", trace.events.capacity());
+        let copied: usize = trace.texts.iter().map(|text| text.bytes.len()).sum();
+        let wanted: usize = taken.iter().filter_map(|(_, _, text)| *text).map(str::len).sum();
+        assert_eq!(copied, wanted);
+        drop(session.end());
+    }
+
+    /// A thread without a ring is one thread, however many jobs it runs in the session, and asks for its ring once.
+    #[test]
+    fn a_thread_without_a_ring_counts_once() {
+        let session =
+            session_begin(SessionOptions { clock: Arc::new(ZeroClock), fault_probe: None, log_level: Level::Trace });
+        let thread_id = deep_stack_run(|| std::thread::current().id());
+        for _ in 0..SESSION_THREAD_LIMIT {
+            let ring = Arc::new(Mutex::new(ring_of(1, 1)));
+            lock(&session.shared.rings).push(RegisteredRing { thread_id, ring });
+        }
+        let name = name_register("trace.unit.no_ring");
+        let spawner = spawner_session_capture();
+        for _ in 0..2 {
+            deep_stack_run(|| {
+                for _ in 0..3 {
+                    let _installed = spawner_session_install(&spawner);
+                    counter_record(name, 1);
+                }
+            });
+        }
+        let trace: serde_json::Value =
+            serde_json::from_str(&session.end().chrome_json("", Seed(0))).expect("the trace is JSON");
+        assert_eq!(trace["otherData"]["threads_not_recorded"], 2);
+    }
+
     /// A ring that grew while it recorded would make the allocator calls of a run depend on its events.
     #[test]
     fn ring_never_grows_while_it_records() {
@@ -973,9 +1098,15 @@ mod tests {
         let mut ring = ring_of(4, 8);
         assert_eq!(ring.text_push("abcdef"), (0, 6));
         assert_eq!(ring.text_push("ghij"), (6, 4));
-        let text = ring.text_ordered();
+        let text = ring.text_ordered(&(0..u64::MAX));
         assert_eq!(text.offset, 2);
         assert_eq!(text.bytes, b"cdefghij");
+        for (wanted, offset, bytes) in
+            [(4..7, 4, "efg"), (7..9, 7, "hi"), (9..99, 9, "j"), (0..3, 2, "c"), (0..0, 2, "")]
+        {
+            let text = ring.text_ordered(&wanted);
+            assert_eq!((text.offset, text.bytes.as_slice()), (offset, bytes.as_bytes()), "{wanted:?}");
+        }
     }
 
     /// Texts of every length up to the capacity, so that each place where a ring fills, ends and starts again is met.
@@ -991,7 +1122,7 @@ mod tests {
             assert_eq!(ring.text_push(&text), (written.len() as u64, length as u64));
             written.extend_from_slice(text.as_bytes());
             let kept = &written[written.len().saturating_sub(capacity)..];
-            let text = ring.text_ordered();
+            let text = ring.text_ordered(&(0..u64::MAX));
             assert_eq!((text.offset, text.bytes.as_slice()), ((written.len() - kept.len()) as u64, kept));
         }
     }
@@ -1081,7 +1212,7 @@ mod tests {
         let kept_rings = lock(&session.shared.rings);
         let kept_inputs = lock(&session.shared.inputs);
         assert_eq!(reader.trace().map(|trace| trace.texts.len()), Some(0));
-        assert!(reader.input_hashes().is_empty());
+        assert_eq!(reader.inputs_read(|inputs| inputs.count()), 0);
         drop((kept_ring, kept_rings, kept_inputs));
         drop(span);
         assert_eq!(session.end().events.len(), 2);

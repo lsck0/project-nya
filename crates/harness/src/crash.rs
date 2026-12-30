@@ -18,6 +18,7 @@
 use std::any::Any;
 use std::cell::{Cell, RefCell};
 use std::collections::BTreeMap;
+use std::io::{self, Write};
 use std::panic::{AssertUnwindSafe, Location, PanicHookInfo};
 use std::path::{Path, PathBuf};
 use std::sync::{Mutex, Once};
@@ -307,6 +308,10 @@ where
         Err(Caught::Panic(record)) => record,
     };
     let _reserve = reserve::report_begin();
+    if !reserve::report_has_room() {
+        let message = format!("{} (no crash report was written: the machine refuses memory for it)", record.message);
+        return Err(Crash::new(record.is_refusal, message, context.root.join(CRASH_DIRECTORY)));
+    }
     let first_line = record.message.lines().next().unwrap_or_default();
     let place = (first_line.replace(|character: char| character.is_ascii_digit(), ""), record.location.clone());
     let is_refusal = record.is_refusal;
@@ -329,7 +334,7 @@ where
 pub fn signal_report(signal: &str, outside: CrashContext, platform: &Platform) -> (String, PathBuf) {
     let running = lock_for_a_moment(&RUNNING).and_then(|mut running| running.take());
     let reader = running.as_ref().map_or_else(SessionReader::of_none, |(_, job)| job.stopped_session_reader());
-    let message = match reserve::refusal_aborted() {
+    let message = match reserve::refusal_aborted(signal) {
         Some(refusal) => format!("the compiler was stopped by {signal}: {refusal}"),
         None => format!("the compiler was stopped by {signal}"),
     };
@@ -343,52 +348,90 @@ struct CrashedWork {
     record: PanicRecord,
 }
 
+/// The bytes of a report. They grow with the files a session read, so they are the one part of it that may be refused.
+#[derive(Default)]
+struct ReportText {
+    bytes: Vec<u8>,
+}
+
+impl io::Write for ReportText {
+    fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
+        reserve::report_part(|| self.bytes.try_reserve(bytes.len()))?;
+        self.bytes.extend_from_slice(bytes);
+        Ok(bytes.len())
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        Ok(())
+    }
+}
+
+impl ReportText {
+    /// The member `name`, a list with one value on each line, each made only once the one before it is written.
+    fn list_write<Values>(&mut self, name: &str, values: Values) -> io::Result<()>
+    where
+        Values: Iterator<Item = serde_json::Value>,
+    {
+        write!(self, ",\n\"{name}\": [")?;
+        for (index, value) in values.enumerate() {
+            let separator = if index == 0 { "" } else { "," };
+            write!(self, "{separator}\n  {value}")?;
+        }
+        write!(self, "\n]")
+    }
+}
+
 /// The report's JSON: compiler version, command, seed, message, location, every thread's open probes, each file
 /// the session read with the xxh3 of its bytes, in path order, and the session's last events with their names and
 /// texts.
-fn report_json(context: &CrashContext, crashed: &CrashedWork) -> String {
+fn report_json(context: &CrashContext, crashed: &CrashedWork) -> io::Result<Vec<u8>> {
     let CrashedWork { session, record } = crashed;
-    let stacks: Vec<serde_json::Value> = record
-        .stacks
-        .iter()
-        .map(|stack| serde_json::json!({ "thread": stack.thread, "probes": stack.probes }))
-        .collect();
-    let events: Vec<serde_json::Value> = session
-        .trace()
-        .map(|trace| trace.events.iter().map(|event| trace.event_json(event)).collect())
-        .unwrap_or_default();
-    let inputs: Vec<serde_json::Value> = session
-        .input_hashes()
-        .iter()
-        .map(
-            |input| serde_json::json!({ "path": input.path.to_string_lossy(), "xxh3": format!("{:016x}", input.xxh3) }),
+    let mut text = ReportText::default();
+    write!(text, "{{\n\"compiler_version\": {}", serde_json::json!(context.compiler_version))?;
+    for (name, value) in [
+        ("command", serde_json::json!(context.command)),
+        ("seed", context.seed.0.into()),
+        ("message", serde_json::json!(record.message)),
+        ("location", serde_json::json!(record.location)),
+    ] {
+        write!(text, ",\n\"{name}\": {value}")?;
+    }
+    let stacks = record.stacks.iter();
+    text.list_write(
+        "stacks",
+        stacks.map(|stack| serde_json::json!({ "thread": stack.thread, "probes": stack.probes })),
+    )?;
+    session.inputs_read(|inputs| {
+        text.list_write(
+            "inputs",
+            inputs.map(
+                |(path, xxh3)| serde_json::json!({ "path": path.to_string_lossy(), "xxh3": format!("{xxh3:016x}") }),
+            ),
         )
-        .collect();
-    let report = serde_json::json!({
-        "compiler_version": context.compiler_version,
-        "command": context.command,
-        "seed": context.seed.0,
-        "message": record.message,
-        "location": record.location,
-        "stacks": stacks,
-        "inputs": inputs,
-        "events": events,
-    });
-    format!("{report:#}")
+    })?;
+    let trace = session.trace();
+    let events = trace.iter().flat_map(|trace| trace.events.iter().map(|event| trace.event_json(event)));
+    text.list_write("events", events)?;
+    text.write_all(b"\n}\n")?;
+    Ok(text.bytes)
 }
 
 /// Writes the report to `out/crash/compiler/<xxh3 of its bytes>.json` under the context's root, and returns the
-/// record's message, saying so when the report was not written, with that path.
+/// record's message, saying so when the report was not written, with that path, or its directory's for a report the
+/// machine has no memory for.
 fn report_write(context: &CrashContext, platform: &Platform, crashed: CrashedWork) -> (String, PathBuf) {
+    let directory = context.root.join(Path::new(CRASH_DIRECTORY));
     let json = report_json(context, &crashed);
-    let record = crashed.record;
-    let hash = xxhash_rust::xxh3::xxh3_64(json.as_bytes());
-    let path = context.root.join(Path::new(CRASH_DIRECTORY)).join(format!("{hash:016x}.json"));
-    let message = match platform.files.write(&path, json.as_bytes()) {
-        Ok(()) => record.message,
-        Err(error) => format!("{} (the crash report {} was not written: {error})", record.message, path.display()),
+    let message = crashed.record.message;
+    let json = match json {
+        Ok(json) => json,
+        Err(error) => return (format!("{message} (no crash report was written: {error})"), directory),
     };
-    (message, path)
+    let path = directory.join(format!("{:016x}.json", xxhash_rust::xxh3::xxh3_64(&json)));
+    match platform.files.write(&path, &json) {
+        Ok(()) => (message, path),
+        Err(error) => (format!("{message} (the crash report {} was not written: {error})", path.display()), path),
+    }
 }
 
 #[cfg(test)]

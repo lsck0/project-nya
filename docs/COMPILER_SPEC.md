@@ -474,27 +474,30 @@ lives, a file, a declaration or the session. The last handle gives the bytes bac
 from an arena between the start and the end of a module's part, which is reset when the part ends; every other call goes
 to glibc under its internal names. Its slices of 256 MiB lie in one range apart from the block, so `free` knows its
 memory by one comparison. There are as many as the run has workers, `-compiler_threads` or the host's count, and one for
-the calling thread, twice that under `protect`, and 256 MiB more to align them: 8.5 GiB of address space at 32 threads
-and 64.25 GiB at the 255 that `-compiler_threads` allows, reserved and not used. The first part reserves them, so a command that generates no code does without; where the machine
-refuses, half as many are asked for, down to those of one thread. A thread that finds no slice runs its
-part on the system's allocator and is counted, `no_slice`, and the gate wants 0. A full slice spills to the system's
-allocator, which gives the alignment asked for, `spilled_calls`. The target machine is made once inside a slice, and its image, only the bytes in use, is
-copied back after each reset. What LLVM makes once and keeps, statics, `pthread_once` and thread-local destructors, goes
-to the normal allocator through three doors that pause the arena, counted as `guards`, `once_calls` and `thread_exits`;
-LLVM's two pass timer groups have no door and are made before the first arena opens. ORC gets finished objects, never a
-module of IR, which its compile layer would compile outside a part.
+the calling thread, twice that under `protect`: 8.25 GiB of address space at 32 threads and 64 GiB at the 255 that
+`-compiler_threads` allows, reserved and not used. The first part reserves them, so a command that generates no code
+does without. They are taken only where twice as much could be mapped, so that a limit leaves the rest of the build as
+much; where the machine refuses, half as many are asked for, down to those of one thread. A thread that finds no slice
+runs its part on the system's allocator and is counted, `no_slice`, and the gate wants 0. A full slice spills to the
+system's allocator, which gives the alignment asked for, `spilled_calls`. The target machine is made once inside a
+slice, and its image, only the bytes in use, is copied back after each reset. What LLVM makes once and keeps, statics,
+`pthread_once` and thread-local destructors, goes to the normal allocator through three doors that pause the arena,
+counted as `guards`, `once_calls` and `thread_exits`; LLVM's two pass timer groups have no door and are made before the
+first arena opens. ORC gets finished objects, never a module of IR, which its compile layer would compile outside a
+part.
 
 Only a binary that asks for the arena has it, since its `malloc` answers every call of the process and costs a binary
 that does not use it a tenth or more of the instructions of its allocator-heavy benches. `llvm_arena.cpp` is the one
 member of an archive that no Rust symbol names: `crates/nya` links it by a `-u` of its table, `nya_arena_functions`,
 from its build script, as do the unit tests of `nya_native` under its `arena` feature; every other binary, the benches
 among them, has glibc's `malloc` unchanged. Rust finds the table by `dlsym`, so a binary without it runs every part on
-the system's allocator. `crates/nya`'s `main` prepares the arena with `arena_prepare` for the first part: its
-Rust allocator is mimalloc, and a block of Rust's made during a part would lie in its slice, so the fuzz builds under
+the system's allocator. `crates/nya`'s `main` prepares the arena with `arena_prepare` for the first part: its Rust
+allocator is mimalloc, and a block of Rust's made during a part would lie in its slice, so the fuzz builds under
 AddressSanitizer never have the arena, and the unit tests that run a part do so over glibc's internal names,
 `GlibcAllocator`. The words of `NYA_LLVM_ARENA` choose how it runs: `off` leaves LLVM on the system's allocator,
 `protect` makes a closed slice unreadable until its next turn and aborts on the free or the realloc of a block that
-outlived its part, `forget` leaves LLVM's teardown undone, `stats` prints the counters to standard error at the end. Any other word is named on standard error, exit 2.
+outlived its part, `forget` leaves LLVM's teardown undone, `stats` prints the counters to standard error at the end. Any
+other word is named on standard error, exit 2.
 
 Its counters are events as every stage's are, Observability: after each build `nya` adds what the arena counted to the
 trace as the counters `arena.parts`, `arena.slices`, `arena.no_slice`, `arena.spilled_calls`, `arena.spilled_bytes`,
@@ -502,16 +505,15 @@ trace as the counters `arena.parts`, `arena.slices`, `arena.no_slice`, `arena.sp
 `arena.guards`, `arena.once_calls`, `arena.thread_exits` and `arena.refused`, and logs `codegen.arena` at `warn` where a
 part found no slice, spilled, freed or grew a block of a part that was over, or the arena was refused. `nya` also prints
 a line to standard error at its end when not one thread's slices were had, and the run went on over the system's
-allocator. `nya query
-compiler-stats`, P2, reads the same counters from the trace. A free of a block that lies past what its slice has taken
-is one of an earlier part of the slice and is counted as `foreign_frees` and dropped, in a build without `protect` too;
-one that lies inside what the part has taken since is not told from its own, which `protect` catches by making the slice
-unreadable between parts, and which the corpus test holds absent. The counters are one struct, `ArenaCounts`, of named
-fields in `arena_counts.rs`, which the C++ side fills whole with what each gained since the last call: `build.rs` tells
-the C++ compiler the struct's size and a `static_assert` holds its own to it, so a counter added on one side only does
-not compile, and the order of the fields is held by a unit test, which asks the C++ side for the offset of each counter
-by name and compares it with `offset_of!` of the Rust field, so a swap fails even among counters that stay 0; the corpus
-test takes the names to compare from the line `stats` prints.
+allocator. `nya query compiler-stats`, P2, reads the same counters from the trace. A free of a block that lies past what
+its slice has taken is one of an earlier part of the slice and is counted as `foreign_frees` and dropped, in a build
+without `protect` too; one that lies inside what the part has taken since is not told from its own, which `protect`
+catches by making the slice unreadable between parts, and which the corpus test holds absent. The counters are one
+struct, `ArenaCounts`, of named fields in `arena_counts.rs`, which the C++ side fills whole with what each gained since
+the last call: `build.rs` tells the C++ compiler the struct's size and a `static_assert` holds its own to it, so a
+counter added on one side only does not compile, and the order of the fields is held by a unit test, which asks the C++
+side for the offset of each counter by name and compares it with `offset_of!` of the Rust field, so a swap fails even
+among counters that stay 0; the corpus test takes the names to compare from the line `stats` prints.
 
 A thread-local object that LLVM made inside a part would keep a block of its slice past the reset, and its destructor's
 registration passes the third door, counted as `thread_exits`: the corpus test holds that count 0, so LLVM makes none
@@ -563,11 +565,16 @@ back to the system's allocator. An evaluation over its own budget is the program
 
 Rust's own allocator must not unwind, so `nya` holds reserves behind it, `crates/nya_native/src/reserve.rs`. A refused
 call of the compiler's work is answered from 8 MiB, and the thread's next probe raises the refusal where a panic may be
-raised, inside a `catch` of that work. A call too large for it aborts, and the signal's report names its bytes. `nya
-lsp` must outlive that one too: once its threads run it maps up to 256 MiB more, halved down to 16 MiB, and only what
-the machine gives twice. What a crash report allocates comes from 24 MiB of its own; where those are full, or the
-report hangs, one fixed line goes to standard error by `write(2)` and the process ends with exit 4. A trace ring is made
-while no lock is held, and a thread refused one records nothing: the trace says how many, `threads_not_recorded`.
+raised, inside a `catch` of that work. A call too large for it aborts, and the report of a `SIGABRT` names its bytes, or
+those of the last call that LLVM, clang or glibc was refused, which end the process by an `abort` of their own. `nya
+lsp` must outlive a call too large as well: once its threads run it maps up to 256 MiB more, halved down to 16 MiB, and
+only what the machine gives twice. What a crash report allocates comes from 24 MiB of its own, then from those of the
+server. It copies the last 4,096 events of all threads and the last 1 MiB of their texts and nothing else of the rings.
+Where the reserves have no 8 MiB left, or its bytes do not fit, no report is written: the message says so, the command
+ends with exit 4 and the server goes on. Where even the message finds no memory, or the report hangs, one fixed line
+goes to standard error by `write(2)` and the process ends with exit 4. A trace ring is made while no lock is held, and a
+thread refused one records nothing in that session and asks once: the trace says how many threads, 256 at most,
+`threads_not_recorded`.
 
 **The language server** gives the pages of free units back to the system when idle. It renews its database only if the
 seeded long session shows it holding more than twice what is alive plus 64 MiB.

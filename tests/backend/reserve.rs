@@ -18,5 +18,5 @@ fn a_binary_with_another_allocator_never_draws_on_the_reserves() {
     drop(report);
     assert!(!is_refused());
     assert_eq!(refusal_take(), None);
-    assert_eq!(refusal_aborted(), None);
+    assert_eq!(refusal_aborted("SIGABRT"), None);
 }

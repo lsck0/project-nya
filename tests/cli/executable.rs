@@ -810,7 +810,7 @@ fn address_bytes_least(platform: &Platform, nya: &str) -> u64 {
 /// as many slices of LLVM's arena as fit: none of them ends or says a word.
 #[test]
 fn a_command_takes_what_a_limit_leaves_of_threads_and_of_the_arena() {
-    const ROOM_BYTES: u64 = 2 << 30;
+    const ROOM_BYTES: u64 = 3 << 30;
     let platform = Platform::real();
     let nya = nya_path(&platform);
     let directory = Path::new(PROGRAM_DIRECTORY).join("memory_shared");
@@ -862,7 +862,7 @@ fn memory_the_machine_refuses_ends_in_an_exit_code_that_says_so() {
             let run =
                 format!("nya {command} on {threads} threads in {address_bytes} bytes: {:?}: {error}", output.code);
             assert!(matches!(output.code, Some(0 | 1 | 3 | 4)), "{run}");
-            assert!(output.code != Some(4) || error.contains("internal error: "), "{run}");
+            assert!(output.code != Some(4) || error.contains("no memory for "), "{run}");
             refusals_named += u32::from(output.code == Some(4) && error.contains("no memory for "));
         }
     }

@@ -74,13 +74,14 @@ The layout is fixed from the first commit, decided 2026-12-19: a new file needs 
 tests mirror the source tree, each `crates/<crate>/src/<part>.rs` but a crate root, `lib.rs`, `main.rs` or a file under
 `bin/`, tested by `tests/<crate>/<part>.rs` beside the cross-cutting suites listed; a crate root's items are tested
 through the parts that call them, `cli::run` in `tests/cli/commands.rs`, and `crates/nya_native` through its callers:
-the LLVM facade, `memory.rs` and the meter through `tests/backend/`, `memory.rs` also through unit tests that Miri
-runs, LLVM's arena and the reserves through unit tests of their own, `tests/backend/` for a binary without them and the real
-`nya` in `tests/determinism.rs`, `tests/cli/executable.rs` and `tests/lsp/language_server.rs`, the signal handler through `tests/cli/executable.rs` and the grammar's parser through `tests/fuzz/grammar.rs`. Unit
-tests of private items stay in a `#[cfg(test)] mod tests` beside the code; each `tests/<crate>/` is one integration
-target, `tests/<crate>/main.rs` holding `mod <part>;`, and the root package sets `autotests = false` and declares every
-target, each named for its path: `tests/<name>.rs` is the target `<name>`, and `tests/<dir>/main.rs` the target `<dir>`,
-whose test `<function>` in `tests/<dir>/<part>.rs` is `<part>::<function>`; a listed test's id
+the LLVM facade, `memory.rs` and the meter through `tests/backend/`, `memory.rs` also through unit tests that Miri runs,
+LLVM's arena and the reserves through unit tests of their own, `tests/backend/` for a binary without them and the real
+`nya` in `tests/determinism.rs`, `tests/cli/executable.rs` and `tests/lsp/language_server.rs`, the signal handler
+through `tests/cli/executable.rs` and the grammar's parser through `tests/fuzz/grammar.rs`. Unit tests of private items
+stay in a `#[cfg(test)] mod tests` beside the code; each `tests/<crate>/` is one integration target,
+`tests/<crate>/main.rs` holding `mod <part>;`, and the root package sets `autotests = false` and declares every target,
+each named for its path: `tests/<name>.rs` is the target `<name>`, and `tests/<dir>/main.rs` the target `<dir>`, whose
+test `<function>` in `tests/<dir>/<part>.rs` is `<part>::<function>`; a listed test's id
 `tests/<dir>/<part>.rs::<function>` runs as `cargo test --test <dir> -- --exact <part>::<function>`. Cargo manifests,
 `lib.rs` and `main.rs` crate roots, lock files, `.gitignore`, `.rustfmt.toml`, `build.rs` and
 `fuzz/fuzz_targets/<target>.rs`, one per row of Fuzzing once its body lands, need no row. A row whose description starts
@@ -11517,3 +11518,11 @@ Requirement ids point to where the rule lives now.
   many are missing, where the command ended with exit 3. Halves, since the last thread that starts under a limit leaves
   the work no memory. The transport of `nya lsp` needs its 3 threads and still ends with exit 3 without them. Rejected:
   a line on standard error for fewer threads, since the answer is the same and only later.
+- 2026-12-30, refused memory after its review, decided by the agent, under the principles of Failure modes 9: the C half
+  of LLVM's arena keeps the bytes of the last refused call of the `malloc` family, since LLVM and clang abort by
+  themselves, and a report names them for `SIGABRT` alone. A crash report takes the last 4,096 events and 1 MiB of their
+  texts, writes its events one on a line instead of from one tree, and is left out where its reserves have no room, so
+  that it never ends `nya lsp`. The arena is taken only where twice as much could be mapped, as the server's reserve is,
+  and keeps no surplus of its alignment: with 520 MiB of room one slice took 512. `component.linking`
+  gives 100 lines more at an unchanged total, 11,400 to 11,300: 50 to `component.nya_native`, 6,250 to 6,300, and 50 to
+  `component.harness`, 4,701 to 4,751. Rejected: a larger reserve for the report, which every command would hold.
