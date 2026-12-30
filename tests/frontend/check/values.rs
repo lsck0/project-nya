@@ -168,6 +168,10 @@ fn a_part_of_a_type_past_the_largest_size_is_one_error_behind_a_pointer() {
                const List := struct(T: type) { items: Slice(*mut T); };\n\
                const Entry := struct(K: type, V: type) { key: K; value: V; };\n\
                const Map := struct(K: type, V: type) { entries: List(Entry(K, V)); count: u64; };\n\
+               const Turn := struct(X: type, Y: type, Z: type) { next: ?*Turn(Y, Z, X); item: X; };\n\
+               const First := struct(T: type) { next: ?*Second(Box(T)); item: T; };\n\
+               const Second := struct(T: type) { next: ?*Third(Box(T)); item: T; };\n\
+               const Third := struct(T: type) { item: T; };\n\
                const Tag := struct(T: type) { last: u8; };";
     for ([taken, given, read], errors) in [
         (["$P", "?*D", "if let .some(held) := deep { return held.last; }"], 1),
@@ -179,6 +183,31 @@ fn a_part_of_a_type_past_the_largest_size_is_one_error_behind_a_pointer() {
         (["$P", "Pair(*D)", "if deep.left.last > 0 { return 1; }"], 1),
         (["$P", "Use(*D)", "if deep.left.last > 0 { return 1; }"], 1),
         (["$P", "*Map(u64, *D)", "if deep.entries.items[0].value.last > 0 { return 1; }"], 1),
+        (
+            [
+                "$P",
+                "*Map(u8, *Map(u8, *Map(u8, *D)))",
+                "if deep.entries.items[0].value.entries.items[0].value.entries.items[0].value.last > 0 { return 1; }",
+            ],
+            1,
+        ),
+        (
+            [
+                "$P",
+                "*Map(u64, *Map(u8, *Map(u64, *D)))",
+                "if deep.entries.items[0].value.entries.items[0].value.entries.items[0].value.last > 0 { return 1; }",
+            ],
+            1,
+        ),
+        (
+            [
+                "$P",
+                "*Turn(u8, Box(u8), *D)",
+                "if let .some(b) := deep.next { if let .some(c) := b.next { return c.item.last; } }",
+            ],
+            1,
+        ),
+        (["$P", "*First(*D)", "if let .some(b) := deep.next { if let .some(c) := b.next { return c.item.last; } }"], 1),
         (["fn() -> *Big($T)", "fn() -> *D", "if deep().last > 0 { return 1; }"], 1),
         (["$P", "Tag(D)", "if deep.last > 0 { return 1; }"], 0),
     ] {

@@ -1551,58 +1551,85 @@ pub(crate) fn constant_body_build(db: Db<'_>, declaration: Declaration, seen: Se
 
 /// The type past the largest size or nested too deep that the arguments of a generic function's instance are, make of its
 /// parameters or lead to, `TypesBrought`. Each body that names the instance has the error, never its own body: what is
-/// compiled is named from a function without arguments on, so one of them always has it.
+/// compiled is named from a function without arguments on, so one of them always has it. Only where one is found, or
+/// there was no room to look, are the endless type constructors told apart, whose own error it may be.
 fn unsized_type_brought(db: Db<'_>, instance: Instance) -> Option<Type> {
     if instance.arguments(db).is_empty() {
         return None;
     }
-    let mut brought = TypesBrought { types: [TypeBrought::NONE; TYPES_BROUGHT_MAX], count: 0, followed: LED_BY_NONE };
+    let mut brought = TypesBrought::new(FollowedInto::All);
     brought.instance_add(db, instance);
-    let mut next = 0;
-    while next < brought.count {
-        let written = brought.types[next as usize].written;
-        if layout::type_passes_size_max(db, written) {
-            return Some(written);
-        }
-        brought.followed = next;
-        brought.held_add(db, written);
-        next += 1;
+    if brought.refused_find(db).is_none() && !brought.is_full() {
+        return None;
     }
-    None
+    let mut brought = TypesBrought::new(FollowedInto::Finite);
+    brought.instance_add(db, instance);
+    brought.refused_find(db)
 }
+
+/// Whether the instances that a type constructor's members lead to have no end, R-311, or one of them is refused
+/// whatever its arguments are. Each parameter stands for itself, so none is taken for another or for a type that a
+/// member writes: only a constructor that grows an argument leads to ever new types. The program's `growing_types` is
+/// no question for a body's check, since a type may need a constant that needs the body.
+fn is_constructor_endless(db: Db<'_>, declaration: Declaration) -> bool {
+    let signature = queries::declaration_signature(db, declaration);
+    let symbols = (SYMBOLS_START..).zip(&signature.parameters);
+    let symbols: Vec<Type> = symbols.map(|(index, _)| Type::parameter(db, index)).collect();
+    let mut brought = TypesBrought::new(FollowedInto::All);
+    brought.members_add(db, declaration, &symbols);
+    brought.refused_find(db).is_some() || brought.is_full()
+}
+
+/// Past the index of every parameter that a declaration has.
+const SYMBOLS_START: u32 = 1 << 16;
+
+/// The type constructors whose members are followed. Of any other the arguments are, held or not.
+#[derive(Clone, Copy, PartialEq, Eq)]
+#[repr(u8)]
+enum FollowedInto {
+    All,
+    Finite,
+}
+const _: () = assert!(size_of::<FollowedInto>() == 1);
 
 /// The types that an instance's arguments lead to through pointers, tuples, unions, functions and what a generic type
 /// holds of its own arguments, each once and nearest first. A type without arguments leads no further: what it points to
 /// is written at its declaration, and whoever reads that has the error itself. Of more than there is room for the rest
-/// is left out, for the instance and for whoever names it alike. The one at `followed` leads to those that are added.
+/// is left out, for the instance and for whoever names it alike.
 struct TypesBrought {
-    types: [TypeBrought; TYPES_BROUGHT_MAX],
-    count: u32,
-    followed: u32,
+    types: [Type; TYPES_BROUGHT_MAX],
+    count: usize,
+    followed_into: FollowedInto,
 }
 
 const TYPES_BROUGHT_MAX: usize = 256;
 
-/// A type and the index of the one that led to it.
-#[derive(Clone, Copy)]
-struct TypeBrought {
-    written: Type,
-    led_by: u32,
-}
-const _: () = assert!(size_of::<TypeBrought>() == 8);
-
-const LED_BY_NONE: u32 = u32::MAX;
-
-impl TypeBrought {
-    const NONE: Self = Self { written: Type::ERROR, led_by: LED_BY_NONE };
-}
-
 impl TypesBrought {
+    const fn new(followed_into: FollowedInto) -> Self {
+        Self { types: [Type::ERROR; TYPES_BROUGHT_MAX], count: 0, followed_into }
+    }
+
+    const fn is_full(&self) -> bool {
+        self.count == TYPES_BROUGHT_MAX
+    }
+
+    fn refused_find(&mut self, db: Db<'_>) -> Option<Type> {
+        let mut next = 0;
+        while next < self.count {
+            let written = self.types[next];
+            if layout::type_passes_size_max(db, written) {
+                return Some(written);
+            }
+            self.held_add(db, written);
+            next += 1;
+        }
+        None
+    }
+
     fn add(&mut self, written: Type) {
-        let count = self.count as usize;
-        let is_known = self.types[..count].iter().any(|known| known.written == written);
-        if written.as_scalar().is_none() && !is_known && count < TYPES_BROUGHT_MAX {
-            self.types[count] = TypeBrought { written, led_by: self.followed };
+        let is_known = written.as_scalar().is_some() || self.types[..self.count].contains(&written);
+        if !is_known && !self.is_full() {
+            self.types[self.count] = written;
             self.count += 1;
         }
     }
@@ -1626,39 +1653,18 @@ impl TypesBrought {
         }
     }
 
-    /// Adds what `written`, the type at `followed`, leads to in one step.
     fn held_add(&mut self, db: Db<'_>, written: Type) {
         if let TypeKey::KnownFunction(passed) = *written.key(db) {
-            self.instance_add(db, passed);
-        } else if let TypeKey::Instance { declaration, arguments } = *written.key(db) {
-            // What is too large over any argument or grows without end is an error of the declaration.
-            let is_reported =
-                queries::declaration_layout(db, Instance::of(db, declaration)).kind == LayoutKind::TooLarge;
-            if !is_reported && !self.is_growing(db) {
-                arguments.read(db, |arguments| self.members_add(db, declaration, arguments));
-            }
-        } else {
-            for part in written.parts(db) {
-                self.add(part);
-            }
+            return self.instance_add(db, passed);
         }
-    }
-
-    /// Whether the type constructor of the instance at `followed` grew its argument twice on the way there, as
-    /// `growth_find` asks of calls: one that grew a single time may as well end. The program's `growing_types` is no
-    /// question for a body's check, since a type may need a constant that needs the body.
-    fn is_growing(&self, db: Db<'_>) -> bool {
-        let mut grown = self.types[self.followed as usize];
-        let mut rounds = 0;
-        let mut led_by = grown.led_by;
-        while let Some(&before) = self.types.get(led_by as usize) {
-            led_by = before.led_by;
-            if is_argument_grown(db, before.written, grown.written) {
-                grown = before;
-                rounds += 1;
-            }
+        if let TypeKey::Instance { declaration, arguments } = *written.key(db)
+            && (self.followed_into == FollowedInto::All || !is_constructor_endless(db, declaration))
+        {
+            return arguments.read(db, |arguments| self.members_add(db, declaration, arguments));
         }
-        rounds >= 2
+        for part in written.parts(db) {
+            self.add(part);
+        }
     }
 
     fn members_add(&mut self, db: Db<'_>, declaration: Declaration, arguments: &[Type]) {
@@ -1673,14 +1679,6 @@ impl TypesBrought {
             }
         }
     }
-}
-
-/// Whether two types are instances of one type constructor, `after` over an argument written over one of `before`.
-fn is_argument_grown(db: Db<'_>, before: Type, after: Type) -> bool {
-    let TypeKey::Instance { declaration, arguments: given } = *before.key(db) else { return false };
-    let TypeKey::Instance { declaration: held, arguments } = *after.key(db) else { return false };
-    let is_grown = |argument: Type| given.types(db).any(|given| argument != given && argument.names(db, given));
-    declaration == held && arguments.types(db).any(is_grown)
 }
 
 /// The types that a body reaches through a pointer, reading a part of one or stepping over one, and those that the

@@ -11222,10 +11222,11 @@ Requirement ids point to where the rule lives now.
   that fits exactly wins before one that converts, and among equally good ones the reading one is taken where nothing
   writes, since "anything else reads", R-278. Rejected: the reading one always, which converted an index that another
   operator takes as it is.
-- 2026-12-30, `component.type_checker` raised from 24,448 to 24,900 lines and `component.linking` lowered from 12,000 to
-  11,548, the total unchanged, decided by the agent as COMPILER_SPEC, Line budgets, allows. The fixes of programs that
-  ran wrongly bring the checker to 24,609 lines, and those reviewed beside them, a type past the largest size among
-  them, to 24,858. Linking measures 868 and has the most room. Rejected: a raise of 2%, which would raise the total.
+- 2026-12-30, `component.type_checker` raised from 24,448 to 24,900 lines and `component.linking` lowered from 12,000
+  to 11,548, the total unchanged, decided by the agent as COMPILER_SPEC, Line budgets, allows. The fixes of programs
+  that ran wrongly bring the checker to 24,585 lines, and the ones reviewed beside them, a type past the largest size
+  and the `defer` that does nothing, stand in the same files. Linking measures 868 and has the most room. Rejected: a
+  raise of 2%, which would raise the total.
 - 2026-12-30, what `nya bind` does with C that clang or a linker takes badly, decided by the agent under the principles
   of R-304, "nothing is left out in silence", and of R-337, by which a valid header never ends the compiler. A macro
   that takes more than 65,536 tokens to expand, or as many bytes of text by `#` and `##`, is left out with a warning,
@@ -11445,14 +11446,18 @@ Requirement ids point to where the rule lives now.
   since what is compiled is named from a function without arguments on, one always does. A type nested too deep, R-311,
   `N0050`, follows the same rule. So no error stands in `std` for a type of the program. One walk over the arguments
   answers for the instance and for whoever names it, so the two never disagree; it stops at a type without arguments,
-  whose declaration writes what follows, and at an instance whose constructor has grown its argument twice on the way
-  there, which is the error of that constructor, R-311. It looks at 256 types at most and leaves out the rest, for both
-  alike: past them each function that reads such a type has an error of its own, and never none has. Rejected: the error
-  wherever such a pointer is written, since a declaration that only passes one on needs no size; to read the arguments
-  of a call, which one through a function value has not; to follow one pointer only, which gave each function on the way
-  of a `?*T` or of a map an error; to take each argument of a type constructor, which would refuse one that it never
-  holds; and to ask `growing_types` which constructor grows, since it reads each type of the program, and a type may
-  need a constant that needs the body that asks.
+  whose declaration writes what follows. An endless type constructor is one whose members, over its own parameters each
+  standing for itself, lead to more than 256 types or to a refused one: it has its own error, R-311, so its arguments
+  are followed and its members are not. This is asked only where the walk finds a refused type or fills its room, so a
+  program without one pays nothing. The walk looks at 256 types at most and leaves out the rest, for both alike: past
+  them, and for one that only a member of an endless constructor writes, each function that reads such a type has an
+  error of its own, and never none has. Rejected: the error wherever such a pointer is written, since a declaration that
+  only passes one on needs no size; to read the arguments of a call, which one through a function value has not; to
+  follow one pointer only, which gave each function on the way of a `?*T` or of a map an error; to take each argument of
+  a type constructor, which would refuse one that it never holds; to ask `growing_types` which constructor grows,
+  since it reads each type of the program, and a type may need a constant that needs the body that asks; and to tell
+  growth by comparing the types on the way, by the names in their arguments or by their nesting, since `Map(u8, *Map(u8,
+  *T))` only gets smaller and names `u8` again, and one that only some steps deepen looks finite between them.
 - 2026-12-30, the prefix `__nya_`, decided by the agent under the principles of R-057 and R-337: codegen names its own
   functions under it, so a `@c_import` of such a symbol is the error a `llvm.` one is, `N0013`. Rejected: to rename
   what codegen makes where a program takes the name, since the runtime's own symbols would differ by program.
@@ -11466,3 +11471,7 @@ Requirement ids point to where the rule lives now.
   quote writes it as the whole clause, `limit $bound`. Each other use is `N0039` in the template, where a use of it
   ended the compiler or was told of its `loop`. Rejected: a `limit` clause read as its number, since `none` and `depth
   3` have no such reading.
+- 2026-12-30, `component.type_checker` raised from 24,900 to 25,000 lines and `component.linking` lowered from 11,218 to
+  11,118, the total unchanged, decided by the agent as COMPILER_SPEC, Line budgets, allows. The errors of a type past
+  the largest size and the self calls that take the frame bring the checker from 24,683 to 24,929 lines. Linking
+  measures 868 and has the most room. Rejected: a raise of 2%, which would raise the total.
