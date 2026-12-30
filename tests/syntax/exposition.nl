@@ -1827,6 +1827,19 @@ const (again _ limit _ {_}) := fn($condition: meta.Code, $bound: meta.Limit, $bo
     };
 };
 
+const (attempt _ limit _ otherwise _) := fn($value: meta.Code, $bound: meta.Limit, $other: meta.Code) -> meta.Code {
+    return quote {
+        block:tried {
+            loop limit $bound {
+                if let .some(reading) := $value {
+                    break tried reading;
+                }
+                break tried $other;
+            }
+        }
+    };
+};
+
 @precedence(.or)
 const (_ ||| _) := fn(left: ?$T, $right: meta.Code) -> meta.Code {
     return quote { if let .some(value) := $left { value } else { $right } };
@@ -1841,6 +1854,7 @@ const templates_used := fn(found: ?u32) -> u32 {
     either count > 3 { say("many"); } otherwise { say("few"); }
     unpacked found into .some(value) { count += value; }
     again count > 5 limit iterations 10 { count -= 1; }
+    count = attempt found limit iterations 3 otherwise count;
     return found ||| count;
 };
 

@@ -1537,6 +1537,8 @@ tests = [
 tests = [
     { test = "tests/frontend/syntax.rs::r270_a_colon_in_a_form_takes_no_other_body_and_no_else", phase = "P1b" },
     { test = "tests/frontend/syntax.rs::r270_a_right_statement_has_no_error_whatever_stands_before_it_on_its_line", phase = "P1b" },
+    { test = "tests/frontend/interpret/values.rs::r270_a_word_behind_a_limit_goes_on_with_a_form_in_a_compile_time_run", phase = "P1b" },
+    { test = "tests/backend/lower/control.rs::r270_a_word_behind_a_limit_goes_on_with_a_form_at_run_time", phase = "P1b" },
     { test = "tests/cli/commands.rs::r270_family_longest_fitting_name_wins_and_otherwise_the_parts_apply", phase = "P2" },
     { test = "tests/frontend/precedence.rs::r270_family_choice_changes_the_call_and_never_the_tree", phase = "P2" },
     { test = "tests/frontend/precedence.rs::r270_family_composite_returns_its_parts_chained_up_to_four_indexes", phase = "P2" },

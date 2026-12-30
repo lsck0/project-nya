@@ -208,10 +208,6 @@ Wrong code or wrong results, before anything else but a crash:
 - [ ] The hand parser does not count `{` and `;` as space on an operator's left, nor `}` on its right, as R-257 does, so
   `{-x}` reads an infix `-`, `is_spaced_left` and `is_spaced_right` in `syntax.rs`, and `is_blank_before` in
   `crates/fuzz/src/grammar.rs`.
-- [ ] `retry a limit iterations 3 otherwise b` parses, and the checker asks for the form `(retry _ limit _ otherwise
-  _)`, which no file can declare: the parser reads the name behind `limit _` as the bound of the word `_`. In an
-  operator's name the `_` behind `limit` is the whole clause, as in `(while _ limit _ {_})`, so `otherwise` is a word
-  there; `form_unreached` takes the name too, and its row moves from `REFUSED` to `ACCEPTED`.
 - [ ] `if a return b: c;`, where the `:` stands too late, gives two errors for one slip, R-142.
 - [ ] `Option` declares `none` first, `lib/language/core.nl` and `crates/frontend/src/lang.rs`, where R-034 gives `some`
   the first place and tag 0. It moves the tag of each optional in every object and golden, so it comes before more

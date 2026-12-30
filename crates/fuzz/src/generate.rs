@@ -544,8 +544,6 @@ pub fn form_name_generate(random: &mut Random) -> String {
     const LEADING: &[&str] =
         &["retry", "if", "for", "for:_", "while", "while:_", "unroll", "unroll for", "tail", "with"];
     const WORDS: &[&str] = &["to", "otherwise", "else", "in", "with"];
-    /// Behind `limit _` a name is the bound of the word `_`, R-067.
-    const WORDS_RESERVED: &[&str] = &["else", "in", "with"];
     const OPERANDS: &[&str] = &["_", "_", "let _ := _", "_ and _", "_ and let _ := _", "not _", "_[_]"];
     let draw = |random: &mut Random, texts: &[&'static str]| texts[random.below(texts.len() as u64) as usize];
     let mut name = format!("({}", draw(random, LEADING));
@@ -560,8 +558,9 @@ pub fn form_name_generate(random: &mut Random) -> String {
             FormNamePart::Word => (draw(random, OPERANDS), FormNamePart::Operand),
             FormNamePart::Operand if !has_limit && random.below(4) == 0 => ("limit _", FormNamePart::Limit),
             FormNamePart::Operand | FormNamePart::Limit if random.below(3) == 0 => ("{_}", FormNamePart::Block),
-            FormNamePart::Limit => (draw(random, WORDS_RESERVED), FormNamePart::Word),
-            FormNamePart::Operand | FormNamePart::Block => (draw(random, WORDS), FormNamePart::Word),
+            FormNamePart::Operand | FormNamePart::Limit | FormNamePart::Block => {
+                (draw(random, WORDS), FormNamePart::Word)
+            }
         };
         has_limit |= part == FormNamePart::Limit;
         last = part;

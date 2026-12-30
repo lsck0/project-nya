@@ -3349,7 +3349,7 @@ impl<'source> Parser<'source> {
     /// `limit depth N and calls N`, `limit iterations N` or `limit none`, R-067: entries joined by `and`, each a word
     /// before its bound, or a name alone; inside a `quote` also `limit $bound`, the whole clause an operand, R-275. A
     /// `limit` that neither an entry nor a bound follows, `return count limit;`, is misplaced; `limit 8` is a clause
-    /// that lacks its word.
+    /// that lacks its word. `_` is the whole clause in an operator's name and takes no bound.
     fn limit_read(&mut self) -> u32 {
         if !self.operand_starts(1, BINDING) {
             self.misplaced_limit_report();
@@ -3372,7 +3372,7 @@ impl<'source> Parser<'source> {
                 self.expected_report("`depth`, `calls`, `iterations` or `none`");
                 break;
             }
-            let bounded = self.operand_starts(1, BINDING);
+            let bounded = self.text_ahead(0) != b"_" && self.operand_starts(1, BINDING);
             let entry = self.leaf_add(if bounded { NodeKind::Word } else { NodeKind::Identifier });
             self.stack.push(entry);
             if bounded {

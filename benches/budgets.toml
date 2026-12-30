@@ -905,6 +905,8 @@ one_mutation_pass_rate = 0.9
 rename_candidate_rate = 0.0
 
 [gate.P1b.tests]
+"tests/frontend/interpret/values.rs::r270_a_word_behind_a_limit_goes_on_with_a_form_in_a_compile_time_run" = "0e424b7a20aaa8eb3bd81a71d862a74f"
+"tests/backend/lower/control.rs::r270_a_word_behind_a_limit_goes_on_with_a_form_at_run_time" = "52632f19a68740ccf01c9f50731219a2"
 "tests/frontend/syntax.rs::r270_a_right_statement_has_no_error_whatever_stands_before_it_on_its_line" = "560818884cfa766f959707750d27339e"
 "tests/frontend/syntax.rs::r275_a_short_if_is_a_condition_a_colon_and_one_statement_that_leaves" = "a49ee10b85c6f45bde83d29f86c89b49"
 "tests/frontend/syntax.rs::r270_a_colon_in_a_form_takes_no_other_body_and_no_else" = "b22b4ee0082f95e62644ed9a4f6500b7"

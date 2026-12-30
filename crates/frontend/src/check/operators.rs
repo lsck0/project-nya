@@ -590,11 +590,11 @@ pub(crate) fn form_unreached(written: &str, span: Span) -> Option<Diagnostic> {
 }
 
 /// Whether a use reads as a form of words, R-270: it opens at its leading word and takes operands and words by turns, a
-/// reserved word only where one goes on with a form.
+/// reserved word only where one goes on with a form, `limit` among them, whose operand is its clause.
 fn is_form_reached(parts: &[&str]) -> bool {
     parts.iter().enumerate().all(|(index, &part)| {
         let is_operand_place = index % 2 == 1;
-        let goes_on = index == 0 || matches!(part, "in" | "else" | "with");
+        let goes_on = index == 0 || matches!(part, "in" | "else" | "with" | "limit");
         if is_operand_place { part == "_" } else { part != "_" && (goes_on || !is_keyword(part)) }
     })
 }

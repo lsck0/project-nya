@@ -530,3 +530,45 @@ fn r275_a_short_if_leaves_in_a_compile_time_run() {
         assert_eq!(number(&run(&database, "answer", value.to_le_bytes())), expected, "{value}");
     }
 }
+
+/// `limit _` in an operator's name is the whole clause, R-067, so a word follows it there as in a use.
+#[test]
+fn r270_a_word_behind_a_limit_goes_on_with_a_form_in_a_compile_time_run() {
+    let database = database_of(
+        r#"scope main;
+
+const meta := scope "std/meta";
+
+const (retry _ limit _ otherwise _) := fn($value: meta.Code, $bound: meta.Limit, $other: meta.Code) -> meta.Code {
+    return quote {
+        block:tried {
+            let mut passes: u32 = 0;
+            loop limit $bound {
+                if passes == 2 {
+                    break tried $other;
+                }
+                passes += 1;
+                if let .some(reading) := $value {
+                    break tried reading;
+                }
+            }
+        }
+    };
+};
+
+const found := fn(value: u32) -> ?u32 {
+    if value > 9 {
+        return .none;
+    }
+    return .some(value);
+};
+
+const answer := fn(value: u32) -> u32 {
+    return retry found(value) limit iterations 3 otherwise 70;
+};
+"#,
+    );
+    for (value, expected) in [(2u32, 2), (12, 70)] {
+        assert_eq!(number(&run(&database, "answer", value.to_le_bytes())), expected, "{value}");
+    }
+}

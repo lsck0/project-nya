@@ -253,9 +253,13 @@ module.exports = grammar({
       ),
 
     limit_entry: ($) => prec.right(
-        seq(
-          field("kind", $.identifier),
-          optional(field("bound", choice($._operand, alias($._let_chain, $.operator_chain)))),
+        choice(
+          // The whole clause in an operator's name, which takes no bound, `(while _ limit _ {_})`.
+          field("kind", $._hole),
+          seq(
+            field("kind", $.identifier),
+            optional(field("bound", choice($._operand, alias($._let_chain, $.operator_chain)))),
+          ),
         ),
       ),
 

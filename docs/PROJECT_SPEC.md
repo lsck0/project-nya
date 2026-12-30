@@ -11567,10 +11567,9 @@ Requirement ids point to where the rule lives now.
   reads the postfix `!`. The parsers take blocks, `limit` clauses and words in the name of such a form as in its use,
   `(guard _ {_} otherwise _: _)`, and by the same rule `(if _ {_} else _: _)`, `(if else _: _)` and `(unroll _: _)`,
   whose `else` stands before the `:` and never behind it; R-270 still says which of them a file may declare, and
-  `language/core` declares none. One gap is left, on the to-do list: a name behind `limit _` is read as the bound of the
-  word `_`, R-067, so `(retry _ limit _ otherwise _)` is refused as a name, though its use, `retry a limit iterations 3
-  otherwise b`, parses. Neither `nya format` nor `nya fix` writes one form as the other, and no file is swept. Rejected:
-  a special case for `if` in the parser, and a short body for `while` and `for`.
+  `language/core` declares none. The `_` behind `limit` is the whole clause there, R-067, and takes no bound, so a word
+  follows it as in a use, `(retry _ limit _ otherwise _)`. Neither `nya format` nor `nya fix` writes one form as the
+  other, and no file is swept. Rejected: a special case for `if` in the parser, and a short body for `while` and `for`.
 - 2026-12-30, four rows of `scaling.salsa` raised for the four templates of the short `if`, decided by the agent, under
   the principles of R-378 and as on 2026-12-25: `functions` 46,640 from 46,635, `instances` 87,785 from 87,770,
   `held_types` 26,970 from 26,960 and `held_generics` 22,405 from 22,395. That is one to three calls over a whole run of

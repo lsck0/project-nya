@@ -1090,3 +1090,44 @@ fn r275_a_short_if_leaves_at_run_time() {
         1 + 3 + 4 + 20 + 7 + 100 + 100,
     );
 }
+
+#[test]
+fn r270_a_word_behind_a_limit_goes_on_with_a_form_at_run_time() {
+    let source = r#"scope main;
+
+const meta := scope "std/meta";
+
+const (retry _ limit _ otherwise _) := fn($value: meta.Code, $bound: meta.Limit, $other: meta.Code) -> meta.Code {
+    return quote {
+        block:tried {
+            let mut passes: u32 = 0;
+            loop limit $bound {
+                if passes == 2 {
+                    break tried $other;
+                }
+                passes += 1;
+                if let .some(reading) := $value {
+                    break tried reading;
+                }
+            }
+        }
+    };
+};
+
+const found := fn(value: u64) -> ?u64 {
+    if value > 9 {
+        return .none;
+    }
+    return .some(value);
+};
+
+const main := fn() {
+    let kept: u64 = retry found(2) limit iterations 3 otherwise 70;
+    let replaced: u64 = retry found(12) limit iterations 3 otherwise 70;
+    decimal_put(kept);
+    byte_put(32);
+    decimal_put(replaced);
+};
+"#;
+    assert_eq!(program_run("lower_limit_word", source), (0, "2 70".to_owned()));
+}
