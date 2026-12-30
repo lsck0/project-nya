@@ -112,11 +112,11 @@ pub(crate) use operators::{
 };
 pub(crate) use patterns::variant_order_build;
 pub(crate) use scopes::{
-    Cycles, GenericsHeld, Needs, cycles_build, declaration_needs_build, directory_diagnostics, directory_scopes_build,
-    generics_held_build, held_parameters, import_scope, import_scope_find, imported_files, imported_files_shared,
-    instance_cycle_diagnostic, is_clause_circular, is_name_of_every_file, is_signature_of_scalars, name_diagnostics,
-    names_told_apart, needs_past_build, needs_too_long_build, outlined_cycles_build, scope_diagnostics_build,
-    scope_path_diagnostics, scope_paths_build, stable_key,
+    Cycles, GenericsHeld, Needs, ScopePaths, cycles_build, declaration_needs_build, directory_diagnostics,
+    directory_scopes_build, generics_held_build, held_parameters, import_scope, import_scope_find, imported_files,
+    imported_files_shared, instance_cycle_diagnostic, is_clause_circular, is_name_of_every_file,
+    is_signature_of_scalars, name_diagnostics, names_told_apart, needs_past_build, needs_too_long_build,
+    outlined_cycles_build, scope_diagnostics_build, scope_path_diagnostics, scope_paths_build, stable_key,
 };
 pub use shaders::{
     SampledTexture, ShaderMark, ShaderPlace, ShaderPlaces, ShaderRefusal, ShaderSignature, ShaderStage, texture_of,
@@ -166,12 +166,13 @@ pub fn file_is_std(db: Db<'_>, file: SourceFile) -> bool {
     layout(db).library.is_std(file.path(db))
 }
 
-/// Whether an edit of the file may give a name of `std` a mistake: it is one of the toolchain's, or its scope path stands
-/// below that of `std`, so that a declaration of it may take the symbol of a type's member there, R-025.
+/// Whether an edit of the file may give a clean name of an outlined file a mistake: the file is the toolchain's, or the
+/// program holds a file of another place whose declarations may take the symbol of a type's member there,
+/// `ScopePaths::takes_members`, since then the edited file may hold what one of them is made of. A file of `std` that
+/// imports one of the project would bring a mistake too. None shipped names one, but those that wait for a binding not
+/// shipped yet, as `scope "tomcrypt"`, find the project's file of that name.
 pub(crate) fn std_may_mistake(db: Db<'_>, file: SourceFile) -> bool {
-    let path = file.path(db);
-    let below = path.strip_prefix(&layout(db).project).map_or(&[][..], |below| below.as_os_str().as_encoded_bytes());
-    file_is_std(db, file) || below.starts_with(b"std.") || below.starts_with(b"std/")
+    file_is_std(db, file) || queries::scope_paths(db).takes_members
 }
 
 /// Whether a file is the binding of a shipped C library, R-403.

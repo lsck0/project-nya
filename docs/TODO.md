@@ -597,8 +597,8 @@ Kinds that are missing, by worth:
   Neovim plugin 23%, the comparison with the parent 15%. Its checks that build nothing fail after 7 s and the run goes
   on to its end, one of three slots taken. Stop there, and add `cargo xtask checks` for them alone,
   `xtask/src/ci.rs:518` (WORKFLOW-1). At least five landing runs were lost to it.
-- [ ] `cargo xtask ci fast` runs no test of `cli`, though most of its 195 run in the test's own process and need no
-  `nya`: a tier is given to a whole target, `[package.metadata.ci] full`, and `tests/cli/commands.rs` and
+- [ ] `cargo xtask ci fast` runs no test of `tests/cli`, though most of its 195 run in the test's own process and need
+  no `nya`: a tier is given to a whole target, `[package.metadata.ci] full`, and `tests/cli/commands.rs` and
   `executable.rs` spawn `NYA_BIN` in some. So the self calls that take the frame landed with a test of their dump red.
   The tests that spawn it get a target of their own, and `cli` becomes fast. It moves tests that
   `tests/requirements.toml` lists by path, so it is a change of its own, with its time measured.

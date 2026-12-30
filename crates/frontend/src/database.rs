@@ -29,7 +29,7 @@ use serde_json::{Map, Value};
 
 use crate::check::{
     self, Attached, Attachments, CheckedBody, Cycles, Found, FunctionInput, LanguageItems, MacroNames, Needs,
-    Operators, ShaderInput, Signature, SignatureKind, StatedConstant, Type, TypeKey, TypeParameters,
+    Operators, ScopePaths, ShaderInput, Signature, SignatureKind, StatedConstant, Type, TypeKey, TypeParameters,
 };
 use crate::constant::ConstantData;
 use crate::constant_order::{self, ConstantFailures};
@@ -660,7 +660,7 @@ program_queries_asked! {
     constants_failed = constants_failed_or_phase -> Arc<ConstantFailures>;
     program_instances = program_instances_or_phase -> Arc<ProgramInstances>;
     cycles = cycles_or_phase -> Arc<Cycles>;
-    scope_paths = scope_paths_or_phase -> Arc<BTreeMap<String, SourceFile>>;
+    scope_paths = scope_paths_or_phase -> Arc<ScopePaths>;
     prelude = prelude_or_phase -> Option<SourceFile>;
     template_cycles = template_cycles_or_phase -> Arc<TemplateCycles>;
     prelude_templates = prelude_templates_or_phase -> Arc<TemplateTable>;
@@ -1109,9 +1109,9 @@ fn outlined_cycles_or_phase(db: &dyn salsa::Database, declaration: Declaration) 
     answer_or_phase(Owner::Names, || Arc::new(check::outlined_cycles_build(db, declaration)))
 }
 
-/// The program's files by scope path, R-025, the first by path of several with one.
+/// The program's files by scope path, R-025, asked again only where the set of files changed.
 #[salsa::tracked(returns(clone))]
-fn scope_paths_or_phase(db: &dyn salsa::Database, _program: Program) -> Kept<Arc<BTreeMap<String, SourceFile>>> {
+fn scope_paths_or_phase(db: &dyn salsa::Database, _program: Program) -> Kept<Arc<ScopePaths>> {
     let _span = harness::probe!("scope_paths");
     answer_or_phase(Owner::Names, || Arc::new(check::scope_paths_build(db)))
 }

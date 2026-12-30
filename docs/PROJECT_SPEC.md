@@ -11486,6 +11486,8 @@ Requirement ids point to where the rule lives now.
   since a refused shader is reported by what the program reaches, which stands outside salsa. For them
   `component.queries` is raised from 3,637 to 3,670 lines and `component.linking` lowered from 11,118 to 11,085, the
   total unchanged, as COMPILER_SPEC, Line budgets, allows; linking measures 868 and has the most room. A name in which
-  the search after an edit finds a mistake is no longer held clean, and an edit of a project file whose scope path
-  stands below that of `std` forgets what was held, since it may take the symbol of a member and the last use of its
-  name at once: the server then reported a mistake of a name that the program no longer read.
+  the search after an edit finds a mistake is no longer held clean. Which names are clean and read is forgotten at every
+  edit where a clean one may get a mistake: an edit of the toolchain's files, and any edit of a program that holds a
+  project file whose scope path stands below that of `std` or `language`, `scope_paths`, since such a file may take the
+  symbol of a member, by an edit of its own or of what its signatures name. Without that the language server reports a
+  mistake of a name whose last use the same edit takes, which `nya check` does not.

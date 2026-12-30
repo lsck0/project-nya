@@ -1813,20 +1813,33 @@ fn cycle_diagnostic(db: Db<'_>, reporter: Declaration, steps: &[Step], needs_fol
 
 // ------------------------------------------------------------------------------------------------------------ symbols
 
+/// The program's files by scope path, R-025.
+#[derive(Clone, PartialEq, Eq, Debug)]
+pub(crate) struct ScopePaths {
+    /// The first by path of several with one.
+    pub(crate) files: BTreeMap<String, SourceFile>,
+    /// Whether a file that is not the toolchain's has a path below that of `std` or `language`, where a type's members
+    /// have their symbols: `std.parts.Point.nl` beside `std/parts.nl`.
+    pub(crate) takes_members: bool,
+}
+
 /// `scope_paths`' body.
-pub(crate) fn scope_paths_build(db: Db<'_>) -> BTreeMap<String, SourceFile> {
-    let mut paths = BTreeMap::new();
+pub(crate) fn scope_paths_build(db: Db<'_>) -> ScopePaths {
+    let mut files = BTreeMap::new();
+    let mut takes_members = false;
     for &file in program_files(db) {
-        paths.entry(scope_path(db, file)).or_insert(file);
+        let path = scope_path(db, file);
+        takes_members |= (path.starts_with("std.") || path.starts_with("language.")) && !super::file_is_std(db, file);
+        files.entry(path).or_insert(file);
     }
-    paths
+    ScopePaths { files, takes_members }
 }
 
 /// The error of a file whose scope path, R-025, an earlier file by path has, `a/b.c.nl` beside `a/b/c.nl`: their
 /// functions would share symbols and their code an object. Positions are absolute. Where each file of the program has a
 /// path of its own, none is built again for the file.
 pub(crate) fn scope_path_diagnostics(db: Db<'_>, file: SourceFile) -> Option<Diagnostic> {
-    let paths = queries::scope_paths(db);
+    let paths = &queries::scope_paths(db).files;
     if paths.len() == program_files(db).len() {
         return None;
     }
@@ -1852,7 +1865,7 @@ fn member_diagnostics(db: Db<'_>, file: SourceFile, names: &DeclarationTable) ->
         let name = member_name(db, declaration)?;
         let (owner, member) = name.rsplit_once('.')?;
         let path = format!("{}.{owner}", scope_path(db, file));
-        let other = *queries::scope_paths(db).get(&path)?;
+        let other = *queries::scope_paths(db).files.get(&path)?;
         // A function of C has C's symbol, R-057.
         let told = |declaration: Declaration| {
             let signature = queries::declaration_signature(db, declaration);

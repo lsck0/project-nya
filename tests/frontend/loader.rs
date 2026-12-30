@@ -2440,40 +2440,57 @@ fn a_program_followed_again_equals_a_fresh_load() {
     assert_eq!(shown(&followed), before, "a file it holds is not read again");
 }
 
-/// What the names of an outlined file have wrong is kept between edits, so an edit of each thing it is found from leaves
-/// what a fresh load finds. An edit of `std/`, of the prelude or of the root, whose scope path is that of `std/parts`'
-/// `Point`, R-025, forgets which names were clean. One of `held.nl` does not, so its cases alone reach a kept
-/// answer: a field's wrong default that of `outlined_diagnostics`, two functions of one signature that of `outlined_duplicate`, and a
-/// function that takes the symbol of a member that of `name_diagnostics`.
+/// What the names of an outlined file have wrong is kept between edits, so an edit of each thing it is found from
+/// leaves what a fresh load finds. In the first program only the cases of `held.nl` reach a kept answer, since an edit
+/// of the toolchain's files forgets which names were clean: a field's wrong default reaches that of
+/// `outlined_diagnostics`, and two functions of one signature that of `outlined_duplicate`. No edit can change that of
+/// `name_diagnostics`: only a file whose scope path stands below that of `std` or `language`, R-025, takes the symbol
+/// of a member, and a program that holds one forgets at every edit. The other programs hold one, and an edit there
+/// brings such a mistake while it takes the program's last use of the name.
 #[test]
 fn names_of_std_kept_between_edits_equal_a_fresh_load() {
     const PARTS: &str = "/toolchain/std/parts.nl";
     const INNER: &str = "/toolchain/std/inner.nl";
     const PRELUDE: &str = "/toolchain/language/core.nl";
-    const ROOT: &str = "/project/std.parts.Point.nl";
+    const MAIN: &str = "/project/main.nl";
     const HELD: &str = "/project/held.nl";
-    let parts = "scope parts;\nconst inner := scope \"std/inner\";\nconst held := scope \"held\";\npub const Point := struct { held: inner.Inner; };\n\
+    const BELOW_PARTS: &str = "/project/std.parts.Point.nl";
+    const BELOW_PRELUDE: &str = "/project/language.core.RangeFrom.nl";
+    let parts = "scope parts;\nconst inner := scope \"std/inner\";\nconst held := scope \"held\";\n\
+                 pub const Point := struct { held: inner.Inner; };\n\
                  pub const Point.area := fn(point: *Point) -> u8 { return 1; };\n\
                  pub const Point.size := fn(point: *Point, count: u16) -> u8 { return 1; };\n\
                  pub const Box := struct { held: held.Held; count: u8 = held.START; };\n\
                  pub const read := fn(value: *held.Held) -> u8 { return 1; };\n\
                  pub const read := fn(count: *u16) -> u8 { return 2; };\n\
                  pub const grown := fn(count: u8) -> u8 { return count; };\n";
-    let held = "scope held;\nconst parts := scope \"std/parts\";\npub const Held := struct { count: u8; };\n\
-                pub const Count := u8;\npub const START := 1;\n";
     let inner = "scope inner;\nconst parts := scope \"std/parts\";\npub const Inner := struct { count: u8; };\n";
-    let root = |number: usize| {
+    let held = "scope held;\nconst parts := scope \"std/parts\";\npub const Held := struct { count: u8; };\n\
+                pub const Count := u8;\npub const START := 1;\n\
+                pub const use_it := fn(point: *parts.Point) -> u8 { return point.size(1); };\n";
+    let main = |number: usize| {
         format!(
-            "scope main;\nconst parts := scope \"std/parts\";\nconst held := scope \"held\";\n\
-             pub const size := fn(point: *parts.Point, count: held.Count) -> u8 {{ return 2; }};\npub const f := fn(point: *parts.Point, box: *parts.Box) -> u8 {{\n    \
-             return parts.grown({number}) + point.area() + point.size(1) + parts.read(&box.held);\n}};\n"
+            "scope main;\nconst parts := scope \"std/parts\";\n\
+             pub const f := fn(point: *parts.Point, box: *parts.Box) -> u8 {{\n    \
+             return parts.grown({number}) + point.area() + parts.read(&box.held);\n}};\n"
         )
     };
+    let below_parts = "scope main;\nconst parts := scope \"std/parts\";\nconst held := scope \"held\";\n\
+                       pub const size := fn(point: *parts.Point, count: held.Count) -> u8 { return 2; };\n\
+                       pub const f := fn(point: *parts.Point) -> u8 { return held.use_it(point) + point.area(); };\n";
+    let below_prelude = "scope main;\npub const f := fn() {\n    for _ in u8.(1).. {}\n};\n";
     let platform = platform_with_std(Seed(0));
     let write = |path: &str, text: &str| {
         platform.files.write(Path::new(path), text.as_bytes()).expect("the simulated file system writes");
     };
-    for (path, text) in [(PARTS, parts), (INNER, inner), (HELD, held), (ROOT, &root(0))] {
+    for (path, text) in [
+        (PARTS, parts),
+        (INNER, inner),
+        (HELD, held),
+        (MAIN, &main(0)),
+        (BELOW_PARTS, below_parts),
+        (BELOW_PRELUDE, below_prelude),
+    ] {
         write(path, text);
     }
     let prelude = platform.files.read(Path::new(PRELUDE)).expect("the simulated file system reads");
@@ -2495,41 +2512,68 @@ fn names_of_std_kept_between_edits_equal_a_fresh_load() {
         shown
     };
     let executor = SimulatedExecutor::new(Seed(3));
-    let load_fresh = || load(&platform, &executor, layout(), Path::new(ROOT), spirv_compile);
-    let mut edited = load_fresh();
-    edited.database.precedence_hold();
-    let mut edit = |path: &str, text: &str| {
+    let load_fresh = |root: &str| {
+        let loaded = load(&platform, &executor, layout(), Path::new(root), spirv_compile);
+        shown(&loaded)
+    };
+    let load_held = |root: &str| {
+        let mut loaded = load(&platform, &executor, layout(), Path::new(root), spirv_compile);
+        loaded.database.precedence_hold();
+        loaded
+    };
+    let edit = |edited: &mut Loaded, path: &str, text: &str| {
         write(path, text);
         edited.database.apply_edit(&[PathBuf::from(path)], vec![SourceText::read(text.as_bytes().to_vec())]);
         edited.refresh(&platform, &executor);
         edited.database.precedence_hold();
-        shown(&edited)
+        shown(edited)
     };
+
+    let mut edited = load_held(MAIN);
     let grown = parts.lines().last().unwrap_or_default();
-    let area = "pub const area := fn(point: *parts.Point) -> u8 { return 2; };\n";
     let point = "pub const Point := struct { };\n";
     for (code, path, whole, broken) in [
         (Code::NeedsItself, INNER, inner, inner.replace("count: u8", "count: parts.Point")),
         (Code::NameTaken, PARTS, parts, format!("{parts}{grown}\n")),
         (Code::NameTaken, PARTS, parts, format!("{parts}{point}")),
-        (Code::SymbolTaken, ROOT, &root(3), format!("{}{area}", root(3))),
         (Code::NeedsItself, HELD, held, held.replace("count: u8", "count: parts.Box")),
-        (Code::NameTaken, HELD, held, held.replace("struct { count: u8; }", "u16")),
         (Code::TypeMismatch, HELD, held, held.replace("START := 1", "START := \"one\"")),
-        (Code::SymbolTaken, HELD, held, held.replace("Count := u8", "Count := u16")),
+        (Code::NameTaken, HELD, held, held.replace("struct { count: u8; }", "u16")),
         (Code::NameTaken, PRELUDE, &prelude, format!("{prelude}\n{point}")),
     ] {
         for number in 1..4 {
-            assert_eq!(edit(ROOT, &root(number)), Vec::<String>::new(), "before {broken}");
+            assert_eq!(edit(&mut edited, MAIN, &main(number)), Vec::<String>::new(), "before {broken}");
         }
-        let found = edit(path, &broken);
+        let found = edit(&mut edited, path, &broken);
         assert!(found.iter().any(|line| line.contains(&code.to_string())), "{code} in {broken}: {found:#?}");
-        assert_eq!(found, shown(&load_fresh()), "{broken}");
-        assert_eq!(edit(path, whole), shown(&load_fresh()), "after {broken}");
+        assert_eq!(found, load_fresh(MAIN), "{broken}");
+        assert_eq!(edit(&mut edited, path, whole), load_fresh(MAIN), "after {broken}");
     }
-    // One edit gives a name of `std` a mistake and takes the program's last use of it.
-    let unused = format!("{}{area}", root(5).replace(" + point.area()", ""));
-    assert_eq!(edit(ROOT, &unused), shown(&load_fresh()), "{unused}");
+
+    let area = "pub const area := fn(point: *parts.Point) -> u8 { return 2; };\n";
+    let walk = "pub const walk := fn(range: RangeFrom($T)) -> RangeFrom(T) requires T: Integer { return range; };\n";
+    let area_taken = format!("{below_parts}{area}");
+    let area_unread = area_taken.replace(" + point.area()", "");
+    let size_taken = held.replace("Count := u8", "Count := u16");
+    let size_unread = size_taken.replace("point.size(1)", "1");
+    let walk_taken = format!("{below_prelude}{walk}");
+    let walk_unread = walk_taken.replace("for _ in u8.(1).. {}", "");
+    for (root, path, whole, taken, unread) in [
+        (BELOW_PARTS, BELOW_PARTS, below_parts, area_taken, area_unread),
+        (BELOW_PARTS, HELD, held, size_taken, size_unread),
+        (BELOW_PRELUDE, BELOW_PRELUDE, below_prelude, walk_taken, walk_unread),
+    ] {
+        let mut edited = load_held(root);
+        assert_eq!(shown(&edited), Vec::<String>::new(), "{whole}");
+        let found = edit(&mut edited, path, &taken);
+        assert!(found.iter().any(|line| line.contains(&Code::SymbolTaken.to_string())), "{taken}: {found:#?}");
+        assert_eq!(found, load_fresh(root), "{taken}");
+        assert_eq!(edit(&mut edited, path, whole), Vec::<String>::new(), "after {taken}");
+        assert_ne!(taken, unread, "the edit drops the use");
+        assert_eq!(edit(&mut edited, path, &unread), Vec::<String>::new(), "{unread}");
+        assert_eq!(load_fresh(root), Vec::<String>::new(), "{unread}");
+        assert_eq!(edit(&mut edited, path, whole), Vec::<String>::new(), "after {unread}");
+    }
 }
 
 #[test]
