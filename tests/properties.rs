@@ -13,7 +13,7 @@ use std::sync::{Arc, OnceLock};
 
 use backend::lower::{module_lower, spirv_compile};
 use frontend::database::{Database, SourceText};
-use frontend::diagnostic::{Applicability, Code, Diagnostic, FileId};
+use frontend::diagnostic::{Applicability, Code, Diagnostic, Edit, FileId};
 use frontend::editor::{HintKinds, HintShown, hints, user_operators};
 use frontend::exact::{Form, Number, NumberFault};
 use frontend::format::{format, print};
@@ -1864,13 +1864,28 @@ fn a_rename_leaves_a_program_that_checks_or_is_refused() {
     }
 }
 
-/// A program that checks today, or a generated one of the P1a core, with up to three seeded mutations and at times
-/// without its `scope` line or with an outer file comment.
+/// A `switch` whose struct pattern gives a field a new name or compares it with a constant, some of them wrongly, R-212.
+fn struct_pattern_draw(random: &mut Random) -> String {
+    let fields = ["= BOUND_3", "as BOUND_3", "= whole @ BOUND_3", "= below", "as below", "= whole @ below"];
+    let mut field_draw = || fields[random.below(fields.len() as u64) as usize];
+    let (across, down) = (field_draw(), field_draw());
+    format!(
+        "\nconst BOUND_3: u32 = 3;\n\nconst Place := struct {{\n    across: u32;\n    down: u32;\n}};\n\nconst placed := \
+         fn(place: Place) -> u32 {{\n    return switch place {{\n        case .{{ across {across}, down {down} }}: 1;\n        \
+         case _: 2;\n    }};\n}};\n"
+    )
+}
+
+/// A program that checks today, or a generated one of the P1a core, at times with a struct pattern, with up to three
+/// seeded mutations and at times without its `scope` line or with an outer file comment.
 fn fixable_draw(random: &mut Random) -> Vec<u8> {
     let mut source = match random.below(4) {
         0 => program_generate(Seed(random.next_u64()), &GenerateOptions::STANDARD).source,
         _ => calls_generate(random).0.into_bytes(),
     };
+    if random.below(4) == 0 {
+        source.extend_from_slice(struct_pattern_draw(random).as_bytes());
+    }
     match random.below(4) {
         0 => source = source.splitn(2, |byte| *byte == b'\n').nth(1).unwrap_or_default().to_vec(),
         1 => drop(source.splice(0..0, *b"/// about the file\n")),
@@ -1935,9 +1950,12 @@ fn meaning_read(source: &[u8]) -> Vec<String> {
     for diagnostic in database.file_diagnostics(file).iter().chain(&checked) {
         let Diagnostic { severity, code, message, labels, notes, edits, .. } = diagnostic;
         let labels: Vec<&str> = labels.iter().map(|label| label.text.as_str()).collect();
-        // An edit that moves a line moves it as written.
-        let edits = edits.iter().map(|edit| (edit.applicability, name_joined(edit.text.as_bytes())));
-        let edits: Vec<_> = edits.map(|(applicability, text)| (applicability, text.into_owned())).collect();
+        // The edit that moves a scope line moves it as written.
+        let text_of = |edit: &Edit| {
+            let written = edit.text.as_bytes();
+            if *code == Code::MissingScopeLine { name_joined(written).into_owned() } else { written.to_vec() }
+        };
+        let edits: Vec<_> = edits.iter().map(|edit| (edit.applicability, text_of(edit))).collect();
         meaning.push(columns_drop(&format!("{severity:?} {code:?} {message:?} {labels:?} {notes:?} {edits:?}")));
     }
     let kinds = HintKinds { types: true, arguments: true };
