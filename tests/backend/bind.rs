@@ -2,19 +2,26 @@
 //! nyangine vendors them with their `SOURCE`, R-302, and generated headers, each bound record written back as a C
 //! struct from the `.ni` alone, so clang, compiling it beside the header, holds every size, alignment and offset of it
 //! to its own, and raylib's functions held to their declarations the same way; and each file of `lib/bindings/` as the
-//! header it was written from gives it.
+//! header it was written from gives it. Every interface is held to `nya check`, and the C of the inline functions to
+//! clang.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Write as _;
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 
 use backend::bind::{Binding, TargetBinding, WRAPPERS_EXTENSION, header_bind};
 use frontend::diagnostic::{Code, FileId, Severity};
 use frontend::format::format;
+use frontend::loader::LIBRARY_VARIABLE;
 use frontend::syntax::{TokenKind, parse};
+use fuzz::checkout::std_write;
 use fuzz::generate_header::{header_random, platform_with_clang_headers};
 use harness::jobs::ThreadExecutor;
-use harness::sim::{Faults, Platform, Random, Seed, SeededTest, directory_copy, files_remove, seeded_run};
+use harness::sim::{
+    Faults, Platform, Random, Seed, SeededTest, SimulatedConsole, SimulatedEnvironment, directory_copy, files_remove,
+    seeded_run,
+};
 
 /// Where the proofs over the real C library are written, under the build's own directory.
 const PROOF_DIRECTORY: &str = "target/bind_proofs";
@@ -173,6 +180,8 @@ fn r304_every_form_binds_as_stated() {
     is_formatted(text, "forms").unwrap_or_else(|problem| panic!("{problem}"));
     let (_, body) = text.split_once("scope forms;\n").expect("the interface states its scope");
     assert_eq!(body, FORMS_INTERFACE, "the forms of the interface");
+    interfaces_check("forms", &binding).unwrap_or_else(|problem| panic!("{problem}"));
+    wrappers_prove("forms", FORMS_HEADER, &binding).unwrap_or_else(|problem| panic!("{problem}"));
     let wrappers = text_of(&binding, "forms.inline.c");
     assert!(
         wrappers.ends_with(
@@ -200,6 +209,40 @@ fn r303_a_wrapper_takes_what_its_import_passes() {
     let wrappers = text_of(&binding, "promoted.inline.c");
     let half = "float nya_inline_half(double nya_a0, int nya_a1) { return (half)(nya_a0, nya_a1); }";
     assert!(wrappers.contains(half), "{wrappers}");
+}
+
+/// What the checker tells of an `extern const` variable, which R-304 imports and R-057 does not have yet.
+const VARIABLE_IMPORTED: &str = "`@c_import` and `@intrinsic` declare a function, `fn(...)` its type";
+
+/// Holds each interface of a binding to `nya check`, its library being C's own, since no other of these headers is
+/// linked. It is the root file, since a program's check reads no more of an import than the program uses. One that waits
+/// for a later phase, as bit-fields do, has its errors told before that.
+fn interfaces_check(name: &str, binding: &Binding) -> Result<(), String> {
+    let library = Path::new("/toolchain");
+    let named = (LIBRARY_VARIABLE.to_owned(), library.to_string_lossy().into_owned());
+    let console = Arc::new(SimulatedConsole::new());
+    let platform = Platform {
+        console: console.clone(),
+        environment: Arc::new(SimulatedEnvironment::new(Vec::new(), vec![named], 1)),
+        ..Platform::simulated(Seed(0), Faults::NONE)
+    };
+    std_write(platform.files.as_ref(), &library.join("std"));
+    let path = format!("/project/{name}.ni");
+    for interface in binding.interfaces.iter().filter(|interface| interface.file_name.ends_with(".ni")) {
+        let text = interface.text.replace(&format!("library = \"{name}\""), "library = \"c\"");
+        platform.files.write(Path::new(&path), text.as_bytes()).expect("the simulated file system writes");
+        let code = cli::run(&["check", &path, "-format", "short"].map(str::to_owned), &platform);
+        let output = console.output();
+        let told: Vec<&str> = std::str::from_utf8(&output)
+            .expect("the diagnostics are text")
+            .lines()
+            .filter(|line| line.contains("error[") && !line.ends_with(VARIABLE_IMPORTED))
+            .collect();
+        if !told.is_empty() || !matches!(code, 0..=2) {
+            return Err(format!("{} does not check, exit code {code}: {told:?}\n{text}", interface.file_name));
+        }
+    }
+    Ok(())
 }
 
 /// Compiles the C of the inline functions of `<name>.h`, each file for the targets it says it is written for.
@@ -420,6 +463,14 @@ const EDGES: &[(&str, &[&str], &[&str])] = &[
         ],
         &[],
     ),
+    // A parameter and a member may have any name the scope or every file has.
+    (
+        "struct count { int count; int Range; int u8; int c_int; };\nenum Side { Slice, Array, Side, s32 };\n\
+         int find(struct count *count, int Range, int find, int u8, int c_int, int bits, enum Side Side);\n\
+         struct call { int (*call)(int call, int Range); };\nstatic inline int Kept(int Kept) { return Kept; }",
+        &["pub const count := struct {", "pub const find: fn(", "pub const Kept: fn("],
+        &[],
+    ),
     // What no import can name or reach is told of.
     (
         "int _(const char *text);\nint main(void);\nint odd(void) __asm__(\"odd(name)\");\n\
@@ -508,7 +559,9 @@ fn r304_no_declaration_is_lost_or_misplaced() {
         assert_eq!(messages.len(), told.len(), "{header}\ntells {told:?}: {messages:?}");
         assert!(messages.iter().zip(*told).all(|(message, name)| message.contains(name)), "{messages:?}");
         assert!(binding.interfaces.iter().all(|interface| !interface.text.contains("/project")), "a path: {text}");
-        wrappers_prove("edges", header, &binding).unwrap_or_else(|problem| panic!("{header}\n{problem}"));
+        interfaces_check("edges", &binding)
+            .and_then(|()| wrappers_prove("edges", header, &binding))
+            .unwrap_or_else(|problem| panic!("{header}\n{problem}"));
     }
 }
 
@@ -848,6 +901,7 @@ fn library_prove(source: &str, header: &str, stem: &str, checks_min: usize, call
     let binding = bind(&platform, &if is_directory { source.join(header) } else { source.clone() });
     let interface = text_of(&binding, &format!("{stem}.ni"));
     is_formatted(interface, stem).unwrap_or_else(|problem| panic!("{problem}"));
+    interfaces_check(stem, &binding).unwrap_or_else(|problem| panic!("{problem}"));
     let mut twins = Twins::of(interface);
     assert!(twins.checks >= checks_min, "{stem} has {} layouts and offsets to check", twins.checks);
     if calls_min > 0 {
@@ -921,6 +975,8 @@ fn bind_random_headers_agree_with_clang() {
         for interface in binding.interfaces.iter().filter(|interface| interface.file_name.ends_with(".ni")) {
             is_formatted(&interface.text, "generated")?;
         }
+        interfaces_check("generated", &binding)?;
+        wrappers_prove("generated", &header, &binding).map_err(|problem| format!("{header}\n{problem}"))?;
         let mut proof = format!("#include <stddef.h>\n{header}");
         for (pair, condition) in PROVEN {
             let own = format!("generated.{pair}.ni");
