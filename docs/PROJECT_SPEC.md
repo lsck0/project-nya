@@ -11229,4 +11229,6 @@ Requirement ids point to where the rule lives now.
 - 2026-12-30, what `nya bind` does with C that clang or a linker takes badly, decided by the agent under the principles
   of R-304, "nothing is left out in silence", and of R-337, by which a valid header never ends the compiler. A macro of
   more than 65,536 tokens is never given to clang, since 30 lines that each double the one before took all memory. The
-  count is taken from the definitions before anything is expanded.
+  count is taken from the definitions before anything is expanded. A macro whose expansion holds a `::` is no constant,
+  as C has none, and a header that itself writes one before a name is refused: clang 23.1.7 never ends over `(::f)`
+  and `sizeof ::f` in C.

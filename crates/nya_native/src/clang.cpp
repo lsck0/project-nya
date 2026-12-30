@@ -306,46 +306,37 @@ class MacrosAction final : public clang::PreprocessOnlyAction {
 public:
     MacrosAction(llvm::StringRef root, std::vector<MacroFound> &found) : root(root), found(found) {}
 
-    // The first declarator past `DECLARATOR_DEPTH_MAX`.
-    std::optional<std::pair<std::string, uint32_t>> too_deep;
+    // What clang itself would not end at: a declarator past `DECLARATOR_DEPTH_MAX`, or a `::` where an expression or a
+    // type starts, which clang 23.1.7 looks for a C++ scope behind for good.
+    struct Refusal {
+        std::string message;
+        std::string path;
+        uint32_t offset;
+    };
+    std::optional<Refusal> refusal;
 
     void ExecuteAction() override {
         auto &preprocessor = getCompilerInstance().getPreprocessor();
-        preprocessor.setTokenWatcher([this, &preprocessor, depth = 0u](const clang::Token &token) mutable {
+        bool is_header_read = false;
+        auto token_watch = [&, depth = 0u, is_start = false](const clang::Token &token) mutable {
             using namespace clang::tok;
+            if (is_header_read || refusal) return;
+            if (token.is(coloncolon) && is_start) refuse(token, "C has no `::` before a name");
+            is_start = token.is(l_paren) || (token.getIdentifierInfo() && !token.is(identifier));
             if (token.isOneOf(semi, comma, l_brace, r_brace)) depth = 0;
-            if (!token.isOneOf(star, l_square) || ++depth <= DECLARATOR_DEPTH_MAX || too_deep) return;
-            uint32_t offset = 0;
-            auto path = path_of(preprocessor.getSourceManager(), token.getLocation(), offset);
-            too_deep.emplace(std::move(path), offset);
-        });
-        clang::PreprocessOnlyAction::ExecuteAction();
-        auto &sources = preprocessor.getSourceManager();
-        // A macro whose own tokens, or those of a macro it names, close or open more than they hold would take the
-        // lines behind it along, so it has no evaluation line.
-        llvm::StringSet<> unbalanced;
-        std::vector<std::pair<std::string, const clang::MacroInfo *>> defined;
-        for (const auto &entry : preprocessor.macros()) {
-            const clang::MacroInfo *information = preprocessor.getMacroInfo(entry.first);
-            if (!information) continue;
-            auto name = entry.first->getName().str();
-            if (!is_balanced(*information)) unbalanced.insert(name);
-            defined.emplace_back(std::move(name), information);
-        }
-        for (bool is_changed = true; is_changed;) {
-            is_changed = false;
-            for (const auto &[name, information] : defined) {
-                if (unbalanced.contains(name)) continue;
-                for (const auto &token : information->tokens()) {
-                    auto *identifier = token.getIdentifierInfo();
-                    if (!identifier || identifier->getName() == name || !unbalanced.contains(identifier->getName())) {
-                        continue;
-                    }
-                    unbalanced.insert(name);
-                    is_changed = true;
-                    break;
-                }
+            if (token.isOneOf(star, l_square) && ++depth > DECLARATOR_DEPTH_MAX) {
+                refuse(token, "a declarator holds more than " + std::to_string(DECLARATOR_DEPTH_MAX) + " `*` and `[`");
             }
+        };
+        preprocessor.setTokenWatcher(std::move(token_watch));
+        clang::PreprocessOnlyAction::ExecuteAction();
+        is_header_read = true;
+        auto &sources = preprocessor.getSourceManager();
+        // Expanding one may define another.
+        std::vector<std::pair<clang::IdentifierInfo *, const clang::MacroInfo *>> defined;
+        for (const auto &entry : preprocessor.macros()) {
+            auto *name = const_cast<clang::IdentifierInfo *>(entry.first);
+            if (const auto *information = preprocessor.getMacroInfo(name)) defined.emplace_back(name, information);
         }
         MacroSizes sizes(preprocessor);
         for (const auto &[name, information] : defined) {
@@ -355,8 +346,10 @@ public:
             bool is_function_like = information->isFunctionLike();
             if (!is_under(path, root) || (!is_function_like && information->tokens_empty())) continue;
             found.push_back(
-                {name, path, offset, order_of(sources, information->getDefinitionLoc()), is_function_like,
-                 !is_function_like && !unbalanced.contains(name) && sizes.size_of(*information) <= MACRO_TOKENS_MAX}
+                {name->getName().str(), path, offset, order_of(sources, information->getDefinitionLoc()),
+                 is_function_like,
+                 !is_function_like && sizes.size_of(*information) <= MACRO_TOKENS_MAX &&
+                     is_expression(preprocessor, name, information->getDefinitionLoc())}
             );
         }
         std::sort(found.begin(), found.end(), [](const MacroFound &left, const MacroFound &right) {
@@ -365,19 +358,44 @@ public:
     }
 
 private:
-    static bool is_balanced(const clang::MacroInfo &information) {
-        std::string open;
-        for (const auto &token : information.tokens()) {
-            if (token.is(clang::tok::l_paren) || token.is(clang::tok::l_square)) {
-                open.push_back(token.is(clang::tok::l_paren) ? ')' : ']');
-            } else if (token.is(clang::tok::r_paren) || token.is(clang::tok::r_square)) {
-                if (open.empty() || open.back() != (token.is(clang::tok::r_paren) ? ')' : ']')) return false;
-                open.pop_back();
-            } else if (token.isOneOf(clang::tok::l_brace, clang::tok::r_brace, clang::tok::semi, clang::tok::hash)) {
-                return false;
+    void refuse(const clang::Token &token, std::string message) {
+        uint32_t offset = 0;
+        auto path = path_of(getCompilerInstance().getSourceManager(), token.getLocation(), offset);
+        refusal = Refusal{std::move(message), std::move(path), offset};
+    }
+
+    // Whether what a macro expands to can stand in the parentheses of its evaluation line: it leaves the closing one
+    // alone, so that it takes none of the lines behind it along, and holds no `::`.
+    static bool is_expression(
+        clang::Preprocessor &preprocessor, clang::IdentifierInfo *name, clang::SourceLocation location
+    ) {
+        using namespace clang::tok;
+        clang::Token line[3];
+        for (auto &token : line) {
+            token.startToken();
+            token.setLocation(location);
+        }
+        line[0].setKind(identifier);
+        line[0].setIdentifierInfo(name);
+        line[1].setKind(r_paren);
+        line[2].setKind(eof);
+        preprocessor.EnterTokenStream(line, false, false);
+        std::string open = ")";
+        bool is_whole = true;
+        clang::Token token;
+        for (preprocessor.Lex(token); token.isNot(eof); preprocessor.Lex(token)) {
+            is_whole &= !open.empty();
+            if (token.isOneOf(l_paren, l_square)) {
+                open.push_back(token.is(l_paren) ? ')' : ']');
+            } else if (token.isOneOf(r_paren, r_square)) {
+                is_whole = is_whole && open.back() == (token.is(r_paren) ? ')' : ']');
+                if (!open.empty()) open.pop_back();
+            } else if (token.isOneOf(l_brace, r_brace, semi, hash, coloncolon)) {
+                is_whole = false;
             }
         }
-        return open.empty();
+        preprocessor.RemoveTopOfLexerStack();
+        return is_whole && open.empty();
     }
 
     llvm::StringRef root;
@@ -836,12 +854,13 @@ void header_read(const HeaderRequest &request, Header &header) {
     std::vector<MacroFound> found;
     MacrosAction macros(request.root, found);
     action_run(request, header, include, macros);
+    // An error of the preprocessor, as of a file that is missing, tells more than what stands behind it.
+    if (macros.refusal && !header.findings.empty()) return;
     // The parse gives every error again, in its own order among those only a parse finds.
     header = Header();
-    if (macros.too_deep) {
-        auto message = "a declarator holds more than " + std::to_string(DECLARATOR_DEPTH_MAX) + " `*` and `[`";
-        header.findings.push_back({header.text_add(message), header.file_find(macros.too_deep->first),
-                                   macros.too_deep->second});
+    if (macros.refusal) {
+        const auto &[message, path, offset] = *macros.refusal;
+        header.findings.push_back({header.text_add(message), header.file_find(path), offset});
         return;
     }
     std::string main = include + "typedef int " + HEADER_END.str() + ";\n";

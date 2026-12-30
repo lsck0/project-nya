@@ -65,3 +65,38 @@ fn r304_a_macro_of_more_tokens_than_clang_can_hold_is_no_constant() {
         assert!(!text.contains("A39") && !text.contains("NESTED"), "{hostile:.80}: {text}");
     }
 }
+
+/// The parentheses that a macro opens or closes for others are not those of its own value.
+#[test]
+fn r304_a_macro_takes_no_other_ones_value_along() {
+    let lone = ["F(", "(", ")", ") + (", "[", "(]", "{", "1; int stray", "F(1", "F(1))"];
+    for lone in lone {
+        let binding = bind_text("lone", &format!("#define F(x) x\n#define LONE {lone}\n#define KEPT F(3)\n"));
+        assert!(binding.interfaces[0].text.ends_with("scope lone;\n\npub const KEPT: c_int = 3;\n"), "{lone}");
+    }
+}
+
+/// Clang 23.1.7 never ends over `(::f)` in C, which the header may hold only where nothing expands it.
+#[test]
+fn r304_a_scope_operator_stops_no_bind() {
+    let header = "#define GLUED(a, b) a##b\n#define NAMED ::f\n#define WRAPPED (NAMED)\n#define PASTED GLUED(:, :)f\n\
+                  #define SIZED sizeof ::f\n#define CHOSEN _Generic(1, int: 4)\n#define PARTS (1 ? 2 : 3)\n";
+    let binding = bind_text("scoped", header);
+    assert!(
+        binding.interfaces[0].text.ends_with("pub const CHOSEN: c_int = 4;\npub const PARTS: c_int = 2;\n"),
+        "{}",
+        binding.interfaces[0].text
+    );
+    let refused = "C has no `::` before a name";
+    for (header, message) in [
+        ("int held = (::f);", refused),
+        ("int held = sizeof ::f;", refused),
+        ("typeof(::f) held;", refused),
+        ("#include <absent>\nint held = (::f);", "'absent' file not found"),
+    ] {
+        let binding = bind_text("scoped", header);
+        assert_eq!(binding.interfaces, [], "{header}");
+        let messages: Vec<&str> = binding.diagnostics.iter().map(|found| found.message.as_str()).collect();
+        assert_eq!(messages, [message], "{header}");
+    }
+}
