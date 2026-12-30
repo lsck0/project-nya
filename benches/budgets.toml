@@ -782,10 +782,12 @@ cpu_hours = 2
 "tests/checklist.rs::r378_bench_check_fails_planted_regression" = "cf7bb6df66ee5a22ee7717106dadd0c2"
 
 [gate.P1a.tests]
+"tests/lsp/rename.rs::r122_every_byte_of_a_padded_name_is_the_name" = "4346b3a7a84c385886b7d03ec7c85e10"
+"tests/lsp/completion.rs::r122_a_name_whose_padding_is_being_written_takes_no_line_and_no_word_behind_it" = "8ef9a043329fd2a5cfcc4704a9db7cd9"
 "tests/properties.rs::r122_a_program_with_padded_names_means_what_the_joined_one_does" = "c138a84447a13dffe1295f6e79e56073"
 "tests/lsp/rename.rs::r122_a_rename_finds_both_spellings_of_a_padded_name" = "4b80c0484c01dbeb20166e48b3374d44"
 "tests/lsp/rename.rs::r122_a_padded_name_is_marked_as_no_operator" = "350c15ca1fc70ddda04260aed0fe8a6b"
-"tests/lsp/completion.rs::r122_a_padded_name_is_offered_joined_and_completed_as_a_whole" = "02e5bf1025f68fa3db66b195546896f7"
+"tests/lsp/completion.rs::r122_a_padded_name_is_offered_joined_and_completed_as_a_whole" = "404ced26e20690b1a942aec7c64d7c16"
 "tests/lsp/answers.rs::r122_hover_shows_a_padded_name_without_its_padding" = "1140f0a00ca086aea3713e2b69fb9fab"
 "tests/frontend/syntax.rs::r122_a_padded_constant_in_a_pattern_is_the_constant" = "6af48a20619ff5f7a034aaf1759d1601"
 "tests/frontend/expand.rs::r122_a_padded_operand_of_an_expansion_is_dumped_joined" = "4a9de9f91b7c6ae52a39e1e558569c4a"

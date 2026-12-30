@@ -11601,3 +11601,9 @@ Requirement ids point to where the rule lives now.
   `r122_padding_is_spaces_with_the_rest_of_a_name_behind` asks this beside what it asked and is hashed again. A word
   that touches a malformed number is that number's suffix, R-262, and takes no padding, and the edit that moves a
   misplaced scope line moves it as written. Rejected: an error for each `\`, which says one thing twice.
+- 2026-12-30, what a completion replaces around padding, decided by the agent, under the principles of R-122: the whole
+  name, wherever in it the cursor stands. Behind a `\` that no name follows yet the place ends with the `\` or at the
+  cursor, and a reserved word behind it counts as no rest of the name, though the lexer joins the two: in `if si\ and
+  ready` the `and` stays while `si` is completed. `r122_a_padded_name_is_offered_joined_and_completed_as_a_whole` puts
+  the cursor at every byte and is hashed again. A quotation of source keeps its padding, since it shows what stands in
+  the file. Rejected: a completion that ends at the cursor inside padding, which leaves half of the old name behind.

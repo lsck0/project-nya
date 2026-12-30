@@ -35,8 +35,8 @@ use crate::editor::shown_place;
 use crate::loader::{Loaded, SOURCE_EXTENSION};
 use crate::outline::OutlineEntry;
 use crate::syntax::{
-    TokenIndex, TokenKind, Tokens, is_identifier_continue, may_hold_padding, name_joined, padded_name_end, tokens_scan,
-    tokens_scan_into,
+    TokenIndex, TokenKind, Tokens, is_identifier_continue, may_hold_padding, name_joined, tokens_scan,
+    tokens_scan_into, written_name_end,
 };
 
 /// What a name, an operator or an import's path means.
@@ -503,10 +503,10 @@ fn name_part_start(text: &[u8]) -> usize {
     text.len() - text.iter().rev().take_while(|&&byte| is_identifier_continue(byte)).count()
 }
 
-/// The text before the padding that ends it, behind a part of a name, R-122.
+/// The text before the padding that ends it, behind a part of a name, R-122; a `\` alone is one being written.
 fn padding_strip(text: &[u8]) -> Option<&[u8]> {
     let spaces = text.iter().rev().take_while(|&&byte| byte == b' ').count();
-    let part = text[..text.len() - spaces].strip_suffix(b"\\").filter(|_| spaces > 0)?;
+    let part = text[..text.len() - spaces].strip_suffix(b"\\")?;
     part.last().is_some_and(|&byte| is_identifier_continue(byte)).then_some(part)
 }
 
@@ -519,11 +519,12 @@ pub(crate) struct NameGap<'text> {
 impl<'text> NameGap<'text> {
     pub fn at(text: &'text [u8], offset: u32) -> Option<Self> {
         let left = text.get(..offset as usize)?;
+        let is_in_padding = padding_strip(left).is_some();
         let mut before = &left[..name_part_start(left)];
         while let Some(part) = padding_strip(before) {
             before = &part[..name_part_start(part)];
         }
-        Some(Self { before, after: &text[padded_name_end(text, left.len())..] })
+        Some(Self { before, after: &text[written_name_end(text, left.len(), is_in_padding)..] })
     }
 
     /// The text with `name` in the gap.

@@ -585,12 +585,44 @@ fn an_empty_body_offers_the_names_in_scope() {
     }
 }
 
-/// The names offered are the joined ones, and one that the cursor stands in is replaced with its padding.
+/// Wherever the cursor stands in a padded name, the names offered are those of the joined one and take its whole place.
 #[test]
 fn r122_a_padded_name_is_offered_joined_and_completed_as_a_whole() {
-    let (text, items) = completed("let siz\\   ed: u64 = 1;\n    return si\\  z|;");
-    assert!(accepted(&text, item(&items, "sized")).contains("return sized;"), "{:?}", item(&items, "sized"));
-    assert!(!labels(&items).iter().any(|label| label.contains('\\')), "{:?}", labels(&items));
+    let padded = r"si\   z\ ed";
+    let complete = |name: String| completed(&format!("let siz\\   ed: u64 = 1;\n    return {name};"));
+    for at in 0..=padded.len() {
+        let (before, after) = padded.split_at(at);
+        let (text, items) = complete(format!("{before}|{after}"));
+        let given: String = before.chars().filter(char::is_ascii_alphabetic).collect();
+        let (_, expected) = complete(format!("{given}|{}", &"sized"[given.len()..]));
+        assert_eq!(labels(&items), labels(&expected), "`{before}|{after}`");
+        let edit = &item(&items, "sized")["textEdit"];
+        let start = position(&text, text.find(padded).expect("the name stands"));
+        let end = position(&text, text.find(padded).expect("the name stands") + padded.len());
+        assert_eq!(edit["range"], json!({ "start": start, "end": end }), "`{before}|{after}`");
+    }
+}
+
+/// Behind a `\` that no name follows yet, the place ends with the `\` or at the cursor.
+#[test]
+fn r122_a_name_whose_padding_is_being_written_takes_no_line_and_no_word_behind_it() {
+    for (marked, expected) in [
+        (r"return LI\|", "return LIMIT"),
+        (r"return LI\  |", "return LIMIT"),
+        (r"return LI|\  ;", "return LIMIT  ;"),
+        (r"return LI\ | ;", "return LIMIT ;"),
+        ("return LI\\  |\n    let other := 1;", "return LIMIT\n    let other := 1;"),
+        ("return LI\\|\n    other;", "return LIMIT\n    other;"),
+        (r"return LI\| + 1;", "return LIMIT + 1;"),
+        (r"return LI\ | == 1 and true;", "return LIMIT == 1 and true;"),
+        (r"if LI\ | and true { }", "if LIMIT and true { }"),
+        (r"if L|I\  and true { }", "if LIMIT  and true { }"),
+        (r"return LI\|(1);", "return LIMIT(1);"),
+    ] {
+        let (text, items) = completed(marked);
+        let accepted = accepted(&text, item(&items, "LIMIT"));
+        assert!(accepted.contains(&format!("    {expected}\n")), "`{marked}`: {accepted}");
+    }
 }
 
 #[test]

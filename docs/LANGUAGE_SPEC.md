@@ -1862,19 +1862,21 @@ const main: fn() -> Result(void, error.Error);
       in a name without a space behind it, or with a tab, a line break or nothing of the name behind the spaces, is an
       error there, and so are a reserved word and the prefix of a literal, R-195, written with padding, since neither is
       a name. Names are compared, printed and written into symbols and dumps without their padding, a name's place
-      covers it, and a rename writes the new name without any. Comments are `//` to the line's end, `///` documenting
-      the declaration below and `//!` the file, standing above its scope line, a `//!` anywhere else being an error
-      whose `certain` fix moves it there; there is no block comment. The reserved words are the core's `scope`, `const`,
-      `let`, `mut`, `pub`, `fn`, `struct`, `union`, `distinct`, `switch`, `case`, `loop`, `limit`, `break`, `continue`,
-      `return`, `defer`, `asm`, `quote`, `requires`, `block`, `enum` and `as`, and `language/core`'s `if`, `else`,
-      `while`, `for`, `in`, `unroll`, `and`, `or`, `not`, `is`, `with`, `tail`, `true` and `false`, R-270; a word after
-      `limit`, as `iterations` and `calls`, is a word of that form, never reserved. `limit` itself is reserved
-      everywhere, so it names no declaration, parameter or label, and stands elsewhere only after a `.`, R-257, or as a
-      member's name; one that neither a word of a clause nor a bound follows, `return count limit;`, or that a statement
-      goes on with on its line, `const x := 1 limit;`, is an error at that word, which offers no `;`. A member of a
-      `struct`, a `union` or an `enum` may be named by a reserved word, `enum { limit; tail; }`, since it is read behind
-      a `.`, `.limit`. A pattern or a literal names such a field with its value, `.{ limit = 3 }` and `.{ limit as bound
-      }`, never in the short form, which would bind or read the word. Numbers lex by R-262.
+      covers it, and a rename writes the new name without any. A quotation of source keeps the padding it is written
+      with: the lines under a diagnostic, and the `text` of a JSON span and of `-compiler_dump fold`. Comments are `//`
+      to the line's end, `///` documenting the declaration below and `//!` the file, standing above its scope line, a
+      `//!` anywhere else being an error whose `certain` fix moves it there; there is no block comment. The reserved
+      words are the core's `scope`, `const`, `let`, `mut`, `pub`, `fn`, `struct`, `union`, `distinct`, `switch`, `case`,
+      `loop`, `limit`, `break`, `continue`, `return`, `defer`, `asm`, `quote`, `requires`, `block`, `enum` and `as`, and
+      `language/core`'s `if`, `else`, `while`, `for`, `in`, `unroll`, `and`, `or`, `not`, `is`, `with`, `tail`, `true`
+      and `false`, R-270; a word after `limit`, as `iterations` and `calls`, is a word of that form, never reserved.
+      `limit` itself is reserved everywhere, so it names no declaration, parameter or label, and stands elsewhere only
+      after a `.`, R-257, or as a member's name; one that neither a word of a clause nor a bound follows, `return count
+      limit;`, or that a statement goes on with on its line, `const x := 1 limit;`, is an error at that word, which
+      offers no `;`. A member of a `struct`, a `union` or an `enum` may be named by a reserved word, `enum { limit;
+      tail; }`, since it is read behind a `.`, `.limit`. A pattern or a literal names such a field with its value, `.{
+      limit = 3 }` and `.{ limit as bound }`, never in the short form, which would bind or read the word. Numbers lex by
+      R-262.
 
 ## Functions
 

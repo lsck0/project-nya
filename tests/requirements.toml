@@ -867,6 +867,8 @@ tests = [
     { test = "tests/lsp/rename.rs::r122_a_padded_name_is_marked_as_no_operator", phase = "P1a" },
     { test = "tests/lsp/answers.rs::r122_hover_shows_a_padded_name_without_its_padding", phase = "P1a" },
     { test = "tests/lsp/completion.rs::r122_a_padded_name_is_offered_joined_and_completed_as_a_whole", phase = "P1a" },
+    { test = "tests/lsp/completion.rs::r122_a_name_whose_padding_is_being_written_takes_no_line_and_no_word_behind_it", phase = "P1a" },
+    { test = "tests/lsp/rename.rs::r122_every_byte_of_a_padded_name_is_the_name", phase = "P1a" },
     { test = "tests/backend/lower.rs::r122_padded_names_link_and_lower_as_the_joined_ones", phase = "P1a" },
     { test = "tests/properties.rs::r122_a_program_with_padded_names_means_what_the_joined_one_does", phase = "P1a" },
     { test = "tests/frontend/syntax.rs::r122_reserved_words_are_no_names_and_limit_words_are", phase = "P1a" },

@@ -95,6 +95,34 @@ fn r122_a_rename_finds_both_spellings_of_a_padded_name() {
     assert_eq!(edits_apply(&shapes, &changes[SHAPES_URI]), SHAPES.replace("twice", "doubled"));
 }
 
+/// Every answer about a name is the same wherever in it the cursor stands, its padding included.
+#[test]
+fn r122_every_byte_of_a_padded_name_is_the_name() {
+    let padded = r"si\   z\ ed";
+    let call = format!("shapes.twice({padded})");
+    let source = MAIN.replace("shapes.twice(box.height)", &format!("{{ let sized: u64 = 1; {call} }}"));
+    let name = byte(&source, &call, padded);
+    let mut script = Script::new();
+    script.open(MAIN_URI, 1, &source);
+    let asked: Vec<[i32; 5]> = (name..name + padded.len())
+        .map(|at| {
+            let place = document_place(MAIN_URI, &source, at);
+            let prepared = script.request("textDocument/prepareRename", place);
+            let [hover, _, definition, references] = script.place(MAIN_URI, &source, at);
+            [prepared, hover, definition, references, script.signature_help(MAIN_URI, &source, at)]
+        })
+        .collect();
+    let transcript = run(script);
+    let answers = asked.iter().map(|asked| asked.map(|id| transcript.result(id)));
+    let answers: Vec<[&Value; 5]> = answers.collect();
+    let range = json!({ "start": position(&source, name), "end": position(&source, name + padded.len()) });
+    assert_eq!(answers[0][0], &range);
+    assert!(answers[0].iter().all(|answer| !answer.is_null()), "{answers:?}");
+    for (at, answer) in answers.iter().enumerate() {
+        assert_eq!(answer, &answers[0], "byte {at} of `{padded}`");
+    }
+}
+
 #[test]
 fn a_refused_rename_answers_with_the_reason_and_nowhere_with_nothing() {
     let mut script = Script::new();

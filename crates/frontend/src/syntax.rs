@@ -623,6 +623,25 @@ pub(crate) fn padded_name_end(source: &[u8], position: usize) -> usize {
     end
 }
 
+/// Where a name that may still be written ends, from the cursor at `position` in it, R-122. Behind a `\` that no
+/// further part follows it ends at the cursor, else with that `\`; a reserved word is no part of it.
+pub(crate) fn written_name_end(source: &[u8], position: usize, is_in_padding: bool) -> usize {
+    let rest_end = |start: usize| {
+        let part = run_end(source, start, |byte| byte == b' ');
+        let end = run_end(source, part, is_identifier_continue);
+        (end > part && TokenKind::keyword(&source[part..end]).is_none()).then_some(end)
+    };
+    let mut end = run_end(source, position, is_identifier_continue);
+    if end == position && is_in_padding {
+        end = rest_end(position).unwrap_or(position);
+    }
+    while source.get(end) == Some(&b'\\') && end > 0 && is_identifier_continue(source[end - 1]) {
+        let Some(part_end) = rest_end(end + 1) else { return end + 1 };
+        end = part_end;
+    }
+    end
+}
+
 /// The longest word `TokenKind::keyword` packs into its `u64`.
 const KEYWORD_LENGTH_MAX: usize = size_of::<u64>();
 

@@ -384,6 +384,7 @@ raise an error without one.
   PROJECT_SPEC's Phases by `cargo xtask ci` (LANGUAGE-1-10, LANGUAGE-2-9).
 - [ ] An error inside a user's template points at the use and names neither the template nor the quote, R-272. The first
   mistake everybody makes, `c` for `$c`, reads "no value named `c`" at a line without a `c` (LANGUAGE-2-6).
+- [ ] `12kilo\ meters`, padding in the suffix of a malformed number, gives two errors for one slip, R-142, R-262.
 - [ ] A syntax error in a body hides each type error of the same body, R-142 (LANGUAGE-2-7).
 - [ ] A shader call that breaks several rules gives an error for each, R-091 wants the first (LANGUAGE-2-11).
 - [ ] Diagnostics print absolute paths and traps the written one. Both print the written one, R-140, before more goldens
