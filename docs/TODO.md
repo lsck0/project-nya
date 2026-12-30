@@ -57,7 +57,7 @@ at once, and with five open all work goes into reviewing and merging them. What 
 place and its test. Steps 1 to 4 are small changes and make the refactor safe; steps 5 and 6 are most of the work.
 
 1. **Crashes, wrong results, red tests.** Bugs, its first three groups, each its own commit with its failing test first:
-   the `b1` literal, A29, A32 to A34, `gpu.spirv`, `nya bind`, memory that is refused, the self call; then the order
+   the `b1` literal, A29, A32, A33, memory that is refused, the self call; then the order
    of `Option`, two builds at once, the lost error of the server, the arena's alignment; then the red tests.
 2. **Correct programs refused.** One design for how an argument is judged, `check/uses.rs`, `candidates.rs` and
    `operator_uses.rs`: by its place, by the type already bound, with literals kept open until a type is known. It closes
@@ -204,15 +204,6 @@ Crashes, before any other work:
 - [ ] A29, a field read through a pointer to an oversized generic struct, and A32 and A33, a `@c_import` whose symbol
   starts with `__nya_`: `nya check` passes all, the build ends in exit 4. A layout check at the instance, a refusal at
   the mark (TRIAGE-2).
-- [ ] `gpu.spirv(entry)` in a `const` over an entry that holds a form of a later phase, `case 5..9`, ends `nya check`
-  with "the body of `main` is in error and none is reported", exit 4, `database.rs:2411`: the phase of the entry's
-  bodies is lost on that way (SPIRV-BIND-2).
-- [ ] `nya bind` never ends on `#define N ::f`, valid C, with every thread at work, met in 8 of 2,746 system headers.
-  clang 23.1.7 hangs over `(::f)` in C, and the parentheses are the binder's, `nya_native/src/clang.cpp:783`: leave out
-  a macro that holds `::`, and tell clang. 30 macros that each double the one before take all memory (SPIRV-BIND-1,
-  SPIRV-BIND-13).
-- [ ] A34: `nya bind` aborts on an enum with a 128 bit underlying type. A97 in part: `scope "pipe"` straight to a fifo
-  named `pipe.nl` hangs (TRIAGE-2).
 - [ ] Memory the machine refuses ends in 30 s of silence and exit 142, or in exit 134 and a core dump, never in the
   report of COMPILER_SPEC, Failure modes 9, and `nya lsp` falls silent for good. `harness/src/trace.rs:412` makes a ring
   of 32 MiB under the lock of all rings, which the crash report then waits for; in the other form the report itself
@@ -310,21 +301,16 @@ Wrong behaviour of a command:
 - [ ] `nya format` and `nya fix` give their temporary file its rights after its text, so a file of mode 0600 is open to
   others for a moment, `sim.rs:1238` (HARNESS-14).
 
-`nya bind`, wrong without a warning:
+`nya bind` and clang:
 
-- [ ] A K&R inline function's `float` arrives as garbage, A50 (SPIRV-BIND-3). An `.inline.c` that does not compile, for
-  a type named `a0` or a parameter of an unnamed struct, which also writes an absolute path of the machine into a file,
-  A82 (SPIRV-BIND-5).
-- [ ] A C type named as one of the prelude's, `Range`, `Array`, `Branch`, gives an interface that no program can use:
-  take the names from the prelude, not from a list of four, `backend/bind.rs:661` (SPIRV-BIND-10).
 - [ ] The `.ni` it writes to `vendor/` cannot be imported before P5, and the error says that the file does not exist,
   `loader.rs:289`. An `extern const` binds as an import that the checker refuses for good, `check/signatures.rs:2312`;
   R-057 speaks of functions alone and has to say when a constant comes (SPIRV-BIND-6, SPIRV-BIND-7).
-- [ ] `main`, a label in parentheses, `_`, all overloads but the first, a `static` without a body, `_Thread_local` and
-  `_Noreturn` bind wrong in silence, A127, A136 (SPIRV-BIND-12). A header named with a `-` or a second `.` cannot be
-  bound at all, 287 of 2,746: a `-name` option (SPIRV-BIND-15).
-- [ ] Tests: check each generated `.ni` and compile each `.inline.c`, which would have shown four of these
-  (SPIRV-BIND-18).
+- [ ] A header named with a `-` or a second `.` cannot be bound at all, 287 of 2,746: a `-name` option (SPIRV-BIND-15).
+- [ ] clang's driver gives `riscv64-android` `+v`, `+b` and more, and `clang_arguments` of the binder only `+m`, `+a`,
+  `+f`, `+d` and `+c`, so a header with `#ifdef __riscv_vector` binds differently there.
+- [ ] `clang` still comes from `PATH` in `benches/runtime_release.rs`, `tests/device.rs`, `tests/c_abi/aggregate.rs` and
+  `classifier.rs`, `tests/backend/trap_report.rs`, `triangle.rs` and `codegen_llvm/c_call.rs`; the prefix has it now.
 
 Accepted without a word:
 
