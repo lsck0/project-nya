@@ -2440,6 +2440,81 @@ fn a_program_followed_again_equals_a_fresh_load() {
     assert_eq!(shown(&followed), before, "a file it holds is not read again");
 }
 
+/// What the names of an outlined file have wrong is kept between edits, so an edit of each thing it is found from leaves
+/// what a fresh load finds: the type a name holds, a declaration of the same name, one of the project that takes the
+/// symbol of one, and the prelude. The root's scope path is that of `std/parts`' `Point`, R-025.
+#[test]
+fn names_of_std_kept_between_edits_equal_a_fresh_load() {
+    const PARTS: &str = "/toolchain/std/parts.nl";
+    const INNER: &str = "/toolchain/std/inner.nl";
+    const PRELUDE: &str = "/toolchain/language/core.nl";
+    const ROOT: &str = "/project/std.parts.Point.nl";
+    let parts = "scope parts;\nconst inner := scope \"std/inner\";\npub const Point := struct { held: inner.Inner; };\n\
+                 pub const Point.area := fn(point: *Point) -> u8 { return 1; };\n\
+                 pub const grown := fn(count: u8) -> u8 { return count; };\n";
+    let inner = "scope inner;\nconst parts := scope \"std/parts\";\npub const Inner := struct { count: u8; };\n";
+    let root = |number: usize| {
+        format!(
+            "scope main;\nconst parts := scope \"std/parts\";\npub const f := fn(point: *parts.Point) -> u8 {{\n    \
+             return parts.grown({number}) + point.area();\n}};\n"
+        )
+    };
+    let platform = platform_with_std(Seed(0));
+    let write = |path: &str, text: &str| {
+        platform.files.write(Path::new(path), text.as_bytes()).expect("the simulated file system writes");
+    };
+    for (path, text) in [(PARTS, parts), (INNER, inner), (ROOT, &root(0))] {
+        write(path, text);
+    }
+    let prelude = platform.files.read(Path::new(PRELUDE)).expect("the simulated file system reads");
+    let prelude = String::from_utf8(prelude).expect("a source is text");
+
+    // Two databases number the same files in the order that each met them, so a span is shown by its file's path.
+    let shown = |loaded: &Loaded| -> Vec<String> {
+        let mut shown = Vec::new();
+        for &file in loaded.database.files() {
+            for found in loaded.file_check(file).0 {
+                let own = loaded.database.path(file).display();
+                shown.push(format!("{own}: {} {}", found.code, found.message));
+                for label in &found.labels {
+                    let named = loaded.database.path(loaded.database.diagnostic_file(file, label.span.file)).display();
+                    shown.push(format!("    {named} {}..{}: {}", label.span.start, label.span.end, label.text));
+                }
+            }
+        }
+        shown
+    };
+    let executor = SimulatedExecutor::new(Seed(3));
+    let load_fresh = || load(&platform, &executor, layout(), Path::new(ROOT), spirv_compile);
+    let mut edited = load_fresh();
+    edited.database.precedence_hold();
+    let mut edit = |path: &str, text: &str| {
+        write(path, text);
+        edited.database.apply_edit(&[PathBuf::from(path)], vec![SourceText::read(text.as_bytes().to_vec())]);
+        edited.refresh(&platform, &executor);
+        edited.database.precedence_hold();
+        shown(&edited)
+    };
+    let grown = parts.lines().last().unwrap_or_default();
+    let area = "pub const area := fn(point: *parts.Point) -> u8 { return 2; };\n";
+    let point = "pub const Point := struct { };\n";
+    for (code, path, whole, broken) in [
+        (Code::NeedsItself, INNER, inner, inner.replace("count: u8", "count: parts.Point")),
+        (Code::NameTaken, PARTS, parts, format!("{parts}{grown}\n")),
+        (Code::NameTaken, PARTS, parts, format!("{parts}{point}")),
+        (Code::SymbolTaken, ROOT, &root(3), format!("{}{area}", root(3))),
+        (Code::NameTaken, PRELUDE, &prelude, format!("{prelude}\n{point}")),
+    ] {
+        for number in 1..4 {
+            assert_eq!(edit(ROOT, &root(number)), Vec::<String>::new(), "before {broken}");
+        }
+        let found = edit(path, &broken);
+        assert!(found.iter().any(|line| line.contains(&code.to_string())), "{code} in {broken}: {found:#?}");
+        assert_eq!(found, shown(&load_fresh()), "{broken}");
+        assert_eq!(edit(path, whole), shown(&load_fresh()), "after {broken}");
+    }
+}
+
 #[test]
 fn a_root_that_does_not_read_is_its_one_diagnostic() {
     let faults = Faults::NONE.with(FaultKind::ReadError, 1000);

@@ -1138,6 +1138,30 @@ fn scope_diagnostics_or_phase(db: &dyn salsa::Database, file: SourceFile) -> Kep
     answer_or_phase(Owner::Names, || Arc::new(check::scope_diagnostics_build(db, file)))
 }
 
+/// The mistakes of one name of an outlined file, position-free. This and the two below are what the search of the
+/// outlined files asks again of every name after each edit, `Database::kept_ask`.
+#[salsa::tracked(returns(clone))]
+fn name_diagnostics_or_phase(db: &dyn salsa::Database, file: SourceFile, key: u64) -> Kept<Vec<Diagnostic>> {
+    let _span = harness::probe!("name_diagnostics");
+    answer_or_phase(Owner::Names, || check::name_diagnostics(db, file, &outline_named(db, file, key)))
+}
+
+/// What a declaration of an outlined file has wrong beside its signature, in its copy.
+#[salsa::tracked(returns(clone))]
+fn outlined_diagnostics_or_phase(db: &dyn salsa::Database, declaration: Declaration) -> Kept<Vec<Diagnostic>> {
+    let _span = harness::probe!("outlined_diagnostics");
+    answer_or_phase(Owner::Check, || {
+        check::constant_or_type_diagnostics(db, declaration, &declaration_signature(db, declaration))
+    })
+}
+
+/// The error of a declaration of an outlined file that duplicates one above it, in its copy.
+#[salsa::tracked(returns(clone))]
+fn outlined_duplicate_or_phase(db: &dyn salsa::Database, declaration: Declaration) -> Kept<Option<Diagnostic>> {
+    let _span = harness::probe!("outlined_duplicate");
+    answer_or_phase(Owner::Names, || check::duplicate_error(db, declaration))
+}
+
 /// The names the file's syntax errors could have lost, R-380, and those its patterns bind, which wait for a later phase.
 /// It stands apart from `scope_declarations` and is read only by a lookup that found nothing, so what an edit breaks in
 /// one declaration re-checks no body that finds its names.
@@ -2594,6 +2618,7 @@ impl Database {
             for &(id, key) in noted.difference(&keys) {
                 let file = file_of_index(id);
                 let outline = self.file_outline(file);
+                let is_kept = names_noted(self).clean.contains(&(id, key));
                 for entry in outline.iter().flat_map(|outline| outline.named(key)) {
                     let declaration = outline_declaration(self, file, entry);
                     let signature = self.answer_ask(|| self.declaration_signature_or_phase(declaration));
@@ -2602,7 +2627,7 @@ impl Database {
                         in_error.push(declaration);
                     }
                     // It alone reads what a field's default names.
-                    self.part_ask(|| check::constant_or_type_diagnostics(self, declaration, &signature));
+                    self.outlined_diagnostics(declaration, &signature, is_kept);
                     self.part_ask(|| check::clause_diagnostics(self, &signature));
                 }
             }
@@ -2721,13 +2746,35 @@ impl Database {
         diagnostics
     }
 
+    /// Asks the query `kept` for a name that an earlier search found clean, and otherwise what it runs, `found`: a
+    /// command searches once, so it holds no memo that nothing asks again.
+    fn kept_ask<Part, Query, Find>(&self, is_kept: bool, kept: Query, found: Find) -> Option<Part>
+    where
+        Query: FnOnce() -> Kept<Part>,
+        Find: FnOnce() -> Part,
+    {
+        self.answer_ask(|| if is_kept { salsa_ask(kept) } else { Ok(found()) })
+    }
+
+    /// What a declaration of an outlined file has wrong beside its signature, `kept_ask`.
+    fn outlined_diagnostics(
+        &self,
+        declaration: Declaration,
+        signature: &Signature,
+        is_kept: bool,
+    ) -> Option<Vec<Diagnostic>> {
+        let found = || check::constant_or_type_diagnostics(self, declaration, signature);
+        self.kept_ask(is_kept, || outlined_diagnostics_or_phase(self, declaration), found)
+    }
+
     /// Checks names of one outlined file, by file and key: their signatures and clauses and the constants and types
     /// among them, the file's own report where one does not parse. A form of a later phase stops the one part that
     /// holds it, and hides no mistake of another name.
     fn names_check(&self, file: SourceFile, outline: &Outline, names: &[(u32, u64)]) -> NamesChecked {
         let mut diagnostics = Vec::new();
         let mut is_whole = true;
-        for &(_, key) in names {
+        for name @ &(_, key) in names {
+            let is_kept = names_noted(self).clean.contains(name);
             for entry in outline.named(key) {
                 let declaration = outline_declaration(self, file, entry);
                 if self.declaration_syntax(declaration).is_none() {
@@ -2740,7 +2787,7 @@ impl Database {
                         let clause = self.part_ask(|| check::clause_diagnostics(self, &signature));
                         // A cycle, R-198, and a field's wrong default, R-049; a function's body is
                         // `outlined_functions`' part.
-                        let own = self.part_ask(|| check::constant_or_type_diagnostics(self, declaration, &signature));
+                        let own = self.outlined_diagnostics(declaration, &signature, is_kept);
                         is_whole &= clause.is_some() && own.is_some();
                         for found in [clause, own].iter().flatten() {
                             diagnostics.extend(self.diagnostics_move(declaration, found.iter()));
@@ -2749,15 +2796,15 @@ impl Database {
                     None => is_whole = false,
                 }
                 if !entry.operator {
-                    match self.part_ask(|| self.duplicate_diagnostic(declaration)) {
-                        Some(duplicate) => diagnostics.extend(duplicate),
+                    let kept = || outlined_duplicate_or_phase(self, declaration);
+                    match self.kept_ask(is_kept, kept, || check::duplicate_error(self, declaration)) {
+                        Some(duplicate) => diagnostics.extend(self.diagnostics_move(declaration, duplicate.iter())),
                         None => is_whole = false,
                     }
                 }
             }
-            let bound = self.part_ask(|| {
-                self.asked(|database| check::name_diagnostics(database, file, &outline_named(database, file, key)))
-            });
+            let found = || check::name_diagnostics(self, file, &outline_named(self, file, key));
+            let bound = self.kept_ask(is_kept, || name_diagnostics_or_phase(self, file, key), found);
             is_whole &= bound.is_some();
             let bound = bound.iter().flatten();
             diagnostics.extend(bound.map(|diagnostic| self.diagnostic_moved(diagnostic, 0)));
