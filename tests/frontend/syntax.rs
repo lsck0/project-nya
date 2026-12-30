@@ -1953,6 +1953,13 @@ fn r046_a_missing_colon_or_semicolon_is_one_error_with_a_certain_fix() {
         ("case 1: case _: {};", 1, "case 1: {}; case _: {};"),
         ("case 1: a, case 2: return, case _: {},", 3, "case 1: a; case 2: return; case _: {};"),
         ("case 1: return;; case 2: a = 1;; case _: a();;", 3, "case 1: return; case 2: a = 1; case _: a();"),
+        ("case 0 { 1 }, case _ { 2 },", 2, "case 0: { 1 }; case _: { 2 };"),
+        ("case 0 1, case _ 2,", 2, "case 0: 1; case _: 2;"),
+        ("case 0 if a { 1 }, case _: 2;", 1, "case 0 if a: { 1 }; case _: 2;"),
+        ("case 0 return, case _: 2;", 2, "case 0: return; case _: 2;"),
+        ("case 0 a = 1, case _: 2;", 2, "case 0: a = 1; case _: 2;"),
+        // The `:` of a type is not the arm's.
+        ("case 0 let a: u32 = 1; case _: 2;", 1, "case 0: let a: u32 = 1; case _: 2;"),
     ] {
         let source = body_of_main(&format!("switch x {{ {written} }}"));
         let tree = parse(source.as_bytes(), FileId(0), "main");
@@ -1960,6 +1967,7 @@ fn r046_a_missing_colon_or_semicolon_is_one_error_with_a_certain_fix() {
         assert!(tree.diagnostics.iter().all(|diagnostic| diagnostic.code == Code::UnexpectedToken), "{written}");
         let applied = certain_edits_apply(source.as_bytes(), &tree);
         assert_eq!(String::from_utf8_lossy(&applied), body_of_main(&format!("switch x {{ {fixed} }}")), "{written}");
+        assert_eq!(parse(&applied, FileId(0), "main").diagnostics, [], "the fixes of `{written}` leave no error");
     }
     // What is no pattern is one error, and its arm goes on behind it.
     for arm in ["[first, ..]: first", "+: { a(); }", "{ a(); }", "]: 1", "\"a\", [b]: 2"] {
@@ -1974,6 +1982,8 @@ fn r046_a_missing_colon_or_semicolon_is_one_error_with_a_certain_fix() {
         ("case 0 1 2: 1;", "1 2"),
         ("case 0 if a b: 1;", "b: 1"),
         ("case 0 { a } b: 1;", "{ a } b"),
+        // No name touches the `:`, so it is no label's.
+        ("case x loop:1;", "loop:1"),
     ] {
         let source = body_of_main(&format!("switch x {{ {arm} case _: {{}}; }}"));
         let tree = parse(source.as_bytes(), FileId(0), "main");

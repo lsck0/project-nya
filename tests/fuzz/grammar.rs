@@ -179,6 +179,8 @@ const ACCEPTED: &[&str] = &[
     "for (a @B, c) in d { }",
     "switch x { case 0 if switch k { case _: true; }: 1; case 1 if if a { b } else { c }: 2; }",
     "switch x { case 0 if loop { break; }: 1; case 1 if a and switch k { case _: true; } and b == c: 2; }",
+    "switch x { case 0 if if a { b } else { c } and d: 1; case 1 if a and if b { c } and android: 2; }",
+    "switch x { case 0 if if a { b } android { c } and d: 1; case 1 if if a { b }\n and d: 2; }",
     "switch x { case 0 if let .a(b) := c and switch b { case _: d; } and let e := f: 1; }",
     "if let .some(a) := b and c <= d = e { }",
     "switch a in b { case _: {}; }",
@@ -480,6 +482,8 @@ const REFUSED: &[&str] = &[
     "let g := fn() -> u8 { @a 0 };",
     "@ inline const g := fn() {};",
     "@std .inline const g := fn() {};",
+    // A mark is no pattern for the whole, R-212.
+    "switch x { case .a(w @not): w; case _: 2; }",
     // A reserved word names nothing, R-122.
     "let if := 3;",
     "let (if, b) := t;",

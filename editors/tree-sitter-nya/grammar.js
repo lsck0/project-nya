@@ -528,7 +528,11 @@ module.exports = grammar({
         alias($._guard_chain, $.operator_chain),
         alias($._guard_joined, $.operator_chain),
       ),
-    _guard_joined: ($) => seq($._guard_entry, repeat1(seq(alias("and", $.word_operator), $._guard_entry))),
+    _guard_joined: ($) =>
+      seq(
+        $._guard_entry,
+        repeat1(seq(alias(choice("and", $._and_after_block), $.word_operator), $._guard_entry)),
+      ),
     _guard_entry: ($) => choice($._operand, $.let_condition, $._guard_form, $._guard_chain),
     /** A form that is a whole condition of a guard, as it may be a whole scrutinee, R-270. */
     _guard_form: ($) => choice(alias($._reserved_form_closed, $.form), $.switch_expression, $.loop_expression),
@@ -700,6 +704,9 @@ module.exports = grammar({
     word: ($) => choice($.identifier, "else", "in", "with"),
     _word_name: ($) => $.identifier,
     _word_reserved: (_) => choice("else", "in", "with"),
+
+    /** The `and` of a guard behind a form's block, which the next token would take for a word of the form. */
+    _and_after_block: (_) => token.immediate(prec(1, /[ \t]*and/)),
 
     /** The name after a block, on the closing `}`'s line: its leading spaces are part of the token. */
     _word_after_block: (_) => token.immediate(prec(1, /[ \t]*[A-Za-z_][A-Za-z0-9_]*/)),

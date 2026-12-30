@@ -2470,9 +2470,11 @@ impl<'source> Parser<'source> {
 
     /// Whether a `,` stands here for the `;` of an arm.
     fn arm_comma_stands(&self) -> bool {
-        self.in_short_body
-            && self.kind_here() == TokenKind::Comma
-            && matches!(self.kind_ahead(1), TokenKind::Case | TokenKind::BraceClose)
+        self.in_short_body && self.comma_ends_arm()
+    }
+
+    fn comma_ends_arm(&self) -> bool {
+        self.kind_here() == TokenKind::Comma && matches!(self.kind_ahead(1), TokenKind::Case | TokenKind::BraceClose)
     }
 
     /// Takes the `,` here for a `;`, which its fix writes in its place, R-141.
@@ -4019,22 +4021,32 @@ impl<'source> Parser<'source> {
     /// `:name` touching a `loop`, `block` or form's word, or `:$name` inside a `quote` alone, where it places the
     /// label an operand names, R-284; a reserved word there is an error and passed over.
     fn label_read(&mut self) -> u32 {
-        let touching = self.kind_here() == TokenKind::Colon && self.touches_previous(0) && self.touches_previous(1);
-        if touching && self.kind_ahead(1) == TokenKind::Dollar && self.is_name(2) && self.touches_previous(2) {
-            self.token_take();
-            self.unquoted_splice_report("a label");
-            return self.compile_time_name_read();
-        }
-        if !touching || !(self.is_name(1) || self.kind_ahead(1).is_keyword()) {
+        if !self.label_stands(0) {
             return 0;
         }
         self.token_take();
+        if self.kind_here() == TokenKind::Dollar {
+            self.unquoted_splice_report("a label");
+            return self.compile_time_name_read();
+        }
         if self.is_name(0) {
             return self.leaf_add(NodeKind::Identifier);
         }
         self.expected_report("a label");
         self.token_take();
         0
+    }
+
+    /// Whether the `:` of a label stands at `offset`, touching what is before it and its name.
+    fn label_stands(&self, offset: usize) -> bool {
+        let is_touching = self.touches_previous(offset) && self.touches_previous(offset + 1);
+        if self.kind_ahead(offset) != TokenKind::Colon || !is_touching {
+            return false;
+        }
+        if self.kind_ahead(offset + 1) == TokenKind::Dollar {
+            return self.is_name(offset + 2) && self.touches_previous(offset + 2);
+        }
+        self.is_name(offset + 1) || self.kind_ahead(offset + 1).is_keyword()
     }
 
     /// `(expression)`, a tuple, or an operator's name.
@@ -4673,14 +4685,15 @@ impl<'source> Parser<'source> {
     }
 
     /// Whether the `:` of the arm stands further on, before anything that ends the arm. A label's `:`, which touches the
-    /// word before it, is none.
+    /// word before it, is none, nor is the one of a declaration's type.
     fn arm_colon_follows(&self) -> bool {
         let mut depth = 0u32;
         let mut offset = 0;
         while self.kind_ahead(offset) != TokenKind::Eof {
             let kind = self.kind_ahead(offset);
+            let declares = matches!(kind, TokenKind::Let | TokenKind::Const | TokenKind::Pub);
             let is_end = kind.closes_bracket() || matches!(kind, TokenKind::Semicolon | TokenKind::Case);
-            if depth == 0 && is_end {
+            if depth == 0 && (is_end || declares) {
                 return false;
             }
             if depth == 0 && kind == TokenKind::Colon && !self.is_label_colon(offset) {
@@ -4699,7 +4712,8 @@ impl<'source> Parser<'source> {
     /// Whether the `:` at `offset` is a label's, `loop:outer`, R-284, R-230.
     fn is_label_colon(&self, offset: usize) -> bool {
         let before = self.tree.tokens.kind(TokenIndex(self.token_ahead(offset).saturating_sub(1)));
-        matches!(before, TokenKind::Loop | TokenKind::Block | TokenKind::While | TokenKind::For)
+        let takes_label = matches!(before, TokenKind::Loop | TokenKind::Block | TokenKind::While | TokenKind::For);
+        takes_label && self.label_stands(offset)
     }
 
     /// Skips, balanced, to the `:` of the arm.
@@ -4754,7 +4768,7 @@ impl<'source> Parser<'source> {
         if has_colon {
             self.arm_semicolon_read(body);
         } else {
-            self.arm_without_colon_end(missing_colon);
+            self.arm_without_colon_end(body, missing_colon);
         }
         self.list_node_add(NodeKind::Case, first, children_start)
     }
@@ -4826,13 +4840,18 @@ impl<'source> Parser<'source> {
     }
 
     /// The end of an arm that lacks its `:`, for which `missing_colon` stands. A `;` that is missing too is the same
-    /// mistake, whose fix writes both.
-    fn arm_without_colon_end(&mut self, missing_colon: Option<usize>) {
-        if self.token_take_if(TokenKind::Semicolon) || self.kind_before() == TokenKind::Semicolon {
+    /// mistake, whose fix writes both, and so is a `,` in its place.
+    fn arm_without_colon_end(&mut self, body: u32, missing_colon: Option<usize>) {
+        let is_comma_taken = body != 0 && self.kind_before() == TokenKind::Comma;
+        if is_comma_taken || self.token_take_if(TokenKind::Semicolon) || self.kind_before() == TokenKind::Semicolon {
             return;
         }
-        let after = self.span_after_previous();
-        self.recovery_pending |= self.line_continues() && self.kind_here() != TokenKind::Case;
+        let has_comma = self.comma_ends_arm();
+        let after = if has_comma { self.span_here() } else { self.span_after_previous() };
+        if has_comma {
+            self.token_take();
+        }
+        self.recovery_pending |= !has_comma && self.line_continues() && self.kind_here() != TokenKind::Case;
         let diagnostic = missing_colon.and_then(|index| self.tree.diagnostics.get_mut(index));
         if let Some(diagnostic) = diagnostic
             && let Some(colon) = diagnostic.edits.first()
