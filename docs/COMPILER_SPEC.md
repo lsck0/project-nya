@@ -844,23 +844,48 @@ component's size, measured at 4.2 s for a ring of 10 000 functions against 24 ms
 edge. Every query that may cycle as an error, `constant_value`, `constant_count_value`, `constant_body`,
 `declaration_signature`, `body_check`, `function_bytecode`, `declaration_lowers`, `declaration_layout`,
 `shape_requirement`, `shape_constant_types`, `alias_target`, `alias_as_written`, `macro_at`, `import_prefix`,
-`import_instance`, `shader_diagnostics` and `shader_code`, and `variant_order` if a cycle is found that its head is met
-at, declares `cycle_result`, salsa's immediate fallback, which becomes the diagnostic of R-198; a cycle salsa does not
-handle would panic. Salsa gives the fallback to every query on a cycle, whichever thread entered it, as long as each
-declares one. Each fallback reports an untracked read, so every member of a cycle runs again in each revision and meets
-the cycle again. Salsa ends the members after the cycle's first query, so an edit that comes between leaves that one
-alone with an answer to reuse, beside which the others would run again as members of no cycle, and the error would be
-lost. A template's own cycle is `template_cycle`'s, and a macro's expansion, P5, will declare `cycle_result`. Name and
-type resolution read a declaration's kind, type, function, constant or import, from its file's summary, never from its
-signature, so `const f := fn(a: f)` never asks `f`'s signature from inside it. Every query user text reaches is acyclic
-by construction or declares `cycle_result`, and the `check` fuzz target gates it: measured 2026-12-22, it found that
-panic in 30 s where the kind came from the signature (design repo: `experiments/mini-a/`). The fallback marks its result
-cyclic, and the steps are the shortest way of names back to it, found by `cycles` and `instance_cycle_diagnostic` over
-what each declaration needs and the names in the bodies; the cycles of constants through their values have their steps
-from the suspended evaluations instead, `constants_failed`, which asks for no constant that needs itself, and
-`constant_count_value` for a count, whose own cycle through signatures ends in the fallback. Which query meets a cycle
-first depends on thread timing, so the diagnostic is rotated to start at the step with the smallest stable key and
-reported once per cycle, from whichever query found it, R-198.
+`import_instance`, `arguments_symbol`, `expansion`, `type_parameters`, `growing_types`, `file_operators`,
+`shader_diagnostics` and `shader_code`, declares `cycle_result`, salsa's immediate fallback, which becomes the
+diagnostic of R-198; a cycle salsa does not handle would panic. Salsa gives the fallback to every query on a cycle,
+whichever thread entered it, as long as each declares one. Each fallback reports an untracked read, so every member of
+a cycle runs again in each revision and meets the cycle again. Salsa ends the members after the cycle's first query, so
+an edit that comes between leaves that one alone with an answer to reuse, beside which the others would run again as
+members of no cycle, and the error would be lost.
+
+An import with arguments has their values, so whatever asks for one may stand on a circle through its arguments, its
+clause or a default, R-229. The queries that no circle can pass are these, each for its reason:
+
+- Of syntax alone, or of the file set: the parses, the outlines, the summaries, `scope_declarations`, `scope_head`,
+  `takes_parameters`, `declaration_syntax`, `signature_syntax`, `enum_value_names`, `compile_time_names`,
+  `file_attachments`, `outlined_attached`, `shape_functions`, `generics_held`, the precedences, `expression_fold`,
+  `destructured_names`, `names_lost`, `scope_paths`, `import_scope`, `directory_scopes` and the language items.
+- Of names as the files are written, which asks for no argument: `declaration_needs`, `needs_too_long`, `needs_past`,
+  `cycles`, `outlined_cycles`, `file_imports`, `macro_names` and all that is asked of a template, `template`,
+  `template_needs`, `template_cycles`, `template_cycle`, `template_copy` and `template_table`.
+- `variant_order` asks for the signature alone that its asker has asked for before.
+- Asked by the report of a file, the walk of the program or code generation, and by nothing that an import needs: the
+  diagnostics of files, scopes and names, `program_scopes`, `singles_broken`, `constants_failed`, `program_read`,
+  `program_instances`, `live_body`, `declaration_names`, `evaluation`, `constant_data`, `is_index_trapping`,
+  `index_input` and `function_code`.
+
+Salsa takes an answer that equals the one before as no change, and a circle breaks that in two ways. The first query of
+a circle keeps the age of its fallback, and the others do not, so one that an edit takes off the circle reads nothing
+that is as young as its own last answer. And one that leaves the circle may read only what stayed equal, so that its new
+answer looks as old as that, and what read the fallback keeps it. So a fallback, and an answer that followed from what
+`EntryTable` knew, is `Unkept::InRevision`: it equals no answer, and a query that has one before or after an edit has
+changed. Only a program with such an error, or with evaluations that nest, pays for it.
+
+A template's own cycle is `template_cycle`'s. Name and type resolution read a declaration's kind, type, function,
+constant or import, from its file's summary, never from its signature, so `const f := fn(a: f)` never asks `f`'s
+signature from inside it. Every query user text reaches is acyclic by construction or declares `cycle_result`, and the
+`check` fuzz target gates it: measured 2026-12-22, it found that panic in 30 s where the kind came from the signature
+(design repo: `experiments/mini-a/`). The fallback marks its result cyclic, and the steps are the shortest way of names
+back to it, found by `cycles` and `instance_cycle_diagnostic` over what each declaration needs and the names in the
+bodies; the cycles of constants through their values have their steps from the suspended evaluations instead,
+`constants_failed`, which asks for no constant that needs itself, and `constant_count_value` for a count, whose own
+cycle through signatures ends in the fallback. Which query meets a cycle first depends on thread timing, so the
+diagnostic is rotated to start at the step with the smallest stable key and reported once per cycle, from whichever
+query found it, R-198.
 
 The machine code cache, R-017, keys on the hash of the function's nya IR, which already contains the bodies it inlines,
 plus target and compiler version. A fresh process reads `out/cache/` and skips every unchanged function. Constant
@@ -918,10 +943,11 @@ imports give it, and the file as written is the scope with the defaults.
   in the file under the arguments. The import's `declaration_signature` names the file it found, so an edit that leaves
   the arguments equal executes nothing of what names the import. `scope_head(file)` is what an import reads of the
   scope line, so an edit of the file's bodies executes nothing of the import.
-- The program. `program_scopes` finds the files under arguments breadth first from the files whose `FilePrecedence`,
-  which an edit holds already, says that one of their imports sets parameters, in the order of the path and of the
-  source. What reads every declaration, constant or function of the program reads `scopes_all`, the files and those.
-  What reads syntax alone reads the files: the precedence table, the language items, the scope paths, the directories.
+- The program. `program_scopes` finds the files under arguments from the imports with arguments of the files whose
+  `FilePrecedence`, which an edit holds already, says that they have some, in the order of the path and of the source:
+  all that one import leads to, depth first, before the next. What reads every declaration, constant or function of the
+  program reads `scopes_all`, the files and those. What reads syntax alone reads the files: the precedence table, the
+  language items, the scope paths, the directories.
 - The needs, R-198. What a declaration needs is read as the files are written: a name that leads through an import with
   arguments needs the import and the declaration of the file as written, and the import what its arguments name, the
   parameters it sets and the clause. An argument has a type, its parameter's, so it names what the value of a constant
@@ -932,17 +958,21 @@ imports give it, and the file as written is the scope with the defaults.
 - The end. A program writes as many sets of arguments as it likes, and what follows from itself has to end, R-229. An
   import repeats where it stands in a scope that it made itself, itself or through others. What repeats counts for the
   import of a file as written that the way to it began at, for each file apart: several imports that each change another
-  parameter share one count, where one for each would let them multiply. After 256 scopes `program_scopes` ends the
-  search with N0050 at the import that repeats, and drops the scopes it led to. Every other query that follows an import
-  may come before `program_scopes`, so a table of the revision, `ScopeTable`, counts the same way and stops all of them
-  at twice as many. It counts a scope before the clause is checked, and the scopes under the first arguments alone,
-  which a type or a default is read in, apart: either may lead to the next scope. An import that ends so gives no scope,
-  reports an untracked read, and has a check on several threads begin again on one, so that the answer is the same on
-  each count of them.
+  parameter share one count, where one for each would let them multiply. After 256 scopes of one file that way has no
+  end. Every import that stands on it more than once is dropped with the scopes it led to, and the one of them with the
+  smallest stable key has the N0050. The search goes on with the imports that are left, so another growth is an error
+  too, and ends for good once those have repeated 256 scopes for each file of the program. So beside the scopes of the
+  imports before it that end, the first import without an end and all after it make at most 2 x 256 scopes that repeat
+  for each file of the program, however the imports lead to each other. Every other query that follows an import may
+  come before `program_scopes`, so a table of the revision, `ScopeTable`, counts and drops the same way at twice as many
+  of each, and no query of a revision makes a scope past 4 x 256 for each file, whatever the order they come in. It
+  counts a scope before the clause is checked, and the scopes under the first arguments alone, which a type or a default
+  is read in, apart: either may lead to the next scope. An import that ends so gives no scope, reports an untracked
+  read, and has a check on several threads begin again on one, so that the answer is the same on each count of them.
 - The depth. Scopes whose arguments need each other are evaluated off the stack, as entries and counts are: where more
-  than 8 evaluations stand in each other, `body_foresee` reads `import_instance`, `import_prefix` and `alias_target`
-  apart from their queries, notes each argument that is not known yet and evaluates it first, `EntryEvaluator`. So the
-  count of scopes is the only bound.
+  than 8 evaluations stand in each other, `body_foresee` reads `import_instance`, `import_prefix`, `alias_target`,
+  `macro_at` and `expansion` apart from their queries, notes each argument that is not known yet and evaluates it first,
+  `EntryEvaluator`. So the count of scopes is the only bound.
 - Syntax is shared. The copies, the folded chains and the summary of a file under arguments are those of the file as
   written with the ids of its own declarations, and no text is parsed twice.
 - The report. The check of a file runs the steps of its scopes under arguments after its own. A mistake that stands in
@@ -973,7 +1003,7 @@ nothing for the list and writes it only in a program that uses parameters. An ed
 does other than before, and the tokens of a file added outside a load tell what that one does. All else asks the list
 first. What reads the file set has it with it, and what asks for one file asks `takes_parameters`, whose answer stays
 the same when a file is added or gone. So no other query of this section runs. What is left is the look at which of its
-two kinds a `SourceFile` is, and the queries' own tables, once for each database: measured on 2026-12-30, 0.7% more
+two kinds a `SourceFile` is, and the queries' own tables, once for each database: measured on 2026-12-30, 0.9% more
 instructions in `check_program`, 0.1% in `nya check` of `examples/hello`, and no difference in time. A body edit in a
 file with parameters parses it once and checks the edited body once for each scope of the file.
 

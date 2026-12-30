@@ -997,6 +997,9 @@ Left of the scope parameters, R-229, all small:
   through an import, `scope ring(n: u64 = s.v); const s := scope "ring"(.{ n = 4 }); pub const v: u64 = n;`, gives two
   N0041; growth by `n = n * 2` gives N0050 and, once the number overflows, N0048; and a macro that calls itself through
   an import that grows gives N0050 and N0004.
+- [ ] A default that needs its own import only through a branch nothing takes, `scope ring(n: u64 = if true { 3 } else {
+  s.v }); const s := scope "ring"(.{ n = 4 });`, is refused, as R-229 says, but the error is "`s` needs itself to be
+  computed" without the steps of R-198.
 
 Designer's order of 2026-12-26:
 

@@ -11636,10 +11636,22 @@ Requirement ids point to where the rule lives now.
   it computes from its own parameters is `N0050` at that import. Rejected: 256 scopes of one file, which refused a
   program that writes 300 imports; a bound on how deep a scope is made from another alone, since two imports that each
   add to a parameter give twice as many at each level; and the needs under each set of arguments, whose graph has no end
-  where the arguments have none. What repeats counts together for the written import that led to it, since imports that
-  each change another parameter gave each other a new 256 at every depth. Scopes whose arguments need each other are
+  where the arguments have none. What repeats counts together for the written import that led to it, for each file
+  apart, since imports that each change another parameter gave each other a new 256 at every depth. Each written import
+  is followed to its end before the next, a way without an end drops every import that repeats on it, and what is left
+  may repeat 256 scopes for each file of the program, so a refused program makes few scopes: 10 files that each import
+  the next two took over 4 GB before and take 590 MB and 0.9 s. Imports that have no end together are one error for
+  that. Rejected: all imports followed at once and dropped one at a time, whose scopes are the imports times the files
+  times 256, and an end at the first growth, which hides the others. Scopes whose arguments need each other are
   evaluated off the stack, by the evaluator of entries and counts, R-311. Rejected: a bound on how many of them nest,
   which refused a recursion of 8 steps.
+- 2026-12-30, the answers of a circle equal none, decided by the agent, under the principle of R-081 that the language
+  server and `nya check` give the same errors. An edit that took a scope off a circle left the error of the circle in
+  what read it, since the new answer rested on what had stayed equal and so looked as old as that. Such an answer, and
+  one that followed from the table of entries, now counts as changed in every revision, COMPILER_SPEC, Incremental model
+  and queries. Only a program with a circle, or with evaluations that nest more than 8 deep, runs more for it. Held by
+  random edit sessions over files with parameters, each compared with a new check. Rejected: an untracked read in each
+  query that may read such an answer, which would run it again at every edit of every program.
 - 2026-12-30, `component.type_checker` raised from 25,000 to 26,460 lines and `component.queries` from 3,700 to 4,220,
   and `component.linking` lowered from 10,298 to 8,318, the total unchanged, decided by the agent as COMPILER_SPEC, Line
   budgets, allows. Scope parameters bring the checker to 26,447 lines and the queries to 4,213. Linking measures 969 and

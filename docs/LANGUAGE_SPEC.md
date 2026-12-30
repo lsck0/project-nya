@@ -4222,9 +4222,10 @@ const ring := scope "lib/ring"(.{ slots = 1024 });
       the error stands at the later import in a depth-first walk from the root in import line order, the earlier a
       secondary span. A program writes as many sets of arguments as it likes. An import that stands again in what it
       gives, each time under other arguments, `scope ring(n: u64); const s := scope "ring"(.{ n = n + 1 });`, has to
-      come back to equal ones within 256 scopes, and is an error at the import otherwise, as R-311 ends instances. All
-      that one written import leads to counts together, whichever imports repeat on the way, and nothing else bounds a
-      recursion over arguments: it may be as deep as its scopes are many, through imports of one file or of several. An
+      come back to equal ones within 256 scopes, and is an error at the import otherwise, as R-311 ends instances. What
+      one written import leads to counts together, whichever imports repeat on the way, for each file apart, so a
+      recursion through two files may take 256 scopes of each. Nothing else bounds a recursion over arguments: it may be
+      as deep as its scopes are many. Imports that repeat together without an end are one error, at one of them. An
       argument, a default or a clause that needs what the import itself gives is a circle, R-198. That of a clause is
       one also where its values would end, since the import gives nothing before its clause holds.
 - [ ] **R-228** A library check, `std/check`, not the language: a module whose path has a segment `internal` is
