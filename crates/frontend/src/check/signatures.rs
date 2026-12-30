@@ -1133,7 +1133,7 @@ impl SignatureReader<'_> {
                 match signature.kind {
                     SignatureKind::Integer { value, .. } => value,
                     SignatureKind::Error => return Type::ERROR,
-                    SignatureKind::Constant(own) if own == Type::scalar(Scalar::U64) => {
+                    SignatureKind::Constant(own) if own.as_scalar().is_some_and(Scalar::is_integer) => {
                         match self.integer_evaluated(declaration, own) {
                             Some(value) => value,
                             None => return Type::ERROR,
