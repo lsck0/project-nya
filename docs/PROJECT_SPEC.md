@@ -11491,3 +11491,9 @@ Requirement ids point to where the rule lives now.
   project file whose scope path stands below that of `std` or `language`, `scope_paths`, since such a file may take the
   symbol of a member, by an edit of its own or of what its signatures name. Without that the language server reports a
   mistake of a name whose last use the same edit takes, which `nya check` does not.
+- 2026-12-30, the frozen gate test `a_binary_that_does_not_name_the_arena_does_not_have_it`, decided by the agent, under
+  the principles of Development's honesty rules: the test turns the arena on, is refused, and wanted every counter at 0, while
+  COMPILER_SPEC, The memory system, counts that refusal, so it could never pass. It now wants `refused: 1` and every
+  other counter at 0, and it runs in a process of its own, since the counters are the process's and a build of another
+  test takes them. Its hash in `benches/budgets.toml` is new. Rejected: to leave the refusal out of the counters, which
+  would hide from a trace that LLVM ran on the system's allocator.

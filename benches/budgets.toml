@@ -745,7 +745,7 @@ renames = 9000
 cpu_hours = 2
 
 [gate.P0.tests]
-"tests/backend/llvm_arena.rs::a_binary_that_does_not_name_the_arena_does_not_have_it" = "f64b74b264a40743cb86738024eb8234"
+"tests/backend/llvm_arena.rs::a_binary_that_does_not_name_the_arena_does_not_have_it" = "65c9b90d36c696d9c63f7d97d087b30a"
 "tests/determinism.rs::r378_build_is_byte_equal_with_llvm_arena_on_off_protected_and_without_teardown" = "5db5f4530399b86ee1446423ac0921ad"
 "tests/simulation/main.rs::r015_body_checks_give_one_output_under_100_schedule_seeds" = "3841f4f081b05d10d849d2e7bdf7386d"
 "tests/determinism.rs::r015_body_checks_run_in_parallel_with_one_output_at_each_thread_count" = "9b67c1bf66c6759709faf643da2bc748"
