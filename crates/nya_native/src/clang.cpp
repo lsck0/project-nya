@@ -537,14 +537,19 @@ private:
         clang::PrintingPolicy policy(context->getLangOpts());
         policy.Bool = false;
         std::string parameters, arguments;
-        for (const auto *parameter : function.parameters()) {
-            std::string declared = "a" + std::to_string(parameter->getFunctionScopeIndex());
+        // A function defined without a prototype takes its arguments promoted, which its type says and `parameters` not.
+        llvm::ArrayRef<clang::QualType> types;
+        if (const auto *prototype = function.getType()->getAs<clang::FunctionProtoType>()) {
+            types = prototype->getParamTypes();
+        }
+        for (size_t index = 0; index < types.size(); index++) {
+            std::string declared = "a" + std::to_string(index);
             if (!arguments.empty()) {
                 parameters += ", ";
                 arguments += ", ";
             }
             arguments += declared;
-            parameter->getType().getUnqualifiedType().getAsStringInternal(declared, policy);
+            types[index].getUnqualifiedType().getAsStringInternal(declared, policy);
             parameters += declared;
         }
         std::string text = WRAPPER_PREFIX.str() + function.getName().str();

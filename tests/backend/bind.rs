@@ -190,6 +190,17 @@ fn r304_every_form_binds_as_stated() {
     assert!(!told.iter().any(|message| message.contains("FORMS_ATTRIBUTE")), "{told:?}");
 }
 
+/// A caller passes a function declared without parameter types what C promotes its arguments to, R-303.
+#[test]
+fn r303_a_wrapper_takes_what_its_import_passes() {
+    let header = "static inline float half(x, y) float x; short y; { return x / y; }";
+    let binding = bind_text("promoted", header);
+    let interface = text_of(&binding, "promoted.ni");
+    assert!(interface.contains("pub const half: fn(x: f64, y: c_int) -> f32;"), "{interface}");
+    let wrappers = text_of(&binding, "promoted.inline.c");
+    assert!(wrappers.contains("float nya_inline_half(double a0, int a1) { return (half)(a0, a1); }"), "{wrappers}");
+}
+
 #[test]
 fn r304_a_header_no_target_compiles_is_an_error() {
     let binding = bind_text("broken", "typedef struct Broken { Missing field; } Broken;\n");
