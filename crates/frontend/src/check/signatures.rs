@@ -449,7 +449,7 @@ pub(crate) fn names_function_type(db: Db<'_>, declaration: Declaration) -> bool 
 }
 
 /// Whether a node of this kind is a literal of a value, which is never a type.
-fn is_value_literal(kind: NodeKind) -> bool {
+pub(super) fn is_value_literal(kind: NodeKind) -> bool {
     matches!(
         kind,
         NodeKind::Number | NodeKind::String | NodeKind::PrefixedString | NodeKind::Character | NodeKind::Boolean

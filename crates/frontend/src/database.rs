@@ -4152,6 +4152,11 @@ impl Database {
         self.cache_hits.total()
     }
 
+    /// The scopes under arguments that the program's imports have made in this revision, R-229.
+    pub fn scopes_made(&self) -> usize {
+        scope_table(self).scopes_made(self)
+    }
+
     /// The trees `file_parse` holds now, across every handle.
     pub fn trees_held(&self) -> TreesHeld {
         Ledger::get(self).trees(self).now()

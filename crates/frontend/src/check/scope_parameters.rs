@@ -14,7 +14,7 @@
 //! 7. `argument_given` is what a parameter's value is in such a file, in place of its default.
 
 use std::borrow::Cow;
-use std::collections::{BTreeMap, BTreeSet, VecDeque};
+use std::collections::{BTreeMap, BTreeSet};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 use super::clauses::{ENTRY_SPAN_LABEL, entry_span, requirement_missed};
@@ -22,10 +22,10 @@ use super::generics::{Members, members_of};
 use super::names::{Scope, import_split, path_names, scope_bound};
 use super::scopes::{Use, import_scope, imports_circled, pattern_scope, stable_key, statement_first};
 use super::show::{value_shown, value_symbol};
-use super::signatures::string_value;
+use super::signatures::{is_value_literal, string_value};
 use super::{
-    Block, BodyChecker, CheckedBody, Db, SignatureKind, Type, TypeKey, View, constant_type, declaration_name_span,
-    declaration_table, program_files, scope_name, sizes_checked,
+    Block, BodyChecker, CheckedBody, Db, Scalar, SignatureKind, Type, TypeKey, View, constant_type,
+    declaration_name_span, declaration_table, program_files, scope_name, sizes_checked,
 };
 use crate::database::{
     self as queries, Declaration, DeclarationKind, ImportPrefix, Instance, ScopeArgument, ScopeTarget, SourceDirectory,
@@ -36,7 +36,7 @@ use crate::expand;
 use crate::interpret::{Cause, Value, circle_give_up, is_wanting, value_foresee};
 use crate::precedence;
 use crate::query::{Seen, Target};
-use crate::syntax::{NodeIndex, NodeKind};
+use crate::syntax::{NodeIndex, NodeKind, SyntaxTree};
 
 /// The name of the constant an argument is, which no name in the source finds and a message shows.
 pub(super) const ARGUMENT_NAME: &str = "scope(...)";
@@ -281,9 +281,13 @@ impl<'read> ScopeLine<'read> {
             let name = parameter.declaration.name(db);
             let Some(place) = arguments.iter().position(|argument| argument.name == name) else { continue };
             let argument = arguments.remove(place);
-            let without = SourceFile::new(db, self.file.input(db), arguments.clone());
-            queries::scope_table(db).scope_made(db, import, ScopeMade { file: without, before: Some(index) });
-            let by_default = Instance::of(db, parameter.declaration.within(db, without));
+            let mut default = parameter.declaration;
+            if !is_default_fixed(db, default) {
+                let file = SourceFile::new(db, self.file.input(db), arguments.clone());
+                queries::scope_table(db).scope_made(db, import, ScopeMade { file, before: Some(index) });
+                default = default.within(db, file);
+            }
+            let by_default = Instance::of(db, default);
             if constant_type(db, by_default).is_none()
                 || queries::constant_count_value(db, by_default).outcome.as_ref() != Ok(&argument.value)
             {
@@ -329,6 +333,17 @@ impl<'read> ScopeLine<'read> {
             })
         })
     }
+}
+
+/// Whether a parameter has the same default under any arguments, by its syntax alone: a literal of a scalar type.
+fn is_default_fixed(db: Db<'_>, parameter: Declaration) -> bool {
+    let Some(syntax) = queries::declaration_syntax(db, parameter) else { return false };
+    let view = View::new(&syntax);
+    let [written, default] = [1, 2].map(|slot| view.slot(SyntaxTree::ROOT, slot));
+    let is_scalar = |written: NodeIndex| {
+        view.kind(written) == NodeKind::Identifier && Scalar::from_name(view.token_text(written)).is_some()
+    };
+    written.is_some_and(is_scalar) && default.is_some_and(|default| is_value_literal(view.kind(default)))
 }
 
 /// The parameters without a default that nothing sets, as a message lists them.
@@ -401,20 +416,20 @@ pub(crate) fn import_instance_build(db: Db<'_>, import: Declaration) -> ImportIn
         return ImportInstance::default();
     }
     let table = queries::scope_table(db);
-    let ended_at = |endless: Declaration| {
+    let ended_by = |blamed: Declaration| {
         // No query sees what the table knows.
         db.report_untracked_read();
         circle_give_up(db);
-        ImportInstance { endless: Some(endless), ..ImportInstance::default() }
+        ImportInstance { endless: Some(blamed), ..ImportInstance::default() }
     };
-    let known = table.endless(db);
-    if let Some(endless) = known.filter(|_| import.file(db).is_instance()) {
-        return ended_at(endless);
+    if let Some(blamed) = table.ended_at(db, import).filter(|_| import.file(db).is_instance()) {
+        return ended_by(blamed);
     }
+    let before = table.blamed(db).len();
     let found = import_check(db, import);
     // One that ended a search within this one leaves it without all it needs.
-    match table.endless(db).filter(|_| known.is_none()) {
-        Some(endless) => ended_at(endless),
+    match table.blamed(db).get(before) {
+        Some(&blamed) => ended_by(blamed),
         None => found,
     }
 }
@@ -649,8 +664,9 @@ pub(super) fn arguments_seen(db: Db<'_>, literal: ImportLiteral<'_>, seen: Seen<
 
 // ------------------------------------------------------------------------------------------- the scopes of the program
 
-/// How many scopes an import may lead to that stands again in a scope it made, each under other arguments: a program
-/// writes as many sets of arguments as it likes, and what follows from itself has to end.
+/// How many scopes of one file a written import may lead to by an import that stands on the way already, each under
+/// other arguments: a program writes as many sets of arguments as it likes, and what follows from itself has to end.
+/// So one written import that has no end is refused after at most this many for each file that takes parameters.
 pub(crate) const SCOPES_REPEATED_MAX: usize = 256;
 
 /// A file under the arguments that an import sets, or under those `before` a parameter, by its place, which only the
@@ -661,80 +677,148 @@ struct ScopeMade {
     before: Option<usize>,
 }
 
-/// An import of a file as written, by its index, and a file that it leads to again and again under other arguments.
+/// Which import made a scope first: as it stands and as its file is written, and the place of the scope it stands in,
+/// before its own, `None` for an import of a file as written.
+#[derive(Clone, Copy)]
+struct Maker {
+    import: Declaration,
+    written: Declaration,
+    within: Option<u32>,
+}
+const _: () = assert!(size_of::<Maker>() == 16);
+
+/// A file that an import of a file as written, the start of the way, leads to again and again under other arguments.
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 struct Repeated {
-    root: u32,
+    start: u32,
     scope: FileId,
     before: Option<usize>,
 }
 
-/// Which import made each scope under arguments first, and how many scopes of one file an import of a file as written
-/// led to whose own import stood on the way already. An import that adds 1 to a parameter of its own file leads to one
-/// after the other, and two of them to twice as many at each level, all of which count for the one import that the way
-/// began at.
+/// An import of a file as written that no search follows any more, and the one to blame for it.
+#[derive(Clone, Copy)]
+struct Dropped {
+    import: Declaration,
+    blamed: Declaration,
+}
+const _: () = assert!(size_of::<Dropped>() == 8);
+
+/// The scopes under arguments that a search made, each after the one that its import stands in, and how many of one
+/// file the import that a way starts at led to by one that repeats. An import that adds 1 to a parameter of its own
+/// file leads to one after the other, and two of them to twice as many at each level, which all count for that start.
+///
+/// The end: a start is refused once more than `repeated_max` scopes of one file repeat, and with it is dropped every
+/// import that repeats on that way, of which one is blamed. What later starts repeat counts together from then on, and
+/// no scope is made once `repeated_max` for each file of the program are, `is_spent`. So the first start without
+/// an end and all after it make at most `2 * files * repeated_max` scopes that repeat, however the imports lead to each
+/// other, and only starts that end come before. Each scope stands
+/// there once more for a parameter whose type or default is read before the next one is known, `ScopeMade::before`.
 struct ScopesMade {
-    makers: BTreeMap<FileId, Declaration>,
+    places: BTreeMap<FileId, u32>,
+    makers: Vec<Maker>,
     repeated: BTreeMap<Repeated, usize>,
     repeated_max: usize,
+    dropped: Vec<Dropped>,
+    refused_start: Option<u32>,
+    left: usize,
 }
 
 impl ScopesMade {
     fn new(repeated_max: usize) -> Self {
-        Self { makers: BTreeMap::new(), repeated: BTreeMap::new(), repeated_max }
+        Self {
+            places: BTreeMap::new(),
+            makers: Vec::new(),
+            repeated: BTreeMap::new(),
+            repeated_max,
+            dropped: Vec::new(),
+            refused_start: None,
+            left: 0,
+        }
     }
 
-    /// Notes the scope that an import made, and gives the import to blame, of a file as written, once more than
-    /// `repeated_max` have come from one that repeats: of all that repeat on the way the one with the smallest stable
-    /// key.
+    fn holds(&self, scope: SourceFile) -> bool {
+        self.places.contains_key(&file_id(scope))
+    }
+
+    /// Notes the scope that an import made, and gives the import to blame, of a file as written, where the way there
+    /// has no end: of all that repeat on it the one with the smallest stable key.
     fn add(&mut self, db: Db<'_>, import: Declaration, made: ScopeMade) -> Option<Declaration> {
         let scope = made.file;
-        if !scope.is_instance() || self.makers.contains_key(&file_id(scope)) {
+        if !scope.is_instance() || self.holds(scope) {
             return None;
         }
-        self.makers.insert(file_id(scope), import);
-        let way = self.way_to(db, import);
-        let written: Vec<Declaration> = way.iter().map(|import| import.written(db)).collect();
-        if !written[1..].contains(&written[0]) {
+        let maker =
+            Maker { import, written: import.written(db), within: self.places.get(&file_id(import.file(db))).copied() };
+        self.places.insert(file_id(scope), place_index(self.makers.len()));
+        self.makers.push(maker);
+        let is_repeated = self.way_before(maker).any(|other| other.written == maker.written);
+        if !is_repeated {
             return None;
         }
-        let root = declaration_index(*way.last()?);
-        let repeated = Repeated { root, scope: file_id(scope.written(db)), before: made.before };
+        let start = self.way_before(maker).last().map_or(maker.import, |first| first.import);
+        let start = declaration_index(start);
+        if self.refused_start.is_some_and(|refused| refused != start) {
+            self.left = self.left.saturating_sub(1);
+        }
+        let repeated = Repeated { start, scope: file_id(scope.written(db)), before: made.before };
         let count = self.repeated.entry(repeated).or_default();
         *count += 1;
         if *count <= self.repeated_max {
             return None;
         }
-        let is_repeated = |import: &Declaration| written.iter().filter(|&other| other == import).count() > 1;
-        written.iter().copied().filter(is_repeated).min_by_key(|&import| stable_key(db, import))
+        if self.refused_start.is_none() {
+            self.refused_start = Some(start);
+            self.left = program_files(db).len() * self.repeated_max;
+        }
+        self.way_drop(db, maker)
     }
 
-    /// The import and those that made the scopes it stands in, the last first.
-    fn way_to(&self, db: Db<'_>, import: Declaration) -> Vec<Declaration> {
-        let mut way = vec![import];
-        // The makers of an earlier revision's scopes are not known, so that two may lead to each other.
-        while let Some(&maker) = self.makers.get(&file_id(way[way.len() - 1].file(db)))
-            && way.len() <= self.makers.len()
-        {
-            way.push(maker);
-        }
-        way
+    /// Drops every import that stands more than once on the way that ends at `last`, and gives the one to blame.
+    fn way_drop(&mut self, db: Db<'_>, last: Maker) -> Option<Declaration> {
+        let mut written: Vec<Declaration> = vec![last.written];
+        written.extend(self.way_before(last).map(|maker| maker.written));
+        written.sort_by_cached_key(|&import| stable_key(db, import));
+        let mut repeated: Vec<Declaration> =
+            written.windows(2).filter(|pair| pair[0] == pair[1]).map(|pair| pair[0]).collect();
+        repeated.dedup();
+        let blamed = *repeated.first()?;
+        self.dropped.extend(repeated.into_iter().map(|import| Dropped { import, blamed }));
+        Some(blamed)
     }
 
-    /// Whether one of `imports`, each of a file as written, is on the way to a scope.
-    fn leads_through(&self, db: Db<'_>, scope: SourceFile, imports: &[Declaration]) -> bool {
-        if imports.is_empty() {
-            return false;
+    /// The makers of the scopes that the import of `maker` stands in, the innermost first.
+    fn way_before(&self, maker: Maker) -> impl Iterator<Item = Maker> {
+        let maker_at = |place: Option<u32>| place.map(|place| self.makers[place as usize]);
+        std::iter::successors(maker_at(maker.within), move |around| maker_at(around.within))
+    }
+
+    /// Whether no more scopes are made, whatever leads to them.
+    fn is_spent(&self) -> bool {
+        self.refused_start.is_some() && self.left == 0
+    }
+
+    /// The import to blame where no search follows `import`: it is dropped, or one that led to the scope it stands in.
+    fn dropped_by(&self, db: Db<'_>, import: Declaration) -> Option<Declaration> {
+        if self.dropped.is_empty() {
+            return None;
         }
-        let maker = self.makers.get(&file_id(scope));
-        let way = maker.map(|&maker| self.way_to(db, maker)).unwrap_or_default();
-        way.iter().any(|import| imports.contains(&import.written(db)))
+        let within = self.places.get(&file_id(import.file(db))).copied();
+        let maker = Maker { import, written: import.written(db), within };
+        let dropped = |written: Declaration| self.dropped.iter().find(|dropped| dropped.import == written);
+        let on_way = std::iter::once(maker).chain(self.way_before(maker));
+        on_way.map(|maker| maker.written).find_map(dropped).map(|dropped| dropped.blamed)
+    }
+
+    /// Whether a dropped import led to a scope.
+    fn is_dropped(&self, db: Db<'_>, scope: SourceFile) -> bool {
+        let place = self.places.get(&file_id(scope));
+        place.is_some_and(|&place| self.dropped_by(db, self.makers[place as usize].import).is_some())
     }
 }
 
 /// What ends each search that follows imports from scope to scope, whatever query makes it, in one revision:
-/// `program_scopes` finds the same end in the order of the program, and mostly before. `endless` is the import that a
-/// search ended at, after which none goes on into a scope that a scope makes.
+/// `program_scopes` finds the same end in the order of the program, and mostly before. Where it does not, the bound of
+/// `ScopesMade` holds for twice its `repeated_max`.
 #[derive(Default)]
 pub struct ScopeTable {
     kept: Mutex<ScopesKept>,
@@ -743,13 +827,13 @@ pub struct ScopeTable {
 struct ScopesKept {
     revision: Option<salsa::Revision>,
     made: ScopesMade,
-    endless: Option<Declaration>,
+    blamed: Vec<Declaration>,
 }
 
 /// Its searches end later than that of `program_scopes`, which says where the end is.
 impl Default for ScopesKept {
     fn default() -> Self {
-        Self { revision: None, made: ScopesMade::new(2 * SCOPES_REPEATED_MAX), endless: None }
+        Self { revision: None, made: ScopesMade::new(2 * SCOPES_REPEATED_MAX), blamed: Vec::new() }
     }
 }
 
@@ -763,15 +847,27 @@ impl ScopeTable {
         kept
     }
 
-    fn endless(&self, db: Db<'_>) -> Option<Declaration> {
-        self.kept(db).endless
+    /// The import to blame where a search ends at `import`, which stands in a scope under arguments.
+    fn ended_at(&self, db: Db<'_>, import: Declaration) -> Option<Declaration> {
+        let kept = self.kept(db);
+        let dropped = kept.made.dropped_by(db, import);
+        dropped.or_else(|| kept.blamed.last().copied().filter(|_| kept.made.is_spent()))
+    }
+
+    /// The imports blamed so far.
+    fn blamed(&self, db: Db<'_>) -> Vec<Declaration> {
+        self.kept(db).blamed.clone()
     }
 
     /// Notes the scope that an import made, before anything in it is asked for.
+    pub(crate) fn scopes_made(&self, db: Db<'_>) -> usize {
+        self.kept(db).made.makers.len()
+    }
+
     fn scope_made(&self, db: Db<'_>, import: Declaration, made: ScopeMade) {
         let mut kept = self.kept(db);
-        let endless = kept.made.add(db, import, made);
-        kept.endless = kept.endless.or(endless);
+        let blamed = kept.made.add(db, import, made);
+        kept.blamed.extend(blamed);
     }
 }
 
@@ -784,43 +880,48 @@ pub struct ProgramScopes {
     pub endless: Vec<Declaration>,
 }
 
-/// `program_scopes`' body: breadth first from the files as written, in path and source order, so that the same program
-/// gives the same order.
+/// `program_scopes`' body: from each import of the files as written, in path and source order, to the end of all that it
+/// leads to before the next one, so that the same program gives the same order and one without an end is met first.
 pub(crate) fn program_scopes_build(db: Db<'_>) -> ProgramScopes {
     let mut found = ProgramScopes::default();
     let giving = queries::parameter_files(db).iter().filter(|known| known.used.gives_arguments);
     let giving: Vec<SourceFile> = giving.map(|known| known.file).collect();
-    let mut open: VecDeque<SourceFile> = giving.iter().copied().collect();
     let mut made = ScopesMade::new(SCOPES_REPEATED_MAX);
-    while let Some(importer) = open.pop_front() {
-        if made.leads_through(db, importer, &found.endless) {
+    // The next one is the last.
+    let mut open: Vec<Declaration> = Vec::new();
+    let imports_open = |open: &mut Vec<Declaration>, importer: SourceFile| {
+        let imports = queries::declarations(db, importer).into_iter().filter(|&import| holds_arguments(db, import));
+        let start = open.len();
+        open.extend(imports);
+        open[start..].reverse();
+    };
+    giving.iter().rev().for_each(|&importer| imports_open(&mut open, importer));
+    while let Some(import) = open.pop().filter(|_| !made.is_spent()) {
+        if made.dropped_by(db, import).is_some() {
             continue;
         }
-        for import in queries::declarations(db, importer).into_iter().filter(|&import| holds_arguments(db, import)) {
-            if found.endless.contains(&import.written(db)) {
-                continue;
+        // An import that a form of a later phase stops is reported by its own check.
+        let Ok(instance) = queries::supported(|| queries::import_instance(db, import)) else { continue };
+        let Some(file) = instance.file else {
+            if let Some(blamed) = instance.endless.filter(|blamed| !found.endless.contains(blamed)) {
+                made.dropped.push(Dropped { import: blamed, blamed });
+                found.endless.push(blamed);
             }
-            // An import that a form of a later phase stops is reported by its own check.
-            let Ok(instance) = queries::supported(|| queries::import_instance(db, import)) else { continue };
-            let Some(file) = instance.file else {
-                let endless = instance.endless.filter(|endless| !found.endless.contains(endless));
-                found.endless.extend(endless);
-                continue;
-            };
-            if !file.is_instance() || made.makers.contains_key(&file_id(file)) {
-                continue;
-            }
-            if let Some(endless) = made.add(db, import, ScopeMade { file, before: None }) {
-                found.endless.push(endless);
-                continue;
-            }
-            found.instances.push(file);
-            if giving.contains(&file.written(db)) {
-                open.push_back(file);
-            }
+            continue;
+        };
+        if !file.is_instance() || made.holds(file) {
+            continue;
+        }
+        if let Some(blamed) = made.add(db, import, ScopeMade { file, before: None }) {
+            found.endless.push(blamed);
+            continue;
+        }
+        found.instances.push(file);
+        if giving.contains(&file.written(db)) {
+            imports_open(&mut open, file);
         }
     }
-    found.instances.retain(|&scope| !made.leads_through(db, scope, &found.endless));
+    found.instances.retain(|&scope| !made.is_dropped(db, scope));
     found.instances.sort_by(|left, right| left.path(db).cmp(right.path(db)));
     found
 }
@@ -925,6 +1026,7 @@ pub(crate) fn singles_broken_build(db: Db<'_>) -> Vec<SingleBroken> {
     if scopes.instances.iter().all(|&file| !is_single(file)) {
         return Vec::new();
     }
+    let instances: BTreeSet<FileId> = scopes.instances.iter().map(|&file| file_id(file)).collect();
     let mut found: Vec<SingleBroken> = Vec::new();
     let mut reached: BTreeSet<FileId> = BTreeSet::new();
     let roots = queries::program_roots(db);
@@ -938,10 +1040,6 @@ pub(crate) fn singles_broken_build(db: Db<'_>) -> Vec<SingleBroken> {
         let mut open = imports_met(db, root);
         open.reverse();
         while let Some(ImportMet { import, target }) = open.pop() {
-            // What an import without end leads to is no part of the program.
-            if scopes.endless.contains(&import.written(db)) {
-                continue;
-            }
             let file = match target {
                 ScopeTarget::File(file) => file,
                 ScopeTarget::Directory(directory) => {
@@ -951,7 +1049,8 @@ pub(crate) fn singles_broken_build(db: Db<'_>) -> Vec<SingleBroken> {
                     continue;
                 }
             };
-            if !is_scoped(&file) {
+            // What an import without an end leads to is no part of the program.
+            if !is_scoped(&file) || file.is_instance() && !instances.contains(&file_id(file)) {
                 continue;
             }
             if is_single(file) {

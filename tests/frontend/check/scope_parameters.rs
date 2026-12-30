@@ -3,11 +3,15 @@
 
 use std::path::Path;
 
+use frontend::check_ahead::program_check_ahead;
 use frontend::database::SourceFile;
+use frontend::diagnostic::Code;
 use frontend::editor::describe;
 use frontend::loader::Loaded;
 use frontend::query::{self, Location};
 use frontend::rename::{Replacement, name_renamable, rename_replacements};
+use harness::jobs::SimulatedExecutor;
+use harness::sim::Seed;
 use serde_json::Value;
 
 use super::project_check;
@@ -303,8 +307,7 @@ fn a_scope_that_reads_what_it_gives_under_ever_new_arguments_is_one_error_at_its
     let pattern = "scope ring(n: u64 = 1);\npub const .{ v } := scope \"ring\"(.{ n = n + 1 });\n";
     assert_eq!(errors(pattern, main), [format!("ring.nl:2: {CIRCLING}")], "a pattern that binds what it reads");
     let twice = "scope ring(n: u64 = 1);\nconst s := scope \"ring\"(.{ n = n * 2 });\nconst t := scope \"ring\"(.{ n = n * 2 + 1 });\npub const v: u64 = n;\n";
-    let both = [format!("ring.nl:2: {ENDLESS}"), format!("ring.nl:3: {ENDLESS}")];
-    assert_eq!(errors(twice, main), both, "two that double at each level");
+    assert_eq!(errors(twice, main), [format!("ring.nl:2: {ENDLESS}")], "two that have no end together");
 }
 
 #[test]
@@ -452,6 +455,43 @@ pub const read := fn() -> meta.Code { return quote { 1 }; };
         let line = 1 + ring.lines().position(|line| line.contains("+ 1")).expect("one import adds to its own");
         let expected = format!("ring.nl:{line}: this import leads to more than 256 sets of arguments for one scope");
         assert_eq!(errors(ring, "const held := scope \"ring\";\n"), [expected], "{ring}");
+    }
+}
+
+/// `count` files with a parameter for each of them, each of which adds 1 to its own and hands on the others to the
+/// `followers` files after it.
+fn ring_of_files(count: usize, followers: usize) -> Vec<(String, String)> {
+    let line = (0..count).map(|parameter| format!("p{parameter}: u64 = 0")).collect::<Vec<String>>().join(", ");
+    let file = |index: usize| {
+        let given =
+            |parameter: usize| format!("p{parameter} = p{parameter}{}", if parameter == index { " + 1" } else { "" });
+        let given = (0..count).map(given).collect::<Vec<String>>().join(", ");
+        let import = |step: usize| format!("const s{step} := scope \"f{}\"(.{{ {given} }});\n", (index + step) % count);
+        let imports: String = (1..=followers).map(import).collect();
+        (format!("/project/f{index}.nl"), format!("scope f{index}({line});\n{imports}"))
+    };
+    let main = (MAIN.to_owned(), "scope main;\nconst a := scope \"f0\";\n".to_owned());
+    std::iter::once(main).chain((0..count).map(file)).collect()
+}
+
+/// The end that `ScopesMade` states, as `ScopeTable` counts all that any query makes: for each file four times the scopes
+/// that one import may repeat, and the few that none does, however many ways lead round.
+#[test]
+fn a_program_without_an_end_of_scopes_makes_as_few_as_its_files_allow() {
+    const SCOPES_REPEATED_MAX: usize = 256;
+    for (count, followers) in [(4, 2), (8, 2), (10, 2), (6, 5)] {
+        let files = ring_of_files(count, followers);
+        let files: Vec<(&str, &str)> = files.iter().map(|(name, text)| (name.as_str(), text.as_str())).collect();
+        let mut loaded = program(&files);
+        program_check_ahead(&mut loaded.database, &SimulatedExecutor::new(Seed(0)));
+        let errors_of = |&file: &SourceFile| loaded.database.file_check_diagnostics(file);
+        let codes: Vec<Code> = loaded.database.files().iter().flat_map(errors_of).map(|error| error.code).collect();
+        assert!(!codes.is_empty(), "{count} files are refused");
+        assert_eq!(codes.iter().find(|&&code| code != Code::InstancesTooDeep), None, "and for nothing else");
+        let made = loaded.database.scopes_made();
+        let bound = 4 * loaded.database.files().len() * SCOPES_REPEATED_MAX + count * followers;
+        assert!(made > SCOPES_REPEATED_MAX, "{count} files count the {made} scopes that they make");
+        assert!(made <= bound, "{count} files with {followers} imports each make {made} scopes, over {bound}");
     }
 }
 
