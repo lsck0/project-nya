@@ -512,6 +512,8 @@ fn a_compile_time_parameter_takes_its_name_as_any_other_does() {
             "a `$count` over a constant",
         ),
         ("const Held := struct(T: type, T: u64) { x: u8; };", "a second parameter of its name"),
+        ("const Held := struct(u32: type) { x: u8; };", "a type's parameter named like a type of the language"),
+        ("const T: s32 = 3;\nconst Held := struct(T: type) { x: u8; };", "a type's parameter over a constant"),
         ("const f := fn(u32: type, x: s32) -> s32 { return x; };", "a type of the language"),
         ("const f := fn(T: type, T: s32) -> s32 { return T; };", "a run time parameter of its name"),
         ("const f := fn(T: type, x: T) -> T { let T: s32 = 3; return x; };", "a local of its block"),

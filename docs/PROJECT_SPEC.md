@@ -11211,12 +11211,13 @@ Requirement ids point to where the rule lives now.
 - 2026-12-30, the names of compile time parameters: decided by the agent, under the principles of R-210. `$T`, `$count`
   and `T: type` are names of their function's own block, as its other parameters are, so one that names a constant the
   scope sees or a type of the language is an error, and so is a `let`, a run time parameter or a constant that takes the
-  name again there. Two parameters of one type have two names, and one may still have the name of a constant of the
-  file, which nothing in the type then means. A `let` of an inner block may shadow a function's parameter, and there
-  the name means the local, which is no type. `type` itself is a name of the language that nothing declares. Rejected:
-  to look up types and values apart, which gave one name two meanings in one block.
+  name again there. A type's parameters keep the same rule: two of one type have two names, none that of a constant the
+  scope sees or of a type of the language. A `let` of an inner block may shadow a function's parameter, and there the
+  name means the local, which is no type. `type` itself is a name of the language that nothing declares. Rejected: to
+  look up types and values apart, which gave one name two meanings in one block.
 - 2026-12-30, which index operators are a pair: decided by the agent, under the principles of R-278, R-186 and R-282.
   Two index operators of one owner are a reading and a writing one where their parameters differ only in a pointer that
-  one writes through, whatever they return, and nothing but a write takes the writing one. Any two others are overloads
-  like two methods: the one that fits exactly wins before one that converts, and among equally good ones the reading
-  one is taken. Rejected: the reading one always, which converted an index that another operator takes as it is.
+  one writes through, whatever they return, and nothing but a write takes the writing one. Of any two others, the one
+  that fits exactly wins before one that converts, and among equally good ones the reading one is taken where nothing
+  writes, since "anything else reads", R-278. Rejected: the reading one always, which converted an index that another
+  operator takes as it is.

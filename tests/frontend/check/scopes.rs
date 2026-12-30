@@ -582,7 +582,8 @@ fn a_chain_of_counts_read_from_values_is_one_error_and_never_takes_the_stack() {
     }
 }
 
-/// A type's own compile time parameter is none of the file's constants, whose need of the type is no cycle, R-198.
+/// A type's own compile time parameter is none of the file's constants, whose need of the type is no cycle, R-198: that
+/// it takes the constant's name, R-210, is the one error.
 #[test]
 fn a_type_s_parameter_is_not_the_file_s_constant_of_its_name() {
     for (parameter, argument, held) in [
@@ -600,7 +601,8 @@ fn a_type_s_parameter_is_not_the_file_s_constant_of_its_name() {
             const Sized := struct(count: u64) {{ v: u8[count]; }};\n",
             held.replace("PARAMETER", parameter)
         );
-        assert_eq!(errors(&source), [], "{held}");
+        let (parameter, constant) = ((4, "N".to_owned()), (3, "N".to_owned()));
+        assert_eq!(one_error(&source), ("N0030".to_owned(), vec![parameter, constant]), "{held}");
     }
 }
 

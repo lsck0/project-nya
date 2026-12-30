@@ -8,6 +8,7 @@ use super::enums::EnumSignature;
 use super::function_values::has_adapter_argument;
 use super::names::{Found, Scope, name_declared, path_names, path_texts, path_walk};
 use super::operators::{operator_name_key, type_operators};
+use super::scopes::local_shadow_error;
 use super::signatures::SignatureReader;
 use super::{
     Db, FieldSignature, FunctionSignature, Implementation, SignatureKind, Type, TypeKey, TypeList, VariantSignature,
@@ -95,6 +96,7 @@ pub(crate) fn type_parameters_build(db: Db<'_>, declaration: Declaration) -> Typ
             let message = format!("this type already has a parameter `{text}`");
             found.diagnostics.push(Diagnostic::error(Code::NameTaken, message).with_primary(span, "named twice"));
         }
+        found.diagnostics.extend(local_shadow_error(db, scope, text, span));
         found.parameters.push(CompileTimeParameter { name: name_intern(db, text), kind });
     }
     if let Some(requires) = view.slot(value, 3) {
