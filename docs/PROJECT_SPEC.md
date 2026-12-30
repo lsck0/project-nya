@@ -11401,6 +11401,13 @@ Requirement ids point to where the rule lives now.
   since the end, the most a pipe holds, since all of the program's own bytes came before those. Rejected: `poll` over
   the pipes and the process, which is unsafe code for each system; and reading on for some time after the end, which
   guesses.
+- 2026-12-30, the file that `nya format` and `nya fix` write beside the one they replace has that one's permissions
+  before its first byte, and until then its owner alone may open it, decided by the agent, under the principle that
+  security is a default. It was written under the process's `umask`, so the text of a file of mode 0600 was readable by
+  others until the rename, and for good where a crash left the copy. The copy has the group that a new file of the
+  process gets; where the replaced file had another one, the copy's group may do what everyone may and no more, so a
+  file of mode 0640 becomes one of 0600, and one of 0644 stays as open as it was. Rejected: no rights at all for that
+  group, which closes to its members a file that everyone else may read.
 - 2026-12-30, the licence notices beside an executable that two builds make at once, and what such builds still do to
   each other, decided by the agent, under the principle of R-404 that no executable stands without its notices. A build
   reads the last notices without asking first whether they are there, and what another build removed meanwhile is gone

@@ -25,6 +25,8 @@ use std::ffi::OsString;
 use std::fmt;
 use std::io::{self, IsTerminal, PipeWriter, Read, Write};
 use std::ops::Bound;
+#[cfg(unix)]
+use std::os::unix::fs::{MetadataExt, OpenOptionsExt, PermissionsExt};
 use std::path::{Component, Path, PathBuf};
 use std::process::ExitStatus;
 use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
@@ -1146,6 +1148,21 @@ fn directory_entry_next(listed: &mut std::fs::ReadDir) -> Option<io::Result<Dire
     Some(listed.next()?.and_then(entry_build))
 }
 
+/// Creates a file where none is, which on Unix nobody but its owner may open.
+fn file_owned_create(path: &Path) -> io::Result<std::fs::File> {
+    let mut options = std::fs::OpenOptions::new();
+    options.write(true).create_new(true);
+    #[cfg(unix)]
+    options.mode(0o600);
+    options.open(path)
+}
+
+/// The mode of a file for a copy of another group, which gets what everyone gets; no program runs as it.
+#[cfg(unix)]
+const fn mode_of_other_group(mode: u32) -> u32 {
+    mode & !0o2070 | mode & (mode & 0o007) << 3
+}
+
 /// Syncs a file through the handle that wrote it: Windows syncs through none that was opened for reading.
 fn file_sync(file: &std::fs::File) -> io::Result<()> {
     file.sync_all().inspect(|()| crate::counter!("files.synced", 1))
@@ -1222,11 +1239,14 @@ impl FileSystem for RealFileSystem {
         with_parent_directory(link, || std::os::unix::fs::symlink(target, link))
     }
 
-    /// Follows a symbolic link to the file it names, keeps the file's permissions and refuses a read-only one; the
-    /// file beside it is this call's alone, created under a name of random digits that no file has.
+    /// Follows a symbolic link to the file it names, keeps the file's permissions, those of its group only where the new
+    /// file has the same one, and refuses a read-only one; the file beside it is this call's alone, created under a name
+    /// of random digits that no file has, and has the file's permissions before it has a byte.
     fn replace_stage(&self, path: &Path, bytes: &[u8]) -> io::Result<Staged> {
         let path = std::fs::canonicalize(path)?;
-        let permissions = std::fs::metadata(&path)?.permissions();
+        let original = std::fs::metadata(&path)?;
+        #[allow(unused_mut, reason = "only Unix has groups")]
+        let mut permissions = original.permissions();
         if permissions.readonly() {
             return Err(io::Error::new(io::ErrorKind::PermissionDenied, format!("{}: read-only", path.display())));
         }
@@ -1234,13 +1254,17 @@ impl FileSystem for RealFileSystem {
             let mut digits = [0; 8];
             RealEntropy {}.fill(&mut digits);
             let beside = path_beside(&path, u64::from_le_bytes(digits))?;
-            match std::fs::File::create_new(&beside) {
+            match file_owned_create(&beside) {
                 Ok(file) => break (beside, file),
                 Err(error) if error.kind() == io::ErrorKind::AlreadyExists => {}
                 Err(error) => return Err(error),
             }
         };
-        let written = file.write_all(bytes).and_then(|()| file.set_permissions(permissions));
+        #[cfg(unix)]
+        if file.metadata()?.gid() != original.gid() {
+            permissions.set_mode(mode_of_other_group(permissions.mode()));
+        }
+        let written = file.set_permissions(permissions).and_then(|()| file.write_all(bytes));
         let written = written.and_then(|()| file_sync(&file));
         drop(file);
         if let Err(error) = written {
@@ -2891,5 +2915,14 @@ mod tests {
             count
         });
         assert!((1 << 20..2 << 20).contains(&count), "the stream ended after {count} bytes");
+    }
+
+    /// A copy that belongs to another group gives that group no more than everyone.
+    #[cfg(unix)]
+    #[test]
+    fn a_copy_in_another_group_is_open_to_no_new_reader() {
+        assert_eq!(mode_of_other_group(0o640), 0o600);
+        assert_eq!(mode_of_other_group(0o664), 0o644);
+        assert_eq!(mode_of_other_group(0o2775), 0o755);
     }
 }

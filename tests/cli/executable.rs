@@ -813,6 +813,36 @@ fn format_of_standard_input_to_a_full_device_fails() {
     assert!(error.contains("nya: the output was not written: "), "{error}");
 }
 
+/// A file that only its owner reads stays so while `nya format` replaces it. The limit on file sizes ends the process
+/// in the middle of the new text, so the copy beside the file shows the rights it was written under.
+#[test]
+fn a_replaced_file_never_has_its_text_in_a_copy_others_may_read() {
+    let platform = crate::process::platform_limited();
+    let directory = Path::new(PROGRAM_DIRECTORY).join("owner_only");
+    if platform.files.exists(&directory) {
+        files_remove(platform.files.as_ref(), &directory).expect("an earlier run's files are removed");
+    }
+    let path = directory.join("main.nl");
+    let line = "const held_value_of_a_long_name:u64=1;\n";
+    let source = format!("scope main;\n\n{}", line.repeat(1000));
+    platform.files.write(&path, source.as_bytes()).expect("the program writes");
+    let shell = |script: &str, words: &[&str]| {
+        let arguments = [&["-c", script], words].concat().into_iter().map(str::to_owned).collect();
+        let command = ProcessCommand { program: "sh".into(), arguments, directory: None, environment: Vec::new() };
+        platform.processes.run(&command).expect("the shell starts")
+    };
+    let path = path.to_str().expect("the path is UTF-8");
+    let limited = "umask 022; chmod 600 \"$1\"; ulimit -f 1; exec \"$0\" format \"$1\"";
+    let formatted = shell(limited, &[&nya_path(&platform), path]);
+    assert_eq!(formatted.code, None, "the limit ends nya: {}", String::from_utf8_lossy(&formatted.stderr));
+
+    let entries = platform.files.read_dir(&directory).expect("the directory reads");
+    let copy = entries.iter().find(|entry| entry.extension().is_some_and(|extension| extension == "replace"));
+    let copy = copy.and_then(|copy| copy.to_str()).unwrap_or_else(|| panic!("a copy is left: {entries:?}"));
+    let rights = shell("stat -c %a \"$0\"", &[copy]).stdout;
+    assert_eq!(String::from_utf8_lossy(&rights).trim_end(), "600", "the rights of {copy}");
+}
+
 /// A form of a later phase is refused with its phase, whichever of the program's files the threads check first.
 #[test]
 fn a_form_of_a_later_phase_is_refused_with_its_phase() {
