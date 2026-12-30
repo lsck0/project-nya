@@ -171,6 +171,8 @@ pub struct Enum {
     pub enumerators_start: u32,
     pub enumerators_count: u32,
     pub is_anonymous: bool,
+    /// Whether it names a value past 64 bits, whose row holds 0.
+    pub is_wide: bool,
 }
 
 #[repr(C)]

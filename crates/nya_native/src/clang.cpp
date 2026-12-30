@@ -694,8 +694,13 @@ private:
         enumeration.enumerators_start = static_cast<uint32_t>(header.enumerators.size());
         if (complete) {
             for (const auto *enumerator : complete->enumerators()) {
-                auto value = enumerator->getInitVal();
-                uint64_t bits = value.isUnsigned() ? value.getZExtValue() : static_cast<uint64_t>(value.getSExtValue());
+                const auto &value = enumerator->getInitVal();
+                uint64_t bits = 0;
+                if (value.isUnsigned() ? value.isIntN(64) : value.isSignedIntN(64)) {
+                    bits = value.isUnsigned() ? value.getZExtValue() : static_cast<uint64_t>(value.getSExtValue());
+                } else {
+                    enumeration.is_wide = true;
+                }
                 header.enumerators.push_back({header.text_add(enumerator->getName()), bits});
                 enumeration.enumerators_count++;
             }

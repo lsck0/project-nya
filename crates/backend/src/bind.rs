@@ -569,6 +569,8 @@ const _: () = assert!(size_of::<Reach>() == 1);
 /// Why a type or a declaration has no `.ni` form.
 type Unbound = String;
 
+const WIDE_VALUE_REASON: &str = "its enum names a value of more than 64 bits";
+
 struct Writer<'header> {
     header: &'header Header,
     library: &'header str,
@@ -1140,6 +1142,8 @@ impl<'header> Writer<'header> {
                 let enumeration = &header.enums[found.first as usize];
                 if enumeration.is_anonymous {
                     self.integer_fixed(enumeration.integer).map(str::to_owned)
+                } else if enumeration.is_wide {
+                    Err(WIDE_VALUE_REASON.to_owned())
                 } else {
                     Ok(self.enum_names[found.first as usize].clone())
                 }
@@ -1464,6 +1468,15 @@ impl<'header> Writer<'header> {
             Err(reason) => return self.skip(enumeration.symbol, &name, &reason),
         };
         let enumerators = self.enumerators(enumeration);
+        if enumeration.is_wide {
+            if !enumeration.is_anonymous {
+                return self.skip(enumeration.symbol, &name, WIDE_VALUE_REASON);
+            }
+            for enumerator in enumerators {
+                self.skip(enumeration.symbol, self.header.text(enumerator.name), WIDE_VALUE_REASON);
+            }
+            return;
+        }
         if enumeration.is_anonymous {
             // C gives each `int`, or the enum's integer where one does not fit it.
             let fits = |value: u64| if signed { i32::try_from(value as i64).is_ok() } else { value <= i32::MAX as u64 };

@@ -366,6 +366,14 @@ const EDGES: &[(&str, &[&str], &[&str])] = &[
         &["`Bytes`", "`Late`"],
     ),
     ("enum Small : char { LOW = -1, NONE = 0 };", &["    LOW = -1;"], &[]),
+    (
+        "enum Wide : unsigned __int128 { ONE = 1, BIG = (unsigned __int128)1 << 100 };\n\
+         enum Deep : __int128 { LOW = -((__int128)1 << 64) };\nenum : unsigned __int128 { HUGE = (unsigned __int128)1 << 64 };\n\
+         enum Fits : __int128 { LEAST = -1 };\nstruct Holds { enum Wide wide; };\nvoid takes(enum Wide wide);\n\
+         void keeps(enum Fits fits);",
+        &["pub const Fits := enum open s128 {\n    LEAST = -1;\n};", "    bytes: u8[16] = .{};", "fn(fits: Fits)"],
+        &["`Wide` is not bound", "`Deep` is not bound", "`HUGE` is not bound", "`Holds`", "`takes` is not bound"],
+    ),
     ("enum { FIRST = 1 };\n#define FIRST FIRST", &["pub const FIRST: c_int = 1;"], &[]),
     // A value that depends on where the macro is used is no constant.
     ("#define HERE __LINE__\n#define FILE_HERE (__FILE__)\n#define COUNT 2", &["pub const COUNT: c_int = 2;\n"], &[]),

@@ -11231,4 +11231,5 @@ Requirement ids point to where the rule lives now.
   more than 65,536 tokens is never given to clang, since 30 lines that each double the one before took all memory. The
   count is taken from the definitions before anything is expanded. A macro whose expansion holds a `::` is no constant,
   as C has none, and a header that itself writes one before a name is refused: clang 23.1.7 never ends over `(::f)`
-  and `sizeof ::f` in C.
+  and `sizeof ::f` in C. An enum over `__int128` with a value past 64 bits is left out with a warning, which ended the
+  compiler before.

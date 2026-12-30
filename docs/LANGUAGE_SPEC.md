@@ -4130,7 +4130,7 @@ pub const version_get := fn() -> Version {
       Uint64;`.
       An enum is open over clang's integer type, R-037, `enum open u32 { ... }`, or the matching signed one, `u8` for
       C's `_Bool`, each value written out. The names of an enum without one are constants, and an enum only declared is
-      `@opaque`.
+      `@opaque`. One that names a value of more than 64 bits is left out with a `warning`, as such a macro is.
       A struct is `@c_layout`, `@align(n)` before it where C aligns it whole and before a field C aligns by itself, by
       an attribute or a typedef's, a union is `@c_union`, and a type without a body is `@opaque`. An anonymous member is
       a field `anonymous_<position>` marked `@c_promoted`, and its type, like that of a member of an unnamed type, is
