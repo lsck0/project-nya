@@ -172,28 +172,20 @@ fn assert_pointer_program(name: &str, body: &str, condition: &str) {
 }
 
 /// A bare `$T` given a pointer binds what it points to and reads it, R-283, so the function holds a copy and never the
-/// caller's place.
+/// caller's place. One level is read: a pointer to a pointer binds the inner one.
 #[test]
 fn a_bare_parameter_binds_what_a_pointer_points_to() {
     let body = "    let mut x: u32 = 5;
+    let inner: *u32 = &x;
     let holder := Holder.{ count = 1 };
     let from_reading := same(&x);
     let from_writing := same(&mut x);
     let from_method := holder.pass(&x);
-    x = 9;
-";
-    assert_pointer_program("bare_pointee", body, "from_reading == 5 and from_writing == 5 and from_method == 5");
-}
-
-/// One level is read, R-283: a pointer to a pointer binds the inner one.
-#[test]
-fn a_bare_parameter_reads_one_pointer() {
-    let body = "    let mut x: u32 = 5;
-    let inner: *u32 = &x;
     let held := same(&inner);
     x = 9;
 ";
-    assert_pointer_program("bare_one_level", body, "*held == 9");
+    let copies = "from_reading == 5 and from_writing == 5 and from_method == 5";
+    assert_pointer_program("bare_pointee", body, &format!("{copies} and *held == 9"));
 }
 
 /// An argument is held against the type its `T` is bound to already, in either order, R-283; a `T` that is a pointer

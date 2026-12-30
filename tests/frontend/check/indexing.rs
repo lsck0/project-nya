@@ -154,33 +154,40 @@ const Board := struct {
 ";
 
 /// Two index operators whose index types differ are no reading and writing pair, R-278, so the one that takes the index
-/// as it is wins, R-186, as it does between two methods.
+/// as it is wins, R-186, as it does between two methods. Of a pair the reading one is taken where nothing writes, and an
+/// operator that fits exactly in both ways reads.
 #[test]
 fn an_index_that_only_a_conversion_reads_takes_the_exact_operator() {
-    for (name, declared, used) in [("operator", "(_[_])", "board[key]"), ("method", "at", "board.at(key)")] {
+    let method = |declared: &str, takes: &str, body: &str| {
+        format!("const Board.{declared} := fn({takes} {{\n    {body}\n}};\n\n")
+    };
+    let (reads, writes) = ("return &board.x;", "return &mut board.x;");
+    let unpaired = |declared: &str| {
+        method(declared, "board: *Board, index: u32) -> *u32", reads)
+            + &method(
+                declared,
+                "board: *mut Board, index: u8) -> *mut u32",
+                &format!("io.println(\"ok\");\n    {writes}"),
+            )
+    };
+    let paired = method("(_[_])", "board: *Board, index: u32) -> *u32", &format!("io.println(\"ok\");\n    {reads}"))
+        + &method(
+            "(_[_])",
+            "board: *mut Board, index: u32) -> *mut u32",
+            &format!("io.println(\"wrong\");\n    {writes}"),
+        )
+        + &method("(_[_])", "board: *mut Board, index: b8) -> *mut u32", writes);
+    let slice = "    let mut values: Array(u32, 2) = .{ 1, 2 };\n    let read: Slice(*u32) = values[..];\n";
+    for (name, declared, used) in [
+        ("operator", unpaired("(_[_])"), "board[key]"),
+        ("method", unpaired("at"), "board.at(key)"),
+        ("pair_converted", paired.clone(), "board[key]"),
+        ("pair_literal", paired, "board[2]"),
+    ] {
         let source = format!(
-            "{TILES}const Board.{declared} := fn(board: *Board, index: u32) -> *u32 {{\n    return &board.x;\n}};\n\n\
-             const Board.{declared} := fn(board: *mut Board, index: u8) -> *mut u32 {{\n    io.println(\"ok\");\n    \
-             return &mut board.x;\n}};\n\nconst main := fn() {{\n    let mut board := Board.{{ x = 1 }};\n    let key: \
-             u8 = 1;\n    let value := {used};\n}};\n"
+            "{TILES}{declared}const main := fn() {{\n    let mut board := Board.{{ x = 1 }};\n    let key: u8 = 1;\n    \
+             let value := {used};\n{slice}}};\n"
         );
         assert_prints_ok(&format!("index_exact_{name}"), &source);
-    }
-}
-
-/// Of a pair the reading one is taken where nothing writes, R-278, and an operator that fits exactly in both ways reads.
-#[test]
-fn an_index_reads_where_a_reading_operator_fits_as_well() {
-    for (name, used) in [("converted", "board[key]"), ("literal", "board[2]")] {
-        let source = format!(
-            "{TILES}const Board.(_[_]) := fn(board: *Board, index: u32) -> *u32 {{\n    io.println(\"ok\");\n    \
-             return &board.x;\n}};\n\n\
-             const Board.(_[_]) := fn(board: *mut Board, index: u32) -> *mut u32 {{\n    io.println(\"wrong\");\n    \
-             return &mut board.x;\n}};\n\n\
-             const Board.(_[_]) := fn(board: *mut Board, index: b8) -> *mut u32 {{\n    return &mut board.x;\n}};\n\n\
-             const main := fn() {{\n    let mut board := Board.{{ x = 1 }};\n    let key: u8 = 1;\n    let value := \
-             {used};\n    let mut values: Array(u32, 2) = .{{ 1, 2 }};\n    let read: Slice(*u32) = values[..];\n}};\n"
-        );
-        assert_prints_ok(&format!("index_reads_{name}"), &source);
     }
 }
