@@ -20,7 +20,9 @@ use super::{
     Block, BodyChecker, CheckedBody, Db, Expression, FunctionSignature, Signature, SignatureKind, Type, TypeKey, View,
     scope_name, type_name,
 };
-use crate::database::{self as queries, Declaration, Instance, SourceFile, declaration_name, name_intern, name_text};
+use crate::database::{
+    self as queries, Declaration, Instance, ScopeTarget, SourceFile, declaration_name, name_intern, name_text,
+};
 use crate::diagnostic::{Code, Diagnostic, Span};
 use crate::expand;
 use crate::interpret::{self, Cause, EntryAnswer, EntryRefusal, Failure};
@@ -322,14 +324,21 @@ fn entry_read(
         }
         [kind, is, wanted] if view.token_text(is) == "is" => {
             let callee = view.slot(kind, 0).filter(|_| view.kind(kind) == NodeKind::Call);
-            if !entry_names_any(view, entry, run_time)
-                && let Some(names) = callee.and_then(|callee| path_names(view, callee))
+            let names = callee.and_then(|callee| path_names(view, callee)).unwrap_or_default();
+            let is_of_meta = is_kind_of_meta(db, scope, &names);
+            if !is_of_meta
+                && !names.is_empty()
+                && !entry_names_any(view, entry, run_time)
                 && let Some(error) = callee_missing(db, scope, &names)
             {
                 diagnostics.push(error);
                 return EntryRead::Refused;
             }
-            let arguments = primitive_arguments(db, scope, view, kind, Primitive::Kind);
+            let arguments = if is_of_meta {
+                view.slot(kind, 1).map(|list| view.children(list))
+            } else {
+                primitive_arguments(db, scope, view, kind, Primitive::Kind)
+            };
             // Any other test with `is` is of a value the entry computes.
             let Some([subject]) = arguments.as_deref() else { harness::not_supported("P6") };
             let rule = match view.enum_name(wanted) {
@@ -416,6 +425,17 @@ fn primitive_arguments(
     let callee = path_find(db, scope, view, view.slot(call, 0)?)?;
     let is_called = queries::declaration_signature(db, callee).kind == SignatureKind::Primitive(primitive);
     is_called.then(|| view.slot(call, 1).map(|list| view.children(list)).unwrap_or_default())
+}
+
+/// Whether a path is `kind` of a name for `std/meta`, by the import alone: most programs ask nothing else of `kind`, and
+/// one that looks it up reads its signature and `meta.Kind` with it.
+fn is_kind_of_meta(db: Db<'_>, scope: Scope, names: &[PathName<'_>]) -> bool {
+    let [object, member] = names else { return false };
+    if member.text != "kind" {
+        return false;
+    }
+    let bound = path_walk(db, scope, &[object.text]).found.scope(db).flatten();
+    matches!(bound, Some(ScopeTarget::File(file)) if super::is_meta(db, file))
 }
 
 /// The error of a called function's path that names nothing.
