@@ -487,6 +487,36 @@ impl Template {
         }
     }
 
+    /// The errors of the operands behind the word `limit` that are no `meta.Limit`, and of each `meta.Limit` that stands
+    /// elsewhere, R-067: a use writes a whole clause there and a value everywhere else. `types` are the parameters'.
+    fn limit_operands_check(&self, types: &[NodeIndex]) -> Vec<Diagnostic> {
+        let mut diagnostics = Vec::new();
+        let mut parameters = self.parameters.iter().zip(types);
+        let mut is_behind_limit = false;
+        for &part in &self.skeleton.parts {
+            if part.kind == PartKind::Word {
+                is_behind_limit = self.skeleton.word_of(part) == b"limit";
+                continue;
+            }
+            let Some((&parameter, &declared)) = parameters.next() else { break };
+            let takes_clause = parameter == ParameterKind::Limit;
+            if takes_clause != is_behind_limit {
+                let (message, label) = if takes_clause {
+                    ("a `meta.Limit` is the operand behind the word `limit` of a form", "stands behind no `limit`")
+                } else {
+                    (
+                        "the operand behind the word `limit` of a form is a `$` parameter of type `meta.Limit`",
+                        "no clause",
+                    )
+                };
+                let token = self.syntax.tree.main_token(declared);
+                diagnostics.push(error_at(&self.syntax, Code::LimitInvalid, token, message, label));
+            }
+            is_behind_limit = false;
+        }
+        diagnostics
+    }
+
     /// Reads the parameters and the quote of its function.
     fn body_read(&mut self, db: Db<'_>, file: SourceFile, function: NodeIndex, name: NodeIndex) -> Result<(), Fault> {
         let syntax = self.syntax.clone();
@@ -560,7 +590,9 @@ impl Template {
                 label,
             )]));
         }
-        let mut diagnostics = Vec::new();
+        let mut diagnostics = self.limit_operands_check(&types);
+        // The operand that is all of a `limit` clause of the quote, met right after its clause.
+        let mut clause_operand = None;
         let mut inside = vec![quote];
         while let Some(node) = inside.pop() {
             match tree.kind(node) {
@@ -568,7 +600,15 @@ impl Template {
                 NodeKind::CompileTime => {
                     let name = token_text(&syntax, tree.last_token(node));
                     match names.iter().position(|&known| known == name) {
-                        Some(parameter) => self.splices.push(Splice { node, parameter: parameter as u32 }),
+                        Some(parameter) => {
+                            self.splices.push(Splice { node, parameter: parameter as u32 });
+                            if self.parameters[parameter] == ParameterKind::Limit && clause_operand != Some(node) {
+                                let name = String::from_utf8_lossy(name);
+                                let message = format!("`${name}` is a whole `limit` clause, written `limit ${name}`");
+                                let token = tree.main_token(node);
+                                diagnostics.push(error_at(&syntax, Code::LimitInvalid, token, message, "no value"));
+                            }
+                        }
                         None => {
                             let message = format!("`${}` names no operand", String::from_utf8_lossy(name));
                             let label = "a quote splices the parameters of its function";
@@ -584,6 +624,7 @@ impl Template {
                     continue;
                 }
                 NodeKind::Form => self.holds_uses = true,
+                NodeKind::Limit => clause_operand = tree.slot(node, 0),
                 NodeKind::Call => {
                     let is_spliced = tree.slot(node, 0).is_some_and(|it| tree.kind(it) == NodeKind::CompileTime);
                     self.holds_uses |=

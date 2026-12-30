@@ -29,8 +29,8 @@ use harness::sim::{FileSystem, Platform, Random, RealFileSystem, Seed, SeededTes
 use serde_json::Value;
 
 use super::check::{
-    CORE_PATH, LIBRARY_PATH, MAIN, ProgramRun, check_run, platform_with_std, primary_of, primary_site, program,
-    program_path, program_run, project_check, with_main,
+    CORE_PATH, LIBRARY_PATH, MAIN, ProgramRun, check_run, codes_and_lines, platform_with_std, primary_of, primary_site,
+    program, program_path, program_run, project_check, with_main,
 };
 use crate::build_loop::{PROJECT, files_write, message, nya_json};
 
@@ -345,6 +345,39 @@ const main := fn() {
         stderr: format!("trap: limit at {}:{line}:{column}\n", site.display()),
     };
     assert_eq!(past, trapped, "the 4th back edge traps with kind `limit` at the `while` word, R-121");
+}
+
+/// A `limit` clause is no value, R-067: the operand behind the word `limit` of a form is a `meta.Limit`, and one stands
+/// in a quote as the whole clause of `limit $bound`, R-275.
+#[test]
+fn a_limit_operand_is_a_clause_wherever_a_template_writes_it() {
+    const HOLE: u64 = 4;
+    const QUOTE: u64 = 7;
+    let taken = "const (often _ limit _ {_}) := fn($times: meta.Code, $bound: meta.Limit, $body: meta.LoopBody)";
+    let as_code = taken.replace("$bound: meta.Limit", "$bound: meta.Code");
+    let as_value = taken.replace("$bound: meta.Limit", "bound: u64");
+    let within = taken.replace("_ limit _", "_ within _");
+    for (template, clause, used, line) in [
+        (taken, "limit $bound", "limit iterations 5", None),
+        (taken, "limit $bound", "limit none", None),
+        (&as_code, "limit $bound", "limit iterations 5", Some(HOLE)),
+        (&as_code, "limit iterations $bound", "limit iterations 5", Some(HOLE)),
+        (&as_value, "limit iterations $bound", "limit iterations 5", Some(HOLE)),
+        (&within, "limit $bound", "within 5", Some(HOLE)),
+        (taken, "limit iterations $bound", "limit iterations 5", Some(QUOTE)),
+        (taken, "limit iterations left + $bound", "limit iterations 5", Some(QUOTE)),
+    ] {
+        let source = format!(
+            "scope main;\nconst meta := scope \"std/meta\";\n\n{template} -> meta.Code {{\n    return quote {{\n        \
+             let mut left: u64 = $times;\n        loop {clause} {{\n            if left == 0 {{\n                \
+             break;\n            }}\n            left -= 1;\n            $body;\n        }}\n    }};\n}};\n\n\
+             const main := fn() {{\n    let mut count: u32 = 0;\n    often 3 {used} {{\n        count += 1;\n    }}\n}};\n"
+        );
+        let (_, code, diagnostics) = check_run(&platform_with_std(Seed(0)), source.as_bytes());
+        let expected: Vec<(String, u64)> = line.iter().map(|&line| ("N0039".to_owned(), line)).collect();
+        let found = codes_and_lines(&diagnostics);
+        assert_eq!((code, found), (u8::from(line.is_some()), expected), "{template} {clause}: {diagnostics:?}");
+    }
 }
 
 /// `nya check -compiler_dump expansions -compiler_trace out/trace.json -format json` over `source` on the simulated

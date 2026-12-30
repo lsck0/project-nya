@@ -1803,7 +1803,7 @@ const loop_labelled := fn($label: meta.Code, $body: meta.LoopBody) -> meta.Code 
 
 const (again _ limit _ {_}) := fn($condition: meta.Code, $bound: meta.Limit, $body: meta.LoopBody) -> meta.Code {
     return quote {
-        loop limit iterations $bound {
+        loop limit $bound {
             if not $condition {
                 break;
             }

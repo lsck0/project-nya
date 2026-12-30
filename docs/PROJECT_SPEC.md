@@ -11453,3 +11453,8 @@ Requirement ids point to where the rule lives now.
   `FunctionInput` that the interpreter and the lowering both read, where each had to decide for itself. What a waiting
   `defer` holds back is asked by each at the `return`. COMPILER_SPEC, LLVM, says so. Rejected: a list in `CheckedBody`,
   since a body that a test writes from rows would lack it.
+- 2026-12-30, a `limit` clause as an operand, decided by the agent under the principles of R-067, R-268 and R-337: the
+  operand behind the word `limit` of a form is a `$` parameter of type `meta.Limit`, no other operand is one, and a
+  quote writes it as the whole clause, `limit $bound`. Each other use is `N0039` in the template, where a use of it ended
+  the compiler or was told of its `loop`. Rejected: a `limit` clause read as its number, since `none` and `depth 3` have
+  no such reading.
