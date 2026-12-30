@@ -11361,3 +11361,11 @@ Requirement ids point to where the rule lives now.
   take the limit from `tests/process.rs` as well, and `core_limit_words` gives it to a program that a script or cargo's
   configuration starts. Measured over the tests concerned: 29 dumps in a run before, none after. A test process that
   crashes without meaning to still leaves its dump. Rejected: nothing, since the entry of 2026-12-24 had chosen the way.
+- 2026-12-30, the members of a cycle run again in each revision, decided by the agent, under the principle of R-081 that
+  the language server and `nya check` give the same errors. An edit that stopped a check between the end of a cycle's
+  first query and the next read of its other members left the first query's answer to reuse. The next check ran the
+  others again beside it, where they met no cycle, and `N0041` was lost until an edit changed what they read. Each
+  `cycle_result` now reports an untracked read, COMPILER_SPEC, Incremental model and queries. Only programs with a
+  cycle, which is an error, pay for it. Held by a unit test of `crates/frontend/src/database.rs` that lets the edit
+  come at each read of a query in turn, in five programs. Rejected: a patched salsa, which stays as released, and a
+  check that is finished before an edit may stop it, which the latency of R-312 does not allow.

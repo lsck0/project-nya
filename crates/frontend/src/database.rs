@@ -1228,13 +1228,17 @@ fn signature_cyclic() -> Signature {
     Signature { is_cyclic: true, ..Signature::error() }
 }
 
-fn declaration_signature_cyclic(
-    db: &dyn salsa::Database,
-    _id: salsa::Id,
-    _declaration: Declaration,
-) -> Kept<Arc<Signature>> {
+/// Gives the answer of a member of a cycle, which runs again in each revision, R-198. A check that an edit stops may have
+/// ended the cycle's first query and not the others: were that one's answer taken as unchanged, the others would run
+/// again outside the cycle and give what stands in none.
+fn cycle_member_answer<Answer>(db: &dyn salsa::Database, answer: Answer) -> Kept<Answer> {
+    db.report_untracked_read();
+    Ok(answer)
+}
+
+fn declaration_signature_cyclic(db: &dyn salsa::Database, _: salsa::Id, _: Declaration) -> Kept<Arc<Signature>> {
     interpret::circle_give_up(db);
-    Ok(Arc::new(signature_cyclic()))
+    cycle_member_answer(db, Arc::new(signature_cyclic()))
 }
 
 /// The compile time parameters of a struct or union and what they require, R-051, from its syntax alone, so a type may
@@ -1277,8 +1281,8 @@ pub(crate) fn shape_requirement_or_phase(db: &dyn salsa::Database, shape: Declar
     answer_or_phase(Owner::Check, || check::shape_requirement_build(db, shape))
 }
 
-fn shape_requirement_cyclic(_: &dyn salsa::Database, _: salsa::Id, _: Declaration) -> Kept<Option<Declaration>> {
-    Ok(None)
+fn shape_requirement_cyclic(db: &dyn salsa::Database, _: salsa::Id, _: Declaration) -> Kept<Option<Declaration>> {
+    cycle_member_answer(db, None)
 }
 
 /// The types a shape states for its constants, R-223, which each read of `T.bits` under a clause looks in. A circle
@@ -1289,8 +1293,8 @@ fn shape_constant_types_or_phase(db: &dyn salsa::Database, shape: Declaration) -
     answer_or_phase(Owner::Check, || check::shape_constant_types_build(db, shape))
 }
 
-fn shape_constant_types_cyclic(_: &dyn salsa::Database, _: salsa::Id, _: Declaration) -> Kept<Arc<[StatedConstant]>> {
-    Ok(Arc::default())
+fn shape_constant_types_cyclic(db: &dyn salsa::Database, _: salsa::Id, _: Declaration) -> Kept<Arc<[StatedConstant]>> {
+    cycle_member_answer(db, Arc::default())
 }
 
 /// The functions the file of a shape attaches to it, what it requires of a type among them, R-223, by name.
@@ -1313,7 +1317,7 @@ fn declaration_layout_or_phase(db: &dyn salsa::Database, instance: Instance) -> 
 
 fn declaration_layout_cyclic(db: &dyn salsa::Database, _id: salsa::Id, _instance: Instance) -> Kept<Arc<TypeLayout>> {
     interpret::circle_give_up(db);
-    Ok(Arc::new(TypeLayout::cyclic()))
+    cycle_member_answer(db, Arc::new(TypeLayout::cyclic()))
 }
 
 /// The indices of a union's variants in the order of their names, for `check::variant_find`.
@@ -1528,7 +1532,7 @@ fn check_cyclic() -> CheckedBody {
 
 fn body_check_cyclic(db: &dyn salsa::Database, _id: salsa::Id, _instance: Instance) -> Kept<Arc<CheckedBody>> {
     interpret::circle_give_up(db);
-    Ok(Arc::new(check_cyclic()))
+    cycle_member_answer(db, Arc::new(check_cyclic()))
 }
 
 /// The body code is generated for: `body_check`'s without the arms of a `switch` over a compile time constant that
@@ -1553,7 +1557,7 @@ fn constant_body_or_phase(db: &dyn salsa::Database, constant: Declaration) -> Ke
 
 fn constant_body_cyclic(db: &dyn salsa::Database, _id: salsa::Id, _constant: Declaration) -> Kept<Arc<CheckedBody>> {
     interpret::circle_give_up(db);
-    Ok(Arc::new(CheckedBody::refused(Vec::new())))
+    cycle_member_answer(db, Arc::new(CheckedBody::refused(Vec::new())))
 }
 
 /// What breaks a rule of shaders in the code an entry reaches, R-091. An entry that reads its own SPIR-V meets itself
@@ -1564,12 +1568,8 @@ fn shader_diagnostics_or_phase(db: &dyn salsa::Database, entry: Declaration) -> 
     answer_or_phase(Owner::Check, || Arc::new(check::shader_diagnostics_build(db, entry)))
 }
 
-fn shader_diagnostics_cyclic(
-    _db: &dyn salsa::Database,
-    _id: salsa::Id,
-    _entry: Declaration,
-) -> Kept<Arc<Vec<Diagnostic>>> {
-    Ok(Arc::default())
+fn shader_diagnostics_cyclic(db: &dyn salsa::Database, _: salsa::Id, _: Declaration) -> Kept<Arc<Vec<Diagnostic>>> {
+    cycle_member_answer(db, Arc::default())
 }
 
 /// The SPIR-V of an entry, the value of `gpu.spirv`, R-093.
@@ -1582,8 +1582,8 @@ fn shader_code_or_phase(db: &dyn salsa::Database, entry: Declaration) -> Kept<ch
     })
 }
 
-fn shader_code_cyclic(_db: &dyn salsa::Database, _id: salsa::Id, _entry: Declaration) -> Kept<check::ShaderCode> {
-    Ok(check::ShaderCode::Broken)
+fn shader_code_cyclic(db: &dyn salsa::Database, _id: salsa::Id, _entry: Declaration) -> Kept<check::ShaderCode> {
+    cycle_member_answer(db, check::ShaderCode::Broken)
 }
 
 /// Every name a declaration writes with what the checker resolved it to, and every type it gave, R-340; asked by a
@@ -1603,8 +1603,8 @@ fn declaration_lowers_or_phase(db: &dyn salsa::Database, declaration: Declaratio
 }
 
 /// A function above it of its name may need a constant that it computes, R-198.
-fn declaration_lowers_cyclic(_db: &dyn salsa::Database, _id: salsa::Id, _declaration: Declaration) -> Kept<bool> {
-    Ok(false)
+fn declaration_lowers_cyclic(db: &dyn salsa::Database, _id: salsa::Id, _declaration: Declaration) -> Kept<bool> {
+    cycle_member_answer(db, false)
 }
 
 /// An invocation's id, its index in its interner as a declaration's is.
@@ -1646,8 +1646,8 @@ fn function_bytecode_or_phase(db: &dyn salsa::Database, instance: Instance) -> K
     answer_or_phase(Owner::Constants, || function_bytecode_build(db, instance))
 }
 
-fn function_bytecode_cyclic(_db: &dyn salsa::Database, _id: salsa::Id, _instance: Instance) -> Kept<interpret::Code> {
-    Ok(interpret::Code::Broken)
+fn function_bytecode_cyclic(db: &dyn salsa::Database, _id: salsa::Id, _instance: Instance) -> Kept<interpret::Code> {
+    cycle_member_answer(db, interpret::Code::Broken)
 }
 
 fn function_bytecode_build(db: &dyn salsa::Database, instance: Instance) -> interpret::Code {
@@ -1707,7 +1707,7 @@ fn constant_count_value_or_phase(db: &dyn salsa::Database, instance: Instance) -
 
 fn constant_value_cyclic(db: &dyn salsa::Database, _id: salsa::Id, _instance: Instance) -> Kept<Arc<Evaluation>> {
     interpret::circle_give_up(db);
-    Ok(Arc::new(constant_order::evaluation_cyclic()))
+    cycle_member_answer(db, Arc::new(constant_order::evaluation_cyclic()))
 }
 
 /// A constant's value as the read-only data a function that reads it lowers to, R-070; `None` for one without a value.
@@ -3932,18 +3932,20 @@ mod tests {
         ),
     ];
 
-    /// A program in a database that nothing has checked, whose queries tell `meeting`, and its root file.
-    fn cycle_database(program: &str, meeting: Arc<CycleMeeting>) -> (Database, SourceFile) {
+    /// The library's files that a literal of a struct needs, in a database that tells `events` what its queries do.
+    fn library_database(events: Box<dyn Fn(salsa::Event) + Send + Sync>) -> Database {
         let layout =
             Layout { library: Library::of_scopes("/", &["engine", "std"]), project: PathBuf::from("/project") };
-        let mut database =
-            Database::with_events(layout, 2, shaders_refused, Box::new(move |event| meeting.event_meet(&event)));
-        let source = format!("scope main;\n\n{program}");
-        // A literal of a struct asks for the hook that `language/core` marks.
-        let core = include_str!("../../../lib/language/core.nl");
-        let meta = include_str!("../../../lib/std/meta.nl");
-        let paths = [MAIN, "/language/core.nl", "/std/meta.nl"].map(PathBuf::from);
-        database.apply_edit(&paths, vec![read(&source), read(core), read(meta)]);
+        let mut database = Database::with_events(layout, 2, shaders_refused, events);
+        let texts = [include_str!("../../../lib/language/core.nl"), include_str!("../../../lib/std/meta.nl")];
+        database.apply_edit(&["/language/core.nl", "/std/meta.nl"].map(PathBuf::from), texts.map(read).into());
+        database
+    }
+
+    /// A program in a database that nothing has checked, whose queries tell `meeting`, and its root file.
+    fn cycle_database(program: &str, meeting: Arc<CycleMeeting>) -> (Database, SourceFile) {
+        let mut database = library_database(Box::new(move |event| meeting.event_meet(&event)));
+        database.apply_edit(&[PathBuf::from(MAIN)], vec![read(&format!("scope main;\n\n{program}"))]);
         let file = database.file(Path::new(MAIN)).expect("the root file is loaded");
         (database, file)
     }
@@ -3992,6 +3994,120 @@ mod tests {
                 }
             }
             assert!(waited > 0, "no thread waited for the other inside the cycle: {program}");
+        }
+    }
+
+    /// Where the edit comes in a check: at its `boundary`th read of a query, which waits until the edit stops it.
+    #[derive(Default)]
+    struct EditMeeting {
+        boundary: u64,
+        reads: AtomicU64,
+        is_reached: std::sync::Mutex<bool>,
+        is_stopped: std::sync::Mutex<bool>,
+        changed: std::sync::Condvar,
+    }
+
+    impl EditMeeting {
+        fn tell(&self, told: &std::sync::Mutex<bool>, is_so: bool) {
+            *told.lock().expect("no test thread panicked") = is_so;
+            self.changed.notify_all();
+        }
+
+        fn wait(&self, told: &std::sync::Mutex<bool>) {
+            let told = told.lock().expect("no test thread panicked");
+            drop(self.changed.wait_while(told, |told| !*told).expect("no test thread panicked"));
+        }
+
+        fn event_meet(&self, event: &salsa::Event) {
+            if matches!(event.kind, salsa::EventKind::DidSetCancellationFlag) {
+                self.tell(&self.is_stopped, true);
+            }
+            let is_read = CHECK_IS_EDITED.get() && matches!(event.kind, salsa::EventKind::WillCheckCancellation);
+            if is_read && self.reads.fetch_add(1, Ordering::Relaxed) == self.boundary {
+                self.tell(&self.is_reached, true);
+                self.wait(&self.is_stopped);
+            }
+        }
+    }
+
+    thread_local! {
+        /// Whether this thread runs the check that the edit stops.
+        static CHECK_IS_EDITED: Cell<bool> = const { Cell::new(false) };
+    }
+
+    /// A count whose value a function on a cycle gives, and which is checked before any member of the cycle, so its check
+    /// goes on once the cycle has ended.
+    const COUNT_BESIDE_A_CYCLE: &str = "const LENGTH: u64 = length_of();\nconst read := fn() -> u64 {\n    \
+        const COUNT: u64 = pass();\n    let held: u8[COUNT] = .{};\n    return held.count;\n};\n\
+        const pass := fn() -> u64 { return length_of(); };\n\
+        const length_of := fn() -> u64 { let held: u8[LENGTH] = .{}; return held.count; };\n";
+
+    /// What one of two threads does with its handle of a database.
+    enum Side {
+        Check { reader: Database, file: SourceFile },
+        Edit { database: Database, texts: Vec<SourceText> },
+    }
+
+    impl Side {
+        /// Gives the edited database back.
+        fn run(self, meeting: &EditMeeting) -> Option<Database> {
+            match self {
+                Self::Check { reader, file } => {
+                    CHECK_IS_EDITED.set(true);
+                    let _ = reader.read_catch(|reader| drop(reader.file_check_diagnostics(file)));
+                    CHECK_IS_EDITED.set(false);
+                    meeting.tell(&meeting.is_reached, true);
+                    None
+                }
+                Self::Edit { mut database, texts } => {
+                    meeting.wait(&meeting.is_reached);
+                    database.apply_edit(&[PathBuf::from(MAIN)], texts);
+                    Some(database)
+                }
+            }
+        }
+    }
+
+    /// An edit that stops a check at any read of a query leaves nothing behind: the next check gives what a database gives
+    /// that never held another text, R-081.
+    #[test]
+    fn an_edit_at_any_read_of_a_check_leaves_the_next_check_as_a_fresh_one() {
+        let executor = harness::jobs::ThreadExecutor::new(2);
+        let main_path = [PathBuf::from(MAIN)];
+        let main_file = |database: &Database| database.file(Path::new(MAIN)).expect("the root file is loaded");
+        let programs = CYCLES.iter().map(|&(program, _)| program).chain([COUNT_BESIDE_A_CYCLE]);
+        for program in programs {
+            // Another signature has the check that is stopped run every query again, another value the next check few.
+            let texts = |count: u32, value: u32| {
+                let edited = format!("const sized := fn(given: *u8[{count}]) {{}};\nconst EDITED: u64 = {value};\n");
+                vec![read(&format!("scope main;\n\n{edited}{program}"))]
+            };
+            let mut fresh = library_database(Box::new(|_| {}));
+            fresh.apply_edit(&main_path, texts(2, 2));
+            let expected = fresh.file_check_diagnostics(main_file(&fresh));
+            assert!(!expected.is_empty(), "the cycle is an error: {program}");
+
+            for boundary in 0.. {
+                let meeting = Arc::new(EditMeeting { boundary, ..EditMeeting::default() });
+                let events = meeting.clone();
+                let mut database = library_database(Box::new(move |event| events.event_meet(&event)));
+                database.apply_edit(&main_path, texts(1, 1));
+                let file = main_file(&database);
+                assert_eq!(database.file_check_diagnostics(file), expected, "before any edit: {program}");
+                database.apply_edit(&main_path, texts(2, 1));
+
+                meeting.tell(&meeting.is_stopped, false);
+                let sides =
+                    vec![Side::Check { reader: database.clone(), file }, Side::Edit { database, texts: texts(2, 2) }];
+                let met = meeting.clone();
+                let ended = harness::jobs::map(&executor, sides, Arc::new(move |side: Side| side.run(&met)));
+                let database = ended.into_iter().find_map(|side| side.expect("neither thread panics"));
+                let found = database.expect("the edit gives it back").file_check_diagnostics(file);
+                assert_eq!(found, expected, "after an edit at read {boundary} of the check: {program}");
+                if meeting.reads.load(Ordering::Relaxed) <= boundary {
+                    break;
+                }
+            }
         }
     }
 

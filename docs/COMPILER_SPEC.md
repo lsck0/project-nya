@@ -807,17 +807,20 @@ edge. Every query that may cycle as an error, `constant_value`, `constant_count_
 `shape_requirement`, `shape_constant_types`, `shader_diagnostics` and `shader_code`, and `variant_order` if a cycle is
 found that its head is met at, declares `cycle_result`, salsa's immediate fallback, which becomes the diagnostic of
 R-198; a cycle salsa does not handle would panic. Salsa gives the fallback to every query on a cycle, whichever thread
-entered it, as long as each declares one. A template's own cycle is `template_cycle`'s, and a macro's expansion, P5,
-will declare `cycle_result`. Name and type resolution read a declaration's kind, type, function, constant or import,
-from its file's summary, never from its signature, so `const f := fn(a: f)` never asks `f`'s signature from inside it.
-Every query user text reaches is acyclic by construction or declares `cycle_result`, and the `check` fuzz target gates
-it: measured 2026-12-22, it found that panic in 30 s where the kind came from the signature (design repo:
-`experiments/mini-a/`). The fallback marks its result cyclic, and the steps are the shortest way of names back to it,
-found by `cycles` and `instance_cycle_diagnostic` over what each declaration needs and the names in the bodies; the
-cycles of constants through their values have their steps from the suspended evaluations instead, `constants_failed`,
-which asks for no constant that needs itself, and `constant_count_value` for a count, whose own cycle through signatures
-ends in the fallback. Which query meets a cycle first depends on thread timing, so the diagnostic is rotated to start at
-the step with the smallest stable key and reported once per cycle, from whichever query found it, R-198.
+entered it, as long as each declares one. Each fallback reports an untracked read, so every member of a cycle runs again
+in each revision and meets the cycle again. Salsa ends the members after the cycle's first query, so an edit that comes
+between leaves that one alone with an answer to reuse, beside which the others would run again as members of no cycle,
+and the error would be lost. A template's own cycle is `template_cycle`'s, and a macro's expansion, P5, will declare
+`cycle_result`. Name and type resolution read a declaration's kind, type, function, constant or import, from its file's
+summary, never from its signature, so `const f := fn(a: f)` never asks `f`'s signature from inside it. Every query user
+text reaches is acyclic by construction or declares `cycle_result`, and the `check` fuzz target gates it: measured
+2026-12-22, it found that panic in 30 s where the kind came from the signature (design repo: `experiments/mini-a/`). The
+fallback marks its result cyclic, and the steps are the shortest way of names back to it, found by `cycles` and
+`instance_cycle_diagnostic` over what each declaration needs and the names in the bodies; the cycles of constants
+through their values have their steps from the suspended evaluations instead, `constants_failed`, which asks for no
+constant that needs itself, and `constant_count_value` for a count, whose own cycle through signatures ends in the
+fallback. Which query meets a cycle first depends on thread timing, so the diagnostic is rotated to start at the step
+with the smallest stable key and reported once per cycle, from whichever query found it, R-198.
 
 The machine code cache, R-017, keys on the hash of the function's nya IR, which already contains the bodies it inlines,
 plus target and compiler version. A fresh process reads `out/cache/` and skips every unchanged function. Constant
