@@ -57,9 +57,8 @@ at once, and with five open all work goes into reviewing and merging them. What 
 place and its test. Steps 1 to 4 are small changes and make the refactor safe; steps 5 and 6 are most of the work.
 
 1. **Crashes, wrong results, red tests.** Bugs, its first three groups, each its own commit with its failing test first:
-   the `b1` literal, A29, A32 to A34, `gpu.spirv`, `nya bind`, memory that is refused, the self call; then A9, A10, A80,
-   A21, the index pair, `meta.kind`, the order of `Option`, two builds at once, the lost error of the server, the
-   arena's alignment; then the red tests.
+   the `b1` literal, A29, A32 to A34, `gpu.spirv`, `nya bind`, memory that is refused, the self call; then the order
+   of `Option`, two builds at once, the lost error of the server, the arena's alignment; then the red tests.
 2. **Correct programs refused.** One design for how an argument is judged, `check/uses.rs`, `candidates.rs` and
    `operator_uses.rs`: by its place, by the type already bound, with literals kept open until a type is known. It closes
    `a[..]`, the `for` variable, tuples as an index, inherited operators, the branches of an `if`, and the rest of
@@ -164,7 +163,6 @@ what one holds.
 - `fix-calls`, the rest, for a later session by the designer's word, 2026-12-26: "write them into the todo for a later
   session and stop for now." No branch holds it; it is step 2 above. `.git/findings-2026-12-25/land-fix-calls.md` says
   what `master` gives, the audit's text is `.git/findings-2026-12-24/audit.md`:
-  - A9, `a9`, and A10, `a10`: they compile and print `WRONG`, wrong code, so they come first, in step 1.
   - `a9b`, `a10b`, `a10c`, `a23`, `a23b`, `a24`, `a84`, `a84b` and `a98`: correct programs refused with N0009 or
     N0015. `a10d` is a mistake of the program itself.
   - A85 has programs since the review of 2026-12-26, `resolution/oldp/a85_1` to `a85_3`.
@@ -230,15 +228,6 @@ Crashes, before any other work:
 
 Wrong code or wrong results, before anything else but a crash:
 
-- [ ] A9, `a9`, and A10, `a10`, of the audit of 2026-12-24: two programs compile and print `WRONG`. Programs in
-  `.git/findings-2026-12-25/fix-calls-programs/`.
-- [ ] A80, a program accepted that runs the wrong operator, and A21, five programs accepted that are wrong, one of which
-  prints 8; both in the audit of 2026-12-24 and in `resolution/old/`.
-- [ ] An index pair whose two functions differ in more than the pointer takes the converting one in silence, R-186,
-  R-282, where the same pair as a method takes the exact one, `check/uses.rs:719` (RESOLUTION-3).
-- [ ] `meta.kind` in a clause is known by its text, so a user's own `meta.kind` is never called and the real one under
-  another name is refused, R-084, `check/clauses.rs:307`. So are `type` and `u64` of a parameter,
-  `check/signatures.rs:1671`, `check/generics.rs:72`. Resolve, never compare text (RESOLUTION-5).
 - [ ] `Option` declares `none` first, `lib/language/core.nl` and `crates/frontend/src/lang.rs`, where R-034 gives `some`
   the first place and tag 0. It moves the tag of each optional in every object and golden, so it comes before more
   goldens are written (COMPILER-SPEC-2).
@@ -264,7 +253,7 @@ Correct programs refused:
 
 - [ ] `a[..]` of a `mut` array is refused by every generic function, overload set and method that takes `Slice(*mut
   ..)`, R-278: `fill(a[..], 7)`. Pass one drops the writing index before pass two may choose, `check/uses.rs:717`.
-  Without that filter A24 and the index pair above close too (RESOLUTION-1).
+  Without that filter A24 closes too (RESOLUTION-1).
 - [ ] A literal beside a generic candidate that it cannot bind stops with "not supported yet: P2", though another
   overload fits, R-186: `f("x")` over `f(String)` and `f(Slice(*$T))`. That candidate is a misfit and no stop,
   `check/candidates.rs:550` (RESOLUTION-2). The same place gives a false N0042 for a generic result as an argument
@@ -273,8 +262,16 @@ Correct programs refused:
   `a38`, `a20_3`, `a70`, `a71`, which are to be judged first. `a24` is the batch form the Principles ask for:
   `xs[..].hurt(1)` over a method on `Slice(*mut E)` is N0009 (LANGUAGE-1-1).
 - [ ] A `for` variable, a pointer, given where `T` is already bound: `larger(x, 1)` is N0009, "expected `$T`, found
-  `*u32`", R-283. A bare `$T` binds the pointee, and an argument is judged against the bound type, which closes A9 and
-  A84 too (PROGRAMS-2).
+  `*u32`", R-283. A bare `$T` binds the pointee already; that an argument is judged against the bound type is
+  open, and closes A84 too (PROGRAMS-2).
+- [ ] An argument does not widen into a type that another one bound, R-279: `f(a, b)` over `fn(left: $T, right: T)` with
+  a `u32` and a `u8` is to be accepted. The test `an_argument_never_widens_into_a_type_another_one_binds`,
+  `tests/frontend/check/calls.rs`, says the opposite and holds only for two `$T`.
+- [ ] An alias of `type` is not followed as the type of a parameter: `const Kind := type; struct(T: Kind)`.
+- [ ] A name taken twice in one parameter list is found only once the function has an instance, R-210,
+  `check/names.rs`.
+- [ ] `lib/engine/ui/desktop/data_table.nl` binds `$State` four times over its own `State`, an error by R-210 as soon as
+  the check reaches it.
 - [ ] An operator attached to a generic type, `V.(_ + _)` over `V($T)`, is refused at its declaration, A92,
   `check/signatures.rs:881`; the index operators take the right path (PROGRAMS-4).
 - [ ] A tuple literal as an index, `v[(1, 2)]` for `(u64, u64)`, is N0009, and so is one before an overload set: its
@@ -335,8 +332,9 @@ Wrong behaviour of a command:
 Accepted without a word:
 
 - [ ] A72, A74, A75 and A81 of the audit of 2026-12-24, all still accepted. Of the resolver's 34 items there 11 are
-  fixed: A11, A20, A22, A26, A27, A70, A71, A73, A76, A86, A88. Of all 141 findings 39 are fixed, 5 in part, 97 open.
-  Open beside those named here: A23, A77 to A79, A82, A83, A85, A87, A89 to A91, A93 to A95, A127 to A132, A135 to A140,
+  fixed: A11, A20, A22, A26, A27, A70, A71, A73, A76, A86, A88. Of all 141 findings 39 are fixed, 5 in part, 97 open;
+  A9, A10, A21, A79 and A80 are fixed since.
+  Open beside those named here: A23, A77, A78, A82, A83, A85, A87, A89 to A91, A93 to A95, A127 to A132, A135 to A140,
   each with a program and today's output in `triage.md` (TRIAGE-7).
 - [ ] An unused import, R-124, P2, was in no list until now (LANGUAGE-1-2).
 - [ ] 54 more golden cases that want an error and get none, the list in `test-strategy.md`: a constant that hides a name
@@ -570,7 +568,7 @@ Kinds that are missing, by worth:
   supported". A typed model with a checksum of every value and a planted fault, printed as a constant, a `debug` and a
   `release` program, about 400 lines and 60 s. Three generators written for this review ran 5,700 programs and found no
   difference in scalars, structs, arrays, loops, `defer` and `switch`, so the core is sound; none draws overloads or
-  generics, where A9 and A10 are (TEST-STRATEGY-2). Before wave 1.
+  generics, where A9 and A10 were (TEST-STRATEGY-2). Before wave 1.
 - [ ] The generator of programs draws none of `defer`, `distinct`, `enum`, `while`, `for`, `if let`, a vector, a tuple,
   a slice or an overload, all on `master`, so no differential run sees them. Overloads and `distinct` before the
   refactor touches the resolver (BODIES-8).
@@ -817,7 +815,7 @@ Each settles a question that no reading settles. The first four are cheap and ch
 - [ ] All circles from the syntax alone, before anything is asked: drops the second database and the order.
 - [ ] One lowering that streams: lower a file, hash it, write its module, drop its IR.
 - [ ] A spike of ORC with `std/hot` over two functions, before P4, which joins four absent parts.
-- [ ] `interpret` over the present generators for 100,000 seeds. A9, A10 and A80 say that the calls hold more.
+- [ ] `interpret` over the present generators for 100,000 seeds. A9, A10 and A80, fixed since, say that the calls hold more.
 - [ ] Shuffled declarations as a fuzz target: 1,200 programs gave the same outcome in every order. Literals beside
   generic candidates and index pairs in the oracle of `overloads.rs`.
 - [ ] Each `suggested` edit parsed again and dropped when the first error does not move on: it would drop 17 of 23 and
