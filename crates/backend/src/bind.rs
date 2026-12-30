@@ -661,12 +661,22 @@ fn obstacle_reason(obstacle: Obstacle) -> Option<&'static str> {
         Obstacle::None => return None,
         Obstacle::InlineVariadic => "it is inline and variadic, so nothing can call it on",
         Obstacle::InlineUnnamed => "it is inline, and C has no name for a type it takes or gives",
+        Obstacle::Bodiless => "it is `static` without a body, so no library has it",
+        Obstacle::Overloaded => "C overloads it, and the first declaration has the name",
+        Obstacle::ThreadLocal => "each thread has its own of it, and an import has one address",
     })
 }
 
-/// A C name as an identifier of R-122: a reserved word takes a `_`, any other name is itself.
+/// Why no import can state the symbol a declaration has in its library, R-057.
+fn symbol_check(link_name: &str) -> Result<(), Unbound> {
+    lang::c_symbol_problem(link_name)
+        .map_or(Ok(()), |problem| Err(format!("no import has its symbol, `{link_name}`: {problem}")))
+}
+
+/// A C name as an identifier of R-122: a reserved word takes a `_`, any other name is itself. A `_` alone names
+/// nothing in nya.
 fn identifier(name: &str) -> Result<String, Unbound> {
-    if !name.bytes().all(|byte| byte.is_ascii_alphanumeric() || byte == b'_') {
+    if name == "_" || !name.bytes().all(|byte| byte.is_ascii_alphanumeric() || byte == b'_') {
         return Err("its name is no identifier of nya's".to_owned());
     }
     Ok(if TokenKind::keyword(name.as_bytes()).is_some() { format!("{name}_") } else { name.to_owned() })
@@ -1595,25 +1605,28 @@ impl<'header> Writer<'header> {
     fn function_write(&mut self, function: &Function) {
         let header = self.header;
         let written = header.text(function.symbol.name);
-        if function.is_variable {
-            return self.variable_write(function, written);
-        }
         if let Some(reason) = obstacle_reason(function.obstacle) {
             return self.skip(function.symbol, written, reason);
         }
+        if function.is_variable {
+            return self.variable_write(function, written);
+        }
         let wrapper = header.text(function.wrapper);
+        let link_name = self.link_name(function);
         let signature = self.canonical(function.type_id);
         let names = &header.parameters[function.parameters_start as usize..][..function.parameters_count as usize];
-        let (name, text) = match self
-            .ordinary_name(written)
+        let symbol_found = if function.is_local { Ok(()) } else { symbol_check(link_name) };
+        let (name, mut text) = match symbol_found
+            .and_then(|()| self.ordinary_name(written))
             .and_then(|name| Ok((name, self.function_text(signature, Some(names))?)))
         {
             Ok(bound) => bound,
             Err(reason) => return self.skip(function.symbol, written, &reason),
         };
+        if function.is_noreturn && self.canonical(signature.first).kind == TypeKind::Void {
+            text.push_str(" -> noreturn");
+        }
         let mut options = format!("library = \"{}\"", self.library);
-        // Clang marks a name the object file takes as it is by a leading `\x01`.
-        let link_name = header.text(function.link_name).trim_start_matches('\u{1}');
         if function.is_local {
             let _ = write!(options, ", symbol = \"{WRAPPER_PREFIX}{written}\"");
             let _ = writeln!(self.bound.wrappers, "{wrapper}");
@@ -1640,15 +1653,23 @@ impl<'header> Writer<'header> {
         self.flags_tell(function.symbol, written, self.part_flags[function.type_id as usize] & told);
     }
 
+    /// The symbol a declaration has in its library. Clang marks one the object file takes as it is by a leading `\x01`.
+    fn link_name(&self, function: &Function) -> &'header str {
+        self.header.text(function.link_name).trim_start_matches('\u{1}')
+    }
+
     /// A variable C never writes is imported as a function is, a typed constant without a value.
     fn variable_write(&mut self, variable: &Function, written: &str) {
         if variable.is_local || !variable.is_constant {
             let reason = "it is a variable, and only one that is `extern` and `const` is imported";
             return self.skip(variable.symbol, written, reason);
         }
-        match self.ordinary_name(written).and_then(|name| Ok((name, self.type_text(variable.type_id)?))) {
+        let link_name = self.link_name(variable);
+        match symbol_check(link_name)
+            .and_then(|()| self.ordinary_name(written))
+            .and_then(|name| Ok((name, self.type_text(variable.type_id)?)))
+        {
             Ok((name, constant_type)) => {
-                let link_name = self.header.text(variable.link_name).trim_start_matches('\u{1}');
                 let symbol = if link_name == name { String::new() } else { format!(", symbol = \"{link_name}\"") };
                 let text = format!(
                     "@c_import(.{{ library = \"{}\"{symbol} }})\npub const {name}: {constant_type};\n",

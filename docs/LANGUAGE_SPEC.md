@@ -4155,7 +4155,10 @@ pub const version_get := fn() -> Version {
       `.ni` imports that symbol under the function's own name. The library's build compiles the file with its own
       sources, as the shipped libraries' does, R-404. An inline function that is variadic, or that takes or gives a type
       no second declaration can write, a struct without a name or one its parameters declare, is left out with a
-      `warning`.
+      `warning`. So is what no import names or reaches: a symbol R-057 refuses, C's `main` among them, a `static`
+      function without a body, an `extern const` variable each thread has its own of, a name that is `_` alone, and
+      every `overloadable` function but the first of its name, which is imported by its mangled symbol. A `void`
+      function C marks as never returning gives `noreturn`, R-060.
 
 ### Library configuration and privacy
 

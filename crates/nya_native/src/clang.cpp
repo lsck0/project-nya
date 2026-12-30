@@ -18,6 +18,7 @@
 #include "clang/AST/Attr.h"
 #include "clang/AST/Decl.h"
 #include "clang/AST/Expr.h"
+#include "clang/AST/Mangle.h"
 #include "clang/AST/RecordLayout.h"
 #include "clang/AST/RecursiveASTVisitor.h"
 #include "clang/Basic/Diagnostic.h"
@@ -30,6 +31,7 @@
 #include "clang/Lex/PPCallbacks.h"
 #include "clang/Lex/Preprocessor.h"
 #include "llvm/ADT/DenseMap.h"
+#include "llvm/ADT/DenseSet.h"
 #include "llvm/ADT/StringSet.h"
 #include "llvm/Support/MathExtras.h"
 #include "llvm/Support/MemoryBuffer.h"
@@ -48,7 +50,7 @@ enum AliasAlignment : uint32_t { ALIAS_ALIGNED, ALIAS_ALIGNED_LESS, ALIAS_ALIGNE
 
 static_assert(sizeof(Symbol) == 24 && sizeof(Type) == 16 && sizeof(Field) == 40 && sizeof(Record) == 56);
 static_assert(sizeof(Enumerator) == 16 && sizeof(Enum) == 40 && sizeof(Alias) == 32);
-static_assert(sizeof(Function) == 56 && sizeof(Macro) == 56 && sizeof(Finding) == 16);
+static_assert(sizeof(Function) == 60 && sizeof(Macro) == 56 && sizeof(Finding) == 16);
 
 struct Header {
     std::string text;
@@ -501,15 +503,21 @@ private:
     }
 
     Text link_name_of(const clang::Decl &declaration, Text name) {
-        const auto *label = declaration.getAttr<clang::AsmLabelAttr>();
-        return label ? header.text_add(label->getLabel()) : name;
+        if (const auto *label = declaration.getAttr<clang::AsmLabelAttr>()) return header.text_add(label->getLabel());
+        // C mangles the name of an overloaded function as C++ does.
+        if (declaration.hasAttr<clang::OverloadableAttr>()) {
+            return header.text_add(clang::ASTNameGenerator(*context).getName(&declaration));
+        }
+        return name;
     }
 
     void declaration_read(const clang::Decl &declaration) {
         if (const auto *function = llvm::dyn_cast<clang::FunctionDecl>(&declaration)) {
-            if (functions_seen.insert(function->getName()).second) function_read(*function);
+            if (!functions_seen.insert(function->getCanonicalDecl()).second) return;
+            bool is_overload = !names_seen.insert(function->getName()).second;
+            if (!is_overload || function->hasAttr<clang::OverloadableAttr>()) function_read(*function, is_overload);
         } else if (const auto *variable = llvm::dyn_cast<clang::VarDecl>(&declaration)) {
-            if (!functions_seen.insert(variable->getName()).second) return;
+            if (!names_seen.insert(variable->getName()).second) return;
             Function row{};
             row.symbol = symbol_of(variable->getName(), variable->getLocation());
             row.link_name = link_name_of(*variable, row.symbol.name);
@@ -517,6 +525,7 @@ private:
             row.is_variable = true;
             row.is_local = !variable->hasExternalFormalLinkage();
             row.is_constant = variable->getType().isConstant(*context) && !variable->getType().isVolatileQualified();
+            if (variable->getTLSKind() != clang::VarDecl::TLS_None) row.obstacle = Obstacle::ThreadLocal;
             header.functions.push_back(row);
         } else if (const auto *alias = llvm::dyn_cast<clang::TypedefNameDecl>(&declaration)) {
             alias_find(*alias);
@@ -528,7 +537,7 @@ private:
     }
 
     // The last declaration has the type every one before it adds to; a parameter's name is the first one given.
-    void function_read(const clang::FunctionDecl &declaration) {
+    void function_read(const clang::FunctionDecl &declaration, bool is_overload) {
         const clang::FunctionDecl &function = *declaration.getMostRecentDecl();
         Function row{};
         row.symbol = symbol_of(declaration.getName(), declaration.getLocation());
@@ -546,12 +555,18 @@ private:
         }
         for (llvm::StringRef name : names) header.parameters.push_back(header.text_add(name));
         row.is_local = !function.hasExternalFormalLinkage() || function.isDefined() || is_inline;
-        if (row.is_local) row.obstacle = wrapper_obstacle(function);
+        row.is_noreturn = function.isNoReturn();
+        if (is_overload) {
+            row.obstacle = Obstacle::Overloaded;
+        } else if (row.is_local) {
+            row.obstacle = wrapper_obstacle(function);
+        }
         if (row.is_local && row.obstacle == Obstacle::None) row.wrapper = header.text_add(wrapper_write(function));
         header.functions.push_back(row);
     }
 
     static Obstacle wrapper_obstacle(const clang::FunctionDecl &function) {
+        if (!function.hasExternalFormalLinkage() && !function.isDefined()) return Obstacle::Bodiless;
         if (function.isVariadic()) return Obstacle::InlineVariadic;
         UnwritableFinder finder;
         finder.TraverseType(type_writable(function.getType()));
@@ -858,7 +873,8 @@ private:
     const std::vector<MacroFound> &found;
     std::vector<uint32_t> &fixed;
     clang::ASTContext *context = nullptr;
-    llvm::StringSet<> functions_seen;
+    llvm::StringSet<> names_seen;
+    llvm::DenseSet<const clang::FunctionDecl *> functions_seen;
     llvm::DenseMap<const void *, uint32_t> type_rows, record_rows, enum_rows, alias_rows;
     std::vector<const clang::RecordDecl *> record_declarations;
 };

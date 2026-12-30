@@ -420,6 +420,32 @@ const EDGES: &[(&str, &[&str], &[&str])] = &[
         ],
         &[],
     ),
+    // What no import can name or reach is told of.
+    (
+        "int _(const char *text);\nint main(void);\nint odd(void) __asm__(\"odd(name)\");\n\
+         extern const int label __asm__(\".label\");\nstatic int helper(int x);\nstatic int helped(int x);\n\
+         static int helped(int x) { return x; }\nextern _Thread_local const int slot;\nstruct Blank { int _; };",
+        &["pub const helped: fn(x: c_int) -> c_int;", "pub const Blank := struct {\n    unspelled_0: c_int = 0;"],
+        &["`_`", "`main`", "`odd`", "`label`", "`helper`", "`slot`", "`Blank._`"],
+    ),
+    // C++ would find each by its types; the first keeps the name and its own symbol.
+    (
+        "#define EACH __attribute__((overloadable))\nint EACH pick(int x);\nint EACH pick(int x);\nint EACH pick(float x);\n\
+         static inline float EACH local(float x) { return x; }\nstatic inline int EACH local(int x) { return x; }",
+        &["symbol = \"_Z4picki\" })\npub const pick: fn(x: c_int) -> c_int;", "pub const local: fn(x: f32) -> f32;"],
+        &["`pick` is not bound", "`local` is not bound"],
+    ),
+    (
+        "_Noreturn void die(int code);\nvoid ended(void) __attribute__((noreturn));\nvoid returns(void);\n\
+         static inline _Noreturn void stop(void) { for (;;) {} }",
+        &[
+            "pub const die: fn(code: c_int) -> noreturn;",
+            "pub const ended: fn() -> noreturn;",
+            "pub const returns: fn();",
+            "pub const stop: fn() -> noreturn;",
+        ],
+        &[],
+    ),
     // No name of C's stands between a wrapper's parameters and what they mean.
     (
         "typedef struct { int v; } a0;\nstatic inline int two(int x, a0 y) { return x + y.v; }\n\

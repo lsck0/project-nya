@@ -199,6 +199,12 @@ pub enum Obstacle {
     InlineVariadic,
     /// A local function with a type no second declaration can write.
     InlineUnnamed,
+    /// A `static` function without a body.
+    Bodiless,
+    /// Another `overloadable` function has its name before it.
+    Overloaded,
+    /// A variable each thread has its own of.
+    ThreadLocal,
 }
 
 #[repr(C)]
@@ -220,6 +226,8 @@ pub struct Function {
     pub is_local: bool,
     /// Whether it is a variable C never writes.
     pub is_constant: bool,
+    /// Whether it is a function that C says never returns.
+    pub is_noreturn: bool,
     pub obstacle: Obstacle,
 }
 
@@ -270,7 +278,7 @@ const _: () = assert!(size_of::<Record>() == 56);
 const _: () = assert!(size_of::<Enumerator>() == 16);
 const _: () = assert!(size_of::<Enum>() == 40);
 const _: () = assert!(size_of::<Alias>() == 32);
-const _: () = assert!(size_of::<Function>() == 56);
+const _: () = assert!(size_of::<Function>() == 60);
 const _: () = assert!(size_of::<Macro>() == 56);
 const _: () = assert!(size_of::<Finding>() == 16);
 

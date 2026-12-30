@@ -11234,7 +11234,10 @@ Requirement ids point to where the rule lives now.
   and `sizeof ::f` in C. An enum over `__int128` with a value past 64 bits is left out with a warning, which ended the
   compiler before. The definitions in `<stem>.inline.c` name their parameters `nya_a0`, since `a0` hid a type or a
   function of that name, and an inline function over a struct without a name is left out with a warning, since C cannot
-  write its type again and clang prints the machine's path in its place.
+  write its type again and clang prints the machine's path in its place. The names of the prelude come from its own
+  text, so each takes a `_` behind it. What no import can name or reach is left out with a warning: `_`, `main`, a
+  symbol with a parenthesis, a `static` function without a body, a `_Thread_local` variable and all but the first of
+  the `overloadable` functions of one name; and `_Noreturn void` binds as `noreturn`.
 - 2026-12-30, a pipe or a device that an `import` or an `embed` names, decided by the agent under the principles of
   R-337: it is not read, since its read may never end, and is the error of a file that does not read, `N0002`. The root
   file may be one, as a shell's `<(...)` is, and a directory's scope still passes over them.
