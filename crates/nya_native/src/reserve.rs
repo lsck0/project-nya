@@ -4,7 +4,8 @@
 //! 1. `ReservedAllocator` asks the allocator of the binary, which answers all but a refused call.
 //! 2. A refused call of the compiler's work is answered from the work's reserve, and the thread keeps what was refused.
 //!    `refusal_take` tells the thread's next probe, which unwinds: an allocator itself must not. What is too large for
-//!    it comes from the server's reserve, which `server_reserve_make` maps, and without one the thread aborts.
+//!    it comes from the server's reserve, which `server_reserve_make` maps. Without one the call stays refused, and its
+//!    caller aborts the thread or goes on without the memory.
 //! 3. A refused call of a crash report is answered from the report's reserve, then from the server's. The report asks
 //!    `report_has_room` before it begins and takes what grows with the run inside `report_part`, where a call stays
 //!    refused. For any other call `report_give_up` writes one fixed line and ends the process.
@@ -20,7 +21,7 @@ use std::ptr::null_mut;
 use std::sync::atomic::{AtomicBool, AtomicPtr, AtomicUsize, Ordering};
 
 #[cfg(feature = "llvm")]
-use crate::llvm_arena::call_refused_bytes;
+use crate::llvm_arena::thread_refused_bytes;
 use crate::memory::{OutOfMemory, pages};
 
 /// Room for what a thread allocates between a refusal and its next probe, and for what the unwinding allocates.
@@ -262,10 +263,9 @@ thread_local! {
     static USE: Cell<ReserveUse> = const { Cell::new(ReserveUse::Work) };
     /// The bytes of the first call that the work's reserve answered since `refusal_take`; 0 for none.
     static REFUSED_BYTES: Cell<usize> = const { Cell::new(0) };
+    /// `unanswered_take`'s bytes in a binary without LLVM's arena, whose C++ half keeps them for both allocators.
+    static UNANSWERED_BYTES: Cell<usize> = const { Cell::new(0) };
 }
-
-/// The bytes of the last call of the work that no reserve could answer, after which its thread aborts; 0 for none.
-static ABORTED_BYTES: AtomicUsize = AtomicUsize::new(0);
 
 /// Restores, when dropped, which reserve the thread used before.
 pub struct ReserveGuard {
@@ -334,29 +334,50 @@ pub fn is_refused() -> bool {
     REFUSED_BYTES.get() != 0
 }
 
-/// What the calling thread was refused first, once.
+/// What the calling thread was refused first, once. The thread goes on after it, so no abort is named after what it was
+/// refused before.
 pub fn refusal_take() -> Option<OutOfMemory> {
-    let wanted_bytes = REFUSED_BYTES.take();
+    let _outlived = unanswered_take();
+    refusal_of(REFUSED_BYTES.take())
+}
+
+/// The refusal of `wanted_bytes` at this moment; `None` for 0.
+pub fn refusal_of(wanted_bytes: usize) -> Option<OutOfMemory> {
     (wanted_bytes != 0).then(|| OutOfMemory { wanted_bytes, taken_bytes: address_space_bytes() })
 }
 
-/// The refusal that a thread stopped by `signal` aborted for, if it did: of Rust's allocator, which aborts at once, else
-/// the last of the C one.
-pub fn refusal_aborted(signal: &str) -> Option<OutOfMemory> {
-    if signal != "SIGABRT" {
-        return None;
+/// Why a thread stopped: the name of the signal, and what `unanswered_take` gave the thread.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub struct ThreadStop {
+    pub signal: &'static str,
+    pub refused_bytes: usize,
+}
+
+impl ThreadStop {
+    /// The refusal the thread aborted for; `None` where another signal stopped it.
+    pub fn refusal(self) -> Option<OutOfMemory> {
+        if self.signal == "SIGABRT" { refusal_of(self.refused_bytes) } else { None }
     }
-    let wanted_bytes = match ABORTED_BYTES.load(Ordering::Acquire) {
-        0 => call_refused_bytes(),
-        bytes => bytes,
-    };
-    (wanted_bytes != 0).then(|| OutOfMemory { wanted_bytes, taken_bytes: address_space_bytes() })
+}
+
+/// The bytes of the calling thread's last call that stayed refused, of Rust's allocator or of the C one, once; 0 for
+/// none. An `abort` that follows is for it, unless the thread outlived it: so it is taken where a part or a call of
+/// clang begins and where the work that was refused ends. The signal handler calls this too.
+pub extern "C" fn unanswered_take() -> usize {
+    unanswered_replace(0)
+}
+
+fn unanswered_replace(bytes: usize) -> usize {
+    match thread_refused_bytes() {
+        Some(kept) => kept.replace(bytes),
+        None => UNANSWERED_BYTES.replace(bytes),
+    }
 }
 
 /// A build without LLVM has no `malloc` of its own that would keep them.
 #[cfg(not(feature = "llvm"))]
-fn call_refused_bytes() -> usize {
-    0
+fn thread_refused_bytes() -> Option<&'static Cell<usize>> {
+    None
 }
 
 /// The address space the process holds, what a limit on it and the system's own accounting count; 0 where the system
@@ -412,7 +433,7 @@ fn refused_answer_work(layout: Layout) -> *mut u8 {
         block = SERVER.take(layout);
     }
     if block.is_null() {
-        ABORTED_BYTES.store(layout.size(), Ordering::Release);
+        unanswered_replace(layout.size());
     } else if REFUSED_BYTES.get() == 0 {
         REFUSED_BYTES.set(layout.size());
     }
@@ -592,8 +613,13 @@ mod tests {
             drop(report);
             allocator.dealloc(zeroed, layout(5_000, 64));
             assert!(allocator.alloc(layout(WORK_BYTES + 1, 8)).is_null());
-            assert_eq!(refusal_aborted("SIGABRT").map(|refusal| refusal.wanted_bytes), Some(WORK_BYTES + 1));
-            assert_eq!(refusal_aborted("SIGSEGV"), None, "a bad access is no refusal");
+            assert_eq!(unanswered_take(), WORK_BYTES + 1);
+            assert_eq!(unanswered_take(), 0, "it is taken once");
+            let stop = ThreadStop { signal: "SIGSEGV", refused_bytes: WORK_BYTES + 1 };
+            assert_eq!(stop.refusal(), None, "a bad access is no refusal");
+            assert!(allocator.alloc(layout(WORK_BYTES + 1, 8)).is_null());
+            assert_eq!(refusal_take(), None);
+            assert_eq!(unanswered_take(), 0, "the thread outlived it");
             server_reserve_make();
             let large = allocator.alloc(layout(WORK_BYTES + 1, 8));
             assert!(SERVER.contains(large));

@@ -26,7 +26,7 @@ use std::sync::{Mutex, Once};
 use crate::jobs::{JobContext, lock, lock_for_a_moment};
 use crate::log::Level;
 use crate::memory::OutOfMemory;
-use crate::reserve;
+use crate::reserve::{self, ThreadStop};
 use crate::sim::{Platform, Seed, panic_message};
 use crate::trace::{SessionReader, ThreadStack};
 
@@ -122,8 +122,8 @@ pub fn panic_resume(record: PanicRecord) -> ! {
     std::panic::resume_unwind(Box::new(record))
 }
 
-/// What takes a panic of the calling thread: the hook installed before, the `catch` around a server, which would end with
-/// it, `server_run`, or the `catch` around one piece of work or around a job that work spawned.
+/// What takes a panic of the calling thread: the hook installed before, the `catch` around a server, which would end
+/// with it, `server_run`, or the `catch` around one piece of work or around a job that work spawned.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub(crate) enum PanicReporter {
     Nobody,
@@ -215,12 +215,15 @@ where
 /// goes on, and so does an unwinding thread: the next probe of a `catch` raises it.
 #[cold]
 pub(crate) fn memory_refusal_raise() {
-    if reporter_capture() != PanicReporter::Work || std::thread::panicking() {
-        return;
-    }
-    if let Some(refusal) = reserve::refusal_take() {
+    if refusal_is_raised()
+        && let Some(refusal) = reserve::refusal_take()
+    {
         std::panic::panic_any(refusal);
     }
+}
+
+fn refusal_is_raised() -> bool {
+    reporter_capture() == PanicReporter::Work && !std::thread::panicking()
 }
 
 /// Runs `work`, turning a panic into its record: the one its payload carries when a job's panic was resumed, else the
@@ -279,8 +282,8 @@ where
 }
 
 /// The crashes a long session reported: each message's first line without its digits, and place, with its report. The
-/// digits and what follows that line tell one time from the next, as the bytes of refused memory, the values of a failed
-/// `assert_eq!` and the quiet point of a broken law.
+/// digits and what follows that line tell one time from the next, as the bytes of refused memory, the values of a
+/// failed `assert_eq!` and the quiet point of a broken law.
 #[derive(Default)]
 pub struct CrashesReported(Mutex<BTreeMap<(String, Option<Box<str>>), PathBuf>>);
 
@@ -328,13 +331,14 @@ where
     Err(Crash::new(is_refusal, message, report))
 }
 
-/// Writes the report of a thread `signal` stopped, from the thread that watches for it, and returns the message and
-/// the report's path. The running `catch` gives the report its context and events, `outside` when none runs. The stopped
+/// Writes the report of a thread a signal stopped, from the thread that watches for it, and returns the message and the
+/// report's path. The running `catch` gives the report its context and events, `outside` when none runs. The stopped
 /// thread keeps the locks it held, so each is asked for a moment, and what lies behind one it keeps is left out.
-pub fn signal_report(signal: &str, outside: CrashContext, platform: &Platform) -> (String, PathBuf) {
+pub fn signal_report(stop: ThreadStop, outside: CrashContext, platform: &Platform) -> (String, PathBuf) {
     let running = lock_for_a_moment(&RUNNING).and_then(|mut running| running.take());
     let reader = running.as_ref().map_or_else(SessionReader::of_none, |(_, job)| job.stopped_session_reader());
-    let message = match reserve::refusal_aborted(signal) {
+    let signal = stop.signal;
+    let message = match stop.refusal() {
         Some(refusal) => format!("the compiler was stopped by {signal}: {refusal}"),
         None => format!("the compiler was stopped by {signal}"),
     };

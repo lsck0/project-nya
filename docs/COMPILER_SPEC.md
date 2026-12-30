@@ -491,13 +491,13 @@ that does not use it a tenth or more of the instructions of its allocator-heavy 
 member of an archive that no Rust symbol names: `crates/nya` links it by a `-u` of its table, `nya_arena_functions`,
 from its build script, as do the unit tests of `nya_native` under its `arena` feature; every other binary, the benches
 among them, has glibc's `malloc` unchanged. Rust finds the table by `dlsym`, so a binary without it runs every part on
-the system's allocator. `crates/nya`'s `main` prepares the arena with `arena_prepare` for the first part: its Rust
-allocator is mimalloc, and a block of Rust's made during a part would lie in its slice, so the fuzz builds under
-AddressSanitizer never have the arena, and the unit tests that run a part do so over glibc's internal names,
-`GlibcAllocator`. The words of `NYA_LLVM_ARENA` choose how it runs: `off` leaves LLVM on the system's allocator,
-`protect` makes a closed slice unreadable until its next turn and aborts on the free or the realloc of a block that
-outlived its part, `forget` leaves LLVM's teardown undone, `stats` prints the counters to standard error at the end. Any
-other word is named on standard error, exit 2.
+the system's allocator. `crates/nya`'s `main` prepares the arena with `arena_prepare`, and the backend turns it on
+before the first parts go to the workers: its Rust allocator is mimalloc, and a block of Rust's made during a part would
+lie in its slice, so the fuzz builds under AddressSanitizer never have the arena, and the unit tests that run a part do
+so over glibc's internal names, `GlibcAllocator`. The words of `NYA_LLVM_ARENA` choose how it runs: `off` leaves LLVM on
+the system's allocator, `protect` makes a closed slice unreadable until its next turn and aborts on the free or the
+realloc of a block that outlived its part, `forget` leaves LLVM's teardown undone, `stats` prints the counters to
+standard error at the end. Any other word is named on standard error, exit 2.
 
 Its counters are events as every stage's are, Observability: after each build `nya` adds what the arena counted to the
 trace as the counters `arena.parts`, `arena.slices`, `arena.no_slice`, `arena.spilled_calls`, `arena.spilled_bytes`,
@@ -565,16 +565,20 @@ back to the system's allocator. An evaluation over its own budget is the program
 
 Rust's own allocator must not unwind, so `nya` holds reserves behind it, `crates/nya_native/src/reserve.rs`. A refused
 call of the compiler's work is answered from 8 MiB, and the thread's next probe raises the refusal where a panic may be
-raised, inside a `catch` of that work. A call too large for it aborts, and the report of a `SIGABRT` names its bytes, or
-those of the last call that LLVM, clang or glibc was refused, which end the process by an `abort` of their own. `nya
-lsp` must outlive a call too large as well: once its threads run it maps up to 256 MiB more, halved down to 16 MiB, and
-only what the machine gives twice. What a crash report allocates comes from 24 MiB of its own, then from those of the
-server. It copies the last 4,096 events of all threads and the last 1 MiB of their texts and nothing else of the rings.
-Where the reserves have no 8 MiB left, or its bytes do not fit, no report is written: the message says so, the command
-ends with exit 4 and the server goes on. Where even the message finds no memory, or the report hangs, one fixed line
-goes to standard error by `write(2)` and the process ends with exit 4. A trace ring is made while no lock is held, and a
-thread refused one records nothing in that session and asks once: the trace says how many threads, 256 at most,
-`threads_not_recorded`.
+raised, inside a `catch` of that work. A call too large for it stays refused, as do those of LLVM, clang and glibc, and
+most of their callers end the process by an `abort`. So each thread keeps the bytes of its last such call, of either
+allocator, and the signal handler hands them over with the signal: the report of a `SIGABRT` names them. They are
+dropped where a part or a call of clang begins, where the refused work ends and where LLVM's arena aborts by itself, so
+that no abort is named after memory its thread outlived or another thread was refused. A file that the refused memory
+was for ends the work that reads it like any refusal, never as an unreadable one. `nya lsp` must outlive a call too
+large as well: once its threads run it maps up to 256 MiB more, halved down to 16 MiB, and only what the machine gives
+twice. A message of a client that it has no memory for is answered as an error under the id `null`, and the next one is
+read. What a crash report allocates comes from 24 MiB of its own, then from those of the server. It copies the last
+4,096 events of all threads and the last 1 MiB of their texts and nothing else of the rings. Where the reserves have no
+8 MiB left, or its bytes do not fit, no report is written: the message says so, the command ends with exit 4 and the
+server goes on. Where even the message finds no memory, or the report hangs, one fixed line goes to standard error by
+`write(2)` and the process ends with exit 4. A trace ring is made while no lock is held, and a thread refused one
+records nothing in that session and asks once: the trace says how many threads, 256 at most, `threads_not_recorded`.
 
 **The language server** gives the pages of free units back to the system when idle. It renews its database only if the
 seeded long session shows it holding more than twice what is alive plus 64 MiB.
@@ -2365,8 +2369,8 @@ test's range from then on. The `nya` binary takes the hidden flag `-compiler_see
 `SimulatedExecutor` from seed `n` and seeds the fault points from `n`. Without it, a real platform runs on the
 `ThreadExecutor` and a simulated one on the `SimulatedExecutor` from the platform's own seed. `-compiler_threads <n>`
 sets the `ThreadExecutor`'s worker count, the host's thread count read through `Environment` by default, half as many
-each time the system refuses to start them, down to 1 and to 2 in `nya lsp`, `executor.threads_refused` in the trace, 1 running every
-job on the calling thread and 255 the most, what one trace session records beside the calling thread, and
+each time the system refuses to start them, down to 1 and to 2 in `nya lsp`, `executor.threads_refused` in the trace, 1
+running every job on the calling thread and 255 the most, what one trace session records beside the calling thread, and
 `-compiler_fault <probe>` panics at that probe for the crash-funnel test. Simulated editor sessions, a seeded sequence
 of edits, opens and requests, check every incremental answer against what a fresh database computes from the same files.
 One of them runs while reads fail at seeded rates: the window closes, the client says that a file was saved, and from
@@ -2661,12 +2665,12 @@ of a later phase, the one allowed panic, which no report names and a check may r
 jobs the first in item order is reported. The user sees one internal error on stderr with the replay command, Failure
 modes 9, and the summary with what the command counted until then. A signal that would end the process, from LLVM, lld
 or an overflowed stack, is caught by a handler on an alternate stack in `crates/nya_native`, its C half `signal.c`. The
-handler hands the signal's number to a thread that has waited since `main`, and stops its own thread for good, since
-nothing the signal interrupted can be trusted to unwind. The waiting thread writes the same report, with the events and
-open spans of the run, the replay command and the summary, and ends the process with exit 4 and no exit handler. It asks
-for each lock 200 ms at most, since the stopped thread keeps those it held, and leaves out what lies behind one it does
-not get. A report that takes 30 seconds all the same is ended by `SIGALRM`, whose handler writes one fixed line and
-exits 4.
+handler hands the signal's number, and the bytes of memory its thread was refused last, to a thread that has waited
+since `main`, and stops its own thread for good, since nothing the signal interrupted can be trusted to unwind. The
+waiting thread writes the same report, with the events and open spans of the run, the replay command and the summary,
+and ends the process with exit 4 and no exit handler. It asks for each lock 200 ms at most, since the stopped thread
+keeps those it held, and leaves out what lies behind one it does not get. A report that takes 30 seconds all the same is
+ended by `SIGALRM`, whose handler writes one fixed line and exits 4.
 
 ### Data-oriented layout
 

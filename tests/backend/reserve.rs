@@ -2,7 +2,7 @@
 //! sees them: this one never draws on them. What they answer is tested in the file itself, and what the real `nya` does
 //! when the machine refuses it memory in `tests/cli/executable.rs` and `tests/lsp/language_server.rs`.
 
-use harness::reserve::{is_refused, refusal_aborted, refusal_take, report_begin, without};
+use harness::reserve::{is_refused, refusal_take, report_begin, unanswered_take, without};
 
 /// More than the address space of a process.
 const WANTED_BYTES: usize = 1 << 48;
@@ -18,5 +18,5 @@ fn a_binary_with_another_allocator_never_draws_on_the_reserves() {
     drop(report);
     assert!(!is_refused());
     assert_eq!(refusal_take(), None);
-    assert_eq!(refusal_aborted("SIGABRT"), None);
+    assert_eq!(unanswered_take(), 0);
 }

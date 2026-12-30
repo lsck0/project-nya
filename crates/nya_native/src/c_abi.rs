@@ -8,6 +8,7 @@ use std::ops::Range;
 use crate::NativeError;
 pub use crate::clang::NONE;
 use crate::clang::Slice;
+use crate::reserve::unanswered_take;
 
 /// The largest type described, far past any C object and small enough that its bits count in a `u64`.
 const C_TYPE_BYTES_MAX: u64 = 1 << 48;
@@ -279,6 +280,7 @@ impl CSignatures {
             signatures_count: self.signatures.len(),
         };
         let mut slices = Slices::default();
+        let _outlived = unanswered_take();
         // SAFETY: `check` held every id and range the shim follows, the tables outlive the call, their rows are
         // the shim's own, declared here and written into its `tables.h`, and the shim keeps no pointer to them.
         let answer = unsafe { nya_c_abi_classify(&request, &mut slices) };

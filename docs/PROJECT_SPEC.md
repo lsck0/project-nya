@@ -11493,11 +11493,11 @@ Requirement ids point to where the rule lives now.
   symbol of a member, by an edit of its own or of what its signatures name. Without that the language server reports a
   mistake of a name whose last use the same edit takes, which `nya check` does not.
 - 2026-12-30, the frozen gate test `a_binary_that_does_not_name_the_arena_does_not_have_it`, decided by the agent, under
-  the principles of Development's honesty rules: the test turns the arena on, is refused, and wanted every counter at 0, while
-  COMPILER_SPEC, The memory system, counts that refusal, so it could never pass. It now wants `refused: 1` and every
-  other counter at 0, and it runs in a process of its own, since the counters are the process's and a build of another
-  test takes them. Its hash in `benches/budgets.toml` is new. Rejected: to leave the refusal out of the counters, which
-  would hide from a trace that LLVM ran on the system's allocator.
+  the principles of Development's honesty rules: the test turns the arena on, is refused, and wanted every counter at 0,
+  while COMPILER_SPEC, The memory system, counts that refusal, so it could never pass. It now wants `refused: 1` and
+  every other counter at 0, and it runs in a process of its own, since the counters are the process's and a build of
+  another test takes them. Its hash in `benches/budgets.toml` is new. Rejected: to leave the refusal out of the
+  counters, which would hide from a trace that LLVM ran on the system's allocator.
 - 2026-12-30, memory the machine refuses, decided by the agent, under the principles of COMPILER_SPEC, The memory system
   and Failure modes 9, which want an internal error that names the bytes and a server that ends the check alone. Rust's
   allocator must not unwind and its failure hook is unstable, so `crates/nya_native/src/reserve.rs` answers a refused
@@ -11507,7 +11507,7 @@ Requirement ids point to where the rule lives now.
   reader of a stopped session waits 200 ms for a lock, and the `SIGALRM` of a report that hangs exits 4 with a fixed
   line instead of 142. 64 KiB stay back on glibc's heap, whose own refusal ends the process. A report is written once
   for a message without its digits, so that refusals of many sizes make one. The trace of a run is copied out only for
-  `-compiler_trace`. `component.linking` gives 600 lines at an unchanged total, 12,000 to 11,400: 400 to
+  `-compiler_trace`. `component.linking` gives 600 lines at an unchanged total, 11,548 to 10,948: 400 to
   `component.nya_native`, 5,850 to 6,250, and 200 to `component.harness`, 4,501 to 4,701. Rejected: a larger reserve in
   every command, which a limit on the address space counts though nothing uses it; and to end the refused thread, whose
   locks the others would wait for.
@@ -11518,11 +11518,17 @@ Requirement ids point to where the rule lives now.
   many are missing, where the command ended with exit 3. Halves, since the last thread that starts under a limit leaves
   the work no memory. The transport of `nya lsp` needs its 3 threads and still ends with exit 3 without them. Rejected:
   a line on standard error for fewer threads, since the answer is the same and only later.
-- 2026-12-30, refused memory after its review, decided by the agent, under the principles of Failure modes 9: the C half
-  of LLVM's arena keeps the bytes of the last refused call of the `malloc` family, since LLVM and clang abort by
-  themselves, and a report names them for `SIGABRT` alone. A crash report takes the last 4,096 events and 1 MiB of their
-  texts, writes its events one on a line instead of from one tree, and is left out where its reserves have no room, so
-  that it never ends `nya lsp`. The arena is taken only where twice as much could be mapped, as the server's reserve is,
-  and keeps no surplus of its alignment: with 520 MiB of room one slice took 512. `component.linking`
-  gives 100 lines more at an unchanged total, 11,400 to 11,300: 50 to `component.nya_native`, 6,250 to 6,300, and 50 to
-  `component.harness`, 4,701 to 4,751. Rejected: a larger reserve for the report, which every command would hold.
+- 2026-12-30, refused memory after its reviews, decided by the agent, under the principles of Failure modes 9: each
+  thread keeps the bytes of its last call that stayed refused, of Rust's allocator or of the C half of LLVM's arena,
+  since LLVM and clang abort by themselves, and the signal handler hands them over with the signal, whose report names
+  them for `SIGABRT` alone. They are dropped where the thread goes on without the memory, so that no later abort is
+  named after them. A read that the machine refuses its room is refused memory, not an unreadable file. `nya lsp`
+  answers a message with an error under the id `null` and skips it where the machine does not give four times its bytes,
+  since its parse copies the text and could not be refused. A crash report takes the last 4,096 events and 1 MiB of
+  their texts, writes its events one on a line instead of from one tree, and is left out where its reserves have no
+  room, so that it never ends `nya lsp`. The arena is taken only where twice as much could be mapped, as the server's
+  reserve is, before the parts go to the workers, and keeps no surplus of its alignment: with 520 MiB of room one slice
+  took 512. `component.linking` gives 164 lines more at an unchanged total, 10,948 to 10,784: 85 to
+  `component.nya_native`, 6,250 to 6,335, and 79 to `component.harness`, 4,701 to 4,780. Rejected: a larger reserve for
+  the report, which every command would hold; and one value for the process, which named an abort after memory that
+  another thread was refused or that LLVM's `std::stable_sort` had done without.

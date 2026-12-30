@@ -1,10 +1,11 @@
-// The signal handler of COMPILER_SPEC, The crash funnel: a thread a fatal signal stops hands the signal's number to the
-// thread waiting in `nya_signal_wait`, which writes the report in ordinary code, and never runs on. The handler calls
-// only what POSIX lists as async-signal-safe and runs on the alternate stack Rust's runtime gives every thread, so an
-// overflowed stack is reported too.
+// The signal handler of COMPILER_SPEC, The crash funnel: a thread a fatal signal stops hands the signal's number, and
+// the bytes of memory it was refused last, to the thread waiting in `nya_signal_wait`, which writes the report in
+// ordinary code, and never runs on. The handler calls only what POSIX lists as async-signal-safe and runs on the
+// alternate stack Rust's runtime gives every thread, so an overflowed stack is reported too.
 
 #include <errno.h>
 #include <fcntl.h>
+#include <limits.h>
 #include <pthread.h>
 #include <signal.h>
 #include <stddef.h>
@@ -22,11 +23,20 @@ static const char REPORT_LATE[] = "nya: internal error: a signal stopped the com
 static struct sigaction previous[FATAL_COUNT];
 static struct sigaction previous_alarm;
 static int channel[2] = {-1, -1};
+// Called on the stopped thread, and touches thread-local words alone.
+static size_t (*refused_bytes_take)(void);
+
+struct Stop {
+    size_t refused_bytes;
+    int number;
+};
+// So that no write is split between two threads that stop at once.
+_Static_assert(sizeof(struct Stop) <= _POSIX_PIPE_BUF, "a stop is written whole");
 
 static void signal_hand_over(int number) {
-    unsigned char byte = (unsigned char)number;
+    struct Stop stop = {.refused_bytes = refused_bytes_take(), .number = number};
     alarm(REPORT_SECONDS_MAX);
-    if (write(channel[1], &byte, 1) != 1) {
+    if (write(channel[1], &stop, sizeof(stop)) != sizeof(stop)) {
         signal(number, SIG_DFL);
         raise(number);
         return;
@@ -50,8 +60,9 @@ void nya_signals_release(void) {
     sigaction(SIGALRM, &previous_alarm, NULL);
 }
 
-// Installs the handler, returning 0 or the errno of what failed.
-int nya_signals_watch(void) {
+// Installs the handler, which asks `take` for the bytes, returning 0 or the errno of what failed.
+int nya_signals_watch(size_t (*take)(void)) {
+    refused_bytes_take = take;
     if (channel[0] < 0 && pipe(channel) != 0) {
         return errno;
     }
@@ -82,21 +93,23 @@ int nya_signals_watch(void) {
     return 0;
 }
 
-// Waits for a stopped thread and returns its signal's number, 0 when the channel fails. The calling thread blocks the
-// signals for itself, so a fault while it reports ends the process at once.
-int nya_signal_wait(void) {
+// Waits for a stopped thread and returns its signal's number, 0 when the channel fails, and the bytes it was refused in
+// `refused_bytes`. The calling thread blocks the signals for itself, so a fault while it reports ends the process at
+// once.
+int nya_signal_wait(size_t *refused_bytes) {
     sigset_t blocked;
     sigemptyset(&blocked);
     for (size_t index = 0; index < FATAL_COUNT; index++) {
         sigaddset(&blocked, FATAL[index]);
     }
     pthread_sigmask(SIG_BLOCK, &blocked, NULL);
-    unsigned char byte = 0;
+    struct Stop stop = {0};
     ssize_t count;
     do {
-        count = read(channel[0], &byte, 1);
+        count = read(channel[0], &stop, sizeof(stop));
     } while (count < 0 && errno == EINTR);
-    return count == 1 ? byte : 0;
+    *refused_bytes = stop.refused_bytes;
+    return count == sizeof(stop) ? stop.number : 0;
 }
 
 // The name of a signal the handler takes, NULL for any other.

@@ -46,7 +46,7 @@ use harness::jobs::{
 };
 use harness::log::Level;
 use harness::meter::{Owner, owner_enter};
-use harness::reserve;
+use harness::reserve::{self, ThreadStop};
 use harness::sim::{ArgumentsNotUtf8, Console, Platform, ProcessCommand, ProcessStream, Seed, StreamEnd};
 use harness::trace::{self, SessionOptions};
 use lsp::language_server::{self, Frame, Settings};
@@ -153,10 +153,10 @@ fn signal_watch(
     let watch = SignalWatch::install()?;
     let (arguments, platform, counts) = (arguments.to_vec(), platform.clone(), counts.clone());
     jobs::detached_thread_start("nya-signals", move || {
-        if let Some(signal) = nya_native::signal_wait() {
+        if let Some(stop) = nya_native::signal_wait() {
             // The thread the signal stopped may have been refused memory, and this one after it.
             let _reserve = reserve::report_begin();
-            let end = || signal_end(signal, &arguments, &platform, build_metadata, started_ns, counts);
+            let end = || signal_end(stop, &arguments, &platform, build_metadata, started_ns, counts);
             // A panic would leave nobody to end the process.
             nya_native::process_exit(catch_unwind(AssertUnwindSafe(end)).unwrap_or(EXIT_INTERNAL));
         }
@@ -164,10 +164,10 @@ fn signal_watch(
     Ok(watch)
 }
 
-/// Ends the line whose thread `signal` stopped as an internal error, Failure modes 9: the report, the replay line, the
+/// Ends the line whose thread a signal stopped as an internal error, Failure modes 9: the report, the replay line, the
 /// summary and exit 4. The stopped thread never runs on, so nothing else ends the line.
 fn signal_end(
-    signal: &str,
+    stop: ThreadStop,
     arguments: &[String],
     platform: &Platform,
     build_metadata: &BuildMetadata,
@@ -184,7 +184,7 @@ fn signal_end(
     // A signal outside the crash funnel's `catch` has no project yet: its report goes under the current directory.
     let root = platform.environment.current_directory().unwrap_or_default();
     let outside = CrashContext { compiler_version: build_metadata.line(), command: arguments.to_vec(), seed, root };
-    let (message, report) = crash::signal_report(signal, outside, platform);
+    let (message, report) = crash::signal_report(stop, outside, platform);
     let name = command_name(arguments).map_or("nya".to_owned(), |name| format!("nya {name}"));
     output.internal_error(&name, &message, &report, &replay_line(arguments, seed_given.is_none().then_some(seed)));
     line_end(arguments, platform, started_ns, &output, EXIT_INTERNAL)

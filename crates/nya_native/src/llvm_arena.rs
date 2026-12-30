@@ -6,7 +6,7 @@
 //! `nya_arena_functions`, which a binary that links it exports and this crate looks up by name, so that no symbol of it
 //! is named here and no binary is made to link it by this crate.
 
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::ffi::{c_char, c_int, c_void};
 use std::marker::PhantomData;
 use std::ptr::null_mut;
@@ -18,6 +18,8 @@ mod arena_counts;
 
 pub use arena_counts::ArenaCounts;
 
+use crate::reserve::unanswered_take;
+
 /// Two under `protect`, used in turn, so that the last part's slice is unreadable during this one.
 pub const SLICES_PER_THREAD: usize = 2;
 
@@ -28,7 +30,7 @@ struct ArenaFunctions {
     enable: extern "C" fn(slices: u32, protect: c_int, forget: c_int, stats: c_int) -> c_int,
     slices_per_thread: extern "C" fn() -> c_int,
     forgets: extern "C" fn() -> c_int,
-    refused_bytes: extern "C" fn() -> usize,
+    refused_bytes: extern "C" fn() -> *const Cell<usize>,
     counts: extern "C" fn(out: *mut ArenaCounts),
     counter_offset: extern "C" fn(name: *const c_char) -> isize,
     slice_take: extern "C" fn() -> c_int,
@@ -102,9 +104,11 @@ fn arena_prepared_enable() {
     });
 }
 
-/// The bytes of the last call of the C `malloc` family that the machine refused; 0 for none.
-pub(crate) fn call_refused_bytes() -> usize {
-    functions().map_or(0, |functions| (functions.refused_bytes)())
+/// Where the C++ half keeps the bytes of the calling thread's last call that stayed refused; `None` without it.
+pub(crate) fn thread_refused_bytes() -> Option<&'static Cell<usize>> {
+    // SAFETY: a word of the calling thread, zeroed at its start, that no other reads. The reference cannot leave the
+    // thread, and both halves only load and store through it.
+    functions().map(|functions| unsafe { &*(functions.refused_bytes)() })
 }
 
 /// Whether the last `arena_enable` found no arena to turn on.
@@ -174,6 +178,7 @@ impl ArenaPart {
     /// `None` where the process runs without the arena, or no slice is left.
     pub fn open() -> Option<Self> {
         arena_prepared_enable();
+        let _outlived = unanswered_take();
         let functions = functions()?;
         let count = usize::try_from((functions.slices_per_thread)())
             .ok()
@@ -327,6 +332,7 @@ mod tests {
     //! function static is made once by one of a hundred threads. The allocator of Rust in this binary is glibc's under
     //! its internal names, `memory.rs`'s counting allocator over `GlibcAllocator`, which the arena does not answer.
 
+    use std::alloc::{GlobalAlloc, Layout};
     use std::ffi::{c_int, c_void};
     use std::hint::black_box;
     use std::sync::Arc;
@@ -336,6 +342,7 @@ mod tests {
 
     use super::{
         ArenaCounts, ArenaPart, ArenaSettings, arena_counters_take, arena_enable, arena_test_enable, functions,
+        unanswered_take,
     };
 
     // SAFETY: the C library's and the C++ runtime's, which `llvm_arena.cpp` defines with these signatures.
@@ -578,28 +585,105 @@ mod tests {
             fn realloc(block: *mut c_void, bytes: usize) -> *mut c_void;
         }
         in_child("a_refused_call_of_the_c_family_is_kept_for_the_report", || {
-            let kept = || crate::reserve::refusal_aborted("SIGABRT").map(|refusal| refusal.wanted_bytes);
             let refused_each = || {
                 // SAFETY: each call is refused, so it gives no block and leaves the small one as it is.
                 unsafe {
                     assert!(black_box(malloc(WANTED_BYTES + 1)).is_null());
-                    assert_eq!(kept(), Some(WANTED_BYTES + 1));
+                    assert_eq!(unanswered_take(), WANTED_BYTES + 1);
                     assert!(black_box(calloc(2, WANTED_BYTES + 2)).is_null());
-                    assert_eq!(kept(), Some(2 * (WANTED_BYTES + 2)));
+                    assert_eq!(unanswered_take(), 2 * (WANTED_BYTES + 2));
                     assert!(black_box(aligned_alloc(64, WANTED_BYTES + 64)).is_null());
-                    assert_eq!(kept(), Some(WANTED_BYTES + 64));
+                    assert_eq!(unanswered_take(), WANTED_BYTES + 64);
                     let small = black_box(malloc(24));
                     assert!(black_box(realloc(small, WANTED_BYTES + 3)).is_null());
-                    assert_eq!(kept(), Some(WANTED_BYTES + 3));
+                    assert_eq!(unanswered_take(), WANTED_BYTES + 3);
                     free(small);
                 }
             };
-            assert_eq!(kept(), None);
+            assert_eq!(unanswered_take(), 0);
             refused_each();
             arena_test_enable();
             let part = ArenaPart::open().expect("a slice is left");
             refused_each();
             drop(part);
+        });
+    }
+
+    /// What the crash funnel says a thread was refused that ran `work` and then met `abort`, 0 for nothing.
+    #[cfg(feature = "signal")]
+    fn abort_refused_bytes(work: fn()) -> usize {
+        harness::jobs::detached_thread_start("stopped", move || {
+            work();
+            std::process::abort();
+        })
+        .expect("a thread starts");
+        // On a thread of its own, since the wait blocks the signals of the thread and of those it starts.
+        let stop = harness::jobs::deep_stack_run(crate::signal_wait).expect("the thread stops");
+        assert_eq!(stop.signal, "SIGABRT");
+        let named = stop.refusal().map_or(0, |refusal| refusal.wanted_bytes);
+        assert_eq!(named, stop.refused_bytes);
+        named
+    }
+
+    /// An abort is named after the memory its own thread was refused last, and after none that the thread outlived or
+    /// another thread was refused, in Rust's allocator as in the C one.
+    #[cfg(feature = "signal")]
+    #[test]
+    fn an_abort_is_named_after_a_refusal_of_its_own_thread_that_it_did_not_outlive() {
+        const WANTED_BYTES: usize = 1 << 47;
+        fn c_refused() {
+            // SAFETY: the call is refused, so it gives no block.
+            assert!(black_box(unsafe { malloc(WANTED_BYTES) }).is_null());
+        }
+        fn rust_refused() {
+            let allocator = crate::reserve::ReservedAllocator(super::GlibcAllocator);
+            let layout = Layout::from_size_align(WANTED_BYTES + 1, 8).expect("a layout of a test");
+            // SAFETY: the call is refused, so it gives no block.
+            assert!(black_box(unsafe { allocator.alloc(layout) }).is_null());
+        }
+        fn part_run() {
+            drop(ArenaPart::open().expect("a slice is left"));
+        }
+        in_child("an_abort_is_named_after_a_refusal_of_its_own_thread_that_it_did_not_outlive", || {
+            arena_test_enable();
+            let _watch = crate::SignalWatch::install().expect("the handler is installed");
+            let mut wrong = Vec::new();
+            let mut check = |name: &str, work: fn(), wanted_bytes: usize| {
+                let named = abort_refused_bytes(work);
+                if named != wanted_bytes {
+                    wrong.push(format!("{name}: {named} bytes, not {wanted_bytes}"));
+                }
+            };
+            check("no refusal", || {}, 0);
+            check("a refusal of C", c_refused, WANTED_BYTES);
+            check("a refusal of Rust", rust_refused, WANTED_BYTES + 1);
+            c_refused();
+            check("a refusal of C on another thread", || {}, 0);
+            rust_refused();
+            check("a refusal of Rust on another thread", || {}, 0);
+            let outlived_c = || {
+                c_refused();
+                part_run();
+            };
+            check("a refusal of C before a part", outlived_c, 0);
+            let outlived_rust = || {
+                rust_refused();
+                part_run();
+            };
+            check("a refusal of Rust before a part", outlived_rust, 0);
+            let caught = || {
+                rust_refused();
+                let _ended = crate::reserve::refusal_take();
+            };
+            check("a refusal whose work ended", caught, 0);
+            let escaped = || {
+                let _part = ArenaPart::open();
+                rust_refused();
+                // The arena itself aborts, for the part inside a part.
+                part_run();
+            };
+            check("a refusal before the arena's own abort", escaped, 0);
+            assert!(wrong.is_empty(), "{wrong:#?}");
         });
     }
 

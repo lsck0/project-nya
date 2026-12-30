@@ -103,6 +103,10 @@ bool mode_protect, mode_forget;
 THREAD_STATE Arena *open_arena;
 THREAD_STATE Arena *paused_arena;
 THREAD_STATE uint32_t pause_depth;
+// The bytes of the thread's last call that stayed refused, of this family or of Rust's allocator, which writes them
+// here too: 0 once the thread went on without the memory. LLVM and clang end the process for most of theirs by an
+// `abort`.
+THREAD_STATE size_t refused_bytes;
 
 constexpr uint32_t class_units(uint32_t size_class) {
     if (size_class < 8) return size_class + 1;
@@ -186,12 +190,8 @@ inline void *block_alloc(Arena *arena, size_t size) {
     return class_page_begin(arena, size_class);
 }
 
-// The bytes of the last call of the family that glibc refused, 0 for none: LLVM and clang end the process for most of
-// them by an `abort` of their own, whose report names it.
-std::atomic<size_t> refused_bytes;
-
 __attribute__((cold, noinline)) void *refused(size_t size) {
-    refused_bytes.store(size, std::memory_order_release);
+    refused_bytes = size;
     return nullptr;
 }
 
@@ -254,7 +254,7 @@ bool spare_give(size_t wanted) {
 
 [[noreturn]] void escape_abort(const char *message) {
     (void)!write(STDERR_FILENO, message, strlen(message));
-    refused_bytes.store(0); // of an earlier call, which this abort is not for
+    refused_bytes = 0; // of a call the thread outlived, which this abort is not for
     abort();
 }
 
@@ -387,7 +387,7 @@ int nya_arena_enable(uint32_t slices_wanted, int protect, int forget, int stats)
 
 int nya_arena_slices_per_thread() { return range_bytes.load(std::memory_order_acquire) == 0 ? 0 : mode_protect ? 2 : 1; }
 int nya_arena_forgets() { return mode_forget; }
-size_t nya_arena_refused_bytes() { return refused_bytes.load(std::memory_order_acquire); }
+size_t *nya_arena_refused_bytes() { return &refused_bytes; }
 
 // What every counter gained since the last call, into `out`, a `uint64_t` for each field of `ArenaCounts` in its order.
 void nya_arena_counts_take(ArenaCounts *out) {
@@ -639,7 +639,7 @@ struct ArenaFunctions {
     int (*enable)(uint32_t, int, int, int);
     int (*slices_per_thread)();
     int (*forgets)();
-    size_t (*refused_bytes)();
+    size_t *(*refused_bytes)();
     void (*counts)(ArenaCounts *);
     long (*counter_offset)(const char *);
     int (*slice_take)();

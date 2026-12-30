@@ -8,6 +8,8 @@ use std::ffi::{CString, c_char, c_void};
 use std::panic::{AssertUnwindSafe, catch_unwind, resume_unwind};
 use std::sync::Arc;
 
+use crate::reserve::unanswered_take;
+
 /// The devenv's clang resource headers and C library headers, which `build.rs` records.
 // temporary(devenv_c_headers): until P8
 pub const CLANG_HEADERS: &str = env!("NYA_CLANG_HEADERS");
@@ -449,6 +451,7 @@ pub fn header_read(header: &str, root: &str, arguments: &[String], ask: &dyn Fn(
     let pointers: Vec<*const c_char> = texts.iter().map(|text| text.as_ptr()).collect();
     let asked = RefCell::new(Asked { ask, kept: Vec::new(), panic: None });
     let mut tables = Tables::default();
+    let _outlived = unanswered_take();
     // SAFETY: every pointer is to a local that outlives the call, and `file_ask` matches the context it is given.
     let handle = unsafe {
         nya_clang_header_read(
