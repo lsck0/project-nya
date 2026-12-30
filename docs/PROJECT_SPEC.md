@@ -11625,7 +11625,18 @@ Requirement ids point to where the rule lives now.
   text with the arguments as its defaults, which parses it once more for each scope and gives every error a place that
   is not in the source; and refusing to check a file with a parameter that has no default, which would leave a library
   unchecked until something imports it. Still at P5: the parameters of a file that is read by its outline, those of
-  `std/` among them, a `scope` as a parameter, a scope in place in a body and `meta.declarations`, R-238.
+  `std/` among them, a `scope` as a parameter and a `type`, whose word is refused as a form of P3 until then, an import
+  with arguments inside an expression, where `scope "lib/ring"(.{ ... }).Ring` names a type in place, a scope in place
+  in a body and `meta.declarations`, R-238.
+- 2026-12-30, where scopes that follow from themselves end, decided by the agent, under the principles of R-198, R-311
+  and R-337 (no crash on a program): R-229 states no limit on the sets of arguments a program writes, so there is none.
+  An import counts only where it stands again in a scope that it made, and has to come back to equal arguments within
+  256 of them, else it is `N0050`. What a declaration needs is read as the files are written, so a circle of imports
+  whose arguments read each other is one `N0041`, found before anything runs. One that comes back under arguments that
+  it computes from its own parameters is `N0050` at that import. Rejected: 256 scopes of one file, which refused a
+  program that writes 300 imports; a bound on how deep a scope is made from another alone, since two imports that each
+  add to a parameter give twice as many at each level; and the needs under each set of arguments, whose graph has no end
+  where the arguments have none.
 - 2026-12-30, `component.type_checker` raised from 25,000 to 26,460 lines and `component.queries` from 3,700 to 4,220,
   and `component.linking` lowered from 10,298 to 8,318, the total unchanged, decided by the agent as COMPILER_SPEC, Line
   budgets, allows. Scope parameters bring the checker to 26,447 lines and the queries to 4,213. Linking measures 969 and

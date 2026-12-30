@@ -24,8 +24,8 @@ The designer's orders in force, in their own words, and the order of work they g
 - "write them into the todo for a later session and stop for now", of the rest of `fix-calls`.
 - "No actually yeah let's do that 5 work trees. 5 features / bugs at once", "Work ONLY on the compiler", "(that includes
   compiler tooling ofc)", and two special worktrees beside the five, "on the shorthand case and if syntax and then on
-  scope parameters (ie scope name(config: asdf =... );", all of 2026-12-30. So step 4 and scope parameters, R-229, run
-  now, ahead of the refactor.
+  scope parameters (ie scope name(config: asdf =... );", all of 2026-12-30. So step 4 runs now,
+  ahead of the refactor; the scope parameters, R-229, are built but for what waits for P5.
 - `README.md` is the designer's own.
 
 What stands on `master`:
@@ -985,6 +985,15 @@ find the cause.
 What stood here before the review of 2026-12-26, corrected where the review found it stale. A line that Bugs, Error
 messages, Tests or Speed has too is worked on from there.
 
+Left of the scope parameters, R-229, all small:
+
+- [ ] The note that names the arguments an error stands under, ``in `ring(n = 4)` ``, is not in the short output, which
+  writes the places an error names and none of its notes, `diagnostic.rs`, `render_short`. The same error of two scopes
+  of one file reads there as one error.
+- [ ] `parameter_set_by` and `item_parameter`, `check/scope_parameters.rs`, search the literal's names once for each
+  argument, and `import_prefix_build` copies the arguments before it once for each parameter whose type names another:
+  a scope line of many parameters costs their square.
+
 Designer's order of 2026-12-26:
 
 - [ ] `lib/std/meta.nl` moves into `lib/language/`, as `lib/language/meta.nl`: reflection and compile time are the
@@ -1765,7 +1774,7 @@ named here and on one named here that checks clean:
 `db/storage.nl`, `db/writer.nl`, `environment.nl`, `error.nl`, `file.nl`, `flags.nl`, `geometry/height.nl`,
 `geometry/spatial/search.nl`, `geometry/tile.nl`, `gpu.nl`, `handle.nl`, `hash.nl`, `heap.nl`, `hot.nl`, `html.nl`,
 `http/auth/answers.nl`, `http/auth/attestation.nl`, `http/auth/files.nl`, `http/auth/mail.nl`,
-`http/auth/mail_routes.nl`, `http/auth/provider_routes.nl`, `http/auth/routes.nl`, `http/auth/session_sockets.nl`,
+`http/auth/provider_routes.nl`, `http/auth/routes.nl`, `http/auth/session_sockets.nl`,
 `http/auth/signed_in.nl`, `http/client.nl`, `http/cookie.nl`, `http/cross_origin.nl`, `http/exchange.nl`,
 `http/guard.nl`, `http/headers.nl`, `http/idempotency.nl`, `http/message.nl`, `http/multipart.nl`, `http/network.nl`,
 `http/openapi.nl`, `http/permissions.nl`, `http/plain.nl`, `http/request.nl`, `http/response.nl`, `http/route.nl`,
@@ -1819,7 +1828,6 @@ build the form or refuse it as "not supported yet". Each false answer is older t
 of each form:
 
 - `accounts/model.nl:32`, the parameter of a distinct type, `distinct(M: type)`: "takes 0 arguments, given 1".
-- `http/auth/mail_routes.nl:36`, an argument of the scope read in its declarations: "no value named".
 - `process.nl:205`, `context` without an import, R-200: "no scope or value named".
 - `crypto/signature.nl:65`, an `@implicit` conversion function, `Slice(*u8)` into `Sensitive`, R-279: "expected
   `Sensitive`".
@@ -1846,6 +1854,6 @@ For the designer. Each has a recommendation, and work that does not depend on on
 
 2026-12-30, at work. `cargo xtask ci full` ran on `892e8f5c0`, 63 minutes beside other work: one failure, a stale test
 of `tests/cli`, repaired since. Its wall-time clauses did not run. Step 1 of Order of work has landed but for the order
-of `Option` and the red tests; the short `if` stands on `feat/short-case-if` and R-229 on `feat/scope-parameters`, each
-in a worktree under `.claude/worktrees/`. An entry under Bugs goes when its branch lands. `cargo test --test cli` runs
-beside each `cargo xtask ci fast`, which leaves it out.
+of `Option` and the red tests; the short `if` stands on `feat/short-case-if`, in a worktree under `.claude/worktrees/`.
+An entry under Bugs goes when its branch lands. `cargo test --test cli` runs beside each `cargo xtask ci fast`, which
+leaves it out.

@@ -4220,7 +4220,9 @@ const ring := scope "lib/ring"(.{ slots = 1024 });
       arguments are two instances, and an engine singleton that must be one says so with `@single` on the line after its
       scope line, R-238, which makes a second set of arguments an error naming both imports. Of two `@single` instances
       the error stands at the later import in a depth-first walk from the root in import line order, the earlier a
-      secondary span.
+      secondary span. A program writes as many sets of arguments as it likes. An import that stands again in what it
+      gives, each time under other arguments, `scope ring(n: u64); const s := scope "ring"(.{ n = n + 1 });`, has to
+      come back to equal ones within 256 scopes, and is an error at the import otherwise, as R-311 ends instances.
 - [ ] **R-228** A library check, `std/check`, not the language: a module whose path has a segment `internal` is
       importable only from modules under the directory that holds that segment, as in Go, so a package keeps helpers
       private without a second visibility keyword. That it needs nothing more is the acceptance test of R-246 and R-248.
