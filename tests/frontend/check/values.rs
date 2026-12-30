@@ -162,7 +162,12 @@ fn a_part_of_a_type_past_the_largest_size_is_one_error_behind_a_pointer() {
         assert!(codes, "{statement}: {diagnostics:?}");
     }
     let big = "const Big := struct(T: type) { a: T[1048576]; last: u8; };\n\
+               const Box := struct(T: type) { value: ?*T; last: u8; };\n\
                const Pair := struct(T: type) { left: T; right: ?*Pair(T); };\n\
+               const Use := struct(T: type) { inner: ?*Pair(Box(T)); left: T; };\n\
+               const List := struct(T: type) { items: Slice(*mut T); };\n\
+               const Entry := struct(K: type, V: type) { key: K; value: V; };\n\
+               const Map := struct(K: type, V: type) { entries: List(Entry(K, V)); count: u64; };\n\
                const Tag := struct(T: type) { last: u8; };";
     for ([taken, given, read], errors) in [
         (["$P", "?*D", "if let .some(held) := deep { return held.last; }"], 1),
@@ -172,6 +177,8 @@ fn a_part_of_a_type_past_the_largest_size_is_one_error_behind_a_pointer() {
         (["Slice(*Big($T))", "Slice(*D)", "if deep[0].last > 0 { return 1; }"], 1),
         (["(*Big($T))[2]", "(*D)[2]", "if deep[0].last > 0 { return 1; }"], 1),
         (["$P", "Pair(*D)", "if deep.left.last > 0 { return 1; }"], 1),
+        (["$P", "Use(*D)", "if deep.left.last > 0 { return 1; }"], 1),
+        (["$P", "*Map(u64, *D)", "if deep.entries.items[0].value.last > 0 { return 1; }"], 1),
         (["fn() -> *Big($T)", "fn() -> *D", "if deep().last > 0 { return 1; }"], 1),
         (["$P", "Tag(D)", "if deep.last > 0 { return 1; }"], 0),
     ] {

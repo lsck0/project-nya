@@ -306,7 +306,10 @@ fn a_deep_type_behind_a_pointer_is_one_error_where_it_is_brought() {
         let checked = checked(&program(&declarations, ""));
         assert_eq!(checked.errors, [("N0050".to_owned(), "outer".to_owned())], "{value}: {:?}", checked.messages);
     }
-    let boxed = "const Box := struct(T: type) { value: ?*T; last: u8; };";
+    let boxed = "const Box := struct(T: type) { value: ?*T; last: u8; };\n\
+                 const List := struct(T: type) { items: Slice(*mut T); };\n\
+                 const Entry := struct(K: type, V: type) { key: K; value: V; };\n\
+                 const Map := struct(K: type, V: type) { entries: List(Entry(K, V)); count: u64; };";
     for (count, [taken, given, read]) in [
         (70, ["$P", "?*D", "if let .some(held) := deep { return held.last; }"]),
         (65, ["?*Box($T)", "?*D", "if let .some(held) := deep { return held.last; }"]),
@@ -315,6 +318,7 @@ fn a_deep_type_behind_a_pointer_is_one_error_where_it_is_brought() {
         (65, ["Slice(*Box($T))", "Slice(*D)", "if deep[0].last > 0 { return 1; }"]),
         (65, ["(*Box($T))[2]", "(*D)[2]", "if deep[0].last > 0 { return 1; }"]),
         (65, ["*Box($T)", "*D", "let copy := *deep; if copy.last > 0 { return 1; }"]),
+        (63, ["$P", "*Map(u64, *D)", "if deep.entries.items[0].value.last > 0 { return 1; }"]),
         (65, ["fn() -> *Box($T)", "fn() -> *D", "if deep().last > 0 { return 1; }"]),
     ] {
         let program = program(&format!("{boxed}\n{}", relayed(taken, &given.replace('D', &boxes(count)), read)), "");
@@ -332,7 +336,11 @@ fn a_deep_type_behind_a_pointer_is_one_error_where_it_is_brought() {
         boxes(70)
     );
     let growing = "const Nested := struct(T: type) { inner: ?*Nested(T[2]); last: T; };";
-    for (declared, given, marked) in [(growing, "*Nested(u8)", "Nested"), (far.as_str(), "*Far(u8)", "Far")] {
+    let mutual = "const Left := struct(T: type) { right: ?*Right(?T); last: T; };\n\
+                  const Right := struct(T: type) { left: ?*Left(T[2]); last: T; };";
+    for (declared, given, marked) in
+        [(growing, "*Nested(u8)", "Nested"), (mutual, "*Left(u8)", "Right"), (far.as_str(), "*Far(u8)", "Far")]
+    {
         let checked =
             checked(&program(&format!("{declared}\n{}", relayed("$P", given, "if deep.last > 0 { return 1; }")), ""));
         assert_eq!(checked.errors, [("N0050".to_owned(), marked.to_owned())], "{given}: {:?}", checked.messages);

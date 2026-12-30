@@ -30,7 +30,7 @@ use crate::database::{
 };
 use crate::diagnostic::{Code, Diagnostic, FileId, Span};
 use crate::expand::{self, Expanded, Expansion};
-use crate::instances::{HeldBy, has_grown_argument};
+use crate::instances::HeldBy;
 use crate::interpret::{BodyAsks, EntryRefusal, body_asks_set};
 use crate::lang::{self, Intrinsic, Scalar, TrapKind};
 use crate::layout::{self, LayoutKind};
@@ -1556,14 +1556,15 @@ fn unsized_type_brought(db: Db<'_>, instance: Instance) -> Option<Type> {
     if instance.arguments(db).is_empty() {
         return None;
     }
-    let mut brought = TypesBrought { types: [Type::ERROR; TYPES_BROUGHT_MAX], count: 0 };
+    let mut brought = TypesBrought { types: [TypeBrought::NONE; TYPES_BROUGHT_MAX], count: 0, followed: LED_BY_NONE };
     brought.instance_add(db, instance);
     let mut next = 0;
     while next < brought.count {
-        let written = brought.types[next];
+        let written = brought.types[next as usize].written;
         if layout::type_passes_size_max(db, written) {
             return Some(written);
         }
+        brought.followed = next;
         brought.held_add(db, written);
         next += 1;
     }
@@ -1573,19 +1574,35 @@ fn unsized_type_brought(db: Db<'_>, instance: Instance) -> Option<Type> {
 /// The types that an instance's arguments lead to through pointers, tuples, unions, functions and what a generic type
 /// holds of its own arguments, each once and nearest first. A type without arguments leads no further: what it points to
 /// is written at its declaration, and whoever reads that has the error itself. Of more than there is room for the rest
-/// is left out, for the instance and for whoever names it alike.
+/// is left out, for the instance and for whoever names it alike. The one at `followed` leads to those that are added.
 struct TypesBrought {
-    types: [Type; TYPES_BROUGHT_MAX],
-    count: usize,
+    types: [TypeBrought; TYPES_BROUGHT_MAX],
+    count: u32,
+    followed: u32,
 }
 
 const TYPES_BROUGHT_MAX: usize = 256;
 
+/// A type and the index of the one that led to it.
+#[derive(Clone, Copy)]
+struct TypeBrought {
+    written: Type,
+    led_by: u32,
+}
+const _: () = assert!(size_of::<TypeBrought>() == 8);
+
+const LED_BY_NONE: u32 = u32::MAX;
+
+impl TypeBrought {
+    const NONE: Self = Self { written: Type::ERROR, led_by: LED_BY_NONE };
+}
+
 impl TypesBrought {
     fn add(&mut self, written: Type) {
-        let is_known = written.as_scalar().is_some() || self.types[..self.count].contains(&written);
-        if !is_known && self.count < TYPES_BROUGHT_MAX {
-            self.types[self.count] = written;
+        let count = self.count as usize;
+        let is_known = self.types[..count].iter().any(|known| known.written == written);
+        if written.as_scalar().is_none() && !is_known && count < TYPES_BROUGHT_MAX {
+            self.types[count] = TypeBrought { written, led_by: self.followed };
             self.count += 1;
         }
     }
@@ -1609,6 +1626,7 @@ impl TypesBrought {
         }
     }
 
+    /// Adds what `written`, the type at `followed`, leads to in one step.
     fn held_add(&mut self, db: Db<'_>, written: Type) {
         if let TypeKey::KnownFunction(passed) = *written.key(db) {
             self.instance_add(db, passed);
@@ -1616,7 +1634,7 @@ impl TypesBrought {
             // What is too large over any argument or grows without end is an error of the declaration.
             let is_reported =
                 queries::declaration_layout(db, Instance::of(db, declaration)).kind == LayoutKind::TooLarge;
-            if !is_reported && !has_grown_argument(db, declaration) {
+            if !is_reported && !self.is_growing(db) {
                 arguments.read(db, |arguments| self.members_add(db, declaration, arguments));
             }
         } else {
@@ -1624,6 +1642,23 @@ impl TypesBrought {
                 self.add(part);
             }
         }
+    }
+
+    /// Whether the type constructor of the instance at `followed` grew its argument twice on the way there, as
+    /// `growth_find` asks of calls: one that grew a single time may as well end. The program's `growing_types` is no
+    /// question for a body's check, since a type may need a constant that needs the body.
+    fn is_growing(&self, db: Db<'_>) -> bool {
+        let mut grown = self.types[self.followed as usize];
+        let mut rounds = 0;
+        let mut led_by = grown.led_by;
+        while let Some(&before) = self.types.get(led_by as usize) {
+            led_by = before.led_by;
+            if is_argument_grown(db, before.written, grown.written) {
+                grown = before;
+                rounds += 1;
+            }
+        }
+        rounds >= 2
     }
 
     fn members_add(&mut self, db: Db<'_>, declaration: Declaration, arguments: &[Type]) {
@@ -1638,6 +1673,14 @@ impl TypesBrought {
             }
         }
     }
+}
+
+/// Whether two types are instances of one type constructor, `after` over an argument written over one of `before`.
+fn is_argument_grown(db: Db<'_>, before: Type, after: Type) -> bool {
+    let TypeKey::Instance { declaration, arguments: given } = *before.key(db) else { return false };
+    let TypeKey::Instance { declaration: held, arguments } = *after.key(db) else { return false };
+    let is_grown = |argument: Type| given.types(db).any(|given| argument != given && argument.names(db, given));
+    declaration == held && arguments.types(db).any(is_grown)
 }
 
 /// The types that a body reaches through a pointer, reading a part of one or stepping over one, and those that the

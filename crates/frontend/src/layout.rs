@@ -165,7 +165,7 @@ fn type_layout_among(db: Db<'_>, written: Type, within: &mut LayoutsWithin) -> A
             if is_too_deep(db, written) {
                 return Arc::new(TypeLayout::too_large());
             }
-            declaration_layout(db, Instance::new(db, *declaration, arguments.to_vec(db)))
+            declaration_layout(db, arguments.instance_of(db, *declaration))
         }
         // One bit a slot, in whole `u64` words, R-277.
         TypeKey::Storage { element, count } if element.as_scalar() == Some(Scalar::B1) => {
@@ -477,7 +477,7 @@ pub(crate) fn type_passes_size_max(db: Db<'_>, written: Type) -> bool {
 
 fn instance_passes_size_max(db: Db<'_>, written: Type) -> bool {
     let TypeKey::Instance { declaration, arguments } = written.key(db) else { return false };
-    declaration_passes_size_max(db, Instance::new(db, *declaration, arguments.to_vec(db)))
+    declaration_passes_size_max(db, arguments.instance_of(db, *declaration))
         && declaration_layout(db, Instance::of(db, *declaration)).kind != LayoutKind::TooLarge
 }
 

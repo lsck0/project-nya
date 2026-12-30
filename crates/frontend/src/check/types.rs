@@ -5,6 +5,8 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use harness::intern::{NameId, TypeId, TypePool};
+use harness::meter::{Owner, owner_enter};
+use salsa::{HashEqLike, Lookup};
 
 use super::generics::instance_function;
 use super::names::type_member_find;
@@ -150,6 +152,13 @@ impl TypeList {
         read(&few[..count])
     }
 
+    /// The instance of a declaration over the list, which is copied only where no instance is over an equal one yet.
+    pub(crate) fn instance_of(self, db: Db<'_>, declaration: Declaration) -> Instance {
+        self.read(db, |arguments| {
+            queries::salsa_ask(|| Instance::interned(db, declaration, ArgumentsRead { arguments }))
+        })
+    }
+
     pub fn types(self, db: Db<'_>) -> impl Iterator<Item = Type> + '_ {
         let mut list = self;
         std::iter::from_fn(move || {
@@ -161,6 +170,25 @@ impl TypeList {
             list = rest;
             Some(first)
         })
+    }
+}
+
+/// The arguments that an instance is looked up by. The copy that a new one keeps counts as the layout's, which asks.
+#[derive(Hash)]
+struct ArgumentsRead<'list> {
+    arguments: &'list [Type],
+}
+
+impl HashEqLike<ArgumentsRead<'_>> for Vec<Type> {
+    fn eq(&self, looked_up: &ArgumentsRead<'_>) -> bool {
+        self == looked_up.arguments
+    }
+}
+
+impl Lookup<Vec<Type>> for ArgumentsRead<'_> {
+    fn into_owned(self) -> Vec<Type> {
+        let _owner = owner_enter(Owner::Layout);
+        self.arguments.to_vec()
     }
 }
 
