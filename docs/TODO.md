@@ -41,8 +41,7 @@ What stands on `master`:
 
 What P0's exit waits for:
 
-- [ ] The refactor, every gate test of R-378 green. Ten that count allocator calls are red until it lands, and one is a
-  fault of its own, Bugs, Red tests of P0.
+- [ ] The refactor, every gate test of R-378 green. Ten that count allocator calls are red until it lands.
 - [ ] `nya-sim`, `crates/cli/src/bin/nya-sim.rs`, which the gate calls for and which does not exist.
 - [ ] The rows of `speedup_8`, and the ceilings of R-014 with `benches/compile_twins.rs`, which does not exist either.
 - [ ] A `cargo xtask ci full` with `gate: P0` in the header, after the gate itself fails on a red test, GATES-2, on an
@@ -1435,6 +1434,9 @@ Language server:
   `check/shaders.rs`, so a rename of one there would leave the checker behind. No rename in today's `std/gpu.nl` gets
   that far, since forms of a later phase in `std/` refuse it. The refusal is to come with the phase that lifts the last
   of them. The `main` of a `build.nl`, R-008, is refused as any program's is.
+- A request that the machine has no memory for is answered under `null`, and its client waits for its id for good, where
+  the id stands behind its parameters or past the first 4 KiB, `frame_skip` in `language_server.rs`.
+- A changed file whose read is refused memory keeps that error as its text until it changes again.
 - `textDocument/prepareRename` answers nothing where a rename is refused, and drops the reason, which the client shows
   only once the new name is typed. It also asks for no other file, so it can offer a name whose rename is refused.
 - A pipe named straight by an import hangs `nya check` and the server, A97; a rename leaves such a file out.

@@ -11507,8 +11507,8 @@ Requirement ids point to where the rule lives now.
   reader of a stopped session waits 200 ms for a lock, and the `SIGALRM` of a report that hangs exits 4 with a fixed
   line instead of 142. 64 KiB stay back on glibc's heap, whose own refusal ends the process. A report is written once
   for a message without its digits, so that refusals of many sizes make one. The trace of a run is copied out only for
-  `-compiler_trace`. `component.linking` gives 600 lines at an unchanged total, 11,548 to 10,948: 400 to
-  `component.nya_native`, 5,850 to 6,250, and 200 to `component.harness`, 4,501 to 4,701. Rejected: a larger reserve in
+  `-compiler_trace`. `component.linking` gives 600 lines at an unchanged total, 11,218 to 10,618: 400 to
+  `component.nya_native`, 6,160 to 6,560, and 200 to `component.harness`, 4,501 to 4,701. Rejected: a larger reserve in
   every command, which a limit on the address space counts though nothing uses it; and to end the refused thread, whose
   locks the others would wait for.
 - 2026-12-30, a command takes what the machine gives, decided by the agent, under the principles of COMPILER_SPEC, The
@@ -11521,14 +11521,18 @@ Requirement ids point to where the rule lives now.
 - 2026-12-30, refused memory after its reviews, decided by the agent, under the principles of Failure modes 9: each
   thread keeps the bytes of its last call that stayed refused, of Rust's allocator or of the C half of LLVM's arena,
   since LLVM and clang abort by themselves, and the signal handler hands them over with the signal, whose report names
-  them for `SIGABRT` alone. They are dropped where the thread goes on without the memory, so that no later abort is
-  named after them. A read that the machine refuses its room is refused memory, not an unreadable file. `nya lsp`
-  answers a message with an error under the id `null` and skips it where the machine does not give four times its bytes,
-  since its parse copies the text and could not be refused. A crash report takes the last 4,096 events and 1 MiB of
-  their texts, writes its events one on a line instead of from one tree, and is left out where its reserves have no
-  room, so that it never ends `nya lsp`. The arena is taken only where twice as much could be mapped, as the server's
-  reserve is, before the parts go to the workers, and keeps no surplus of its alignment: with 520 MiB of room one slice
-  took 512. `component.linking` gives 164 lines more at an unchanged total, 10,948 to 10,784: 85 to
-  `component.nya_native`, 6,250 to 6,335, and 79 to `component.harness`, 4,701 to 4,780. Rejected: a larger reserve for
-  the report, which every command would hold; and one value for the process, which named an abort after memory that
-  another thread was refused or that LLVM's `std::stable_sort` had done without.
+  them for `SIGABRT` alone. They are dropped where a part or a call of clang begins and where refused work ends, so that
+  no abort is named after memory another thread, part or call was refused; one that LLVM outlived earlier in the same
+  part or call may still be named, since nothing tells it from the one that ended the thread. The report of another
+  signal says that it came after a refusal, since clang uses some blocks unchecked. A read that the machine refuses its
+  room is refused memory, not an unreadable file. `nya lsp` answers a message with an error and skips it where the
+  machine does not give four times its bytes, since its parse copies the text and could not be refused; a document whose
+  change was skipped closes, since its text would stay behind the editor's. A refused read of one changed file is that
+  file's failed text alone, and an update refused elsewhere is taken again with the next message, before anything is
+  answered. A crash report takes the last 4,096 events and 1 MiB of their texts, writes its events one on a line instead
+  of from one tree, and is left out where its reserves have no room, so that it never ends `nya lsp`. The arena is taken
+  only where twice as much could be mapped, as the server's reserve is, before the parts go to the workers, and keeps no
+  surplus of its alignment: with 520 MiB of room one slice took 512. `component.linking` gives 170 lines more at an
+  unchanged total, 10,618 to 10,448: 85 to `component.nya_native`, 6,560 to 6,645, and 85 to `component.harness`, 4,701
+  to 4,786. Rejected: a larger reserve for the report, which every command would hold; and one value for the process,
+  which named an abort after memory that another thread was refused or that LLVM had done without in a part before.
