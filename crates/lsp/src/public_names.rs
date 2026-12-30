@@ -81,6 +81,18 @@ struct Unread {
 }
 const _: () = assert!(size_of::<Unread>() == 32);
 
+/// A listing under way. One that unwinds, refused memory, leaves its directory to be listed again.
+struct Listing<'names> {
+    names: &'names PublicNames,
+    directory: &'names Path,
+}
+
+impl Drop for Listing<'_> {
+    fn drop(&mut self) {
+        self.names.lock().listed_outdated.insert(self.directory.to_path_buf());
+    }
+}
+
 impl PublicNames {
     fn lock(&self) -> MutexGuard<'_, IndexedFiles> {
         lock(&self.files)
@@ -93,7 +105,9 @@ impl PublicNames {
             if !self.lock().listing_begin(directory) {
                 continue;
             }
+            let listing = Listing { names: self, directory };
             let found = project::scope_files(projects, directory);
+            std::mem::forget(listing);
             let mut indexed = self.lock();
             indexed.listed.insert(directory.to_path_buf(), found.range);
             for path in found.files {

@@ -93,8 +93,8 @@ const LENGTH_HEADER: &str = "content-length";
 
 /// What `frame_read` read, `End` where the input ends. `Refused` is a whole frame whose content is no message, or one
 /// that was skipped for want of memory: `answer` is the frame that answers it, and the next one can still be read.
-/// `closes` tells the server in its place that the document closed whose change was skipped, `DOCUMENT_SKIPPED`, since a
-/// later edit of a range would land in the wrong place of the text from before.
+/// `closes` tells the server in its place that the document closed whose text or change was skipped, `DOCUMENT_SKIPPED`,
+/// since a later edit of a range would land in the wrong place of the text from before.
 #[derive(Debug)]
 pub enum Frame {
     Message(Message),
@@ -106,7 +106,18 @@ pub enum Frame {
 /// the session at a content that is no message; this reads what is there, up to `FRAME_BYTES_MAX`, and answers such a
 /// content, COMPILER_SPEC, LSP and the tool surface, and skips one the machine has no memory for, `frame_skip`. An error
 /// is a header after which no next frame can be found.
+/// A client's own `DOCUMENT_SKIPPED` is dropped.
 pub fn frame_read(input: &mut dyn BufRead) -> io::Result<Frame> {
+    loop {
+        let frame = frame_next(input)?;
+        if !matches!(&frame, Frame::Message(Message::Notification(sent)) if sent.method == DOCUMENT_SKIPPED) {
+            return Ok(frame);
+        }
+        harness::log!(Level::Warn, "lsp.notification_refused", text = DOCUMENT_SKIPPED);
+    }
+}
+
+fn frame_next(input: &mut dyn BufRead) -> io::Result<Frame> {
     let _owner = owner_enter(Owner::LanguageServer);
     let invalid = |message: String| io::Error::new(io::ErrorKind::InvalidData, message);
     let mut length = None;
@@ -168,7 +179,8 @@ fn content_parse(content: &[u8]) -> Frame {
     }
 }
 
-/// The notification that ends a document whose change was skipped: its `uri`, and why, its `message`. No client sends it.
+/// The notification that ends a document whose text or change was skipped: its `uri`, and why, its `message`. It comes
+/// from `frame_skip` alone.
 const DOCUMENT_SKIPPED: &str = "$/nya/documentSkipped";
 /// How much of the head and of the end of a skipped content is read: what is large is a document's text between them.
 const SKIPPED_PART_BYTES: usize = 4 << 10;
@@ -193,13 +205,14 @@ fn frame_skip(input: &mut dyn BufRead, length: u64) -> io::Result<(u64, Frame)> 
     let value_find = |key: &str| part_value(&head, key).or_else(|| part_value(&end, key));
     let head_end = key_values(&head, "params").next().map_or(head.len(), |(place, _)| place);
     let id = part_value(&head[..head_end], "id");
-    let is_change = value_find("method").is_some_and(|method| method == "textDocument/didChange");
-    let changed = value_find("textDocument").filter(|_| is_change).map(|document| document["uri"].clone());
+    let method = value_find("method").unwrap_or_default();
+    let is_of_text = ["textDocument/didOpen", "textDocument/didChange"].iter().any(|sent| method == *sent);
+    let skipped = value_find("uri").filter(|_| is_of_text);
     let mut message = format!("the machine refuses memory for a message of {length} bytes");
-    if let Some(uri) = &changed {
+    if let Some(uri) = &skipped {
         message.push_str(&format!(", and {uri} is closed until the client opens it again"));
     }
-    let closes = changed.map(|uri| {
+    let closes = skipped.map(|uri| {
         let params = json!({ "uri": uri, "message": message });
         Notification { method: DOCUMENT_SKIPPED.to_owned(), params }.into()
     });
@@ -360,9 +373,6 @@ struct Checked {
 }
 
 /// What the server's thread and its jobs share.
-///
-/// `has_refused` says that work was refused memory since the last message: a program may hold what it left undone, and
-/// the client shows the refusal, until `changes_take` begins every program's revision and checks again.
 struct Shared {
     platform: Platform,
     libraries: BTreeSet<String>,
@@ -381,7 +391,6 @@ struct Shared {
     revision: AtomicU64,
     /// What completion and code actions offer to import.
     public_names: Arc<PublicNames>,
-    has_refused: AtomicBool,
 }
 
 /// A running request.
@@ -450,10 +459,7 @@ impl Shared {
             match crash {
                 Crash::NotSupported(phase) => Stop::Later(phase),
                 Crash::Internal { message, report } => Stop::Failed(told(message, report)),
-                Crash::OutOfMemory { message, report } => {
-                    self.has_refused.store(true, Ordering::Release);
-                    Stop::OutOfMemory(told(message, report))
-                }
+                Crash::OutOfMemory { message, report } => Stop::OutOfMemory(told(message, report)),
             }
         })
     }
@@ -545,7 +551,7 @@ struct Check {
     failure: Option<String>,
 }
 
-const _: () = assert!(size_of::<Check>() == 328);
+const _: () = assert!(size_of::<Check>() == 336);
 
 impl Check {
     /// Publishes the next target's diagnostics, and goes on in the background, until an edit ends its revision. A
@@ -561,6 +567,7 @@ impl Check {
         let diagnostics = match found {
             Ok(diagnostics) => diagnostics,
             Err(stop) => {
+                self.reader.has_refused.note(&stop);
                 let Some(message) = stop.failure() else {
                     harness::log!(Level::Debug, "lsp.check_cancelled", self.generation, 0);
                     return;
@@ -584,16 +591,17 @@ struct OutlinedChecks {
     imported: Vec<Check>,
 }
 
-const _: () = assert!(size_of::<OutlinedChecks>() == 304);
+const _: () = assert!(size_of::<OutlinedChecks>() == 312);
 
 impl OutlinedChecks {
     /// Finds what the checks share, once and before the first of them, then starts them, those of the imported files in
     /// the background. The first check publishes why the finding failed: a query that crashed once may name its crash to
     /// no later reader, `ReadStop::Crashed`. An edit ends them all.
     fn start(mut self, spawner: &Spawner) {
-        if let Reader::Loaded(loaded) = &self.reader
+        if let ReaderSource::Loaded(loaded) = &self.reader.source
             && let Err(stop) = self.shared.read(&loaded.database, Database::outlined_reads_find)
         {
+            self.reader.has_refused.note(&stop);
             let Some(message) = stop.failure() else { return };
             if let Some(first) = self.documents.iter_mut().chain(&mut self.imported).next() {
                 first.failure = Some(message);
@@ -611,8 +619,8 @@ impl OutlinedChecks {
 
 /// One server's state, on the thread that handles its messages.
 ///
-/// `documents_skipped` holds the files whose documents a skipped change ended, `DOCUMENT_SKIPPED`, under their URIs: the
-/// client shows why at each until it opens or closes it, and no check publishes there.
+/// `documents_skipped` holds the files whose documents a skipped text or change ended, `DOCUMENT_SKIPPED`, under their
+/// URIs: the client shows why at each until it opens or closes it, and no check publishes there.
 struct LanguageServer {
     shared: Arc<Shared>,
     executor: Arc<dyn Executor>,
@@ -653,7 +661,6 @@ impl LanguageServer {
                 requests_answered: AtomicU64::new(0),
                 revision: AtomicU64::new(0),
                 public_names: Arc::default(),
-                has_refused: AtomicBool::new(false),
             }),
             executor,
             version: settings.version,
@@ -701,7 +708,7 @@ impl LanguageServer {
                 let id = request.id.clone();
                 let is_shutdown = request.method == "shutdown";
                 let mut checks = Vec::new();
-                let is_left = self.changes_left.is_some() || shared.has_refused.load(Ordering::Acquire);
+                let is_left = self.changes_left.is_some() || self.has_refused();
                 if is_left && !is_shutdown {
                     match self.update_catch(|server, update| server.changes_take("", BTreeSet::new(), update)) {
                         Ok(started) => checks = started,
@@ -923,26 +930,28 @@ impl LanguageServer {
     }
 
     /// Brings the programs to what a message changed, and to what an update before it left, and returns the checks this
-    /// starts, all of them after one that left something and after any refusal. `update` holds the changes from here on,
-    /// for `update_catch`.
+    /// starts, those of a program that was refused memory among them. `update` holds the changes from here on, for
+    /// `update_catch`.
     fn changes_take(
         &mut self,
         method: &str,
         mut changed: BTreeSet<PathBuf>,
         update: &mut Option<BTreeSet<PathBuf>>,
     ) -> Vec<Job> {
-        let left = self.changes_left.take();
-        let is_left = self.shared.has_refused.swap(false, Ordering::AcqRel) || left.is_some();
-        changed.extend(left.into_iter().flatten());
+        let was_dropped = self.is_dropped();
+        let left = self.changes_left.take().unwrap_or_default();
+        let read_again: BTreeSet<PathBuf> = left.difference(&changed).cloned().collect();
+        changed.extend(left);
         let changed = &*update.insert(changed);
         // A save can tell of a `build.nl` that came or went although no program reads one.
-        let has_moved = if is_left { self.file_places_find(true) } else { self.file_places_follow(method, changed) };
-        if changed.is_empty() && !has_moved && !is_left {
+        let has_moved =
+            if was_dropped { self.file_places_find(true) } else { self.file_places_follow(method, changed) };
+        if changed.is_empty() && !has_moved && !was_dropped && !self.has_refused() {
             return Vec::new();
         }
         self.shared.public_names.files_changed(changed);
-        let updated = self.programs_update(changed, is_left);
-        if is_left || matches!(method, "textDocument/didOpen" | "textDocument/didChange") {
+        let updated = self.programs_update(changed, &read_again);
+        if matches!(method, "textDocument/didOpen" | "textDocument/didChange") {
             self.checks_start_revision(&updated)
         } else {
             self.checks_start(&updated)
@@ -970,6 +979,11 @@ impl LanguageServer {
             let (uri, root) = (document.uri.clone(), path.clone());
             checked.insert(path.clone(), Checked { uri, root, generation: self.generation, shown: true });
         }
+    }
+
+    /// Whether work of a program was refused memory, which the next message runs again.
+    fn has_refused(&self) -> bool {
+        self.programs.values().any(|program| program.has_refused.get())
     }
 
     /// Whether every program ended with an update that the next message takes again.
@@ -1031,18 +1045,21 @@ impl LanguageServer {
         self.documents.remove(path).is_some() || is_skipped
     }
 
-    /// Ends the document of a `DOCUMENT_SKIPPED` and publishes why in the place of its diagnostics.
+    /// Ends the document of a `DOCUMENT_SKIPPED`, where one is open, and publishes why in the place of its diagnostics.
     fn document_skip(&mut self, skipped: &Value) -> BTreeSet<PathBuf> {
-        let path = skipped["uri"].as_str().and_then(|uri| uri.parse().ok()).and_then(|uri| uri_path(&uri));
-        let Some((path, document)) = path.and_then(|path| self.documents.remove_entry(&path)) else {
+        let uri: Option<Uri> = skipped["uri"].as_str().and_then(|uri| uri.parse().ok());
+        let Some((uri, path)) = uri.and_then(|uri| uri_path(&uri).map(|path| (uri, path))) else {
             return BTreeSet::new();
         };
+        let document = self.documents.remove(&path);
+        let changed = document.is_some().then(|| path.clone()).into_iter().collect();
+        let uri = document.map_or(uri, |document| document.uri);
         lock(&self.shared.checked).remove(&path);
         let message = skipped["message"].as_str().unwrap_or_default().to_owned();
         let failure = failure_published(lsp_types::Range::default(), message);
-        self.shared.publish_send(document.uri.clone(), None, vec![failure]);
-        self.documents_skipped.insert(path.clone(), document.uri);
-        BTreeSet::from([path])
+        self.shared.publish_send(uri.clone(), None, vec![failure]);
+        self.documents_skipped.insert(path, uri);
+        changed
     }
 
     fn document_change(&mut self, params: DidChangeTextDocumentParams) -> BTreeSet<PathBuf> {
@@ -1075,15 +1092,15 @@ impl LanguageServer {
     /// Brings the programs to the documents and the files on disk after `changed` changed: each program takes its
     /// changed files and follows its imports, a program whose root closed ends, an open file no program holds loads its
     /// own, and a program whose open files others hold ends, so opening an importer takes its imports over. Returns the
-    /// roots of the programs that changed or whose open documents did, and of all where work was left, `is_left`, whose
-    /// queries then run again.
-    fn programs_update(&mut self, changed: &BTreeSet<PathBuf>, is_left: bool) -> BTreeSet<PathBuf> {
+    /// roots of the programs that changed or whose open documents did, and of those that were refused memory, whose
+    /// queries then run again. A file of `read_again`, which was refused before, keeps saying so where it is once more.
+    fn programs_update(&mut self, changed: &BTreeSet<PathBuf>, read_again: &BTreeSet<PathBuf>) -> BTreeSet<PathBuf> {
         let _span = harness::probe!("lsp.update");
         let platform = self.platform_overlaid();
         let mut paths_refused = BTreeSet::new();
         let texts: Texts = changed
             .iter()
-            .map(|path| {
+            .filter_map(|path| {
                 // By itself, so that a file whose room is refused says so until the next message, and the others are
                 // read.
                 let text = match self.shared.catch(|| loader::file_read(platform.files.as_ref(), path)) {
@@ -1091,11 +1108,15 @@ impl LanguageServer {
                     Ok(Err(error)) if error.kind() == io::ErrorKind::NotFound => None,
                     Ok(Err(error)) => Some(SourceText::Failed(error.to_string())),
                     Err(stop) => {
-                        paths_refused.extend(matches!(stop, Stop::OutOfMemory(_)).then(|| path.clone()));
+                        let is_refused = matches!(stop, Stop::OutOfMemory(_));
+                        paths_refused.extend(is_refused.then(|| path.clone()));
+                        if is_refused && read_again.contains(path) {
+                            return None;
+                        }
                         Some(SourceText::Failed(stop_error(stop).1))
                     }
                 };
-                (path.clone(), text)
+                Some((path.clone(), text))
             })
             .collect();
         if !paths_refused.is_empty() {
@@ -1114,11 +1135,13 @@ impl LanguageServer {
                 program.close();
                 continue;
             }
-            if is_left {
+            let has_refused = program.has_refused.get();
+            if has_refused {
                 program.loaded.database.revision_begin();
+                program.has_refused.clear();
                 updated.insert(root.clone());
             }
-            if program.changed_by(changed) {
+            if has_refused || !changed.is_empty() && program.changed_by(changed) {
                 let edited = program.edit(&self.shared, &platform, self.executor.as_ref(), &texts);
                 // A document's version is published whether its text changed or not.
                 let has_new_version =
@@ -1367,13 +1390,17 @@ impl LanguageServer {
         Answer: FnOnce(&Arc<Shared>, Reader) -> Result<Value, Stop> + Send + 'static,
     {
         let shared = self.shared.clone();
-        if let Reader::Loaded(loaded) = &reader {
+        let has_refused = reader.has_refused.clone();
+        if let ReaderSource::Loaded(loaded) = &reader.source {
             let running = Running { token: loaded.database.read_token(), project: false };
             lock(&shared.requests).insert(id.clone(), running);
         }
         Box::new(move |_| {
             let _span = harness::probe!("lsp.request");
-            let answer = shared.catch_job(|| answer(&shared, reader)).map_err(stop_error);
+            let answer = shared.catch_job(|| answer(&shared, reader)).map_err(|stop| {
+                has_refused.note(&stop);
+                stop_error(stop)
+            });
             lock(&shared.requests).remove(&id);
             shared.respond(id, answer);
         })
@@ -1437,7 +1464,7 @@ impl LanguageServer {
             let report = reader.report(shared, &path, None)?;
             let mut actions = report.actions(&uri, params.range, client);
             let unknown_names = report.unknown_names(&uri, params.range, client);
-            if let Reader::Loaded(loaded) = &reader
+            if let ReaderSource::Loaded(loaded) = &reader.source
                 && !unknown_names.is_empty()
             {
                 actions.extend(shared.read(&loaded.database, |database| {
@@ -1462,7 +1489,7 @@ impl LanguageServer {
     {
         let (path, reader) = self.document_reader(uri)?;
         Ok(self.request_job(id, reader, move |shared, reader| {
-            let Reader::Loaded(loaded) = reader else { return Ok(Value::Null) };
+            let ReaderSource::Loaded(loaded) = reader.source else { return Ok(Value::Null) };
             match shared.read(&loaded.database, |database| answer(database, file_held(database, &path))) {
                 // The diagnostic at the declaration says so; a place is asked for at every move of the cursor.
                 Err(Stop::Later(_)) => Ok(Value::Null),
@@ -1624,7 +1651,9 @@ impl LanguageServer {
     where
         Answer: Fn(&Database, SourceFile, u32, &Places) -> Result<ProjectAnswer, String> + Send + 'static,
     {
-        let (path, reader) = self.document_reader(&place.text_document.uri)?;
+        let (path, mut reader) = self.document_reader(&place.text_document.uri)?;
+        // What it is refused is of the search's own database, and leaves nothing undone in the program.
+        reader.has_refused = RefusalFlag::default();
         let search = ProjectSearch {
             request: id.clone(),
             path,
@@ -1635,7 +1664,7 @@ impl LanguageServer {
             revision: self.shared.revision.load(Ordering::Acquire),
         };
         Ok(self.request_job(id, reader, move |shared, reader| {
-            let Reader::Loaded(Loaded { database, .. }) = reader else { return Ok(Value::Null) };
+            let ReaderSource::Loaded(Loaded { database, .. }) = reader.source else { return Ok(Value::Null) };
             let layout = database.layout().clone();
             drop(database);
             let place_answer = |database: &Database, file, offset| answer(database, file, offset, &search.places);
@@ -2124,6 +2153,28 @@ struct Program {
     /// Why following its imports failed, something a later phase brings, a panic or refused memory: the root alone is
     /// shown then, and the next update follows them again.
     failure: Option<Failed>,
+    has_refused: RefusalFlag,
+}
+
+/// Whether work of one program was refused memory since `LanguageServer::programs_update` last ran it: its database may
+/// hold what that left undone, and the client shows the refusal, until it begins a revision and is checked again.
+#[derive(Clone, Default)]
+struct RefusalFlag(Arc<AtomicBool>);
+
+impl RefusalFlag {
+    fn note(&self, stop: &Stop) {
+        if matches!(stop, Stop::OutOfMemory(_)) {
+            self.0.store(true, Ordering::Release);
+        }
+    }
+
+    fn get(&self) -> bool {
+        self.0.load(Ordering::Acquire)
+    }
+
+    fn clear(&self) {
+        self.0.store(false, Ordering::Release);
+    }
 }
 
 /// A load's failure and the root's text.
@@ -2145,7 +2196,8 @@ impl Program {
         let root = place.file.clone();
         let layout = Layout { library: library.clone(), project: place.directory.clone() };
         let loaded = loaded_empty(shared, layout, executor, std::slice::from_ref(&root));
-        let mut program = Self { root, loaded, unfiled: BTreeSet::new(), failure: None };
+        let mut program =
+            Self { root, loaded, unfiled: BTreeSet::new(), failure: None, has_refused: RefusalFlag::default() };
         program.follow(shared, platform, executor);
         program
     }
@@ -2165,6 +2217,7 @@ impl Program {
                 None
             }
             Err(stop) => {
+                self.has_refused.note(&stop);
                 let text = Arc::new(platform.files.read(&self.root).unwrap_or_default());
                 Some(Failed { message: stop_error(stop).1, text })
             }
@@ -2194,7 +2247,8 @@ impl Program {
     /// Whether it reads the file at `path` declaration by declaration, `Database::is_outlined`.
     fn is_outlined(&self, shared: &Shared, path: &Path) -> bool {
         let is_outlined = |database: &Database| database.file(path).is_some_and(|file| database.is_outlined(file));
-        self.failure.is_none() && shared.read(&self.loaded.database, is_outlined).unwrap_or(false)
+        let read = || shared.read(&self.loaded.database, is_outlined).inspect_err(|stop| self.has_refused.note(stop));
+        self.failure.is_none() && read().unwrap_or(false)
     }
 
     /// The files it shows, by path.
@@ -2346,16 +2400,17 @@ impl Program {
 
     /// A job's own handle on it.
     fn reader(&self) -> Reader {
-        match &self.failure {
-            None => Reader::Loaded(Loaded {
+        let source = match &self.failure {
+            None => ReaderSource::Loaded(Loaded {
                 database: self.loaded.database.clone(),
                 files: Vec::new(),
                 imports_refused: self.loaded.imports_refused.clone(),
                 import_later: None,
                 roots: Arc::default(),
             }),
-            Some(failed) => Reader::Failed(failed.clone()),
-        }
+            Some(failed) => ReaderSource::Failed(failed.clone()),
+        };
+        Reader { source, has_refused: self.has_refused.clone() }
     }
 }
 
@@ -2400,8 +2455,13 @@ fn imports_move(loaded: &mut Loaded, file: SourceFile, before: &FileHead) -> boo
 }
 
 /// A job's view of a program.
+struct Reader {
+    source: ReaderSource,
+    has_refused: RefusalFlag,
+}
+
 #[expect(clippy::large_enum_variant, reason = "a job holds one, and a box would be a call to the allocator each")]
-enum Reader {
+enum ReaderSource {
     Loaded(Loaded),
     /// The program failed to load: its root's text alone.
     Failed(Failed),
@@ -2415,26 +2475,28 @@ impl Reader {
         path: &Path,
         read: impl Fn(&SyntaxTree, &[u8]) -> Answer,
     ) -> Result<Answer, Stop> {
-        match self {
-            Self::Loaded(loaded) => shared.read(&loaded.database, |database| {
+        match &self.source {
+            ReaderSource::Loaded(loaded) => shared.read(&loaded.database, |database| {
                 let file = file_held(database, path);
                 database.syntax_tree(file, |tree| read(tree, database.text(file).bytes()))
             }),
-            Self::Failed(Failed { text, .. }) => shared.catch(|| read(&parse(text, FileId(0), &stem(path)), text)),
+            ReaderSource::Failed(Failed { text, .. }) => {
+                shared.catch(|| read(&parse(text, FileId(0), &stem(path)), text))
+            }
         }
     }
 
     /// What `nya check` reports in the file at `path`, `Loaded::file_check_by`, and what the checker could not check.
     /// `failure_before` is one met before the file's check, which any of the whole file after it repeats, `Report::fail`.
     fn report(&self, shared: &Shared, path: &Path, failure_before: Option<String>) -> Result<Report, Stop> {
-        let loaded = match self {
-            Self::Loaded(loaded) => loaded,
-            Self::Failed(Failed { message, text }) => {
+        let loaded = match &self.source {
+            ReaderSource::Loaded(loaded) => loaded,
+            ReaderSource::Failed(Failed { message, text }) => {
                 let mut report = Report::new(text.clone());
                 match self.tree(shared, path, |tree, _| tree.diagnostics.clone()) {
                     Ok(diagnostics) => report.diagnostics = diagnostics,
                     // The parser's own crash, which ended the load too: `message` names it.
-                    Err(stop) if stop.failure().is_some() => {}
+                    Err(stop) if stop.failure().is_some() && !matches!(stop, Stop::OutOfMemory(_)) => {}
                     Err(stop) => return Err(stop),
                 }
                 report.fail(0, message.clone());
@@ -4042,6 +4104,83 @@ mod tests {
         }
     }
 
+    /// A program that the machine refuses its memory at every message ends no request of another: one asked before the
+    /// next message is answered with its result, and the other program is not checked again.
+    #[test]
+    fn a_program_that_stays_refused_ends_no_request_of_another() {
+        let plain = platform(&[("/project/huge.nl", "scope huge;\n")]);
+        let files = WatchedFiles { files: plain.files.clone(), watched: "/project/huge.nl", at_read: Mutex::new(None) };
+        let files = Arc::new(files);
+        let mut steps = Steps::start(&Platform { files: files.clone(), ..plain }, watches());
+        steps.step(open(MAIN, PUBLIC));
+        files.refuse();
+        let shown = steps.step(open(OTHER, "scope other;\n\nconst huge := scope \"huge\";\n"));
+        assert!(shown.iter().any(|(uri, _, found)| uri == OTHER && is_refusal(&found[0])), "{shown:?}");
+        let place = json!({ "textDocument": { "uri": MAIN }, "position": { "line": 2, "character": 11 } });
+        files.refuse();
+        let asked = steps.server.handle(ask(1, "textDocument/hover", place.clone()));
+        let (next_ended, next_waits) = std::sync::mpsc::channel();
+        let (handled, handles) = std::sync::mpsc::channel();
+        files.refuse();
+        ThreadExecutor::new(2).run(Box::new(move |spawner| {
+            // The next message must not wait for it; where it does, the request runs after a moment, and has been ended.
+            spawner.spawn(Box::new(move |spawner| {
+                let _ended: Result<(), _> = next_waits.recv_timeout(std::time::Duration::from_secs(1));
+                asked.into_iter().for_each(|job| spawner.spawn(job));
+            }));
+            let next = steps.server.handle(ask(2, "textDocument/hover", place));
+            drop(next_ended);
+            assert!(handled.send((steps, next)).is_ok(), "the test waits for it");
+        }));
+        let (mut steps, next) = handles.recv().expect("the message is handled");
+        let sent = steps.jobs_run(next);
+        for id in [1, 2] {
+            let answer = response(&sent, id).expect("the hover answers").to_string();
+            assert!(answer.contains("u8"), "{answer}");
+        }
+        assert!(publishes(&sent).iter().all(|(uri, ..)| uri == OTHER), "{sent:?}");
+    }
+
+    /// What only `frame_skip` says is not taken from a client.
+    #[test]
+    fn a_skipped_document_that_a_client_names_is_dropped() {
+        let framed = |message: Message| {
+            let mut frame = Vec::new();
+            message.write(&mut frame).expect("a vector takes every byte");
+            frame
+        };
+        let skipped = framed(notify(DOCUMENT_SKIPPED, json!({ "uri": MAIN, "message": "skipped" })));
+        let input = [skipped, framed(notify("exit", Value::Null))].concat();
+        let read = frame_read(&mut &input[..]).expect("the frames read");
+        assert!(matches!(&read, Frame::Message(Message::Notification(sent)) if sent.method == "exit"), "{read:?}");
+    }
+
+    /// A document whose text was skipped as it opened says why until it closes.
+    #[test]
+    fn a_skipped_opening_says_why_at_its_document_until_it_closes() {
+        let mut steps = Steps::start(&platform(&[]), watches());
+        let shown = steps.step(notify(DOCUMENT_SKIPPED, json!({ "uri": MAIN, "message": "skipped" })));
+        assert_eq!(shown, [(MAIN.to_owned(), None, vec!["skipped".to_owned()])]);
+        let shown = steps.step(notify("textDocument/didClose", json!({ "textDocument": { "uri": MAIN } })));
+        assert_eq!(shown, [(MAIN.to_owned(), None, Vec::new())]);
+    }
+
+    /// A directory whose listing is refused memory is listed again when it is next asked for.
+    #[test]
+    fn a_refused_listing_of_public_names_is_made_again() {
+        let plain = platform(&[("/project/a.nl", "scope a;\n")]);
+        let files = WatchedFiles { files: plain.files.clone(), watched: "/project", at_read: Mutex::new(None) };
+        let names = PublicNames::default();
+        let list = || names.directories_list(Projects::new(&files, Path::new("/toolchain")), &[Path::new("/project")]);
+        list();
+        files.write(Path::new("/project/b.nl"), b"scope b;\n").expect("the file writes");
+        names.directories_forget();
+        files.refuse();
+        assert!(std::panic::catch_unwind(AssertUnwindSafe(list)).is_err(), "the listing meets the refusal");
+        list();
+        assert_eq!(names.paths(&[Path::new("/project")]), ["/project/a.nl", "/project/b.nl"].map(PathBuf::from));
+    }
+
     /// Why a change was skipped goes with its document, also where that opens again and closes before its check.
     #[test]
     fn a_skipped_change_shows_nothing_once_its_document_opened_again_and_closed() {
@@ -4097,6 +4236,9 @@ mod tests {
             (id, closes)
         };
         let closed = Some((DOCUMENT_SKIPPED.to_owned(), json!(MAIN)));
+        let opened = format!(r#""textDocument":{{"uri":"file:///project/main.nl","text":"{long}"}}"#);
+        let opened = format!(r#"{{"method":"textDocument/didOpen","params":{{{opened}}}}}"#);
+        assert_eq!(closes(&opened), (Value::Null, closed.clone()));
         for params in [format!("{document},{changes}"), format!("{changes},{document}")] {
             for content in
                 [format!(r#"{{{change},"params":{{{params}}}}}"#), format!(r#"{{"params":{{{params}}},{change}}}"#)]
@@ -4108,7 +4250,7 @@ mod tests {
             format!(r#"{{"id":7,"method":"textDocument/hover","params":{{{document},"id":8,"data":"{long}"}}}}"#);
         assert_eq!(closes(&asked), (json!(7), None));
         // A value that reads as a key is none.
-        let named = format!(r#"{{"about":["id","textDocument"],"id":7,{change},"params":{{{document},{changes}}}}}"#);
+        let named = format!(r#"{{"about":["id","uri"],"id":7,{change},"params":{{{document},{changes}}}}}"#);
         assert_eq!(closes(&named), (json!(7), closed.clone()));
         // An id inside the parameters is not the request's.
         let asked = format!(r#"{{"method":"m","params":{{"id":8,"data":"{long}"}},"id":7}}"#);

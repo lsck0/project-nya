@@ -11527,12 +11527,13 @@ Requirement ids point to where the rule lives now.
   signal says that it came after a refusal, since clang uses some blocks unchecked. A read that the machine refuses its
   room is refused memory, not an unreadable file. `nya lsp` answers a message with an error and skips it where the
   machine does not give four times its bytes, since its parse copies the text and could not be refused; a document whose
-  change was skipped closes and shows why, since its text would stay behind the editor's. A refused read of one changed
-  file is that file's failed text until the next message, a refused load is that program's failure as long, so that a
-  file always refused takes no answer from the others, and an update that stops elsewhere is taken again with that
-  message, before anything is answered. After any refusal that message runs every program's queries again and checks
-  each open document, since a refused query is only told of again until its database begins another revision; a flag of
-  the server says so, instead of each place that may be refused. A test refuses each probe of a session in turn, which a
+  text or change was skipped closes and shows why, since its text would stay behind the editor's. A refused read of one
+  changed file is that file's failed text until the next message, a refused load is that program's failure as long, so
+  that a file always refused takes no answer from the others, and an update that stops elsewhere is taken again with
+  that message, before anything is answered. After a refusal in a program that message begins a revision of its database
+  and checks its files again, since a refused query is only told of again until then; a flag of the program says so. One
+  flag for the server was rejected: beside a program that stays refused every message ended the requests of the healthy
+  ones. Tests refuse each probe of a session in turn, and some twice or beside a program that stays refused, which a
   session's options can ask for beside the panic of `-compiler_fault`. A crash report takes the last 4,096 events and 1
   MiB of their texts, writes its events one on a line instead of from one tree, and is left out where its reserves have
   no room, so that it never ends `nya lsp`. The arena is taken only where twice as much could be mapped, as the server's

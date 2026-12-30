@@ -845,7 +845,11 @@ fn a_message_refused_its_memory_is_answered_and_the_next_one_is_read() {
     let refused = messages.iter().find(|message| message.get("error").is_some()).expect("the message is refused");
     assert_eq!(refused["id"], Value::Null);
     let error = refused["error"]["message"].as_str().expect("an error has a message");
-    assert_eq!(error, format!("the machine refuses memory for a message of {length} bytes"));
+    let uri = json!(server.uri("big.nl"));
+    let skipped = format!("the machine refuses memory for a message of {length} bytes");
+    assert_eq!(error, format!("{skipped}, and {uri} is closed until the client opens it again"));
+    let shown = messages.iter().find(|message| message["params"]["uri"] == uri).expect("its document says so");
+    assert_eq!(shown["params"]["diagnostics"][0]["message"], error);
 }
 
 /// A source whose room the machine refuses, and the server's reserve too, ends the check that reads it as refused

@@ -47,6 +47,11 @@ impl Script {
         self.messages.push(Notification { method: method.to_owned(), params }.into());
     }
 
+    /// How many requests it holds, `initialize` among them, whose ids count them.
+    pub fn request_count(&self) -> i32 {
+        self.request_next
+    }
+
     /// Adds a request and returns its id.
     pub fn request(&mut self, method: &str, params: Value) -> i32 {
         let id = self.request_next;
@@ -108,6 +113,10 @@ impl Script {
     /// The semantic tokens of the whole document.
     pub fn semantic_tokens(&mut self, uri: &str) -> i32 {
         self.request("textDocument/semanticTokens/full", json!({ "textDocument": { "uri": uri } }))
+    }
+
+    pub fn hover(&mut self, uri: &str, text: &str, at: usize) -> i32 {
+        self.request("textDocument/hover", document_place(uri, text, at))
     }
 
     /// Asks for hover, completion, definition and references at the byte `at` of `text`, the document's last.

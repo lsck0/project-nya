@@ -119,11 +119,11 @@ fn name_text(name: TraceName) -> &'static str {
 // --------------------------------------------------------------------------------------------------------- sessions
 
 /// Where a session injects its fault: a `Panic` at each probe of the name, which `-compiler_fault` gives, or once a
-/// `Refusal` of memory to the work at the probe that so many come before.
+/// `Refusal` of memory to the work at each probe that one of the numbers comes before.
 #[derive(Clone)]
 pub enum FaultProbe {
     Panic(String),
-    Refusal(Arc<AtomicU64>),
+    Refusal(Arc<[AtomicU64]>),
 }
 
 /// The bytes of an injected refusal.
@@ -133,7 +133,7 @@ impl FaultProbe {
     fn is_at(&self, name: TraceName) -> bool {
         match self {
             Self::Panic(probe) => probe == name_text(name),
-            Self::Refusal(probes_before) => probes_before.fetch_sub(1, Ordering::Relaxed) == 0,
+            Self::Refusal(before) => before.iter().filter(|left| left.fetch_sub(1, Ordering::Relaxed) == 0).count() > 0,
         }
     }
 }

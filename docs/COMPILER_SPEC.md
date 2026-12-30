@@ -577,20 +577,21 @@ like any refusal, never as an unreadable one; a pipe, which has no length, is na
 must outlive a call too large as well: once its threads run it maps up to 256 MiB more, halved down to 16 MiB, and only
 what the machine gives twice. A message of a client that it has no memory for is skipped and answered as an error, under
 the request's id where that stands in its first 4 KiB before its parameters and else under `null`. Where it would have
-changed a document, that document is closed until the client opens it again, since a later edit of a range would land in
-the wrong place, and shows the reason until then. Of the files that a message changed each is read by itself, so a
-refused one says so and the others take their texts. A load that is refused shows it at the root of its program alone,
-and the other programs answer on. An update that stops elsewhere, refused memory or by a panic, ends every program and
-says so at each open document. After any refusal, of an update, a load, a check or a request, the next message first
-takes the changes that were left, runs again what was refused and checks every open document, so one refusal is gone
-from what the client shows with the next message. A request that finds the update refused again is answered with that
-error, so none is answered from the texts before. What a crash report allocates comes from 24 MiB of its own, then from
-those of the server. It copies the last 4,096 events of all threads and the last 1 MiB of their texts and nothing else
-of the rings. Where the reserves have no 8 MiB left, or its bytes do not fit, no report is written: the message says so,
-the command ends with exit 4 and the server goes on. Where even the message finds no memory, or the report hangs, one
-fixed line goes to standard error by `write(2)` and the process ends with exit 4. A trace ring is made while no lock is
-held, and a thread refused one records nothing in that session and asks once: the trace says how many threads, 256 at
-most, `threads_not_recorded`.
+opened or changed a document, that document is closed until the client opens it again, since a later edit of a range
+would land in the wrong place, and shows the reason until then. Of the files that a message changed each is read by
+itself, so a refused one says so and the others take their texts. A load that is refused shows it at the root of its
+program alone, and the other programs answer on. An update that stops elsewhere, refused memory or by a panic, ends
+every program and says so at each open document. The next message first takes the changes that were left. In a program
+whose load, check or request was refused, and in no other, it begins a revision, loads again what did not load and
+checks the files again, so one refusal is gone from what the client shows with the next message and a program that stays
+refused ends no request of another. A refused request has its error for an answer and is not run again. A request that
+finds the update refused again is answered with that error, so none is answered from the texts before. What a crash
+report allocates comes from 24 MiB of its own, then from those of the server. It copies the last 4,096 events of all
+threads and the last 1 MiB of their texts and nothing else of the rings. Where the reserves have no 8 MiB left, or its
+bytes do not fit, no report is written: the message says so, the command ends with exit 4 and the server goes on. Where
+even the message finds no memory, or the report hangs, one fixed line goes to standard error by `write(2)` and the
+process ends with exit 4. A trace ring is made while no lock is held, and a thread refused one records nothing in that
+session and asks once: the trace says how many threads, 256 at most, `threads_not_recorded`.
 
 **The language server** gives the pages of free units back to the system when idle. It renews its database only if the
 seeded long session shows it holding more than twice what is alive plus 64 MiB.

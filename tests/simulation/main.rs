@@ -9,6 +9,7 @@ mod hot;
 mod session;
 
 use std::io;
+use std::ops::Range;
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
@@ -43,6 +44,7 @@ use harness::intern::{NameId, NameInterner, TypeId, TypePool};
 use harness::invariant::LawCheck;
 use harness::jobs::{BatchItems, Executor, SimulatedExecutor, ThreadExecutor, batch_run, item_count, lock, map};
 use harness::log::Level;
+use harness::memory::OutOfMemory;
 use harness::sim::{
     DirectoryEntry, EntryKind, Environment, FaultFired, FaultKind, Faults, FileSystem, Platform, ProcessCommand,
     ProcessOutput, ProcessScript, ProgramObservation, ProgramStep, Random, RealClock, RealEnvironment, ScheduledEnd,
@@ -3755,36 +3757,114 @@ const LSP_APART: &str = "scope apart;\n\nconst value: u8 = 300;\n";
 const LSP_CRASHES: &str = "/project/out/crash/compiler";
 /// Where the last request asks, `helper.one` in `main.nl`.
 const LSP_CIRCLE_ASKED: &str = "one()";
+const LSP_CIRCLE_MAIN_EDITED: &str = "scope main;\n\nconst helper := scope \"helper\";\n\n\
+                                      const main := fn() -> u8 {\n    return helper.gone();\n};\n";
+/// A program that `RefusedFile` keeps from its memory, and one that is opened last.
+const LSP_HUGE_PATH: &str = "/project/huge.nl";
+const LSP_HUGE_URI: &str = "file:///project/importer.nl";
+const LSP_HUGE: &str = "scope importer;\n\nconst huge := scope \"huge\";\n";
+const LSP_LATE_URI: &str = "file:///project/late.nl";
+const LSP_LATE: &str = "scope late;\n\nconst value: u8 = 400;\n";
 /// The messages of `CircleSession::play`, and the probes of the `shutdown` and the `exit` behind them.
-const LSP_CIRCLE_MESSAGES: usize = 16;
+const LSP_CIRCLE_MESSAGES: usize = 20;
 const LSP_END_PROBES: u64 = 2;
 const LSP_CIRCLE_THREADS: usize = 8;
+/// One probe in so many is also refused twice, and beside a program that stays refused.
+const LSP_CIRCLE_SAMPLE: u64 = 17;
 
-/// A session over two files that import each other and one apart from them, with the text of each open document.
+/// Files of which the machine has never the memory to read one, `LSP_HUGE_PATH`.
+struct RefusedFile(Arc<dyn FileSystem>);
+
+impl FileSystem for RefusedFile {
+    fn read_into(&self, path: &Path, bytes: &mut Vec<u8>) -> io::Result<()> {
+        if path == Path::new(LSP_HUGE_PATH) {
+            std::panic::panic_any(OutOfMemory { wanted_bytes: LSP_HUGE.len(), taken_bytes: 0 });
+        }
+        self.0.read_into(path, bytes)
+    }
+
+    fn write(&self, path: &Path, bytes: &[u8]) -> io::Result<()> {
+        self.0.write(path, bytes)
+    }
+
+    fn entries(&self, path: &Path) -> io::Result<Vec<DirectoryEntry>> {
+        self.0.entries(path)
+    }
+
+    fn entry_kind(&self, path: &Path) -> Option<EntryKind> {
+        self.0.entry_kind(path)
+    }
+
+    fn exists(&self, path: &Path) -> bool {
+        self.0.exists(path)
+    }
+
+    fn remove_file(&self, path: &Path) -> io::Result<()> {
+        self.0.remove_file(path)
+    }
+
+    fn rename(&self, from: &Path, to: &Path) -> io::Result<()> {
+        self.0.rename(from, to)
+    }
+}
+
+/// The last message of a session; `Requests` are hover, completion, definition and references at one place.
+#[derive(Clone, Copy, Debug)]
+enum LastMessage {
+    Hover,
+    Requests,
+    Close(&'static str),
+    Edit,
+    Open,
+}
+
+/// A session over two files that import each other and one apart from them, with the text of each open document, and
+/// those whose change was skipped.
 struct CircleSession {
     script: Script,
     open: BTreeMap<&'static str, &'static str>,
+    skipped: BTreeSet<&'static str>,
 }
 
 impl CircleSession {
-    fn new() -> Self {
-        Self { script: Script::new(), open: BTreeMap::new() }
+    /// `has_huge` for one beside a program that stays refused.
+    fn new(has_huge: bool) -> Self {
+        let mut session = Self { script: Script::new(), open: BTreeMap::new(), skipped: BTreeSet::new() };
+        if has_huge {
+            session.open(LSP_HUGE_URI, LSP_HUGE);
+        }
+        session
     }
 
     fn open(&mut self, uri: &'static str, text: &'static str) {
         self.script.open(uri, 1, text);
         self.open.insert(uri, text);
+        self.skipped.remove(uri);
     }
 
     fn close(&mut self, uri: &'static str) {
         self.script.close(uri);
         self.open.remove(uri);
+        self.skipped.remove(uri);
     }
 
-    /// The session's first messages: each file opened, edited, saved, closed and opened again, a request after each.
-    fn play(messages: usize) -> Self {
+    fn edit(&mut self, uri: &'static str, after: &'static str) {
+        self.script.edit(uri, 2, self.open[uri], after);
+        self.open.insert(uri, after);
+    }
+
+    /// What the reader of the frames sends for a change that the machine had no memory for.
+    fn skip(&mut self, uri: &'static str) {
+        self.script.notify("$/nya/documentSkipped", json!({ "uri": uri, "message": "skipped" }));
+        self.open.remove(uri);
+        self.skipped.insert(uri);
+    }
+
+    /// The session's first messages: each file opened, edited, saved, closed, opened, skipped and opened again, a
+    /// request after each.
+    fn play(messages: usize, has_huge: bool) -> Self {
         let [opened, edited, reopened] = LSP_CIRCLE_HELPERS;
-        let mut session = Self::new();
+        let mut session = Self::new(has_huge);
         for message in 0..messages {
             let script = &mut session.script;
             match message {
@@ -3794,10 +3874,7 @@ impl CircleSession {
                 3 => drop(script.hints(LSP_APART_URI)),
                 4 => session.open(LSP_HELPER_URI, opened),
                 5 => drop(script.actions(LSP_HELPER_URI)),
-                6 => {
-                    script.edit(LSP_HELPER_URI, 2, opened, edited);
-                    session.open.insert(LSP_HELPER_URI, edited);
-                }
+                6 => session.edit(LSP_HELPER_URI, edited),
                 7 => drop(script.signature_help(MAIN_URI, LSP_CIRCLE_MAIN, LSP_CIRCLE_MAIN.len() - 5)),
                 8 => script.notify("textDocument/didSave", json!({ "textDocument": { "uri": LSP_HELPER_URI } })),
                 9 => drop(script.formatting(LSP_HELPER_URI)),
@@ -3806,109 +3883,125 @@ impl CircleSession {
                 12 => session.close(LSP_APART_URI),
                 13 => drop(script.hints(MAIN_URI)),
                 14 => session.open(LSP_HELPER_URI, reopened),
-                _ => drop(script.actions(LSP_HELPER_URI)),
+                15 => drop(script.actions(LSP_HELPER_URI)),
+                16 => session.skip(LSP_HELPER_URI),
+                17 => drop(script.symbols(MAIN_URI)),
+                18 => session.open(LSP_HELPER_URI, opened),
+                _ => drop(script.symbols(LSP_HELPER_URI)),
             }
         }
         session
     }
 
-    /// Its last message: a hover, whose id it gives, or the end of the document `closed`.
-    fn end(&mut self, closed: Option<&'static str>) -> Option<i32> {
-        if let Some(closed) = closed {
-            self.close(closed);
-            return None;
-        }
+    /// Adds its last message and gives the ids of its requests.
+    fn end(&mut self, last: LastMessage) -> Vec<i32> {
         let asked_at = LSP_CIRCLE_MAIN.find(LSP_CIRCLE_ASKED).expect("`main` calls it");
-        let [hover, ..] = self.script.place(MAIN_URI, LSP_CIRCLE_MAIN, asked_at);
-        Some(hover)
+        match last {
+            LastMessage::Hover => return vec![self.script.hover(MAIN_URI, LSP_CIRCLE_MAIN, asked_at)],
+            LastMessage::Requests => return self.script.place(MAIN_URI, LSP_CIRCLE_MAIN, asked_at).to_vec(),
+            LastMessage::Close(uri) => self.close(uri),
+            LastMessage::Edit => self.edit(MAIN_URI, LSP_CIRCLE_MAIN_EDITED),
+            LastMessage::Open => self.open(LSP_LATE_URI, LSP_LATE),
+        }
+        Vec::new()
     }
 
-    /// Runs it with the memory refused at the probe behind the `probe` first ones. Gives how many it met too.
-    fn run(self, probe: u64) -> (Transcript, u64, Platform) {
-        let files = [(MAIN_PATH, LSP_CIRCLE_MAIN), (LSP_HELPER_PATH, LSP_CIRCLE_HELPERS[1])];
+    /// Runs it with the memory refused at the probes that `probe` and `second` others come before.
+    fn run(self, probe: u64, second: u64) -> CircleRun {
+        let files = [(MAIN_PATH, LSP_CIRCLE_MAIN), (LSP_HELPER_PATH, LSP_CIRCLE_HELPERS[1]), (LSP_HUGE_PATH, "")];
         let platform = platform_with(Seed(0), &files);
-        let probes_before = Arc::new(AtomicU64::new(probe));
-        let fault_probe = Some(FaultProbe::Refusal(probes_before.clone()));
+        let platform = Platform { files: Arc::new(RefusedFile(platform.files.clone())), ..platform };
+        let probes_before: Arc<[AtomicU64]> = Arc::new([probe, second].map(AtomicU64::new));
+        let refusal = FaultProbe::Refusal(probes_before.clone());
         let clock = platform.clock.clone();
-        let session = session_begin(SessionOptions { clock, fault_probe, log_level: Level::Error });
+        let session = session_begin(SessionOptions { clock, fault_probe: Some(refusal), log_level: Level::Error });
+        let request_count = self.script.request_count();
         let transcript = self.script.run_crashing(&platform, Seed(0));
         drop(session.end());
-        (transcript, probe.wrapping_sub(probes_before.load(Ordering::Relaxed)), platform)
+        let probes = probe.wrapping_sub(probes_before[0].load(Ordering::Relaxed)).wrapping_sub(LSP_END_PROBES);
+        CircleRun { transcript, request_count, probes, platform }
     }
 }
 
-/// A session's first messages and one more, a hover or the end of the document `closed`, with what a fresh server says of
-/// the documents open then.
+/// A session that ended, with the probes it met before its `shutdown`.
+struct CircleRun {
+    transcript: Transcript,
+    request_count: i32,
+    probes: u64,
+    platform: Platform,
+}
+
+/// A session's first messages and its last one, with what a fresh server says of the documents open then.
 struct CircleEnd {
     messages: usize,
-    closed: Option<&'static str>,
+    last: LastMessage,
+    has_huge: bool,
     shown: BTreeMap<String, Value>,
-    hover: Option<Result<Value, String>>,
+    answers: Vec<Result<Value, String>>,
 }
 
 impl CircleEnd {
-    fn new(messages: usize, closed: Option<&'static str>) -> Self {
-        let mut session = CircleSession::play(messages);
-        let _asked = session.end(closed);
-        let mut fresh = CircleSession::new();
+    fn new(messages: usize, last: LastMessage, has_huge: bool) -> Self {
+        let mut session = CircleSession::play(messages, has_huge);
+        let _asked = session.end(last);
+        let mut fresh = CircleSession::new(false);
         session.open.iter().for_each(|(&uri, &text)| fresh.open(uri, text));
-        let asked = closed.is_none().then(|| fresh.end(None)).flatten();
-        let (transcript, ..) = fresh.run(u64::MAX);
-        let hover = asked.map(|id| lsp_answer(&transcript, id));
-        Self { messages, closed, shown: lsp_shown_by_file(&transcript), hover }
+        session.skipped.iter().for_each(|&uri| fresh.skip(uri));
+        let asked =
+            if matches!(last, LastMessage::Hover | LastMessage::Requests) { fresh.end(last) } else { Vec::new() };
+        let transcript = fresh.run(u64::MAX, u64::MAX).transcript;
+        let answers = asked.into_iter().map(|id| lsp_answer(&transcript, id)).collect();
+        Self { messages, last, has_huge, shown: lsp_shown_by_file(&transcript), answers }
     }
 }
 
+/// The answer to request `id`; every refusal of memory reads the same, whose text holds what else was in use.
 fn lsp_answer(transcript: &Transcript, id: i32) -> Result<Value, String> {
-    transcript.response(id).cloned().map_err(str::to_owned)
+    let refusal_same = |error: &str| if error.contains(LSP_REFUSAL) { LSP_REFUSAL } else { error }.to_owned();
+    transcript.response(id).cloned().map_err(refusal_same)
 }
 
-/// What is wrong at the end of a session where the memory is refused at `probe`: the client shows what a fresh server shows of the documents open then and nothing of any other,
-/// the hover is the fresh server's, and each request was answered once.
-fn lsp_refused_session_judge(end: &CircleEnd, probe: u64) -> Result<(), String> {
-    let mut session = CircleSession::play(end.messages);
-    let asked = session.end(end.closed);
-    let (transcript, _, platform) = session.run(probe);
-    let place = format!("after {} messages, probe {probe} and closing {:?}", end.messages, end.closed);
-    let shown = lsp_shown_by_file(&transcript);
+const LSP_REFUSAL: &str = "no memory for";
+
+/// What is wrong at the end of a session where the memory is refused at `probe` and at `second`: the client shows what a fresh server shows of the documents open then and nothing of any other, the last
+/// requests are answered as by the fresh server, and each request is answered once.
+fn lsp_refused_session_judge(end: &CircleEnd, probe: u64, second: u64) -> Result<(), String> {
+    let mut session = CircleSession::play(end.messages, end.has_huge);
+    let asked = session.end(end.last);
+    let run = session.run(probe, second);
+    let place = format!("after {} messages and {:?}, probes {probe} and {second}", end.messages, end.last);
+    let shown = lsp_shown_by_file(&run.transcript);
     if shown != end.shown {
         return Err(format!("{place} the client shows {shown:?}, of a fresh server {:?}", end.shown));
     }
-    let hover = asked.map(|id| lsp_answer(&transcript, id));
-    if hover != end.hover {
-        return Err(format!("{place} the hover is {hover:?}, of a fresh server {:?}", end.hover));
+    let answers: Vec<_> = asked.into_iter().map(|id| lsp_answer(&run.transcript, id)).collect();
+    if answers != end.answers {
+        return Err(format!("{place} the answers are {answers:?}, of a fresh server {:?}", end.answers));
     }
-    let answered = transcript.answered();
-    let ids: BTreeSet<&String> = answered.iter().collect();
-    if ids.len() != answered.len() {
-        return Err(format!("{place} {} answers to {} requests", answered.len(), ids.len()));
+    let mut answered = run.transcript.answered();
+    answered.sort();
+    // The last is the `shutdown`.
+    let mut requests: Vec<String> = (0..=run.request_count).map(|id| id.to_string()).collect();
+    requests.sort();
+    if answered != requests {
+        return Err(format!("{place} the answers to {requests:?} are {answered:?}"));
     }
-    let reports = platform.files.read_dir(Path::new(LSP_CRASHES)).unwrap_or_default();
+    let reports = run.platform.files.read_dir(Path::new(LSP_CRASHES)).unwrap_or_default();
     for report in reports {
-        let text = platform.files.read(&report).map_err(|error| error.to_string())?;
+        let text = run.platform.files.read(&report).map_err(|error| error.to_string())?;
         let text = String::from_utf8_lossy(&text);
-        if !text.contains("no memory for") {
+        if !text.contains(LSP_REFUSAL) {
             return Err(format!("{place} another crash: {text}"));
         }
     }
     Ok(())
 }
 
-/// Wherever a session is refused memory once, its next message, a request or a close, makes the client whole again.
-#[test]
-fn a_session_refused_memory_at_any_probe_is_whole_after_the_next_message() {
-    let probes_of = |messages| CircleSession::play(messages).run(u64::MAX).1 - LSP_END_PROBES;
-    let mut cases = Vec::new();
-    for messages in 1..=LSP_CIRCLE_MESSAGES {
-        let closed = if (5..=10).contains(&messages) { LSP_HELPER_URI } else { MAIN_URI };
-        let ends = [None, Some(closed)].map(|closed| Arc::new(CircleEnd::new(messages, closed)));
-        for probe in probes_of(messages - 1)..probes_of(messages) {
-            cases.extend(ends.iter().map(|end| (end.clone(), probe)));
-        }
-    }
+/// Judges each session of `cases`, a session's end and the two probes refused.
+fn lsp_refused_sessions_judge(cases: Vec<(Arc<CircleEnd>, u64, u64)>) {
     assert!(cases.len() > 100, "the session meets probes");
     let count = cases.len();
-    let judge = |(end, probe): (Arc<CircleEnd>, u64)| lsp_refused_session_judge(&end, probe);
+    let judge = |(end, probe, second): (Arc<CircleEnd>, u64, u64)| lsp_refused_session_judge(&end, probe, second);
     let judged = map(&ThreadExecutor::new(LSP_CIRCLE_THREADS), cases, Arc::new(judge));
     let mut wrong = judged.into_iter().filter_map(|judged| judged.expect("no session panics").err());
     if let Some(first) = wrong.next() {
@@ -3916,11 +4009,63 @@ fn a_session_refused_memory_at_any_probe_is_whole_after_the_next_message() {
     }
 }
 
+/// The probes that the message `messages` of a session meets, its jobs with it.
+fn lsp_message_probes(messages: usize, has_huge: bool) -> Range<u64> {
+    let probes_of = |messages| CircleSession::play(messages, has_huge).run(u64::MAX, u64::MAX).probes;
+    probes_of(messages - 1)..probes_of(messages)
+}
+
+/// Wherever a session is refused memory once, its next message makes the client whole again: a hover, and at every other
+/// probe one of more requests, a close, an edit and an opening.
+#[test]
+fn a_session_refused_memory_at_any_probe_is_whole_after_the_next_message() {
+    let mut cases = Vec::new();
+    for messages in 1..=LSP_CIRCLE_MESSAGES {
+        let closed =
+            if [5..=10, 15..=20].iter().any(|open| open.contains(&messages)) { LSP_HELPER_URI } else { MAIN_URI };
+        let end = |last| Arc::new(CircleEnd::new(messages, last, false));
+        let asked = end(LastMessage::Hover);
+        let others = [LastMessage::Close(closed), LastMessage::Edit, LastMessage::Open, LastMessage::Requests].map(end);
+        for probe in lsp_message_probes(messages, false) {
+            cases.push((asked.clone(), probe, u64::MAX));
+            if probe % 2 == 0 {
+                cases.push((others[(probe / 2 % 4) as usize].clone(), probe, u64::MAX));
+            }
+        }
+    }
+    lsp_refused_sessions_judge(cases);
+}
+
+/// The same where the message after the refusal is refused memory too, and beside a program that is refused at every
+/// message, which shows its refusal at the end.
+#[test]
+fn a_session_refused_memory_twice_or_beside_a_refused_program_is_whole_after_the_next_message() {
+    let mut cases = Vec::new();
+    for messages in 1..LSP_CIRCLE_MESSAGES {
+        let twice = Arc::new(CircleEnd::new(messages + 1, LastMessage::Hover, false));
+        for probe in lsp_message_probes(messages, false).filter(|probe| probe % LSP_CIRCLE_SAMPLE == 0) {
+            let probes = CircleSession::play(messages + 1, false).run(probe, u64::MAX).probes;
+            let after = probes.saturating_sub(probe + 1).max(1);
+            cases.push((twice.clone(), probe, probe + 1 + probe * 7 % after));
+        }
+        let beside = Arc::new(CircleEnd::new(messages, LastMessage::Hover, true));
+        for probe in lsp_message_probes(messages, true).filter(|probe| probe % LSP_CIRCLE_SAMPLE == 0) {
+            cases.push((beside.clone(), probe, u64::MAX));
+        }
+    }
+    lsp_refused_sessions_judge(cases);
+}
+
 /// The diagnostics the client shows at a session's end by file, those with none left out.
 fn lsp_shown_by_file(transcript: &Transcript) -> BTreeMap<String, Value> {
     let mut last = BTreeMap::new();
     for params in transcript.publishes() {
         last.insert(params["uri"].to_string(), params["diagnostics"].clone());
+    }
+    for diagnostic in last.values_mut().filter_map(Value::as_array_mut).flatten() {
+        if diagnostic["message"].to_string().contains(LSP_REFUSAL) {
+            diagnostic["message"] = json!(LSP_REFUSAL);
+        }
     }
     last.retain(|_, diagnostics| diagnostics.as_array().is_some_and(|found| !found.is_empty()));
     last
