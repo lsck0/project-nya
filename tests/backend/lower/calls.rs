@@ -92,39 +92,9 @@ const stopped := fn(count: s32) -> s32 {
 };
 ";
 
-/// Each function calls itself a million times on a stack of 64 KiB, R-390.
-#[test]
-fn a_self_call_that_a_return_gives_takes_its_callers_frame() {
-    let body = "    let many: u64[2] = u64[2].{ 1, 2 };
-    let pair := swapped(1000001, Pair.{ left = 1, right = 2 }, Pair.{ left = 3, right = 4 });
-    let nine: u8 = 9;
-    if triangle(1000000, 0) != 500000500000 { exit(1); }
-    if pair.left != 3 or pair.right != 4 { exit(2); }
-    if summed(many[..], 1000000, 0) != 2000000 { exit(3); }
-    if pair.moved(1000000) != 1000003 { exit(4); }
-    if same(nine, 1000000) != 9 { exit(5); }
-    if deferred_before(1000000) != 0 { exit(6); }
-    if counted != 500000500000 { exit(7); }
-    exit(stopped(1));
-";
-    let constant = "\nconst counted := triangle(1000000, 0);\n";
-    let source = exiting(&format!("{FRAMES_TAKEN}{constant}"), body);
-    let module = program_module(&database_with(source.as_bytes()), "lower_frames_taken");
-    assert_eq!(module_verify(&module), Ok(()));
-    for name in ["triangle", "swapped", "summed", "Pair.moved", "deferred_before"] {
-        assert!(holds_tail_call(&root_function(&module, name)), "{name}");
-    }
-    for mode in ["debug", "release"] {
-        let program = program_build(&format!("lower_frames_taken_{mode}"), source.as_bytes(), mode);
-        assert_eq!(executable_run(&program, Some(STACK_KIB)).code, Some(42), "{mode}");
-    }
-}
-
 /// What R-390 names as a reason to keep the frame: a `defer` that waits, an argument that points into the frame, and a
 /// call that is a part of the operand alone.
-#[test]
-fn a_self_call_that_needs_its_callers_frame_keeps_it() {
-    let declarations = "const deferred := fn(count: s32) -> s32 {
+const FRAMES_KEPT: &str = "const deferred := fn(count: s32) -> s32 {
     defer added(0);
     if count == 0 {
         return 2;
@@ -173,18 +143,38 @@ const kept := fn() -> s32 {
 
 const evaluated := kept();
 ";
-    let body = "    if evaluated != kept() { exit(1); }
-    exit(kept());
+
+/// Each function of `FRAMES_TAKEN` calls itself a million times on a stack of 64 KiB, and each of `FRAMES_KEPT` reads
+/// its own frame after the call, R-390.
+#[test]
+fn a_self_call_in_a_return_takes_its_callers_frame_unless_it_needs_it() {
+    let body = "    let many: u64[2] = u64[2].{ 1, 2 };
+    let pair := swapped(1000001, Pair.{ left = 1, right = 2 }, Pair.{ left = 3, right = 4 });
+    let nine: u8 = 9;
+    if triangle(1000000, 0) != 500000500000 { exit(1); }
+    if pair.left != 3 or pair.right != 4 { exit(2); }
+    if summed(many[..], 1000000, 0) != 2000000 { exit(3); }
+    if pair.moved(1000000) != 1000003 { exit(4); }
+    if same(nine, 1000000) != 9 { exit(5); }
+    if deferred_before(1000000) != 0 { exit(6); }
+    if counted != 500000500000 { exit(7); }
+    if evaluated != 42 { exit(8); }
+    if kept() != 42 { exit(9); }
+    exit(stopped(1));
 ";
-    let source = exiting(declarations, body);
-    let module = program_module(&database_with(source.as_bytes()), "lower_frames_kept");
+    let constant = "\nconst counted := triangle(1000000, 0);\n";
+    let source = exiting(&format!("{FRAMES_TAKEN}\n{FRAMES_KEPT}{constant}"), body);
+    let module = program_module(&database_with(source.as_bytes()), "lower_frames");
     assert_eq!(module_verify(&module), Ok(()));
+    for name in ["triangle", "swapped", "summed", "Pair.moved", "deferred_before"] {
+        assert!(holds_tail_call(&root_function(&module, name)), "{name}");
+    }
     for name in ["deferred", "pointed", "sliced", "added", "passed"] {
         assert!(!holds_tail_call(&root_function(&module, name)), "{name}");
     }
     for mode in ["debug", "release"] {
-        let program = program_build(&format!("lower_frames_kept_{mode}"), source.as_bytes(), mode);
-        assert_eq!(executable_run(&program, None).code, Some(42), "{mode}");
+        let program = program_build(&format!("lower_frames_{mode}"), source.as_bytes(), mode);
+        assert_eq!(executable_run(&program, Some(STACK_KIB)).code, Some(42), "{mode}");
     }
 }
 
