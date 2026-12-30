@@ -11221,3 +11221,8 @@ Requirement ids point to where the rule lives now.
   that fits exactly wins before one that converts, and among equally good ones the reading one is taken where nothing
   writes, since "anything else reads", R-278. Rejected: the reading one always, which converted an index that another
   operator takes as it is.
+- 2026-12-30, `component.type_checker` raised from 24,448 to 24,900 lines and `component.linking` lowered from 12,000
+  to 11,548, the total unchanged, decided by the agent as COMPILER_SPEC, Line budgets, allows. The fixes of programs
+  that ran wrongly bring the checker to 24,585 lines, and the ones reviewed beside them, a type past the largest size
+  and the `defer` that does nothing, stand in the same files. Linking measures 868 and has the most room. Rejected: a
+  raise of 2%, which would raise the total.
