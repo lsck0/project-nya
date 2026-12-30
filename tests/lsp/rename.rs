@@ -1048,6 +1048,15 @@ fn the_files_above_the_home_directory_stop_no_rename() {
 }
 
 #[test]
+fn a_pipe_that_an_open_document_imports_is_not_read() {
+    let importer = "scope main;\n\nconst pipe := scope \"pipe\";\nconst main := fn() { let q := pipe.K; };\n";
+    let platform = with_pipe(script_platform_loose(&[("pipe.nl", ""), ("main.nl", importer)]), "/project/pipe.nl");
+    let mut script = Script::new();
+    script.open(MAIN_URI, 1, importer);
+    script.run(&platform, Seed(0)).crash_free();
+}
+
+#[test]
 fn a_pipe_with_a_source_files_name_is_not_read_for_a_rename() {
     let platform = script_platform_loose(&[("geo/pipe.nl", ""), ("geo/shapes.nl", SHAPES)]);
     let answer = twice_rename_answer(&with_pipe(platform, "/project/geo/pipe.nl"));

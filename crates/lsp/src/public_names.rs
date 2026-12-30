@@ -14,6 +14,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
 
 use frontend::completion::OutsideScope;
+use frontend::loader::file_read;
 use frontend::project::{self, Projects, ScopeRange};
 use harness::jobs::{Spawner, lock};
 use harness::sim::FileSystem;
@@ -133,7 +134,7 @@ impl PublicNames {
             if bytes_read >= bytes_max || self.is_closed.load(Ordering::Acquire) {
                 return false;
             }
-            let text = files.read(&unread.path).ok();
+            let text = file_read(files, &unread.path).ok();
             let bytes = text.as_ref().map_or(0, Vec::len);
             if bytes_read > 0 && bytes_read + bytes > bytes_max {
                 return false;

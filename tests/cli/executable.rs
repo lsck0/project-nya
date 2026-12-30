@@ -582,6 +582,29 @@ fn a_full_standard_output_exits_3_and_a_closed_one_keeps_the_outcome() {
     assert_eq!(String::from_utf8_lossy(&closed.stderr), "0\n", "a closed pipe is no failure");
 }
 
+/// A pipe that an import or an embed names is an error at once, since its read may never end; the root file may be one,
+/// as a shell's `<(...)` is.
+#[test]
+fn a_pipe_that_the_program_names_is_not_read() {
+    let script = "mkdir -p \"$1/geo\" && cd \"$1\" && rm -f pipe.nl && mkfifo pipe.nl || exit 90\n\
+                  printf 'scope main;\\nconst pipe := scope \"pipe\";\\nconst main := fn() { let q := pipe.K; };\\n' > main.nl\n\
+                  printf 'scope main;\\nconst file := scope \"std/file\";\\nconst K := file.embed(\"pipe.nl\");\\n\
+                  const main := fn() {};\\n' > embeds.nl\n\
+                  for name in main embeds; do timeout 20 \"$0\" check $name.nl; echo \"code $?\" >&2; done\n\
+                  echo 'scope main; const main := fn() {};' > pipe.nl & timeout 20 \"$0\" check pipe.nl; echo \"code $?\" >&2\n\
+                  rm -f pipe.nl";
+    let platform = Platform::real();
+    let directory = Path::new(PROGRAM_DIRECTORY).join("pipe");
+    let arguments = ["-c", script, &nya_path(&platform), &directory.to_string_lossy()].map(str::to_owned).to_vec();
+    let command = ProcessCommand { program: "sh".into(), arguments, directory: None, environment: Vec::new() };
+    let output = platform.processes.run(&crate::process::core_limited(&command)).expect("the shell runs");
+    let told = String::from_utf8_lossy(&[output.stdout, output.stderr].concat()).into_owned();
+    let codes: Vec<&str> = told.lines().filter(|line| line.starts_with("code ")).collect();
+    assert_eq!(codes, ["code 1", "code 1", "code 0"], "{told}");
+    assert_eq!(told.matches("error[N0002]").count(), 2, "{told}");
+    assert_eq!(told.matches("it is neither a file nor a directory").count(), 2, "{told}");
+}
+
 /// `nya run` is transparent to the program's streams outside `json`, R-336: a prompt is there before the program ends,
 /// its standard input is nya's, each stream keeps its bytes, and a reader that closes the pipe or an output that is full
 /// ends a program that would write forever.

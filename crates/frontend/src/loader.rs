@@ -762,7 +762,11 @@ impl Loaded {
             };
             let (held, unread): (BTreeMap<_, _>, BTreeMap<_, _>) =
                 pending.into_iter().partition(|(path, _)| is_held(path));
-            let reads = sources_read(platform, executor, unread.keys().cloned().collect());
+            let asked = |(path, importer): (&PathBuf, &Option<Importer>)| AskedFile {
+                path: path.clone(),
+                may_be_special: importer.is_some(),
+            };
+            let reads = sources_read(platform, executor, unread.iter().map(asked).collect());
             let mut paths = Vec::with_capacity(reads.len());
             let mut texts = Vec::with_capacity(reads.len());
             let mut next: BTreeMap<PathBuf, Option<Importer>> = BTreeMap::new();
@@ -1018,7 +1022,8 @@ fn embeds_read(platform: &Platform, executor: &dyn Executor, database: &mut Data
             }
         }
     }
-    let reads = sources_read(platform, executor, reached.keys().cloned().collect());
+    let asked = reached.keys().map(|path| AskedFile { path: path.clone(), may_be_special: true });
+    let reads = sources_read(platform, executor, asked.collect());
     for (keys, read) in reached.into_values().zip(reads) {
         let content = match read {
             Ok(bytes) => EmbedContent::Bytes(bytes.into()),
@@ -1088,16 +1093,35 @@ fn file_load(database: &Database, file: SourceFile) -> FileHead {
     database.file_head(file)
 }
 
-/// Each path's bytes, read through `FileSystem`, one job per path.
-fn sources_read(platform: &Platform, executor: &dyn Executor, paths: Vec<PathBuf>) -> Vec<io::Result<Vec<u8>>> {
+/// A file to read. One that the program names may be a pipe, whose read may never end; a listing has left those out,
+/// and a root is what the user gave, a shell's `<(...)` among it.
+struct AskedFile {
+    path: PathBuf,
+    may_be_special: bool,
+}
+
+const _: () = assert!(size_of::<AskedFile>() == 32);
+
+/// Each file's bytes, read through `FileSystem`, one job per file.
+fn sources_read(platform: &Platform, executor: &dyn Executor, asked: Vec<AskedFile>) -> Vec<io::Result<Vec<u8>>> {
     let files = platform.files.clone();
-    results(map(executor, paths, Arc::new(move |path: PathBuf| source_read(files.as_ref(), &path))))
+    results(map(executor, asked, Arc::new(move |asked: AskedFile| source_read(files.as_ref(), &asked))))
+}
+
+/// The bytes at a path that may be a pipe or a device, which is an error and is not read.
+pub fn file_read(files: &dyn FileSystem, path: &Path) -> io::Result<Vec<u8>> {
+    if files.is_special(path) {
+        return Err(io::Error::new(io::ErrorKind::InvalidInput, "it is neither a file nor a directory"));
+    }
+    files.read(path)
 }
 
 /// A file's bytes, or the OS error its read failed with, R-380.
-fn source_read(files: &dyn FileSystem, path: &Path) -> io::Result<Vec<u8>> {
+fn source_read(files: &dyn FileSystem, asked: &AskedFile) -> io::Result<Vec<u8>> {
     let _span = harness::probe!("load.read");
-    match files.read(path) {
+    let path = &asked.path;
+    let read = if asked.may_be_special { file_read(files, path) } else { files.read(path) };
+    match read {
         Ok(bytes) => {
             harness::counter!("load.files", 1);
             harness::counter!("load.bytes", bytes.len() as u64);

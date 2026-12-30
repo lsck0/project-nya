@@ -875,7 +875,7 @@ impl LanguageServer {
         let texts: Texts = changed
             .iter()
             .map(|path| {
-                let text = match platform.files.read(path) {
+                let text = match loader::file_read(platform.files.as_ref(), path) {
                     Ok(bytes) => Some(SourceText::read(bytes)),
                     Err(error) if error.kind() == io::ErrorKind::NotFound => None,
                     Err(error) => Some(SourceText::Failed(error.to_string())),
