@@ -3,8 +3,10 @@
 
 use std::collections::BTreeMap;
 use std::path::Path;
+use std::sync::Arc;
 
-use harness::sim::{Platform, Seed};
+use harness::jobs::watched_run;
+use harness::sim::{Platform, Random, Seed, SeededTest, seeded_run};
 use nya_native::meter::{MeterRun, Owner};
 use serde_json::Value;
 
@@ -186,6 +188,118 @@ fn instances_that_multiply_over_few_types_are_refused_alike_on_every_count_of_th
     for threads in THREADS {
         assert_eq!(said(&run(threads)), said(&expected), "{threads} threads");
     }
+}
+
+const SCOPES: [&str; 2] = ["ring", "pool"];
+const SCOPE_CHECK_NS_LIMIT: u64 = 6_000_000_000;
+
+/// What a file may read: its own names, and the members of its imports `s0`, `s1` and on.
+#[derive(Clone, Copy)]
+struct Readable<'read> {
+    own: &'read [&'read str],
+    imports: u64,
+}
+
+/// A number that a file writes, of what it may read. Only a file that may call `f` itself calls that of another scope:
+/// one `f` that came back to itself would run to the limit of steps.
+fn number_draw(random: &mut Random, readable: Readable<'_>, depth: u32) -> String {
+    let Readable { own, imports } = readable;
+    let kinds = if depth == 0 { 3 } else { 7 };
+    match random.below(kinds) {
+        1 if imports > 0 => {
+            let is_calling = own.contains(&"f()") || own.contains(&"m");
+            let member = ["v", "w", "f()"][random.below(if is_calling { 3 } else { 2 }) as usize];
+            format!("s{}.{member}", random.below(imports))
+        }
+        2 | 6 if !own.is_empty() => own[random.below(own.len() as u64) as usize].to_owned(),
+        3 => format!("({} + 1)", number_draw(random, readable, depth - 1)),
+        4 => format!("({} % 3)", number_draw(random, readable, depth - 1)),
+        5 => {
+            let [tested, then, other] = [(); 3].map(|()| number_draw(random, readable, depth - 1));
+            format!("if {tested} == {} {{ {then} }} else {{ {other} }}", random.below(4))
+        }
+        _ => random.below(5).to_string(),
+    }
+}
+
+/// `count` imports of the files with parameters, whose arguments read `own` names and each other.
+fn imports_draw(random: &mut Random, own: &[&str], count: u64) -> String {
+    let import = |index: u64| {
+        let scope = SCOPES[random.below(2) as usize];
+        let set = ["n", "k"].into_iter().filter(|_| random.below(3) > 0).collect::<Vec<&str>>();
+        let set = set
+            .into_iter()
+            .map(|name| format!("{name} = {}", number_draw(random, Readable { own, imports: count }, 1)));
+        format!("const s{index} := scope \"{scope}\"(.{{ {} }});\n", set.collect::<Vec<String>>().join(", "))
+    };
+    (0..count).map(import).collect()
+}
+
+/// A file whose parameters, clause, imports, constants, functions and types read each other.
+fn scope_draw(random: &mut Random, name: &str) -> String {
+    let own = &["n", "k", "v", "w", "f()"];
+    let count = random.below(3);
+    let mut number = |own: &[&str], depth: u32| number_draw(random, Readable { own, imports: count }, depth);
+    let defaults = [number(&[], 0), number(&["n", "v"], 0)];
+    let [first, second] = [2, 2].map(|depth| number(own, depth));
+    let returned = number(&["n", "k", "v", "w"], 2);
+    let held = number(&["n", "k", "v", "w"], 0);
+    let called = if count > 0 { "s0.g()" } else { "g()" };
+    let clause = number(&["n", "k", "f()"], 1);
+    let clause = if random.below(3) == 0 { format!(" requires {clause} < 9") } else { String::new() };
+    let declared = if random.below(2) == 0 { ": u64 =" } else { " :=" };
+    let inner = match random.below(3) {
+        0 if count > 0 => "inner: s0.T; ",
+        1 if count > 0 => "inner: ?*s0.T; ",
+        _ => "",
+    };
+    let imports = imports_draw(random, own, count);
+    format!(
+        "scope {name}(n: u64 = {}, k: u64 = {}){clause};\n\n{imports}pub const v: u64 = {first};\n\
+         pub const w{declared} {second};\npub const f := fn() -> u64 {{ return {returned}; }};\n\
+         pub const g := fn() -> u64 {{ return {called}; }};\npub const T := struct {{ {inner}items: u8[{held}]; }};\n",
+        defaults[0], defaults[1]
+    )
+}
+
+/// Programs whose scopes take arguments from each other, R-229: whatever needs whatever, the check ends without an
+/// internal error and says the same on every count of threads.
+#[test]
+fn scopes_that_read_each_other_under_arguments_end_alike_on_every_count_of_threads() {
+    let name = "check_ahead::scopes_that_read_each_other_under_arguments_end_alike_on_every_count_of_threads";
+    seeded_run(&SeededTest::new("frontend", name, 300), |seed| {
+        let mut random = Random::from_seed(seed);
+        let mut files = SCOPES.map(|name| (format!("{name}.nl"), scope_draw(&mut random, name))).to_vec();
+        let count = 1 + random.below(3);
+        let imports = imports_draw(&mut random, &["m"], count);
+        let read = number_draw(&mut random, Readable { own: &["m"], imports: count }, 2);
+        let text = format!(
+            "scope main;\n\nconst m: u64 = 2;\n{imports}const read: u64 = {read};\n\
+             const main := fn() {{\n    let last := s0.f() + s0.g() + read;\n}};\n"
+        );
+        files.push(("main.nl".to_owned(), text));
+        let main = program_write(&format!("threads_scopes_{}", seed.0), &files);
+        let check = move |_| {
+            let run = |threads: &str| {
+                nya_run(&Platform::real(), &["check", &main, "-format", "short", "-compiler_threads", threads])
+            };
+            let expected = run("1");
+            assert!(expected.code <= 1, "{}{}", expected.output, expected.error);
+            for threads in ["2", "8"] {
+                assert_eq!(said(&run(threads)), said(&expected), "{threads} threads");
+            }
+        };
+        let clock = Platform::real().clock;
+        let ended = watched_run(Arc::new(check), 0, 1, clock.as_ref(), SCOPE_CHECK_NS_LIMIT).expect("a thread starts");
+        let program = || files.iter().map(|(_, text)| text.as_str()).collect::<String>();
+        if ended.hang.is_some() {
+            return Err(format!("it does not end:\n{}", program()));
+        }
+        match ended.panics.first() {
+            Some(panic) => Err(format!("{}\n{}", panic.message, program())),
+            None => Ok(()),
+        }
+    });
 }
 
 /// After a circle the program is checked in a second database, which has to hold all that the load gave the first: a

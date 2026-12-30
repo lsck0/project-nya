@@ -828,12 +828,14 @@ pub(crate) const CHECK_STD_PATH: &str = "/toolchain/std";
 /// The `lib/` it stands in.
 pub(crate) const CHECK_LIBRARY_PATH: &str = "/toolchain";
 
-/// A module beside the checked file, `parts`, which imports it back: an input that names it checks names across files.
+/// A module beside the checked file, `parts`, which imports it back: an input that names it checks names across files,
+/// and one that sets its parameters checks scopes under arguments, R-229.
 pub(crate) const CHECK_PARTS: (&str, &str) = (
     "/project/parts.nl",
-    "scope parts;\nconst main := scope \"main\";\npub const Side := struct { width: u32; };\n\
+    "scope parts(count: u64 = 1, wide: u64 = 2);\nconst main := scope \"main\";\npub const Side := struct { width: u32; };\n\
      pub const Side.LIMIT: u32 = 4;\npub const area := fn(side: Side) -> u32 { return side.width + Side.LIMIT; };\n\
-     pub const back := main.back;\nconst hidden := 1;\n",
+     pub const back := main.back;\nconst hidden := 1;\npub const total: u64 = count;\n\
+     pub const other: u64 = wide;\npub const counted := fn() -> u64 { return count; };\n",
 );
 
 /// Lets a later phase's not supported yet unwind quietly to the target that catches it, every other panic still

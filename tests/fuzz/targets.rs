@@ -570,6 +570,23 @@ const SMALL_PROGRAMS: &[&[u8]] = &[
     b"scope main;\nconst f := fn(x: u8) -> @must_use u8 { @trace(\"f\") { f(x); } return @trace(\"a\") { x }; };\n",
 ];
 
+/// Files whose imports set parameters: scopes whose arguments read each other, in a circle and without one, and a file
+/// that imports itself under ever new arguments through a constant, a function, a type, its clause and a default. The
+/// last names what a file of `std/` binds by a pattern over such an import.
+const SCOPE_PROGRAMS: &[&[u8]] = &[
+    b"scope main;\nconst a := scope \"parts\"(.{ count = 3 });\nconst c := scope \"parts\"(.{ count = a.total + 1 });\nconst main := fn() { let last := c.counted(); };\n",
+    b"scope main;\nconst a := scope \"parts\"(.{ count = c.total });\nconst c := scope \"parts\"(.{ count = a.total });\n",
+    b"scope main;\nconst a := scope \"parts\"(.{ count = c.counted() });\nconst c := scope \"parts\"(.{ wide = a.other });\n",
+    b"scope main;\nconst a := scope \"parts\"(.{ count = b });\nconst b := c.total + 1;\nconst c := scope \"parts\"(.{ count = a.total });\n",
+    b"scope main;\nconst main := fn() {\n    const a := scope \"parts\"(.{ count = c.total });\n    const c := scope \"parts\"(.{ count = a.total });\n    let unread := a.total;\n};\n",
+    b"scope main(n: u64 = 1);\nconst s := scope \"main\"(.{ n = n + 1 });\npub const v: u64 = if n == 300 { 0 } else { s.v };\n",
+    b"scope main(n: u64 = 1);\nconst s := scope \"main\"(.{ n = n + 1 });\npub const f := fn() -> u64 { return s.f(); };\n",
+    b"scope main(n: u64 = 1);\nconst s := scope \"main\"(.{ n = n + 1 });\npub const T := struct { inner: ?*s.T; };\n",
+    b"scope main(n: u64 = 1) requires s.v > 0;\nconst s := scope \"main\"(.{ n = n + 1 });\npub const v: u64 = n;\n",
+    b"scope main(n: u64 = 1, m: u64 = s.v);\nconst s := scope \"main\"(.{ n = n + 1, m = 4 });\npub const v: u64 = n;\n",
+    b"scope main;\nconst base := scope \"std/accounts/base\";\nconst read := base.Store;\nconst main := fn() { let query: ?*base.Query = .none; };\n",
+];
+
 /// The mutator's corpus: every source file the grammar holds to and the small programs.
 fn mutation_corpus() -> Vec<Vec<u8>> {
     let files = RealFileSystem::new();
@@ -592,6 +609,7 @@ fn checked_corpus() -> Vec<Vec<u8>> {
     let sources: Vec<&[u8]> = programs.iter().map(Vec::as_slice).collect();
     let mut corpus: Vec<Vec<u8>> = std_reached(&sources).iter().map(|(_, text)| text.to_vec()).collect();
     corpus.append(&mut programs);
+    corpus.extend(SCOPE_PROGRAMS.iter().map(|program| program.to_vec()));
     corpus
 }
 
@@ -643,6 +661,13 @@ fn parse_differential_target_holds_over_mutated_sources() {
 /// Of `check`'s mutated inputs, one in this many at least lowers a function, so a run over inputs that all fail to
 /// parse, or all wait for a later phase, fails, and so does one whose checker or lowering gave up on every body.
 const CHECK_LOWERED_SHARE: u64 = 200;
+
+#[test]
+fn check_target_holds_over_scopes_that_read_each_other_under_arguments() {
+    for program in SCOPE_PROGRAMS {
+        fuzz::targets::check(program);
+    }
+}
 
 #[test]
 fn check_target_holds_over_mutated_sources() {
