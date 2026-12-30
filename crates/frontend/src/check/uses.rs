@@ -764,7 +764,7 @@ impl BodyChecker<'_> {
         let mut index = 0;
         while index < fits.len() {
             let writing = &fits[index];
-            let is_paired = fits.iter().any(|reading| reads_what_writes(self.db, checked, reading, writing));
+            let is_paired = fits.iter().any(|reading| checked.reads_what_writes(self.db, reading, writing));
             if is_paired {
                 fits.remove(index);
             } else {
@@ -1238,16 +1238,6 @@ fn is_read_as(db: Db<'_>, reading: Type, writing: Type) -> bool {
     reading == writing || writing.narrows_to(db, reading)
 }
 
-/// Whether two fits are functions of one owner whose parameters differ, and only where `reading` reads through a pointer
-/// that `writing` writes through.
-fn reads_what_writes(db: Db<'_>, checked: &Use, reading: &Fit, writing: &Fit) -> bool {
-    let owner = |fit: &Fit| checked.candidates[fit.candidate].owner(db);
-    let (read, written) = (&reading.function.parameters, &writing.function.parameters);
-    read != written
-        && owner(reading) == owner(writing)
-        && read.iter().zip(written).all(|(&read, &written)| is_read_as(db, read, written))
-}
-
 impl Use {
     /// A use that names nothing yet, with nothing to choose from.
     pub(super) fn new(form: UseForm, site: CallSite) -> Self {
@@ -1263,6 +1253,16 @@ impl Use {
             node: None,
             fits: Scratch::new(),
         }
+    }
+
+    /// Whether two of its fits are functions of one owner whose parameters differ, and only where `reading` reads through
+    /// a pointer that `writing` writes through.
+    fn reads_what_writes(&self, db: Db<'_>, reading: &Fit, writing: &Fit) -> bool {
+        let owner = |fit: &Fit| self.candidates[fit.candidate].owner(db);
+        let (read, written) = (&reading.function.parameters, &writing.function.parameters);
+        read != written
+            && owner(reading) == owner(writing)
+            && read.iter().zip(written).all(|(&read, &written)| is_read_as(db, read, written))
     }
 
     /// Whether it indexes, `values[i]`.
@@ -1492,7 +1492,7 @@ impl<'uses> FitChooser<'uses> {
         let checked = &self.uses[pair.index as usize];
         let [reading, writing] = [pair.reading, pair.writing].map(|fit| &checked.fits[fit as usize]);
         let (read, written) = (reading.function.result, writing.function.result);
-        reads_what_writes(self.db, checked, reading, writing)
+        checked.reads_what_writes(self.db, reading, writing)
             && (is_read_as(self.db, read, written) || is_read_as(self.db, written, read))
     }
 

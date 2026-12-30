@@ -1317,7 +1317,7 @@ impl<'checker> BodyChecker<'checker> {
             let shadows = || name_bound_again(format!("`{text}` shadows an outer `let mut`"), span, bound.span);
             bound.is_mutable.then(shadows)
         });
-        let is_of_function = self.block_depth == 0 && mark == 0;
+        let is_of_function = self.inner_blocks_open == 0 && mark == 0;
         let parameter = || if is_of_function { self.parameter_name_error(text, span) } else { None };
         if let Some(error) = refused.or_else(parameter) {
             self.error_once(error);
@@ -1343,16 +1343,13 @@ impl<'checker> BodyChecker<'checker> {
         let function = self.view.declaration().and_then(|node| self.view.slot(node, 2))?;
         let mut open: Vec<NodeIndex> = [2, 1].into_iter().filter_map(|slot| self.view.slot(function, slot)).collect();
         while let Some(node) = open.pop() {
-            let declared = match self.view.kind(node) {
-                NodeKind::CompileTime => self.view.slot(node, 0),
-                NodeKind::Parameter
-                    if self.view.slot(node, 1).is_some_and(|kind| self.view.names_type_of_types(kind)) =>
-                {
-                    self.view.slot(node, 0)
-                }
-                _ => None,
-            };
-            if let Some(declared) = declared.filter(|&declared| self.view.token_text(declared) == name) {
+            let kind = self.view.kind(node);
+            let is_type = || self.view.slot(node, 1).is_some_and(|written| self.view.names_type_of_types(written));
+            let is_declared = kind == NodeKind::CompileTime || kind == NodeKind::Parameter && is_type();
+            if is_declared
+                && let Some(declared) = self.view.slot(node, 0)
+                && self.view.token_text(declared) == name
+            {
                 return Some(self.view.token_span(declared));
             }
             open.extend(self.view.tree.children(node).rev());

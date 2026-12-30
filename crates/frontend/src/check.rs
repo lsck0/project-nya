@@ -121,7 +121,7 @@ pub use shaders::{
     SampledTexture, ShaderMark, ShaderPlace, ShaderPlaces, ShaderRefusal, ShaderSignature, ShaderStage, texture_of,
 };
 pub(crate) use shaders::{ShaderCode, shader_code_build, shader_diagnostics_build, unlowered_place_find};
-pub(crate) use shapes::{shape_constant_type_build, shape_requirement_build};
+pub(crate) use shapes::{StatedConstant, shape_constant_types_build, shape_requirement_build};
 pub use signatures::{
     AttachedSignature, FieldSignature, FunctionSignature, Implementation, OperatorSignature, Owner, Signature,
     SignatureKind, TypeArgument, VariantSignature,
@@ -480,11 +480,10 @@ impl<'syntax> View<'syntax> {
 
     /// Whether a node is the type of a type, `type`, a name no declaration takes, in parentheses or not.
     fn names_type_of_types(&self, node: NodeIndex) -> bool {
-        match self.kind(node) {
-            NodeKind::Paren => self.slot(node, 0).is_some_and(|inner| self.names_type_of_types(inner)),
-            NodeKind::Identifier => self.token_text(node) == lang::TYPE_OF_TYPES,
-            _ => false,
+        if self.kind(node) == NodeKind::Paren {
+            return self.slot(node, 0).is_some_and(|inner| self.names_type_of_types(inner));
         }
+        self.kind(node) == NodeKind::Identifier && self.token_text(node) == lang::TYPE_OF_TYPES
     }
 
     /// Where an operator node stands among its operands.
@@ -1083,8 +1082,7 @@ struct BodyChecker<'checker> {
     enclosing_reads: Vec<Span>,
     /// Where the names of the block being checked start in `names`; the parameters are the function's own block's.
     block_names: usize,
-    /// How many blocks are open within the function's own.
-    block_depth: u32,
+    inner_blocks_open: u32,
     /// What each capture block around the statement being checked hides of `names`, innermost last, R-066.
     hidden_names: Vec<captures::HiddenNames>,
     result: Type,
@@ -1577,7 +1575,7 @@ impl<'checker> BodyChecker<'checker> {
             enclosing_names: 0,
             enclosing_reads: Vec::new(),
             block_names: 0,
-            block_depth: 0,
+            inner_blocks_open: 0,
             hidden_names: Vec::new(),
             result,
             in_constant: false,

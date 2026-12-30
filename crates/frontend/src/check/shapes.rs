@@ -6,18 +6,20 @@
 //! 2. `constant_missing`: the constants and types attached to it without a value.
 //! 3. `function_missing`: the functions and operators attached to it without a body, `Self` read as the type.
 
+use std::sync::Arc;
+
 use harness::intern::NameId;
 
 use super::candidates::{AttachedKey, attached_in};
 use super::clauses::{Asks, Missed, Requirement, SELF_PARAMETER, TypeRule, entry_failure, entry_help, member_missing};
 use super::generics::{Members, function_substitute, members_of};
-use super::names::{Found, Named, attachment_unseen, type_constant_seen, type_member_find};
+use super::names::{Found, attachment_unseen, type_constant_seen, type_member_find};
 use super::operators::{operators_in, shape_constants, shape_functions_build, shape_unvalued_outlined};
 use super::{
     Db, FunctionSignature, Implementation, Owner, Signature, SignatureKind, Type, TypeKey, View, declaration_table,
     prelude, type_name,
 };
-use crate::database::{self as queries, Declaration, SourceFile, declaration_name, name_text};
+use crate::database::{self as queries, Declaration, SourceFile, declaration_name, name_intern, name_text};
 use crate::lang;
 
 /// A part that a type lacks and the shape that asks for it.
@@ -415,17 +417,27 @@ fn shapes_included(db: Db<'_>, shape: Declaration) -> Vec<Declaration> {
     included
 }
 
-/// `shape_constant_type`'s body: the type that a shape, or one it includes, states for the constant `name` of a type that
-/// meets it, in terms of `Self`, R-223.
-pub(crate) fn shape_constant_type_build(db: Db<'_>, shape: Declaration, name: NameId) -> Option<Type> {
-    shapes_included(db, shape).into_iter().find_map(|shape| {
-        let attached_name = format!("{}.{}", declaration_name(db, shape), name_text(db, name));
-        let constant = Named::find(db, shape.file(db), &attached_name, false)?.first();
-        match queries::declaration_signature(db, constant).kind {
-            SignatureKind::RequiredConstant(required) => Some(required),
-            _ => None,
-        }
-    })
+/// The type that a shape states for the constant `name` of a type that meets it, in terms of `Self`.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub(crate) struct StatedConstant {
+    pub name: NameId,
+    pub stated: Type,
+}
+
+/// `shape_constant_types`' body: the constants of the shape and of those it includes, sorted by name, R-223. The type that the
+/// shape itself states goes before that of one it includes.
+pub(crate) fn shape_constant_types_build(db: Db<'_>, shape: Declaration) -> Arc<[StatedConstant]> {
+    let constants = shapes_included(db, shape).into_iter().flat_map(|shape| shape_constants(db, shape));
+    let stated_of = |(constant, name): (Declaration, String)| {
+        let SignatureKind::RequiredConstant(stated) = queries::declaration_signature(db, constant).kind else {
+            return None;
+        };
+        Some(StatedConstant { name: name_intern(db, &name), stated })
+    };
+    let mut stated: Vec<StatedConstant> = constants.filter_map(stated_of).collect();
+    stated.sort_by_key(|constant| name_text(db, constant.name));
+    stated.dedup_by_key(|constant| constant.name);
+    stated.into()
 }
 
 /// A function's name as an error names it, `weight` or `(_+_)`.

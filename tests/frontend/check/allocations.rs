@@ -121,7 +121,10 @@ fn calls_of_method(count: u32) -> String {
 }
 
 /// A function that reads each of `reads`, untyped constants of its type parameter, whose shape states `constants` of them.
-fn shape_reads(constants: u32, reads: impl Iterator<Item = u32>) -> String {
+fn shape_reads<Reads>(constants: u32, reads: Reads) -> String
+where
+    Reads: Iterator<Item = u32>,
+{
     let mut source =
         "scope main;\n\nconst Byte := struct {\n    value: u8;\n};\n\nconst Measured := struct {};\n\n".to_owned();
     for index in 0..constants {

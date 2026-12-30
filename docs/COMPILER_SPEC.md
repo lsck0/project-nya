@@ -178,7 +178,7 @@ so an inserted line leaves every result below it equal and salsa backdates it.
 | fold             | `expression_fold(declaration)`       | folded chains, matched shapes, adjacency errors              | per declaration  |
 | signatures       | `declaration_signature(declaration)` | parameter and return `TypeId`s, defaults, `requires`, `limit`| per declaration  |
 | shapes           | `shape_requirement(declaration)`     | the first attached declaration without a value that makes a struct a shape, R-223, so a literal of it is an error | per declared type |
-| constants of shapes | `shape_constant_type(shape, name)` | the type that a shape, or one it includes, states for a constant, R-223, which a read of `T.bits` under a clause takes | per shape and name read |
+| constants of shapes | `shape_constant_types(shape)` | the types that a shape and those it includes state for its constants, by name, R-223, in which each read of `T.bits` under a clause looks | per shape read so |
 | constants        | `constant_value(instance)`           | its `Evaluation`: bytes, relocations, compile time handles, or why it has none | dependency order |
 | failed constants | `constants_failed(program)`          | the constants without a value and the cycles among them, R-070, R-198, once each constant was asked for after those it reads | whole |
 | a file's failed constants | `file_constants_failed(file)` | the same among the constants that stand in the file and those they reach, so an edit asks nothing of the rest of the program, R-016; a file with a generic function or a literal that captures reads `constants_failed` | per file |
@@ -804,7 +804,7 @@ iterates each component to its fixed point; salsa's `cycle_fn` is not used, sinc
 component's size, measured at 4.2 s for a ring of 10 000 functions against 24 ms for the same chain without its back
 edge. Every query that may cycle as an error, `constant_value`, `constant_count_value`, `constant_body`,
 `declaration_signature`, `body_check`, `function_bytecode`, `declaration_lowers`, `declaration_layout`,
-`shape_requirement`, `shape_constant_type`, `shader_diagnostics` and `shader_code`, and `variant_order` if a cycle is
+`shape_requirement`, `shape_constant_types`, `shader_diagnostics` and `shader_code`, and `variant_order` if a cycle is
 found that its head is met at, declares `cycle_result`, salsa's immediate fallback, which becomes the diagnostic of
 R-198; a cycle salsa does not handle would panic. Salsa gives the fallback to every query on a cycle, whichever thread
 entered it, as long as each declares one. A template's own cycle is `template_cycle`'s, and a macro's expansion, P5,

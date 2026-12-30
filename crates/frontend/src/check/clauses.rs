@@ -288,13 +288,12 @@ fn entry_names_any(view: &View<'_>, entry: &[NodeIndex], names: &[&str]) -> bool
     false
 }
 
-/// What an entry of a clause asks.
+/// What an entry of a clause asks: `Rules` over the type written at `subject`, `T: Shape`, `T != b1`,
+/// `meta.kind(T) is .pointer` or `is .union`; `Evaluated`, any other condition, which an instance evaluates; `Refused`,
+/// nothing, since a name in it is in error, reported here or where it is declared.
 enum EntryRead {
-    /// Rules over the type written at `subject`: `T: Shape`, `T != b1`, `meta.kind(T) is .pointer` or `is .union`.
     Rules { subject: NodeIndex, rules: Vec<TypeRule> },
-    /// Any other condition, which an instance evaluates.
     Evaluated,
-    /// Nothing: a name in it is in error, reported here or where it is declared.
     Refused,
 }
 
@@ -322,8 +321,10 @@ fn entry_read(
             EntryRead::Rules { subject, rules: vec![TypeRule::Not(scalar)] }
         }
         [kind, is, wanted] if view.token_text(is) == "is" => {
+            let callee = view.slot(kind, 0).filter(|_| view.kind(kind) == NodeKind::Call);
             if !entry_names_any(view, entry, run_time)
-                && let Some(error) = callee_missing(db, scope, view, kind)
+                && let Some(names) = callee.and_then(|callee| path_names(view, callee))
+                && let Some(error) = callee_missing(db, scope, &names)
             {
                 diagnostics.push(error);
                 return EntryRead::Refused;
@@ -417,11 +418,9 @@ fn primitive_arguments(
     is_called.then(|| view.slot(call, 1).map(|list| view.children(list)).unwrap_or_default())
 }
 
-/// The error of a call whose function's path names nothing; `None` for any other node.
-fn callee_missing(db: Db<'_>, scope: Scope, view: &View<'_>, call: NodeIndex) -> Option<Diagnostic> {
-    let callee = view.slot(call, 0).filter(|_| view.kind(call) == NodeKind::Call)?;
-    let names = path_names(view, callee)?;
-    let walk = path_walk(db, scope, &path_texts(&names));
+/// The error of a called function's path that names nothing.
+fn callee_missing(db: Db<'_>, scope: Scope, names: &[PathName<'_>]) -> Option<Diagnostic> {
+    let walk = path_walk(db, scope, &path_texts(names));
     let PathName { text: name, span } = names[walk.steps.len().saturating_sub(1)];
     let what = if walk.steps.len() == names.len() { "function" } else { "scope" };
     walk.found.missing(db, what, name, span)
@@ -504,12 +503,14 @@ impl BodyChecker<'_> {
             }
             let signature = queries::declaration_signature(self.db, declaration);
             let Some(parameter) = subject_read(self.db, &self.view, object, &signature.parameters) else { continue };
-            return signature.requirements.iter().find_map(|requirement| match requirement.asks {
-                Asks::OfType { subject, rule: TypeRule::Shape(shape) } if subject == parameter => {
-                    let stated = queries::shape_constant_type(self.db, shape, name_intern(self.db, name));
-                    stated.map(|stated| stated.substitute(self.db, &[member]))
+            return signature.requirements.iter().find_map(|requirement| {
+                let Asks::OfType { subject, rule: TypeRule::Shape(shape) } = requirement.asks else { return None };
+                if subject != parameter {
+                    return None;
                 }
-                _ => None,
+                let constants = queries::shape_constant_types(self.db, shape);
+                let found = constants.binary_search_by_key(&name, |constant| name_text(self.db, constant.name)).ok()?;
+                Some(constants[found].stated.substitute(self.db, &[member]))
             });
         }
         None

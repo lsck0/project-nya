@@ -29,7 +29,7 @@ use serde_json::{Map, Value};
 
 use crate::check::{
     self, Attached, Attachments, CheckedBody, Cycles, Found, FunctionInput, LanguageItems, MacroNames, Needs,
-    Operators, ShaderInput, Signature, SignatureKind, Type, TypeKey, TypeParameters,
+    Operators, ShaderInput, Signature, SignatureKind, StatedConstant, Type, TypeKey, TypeParameters,
 };
 use crate::constant::ConstantData;
 use crate::constant_order::{self, ConstantFailures};
@@ -556,7 +556,7 @@ queries_asked! {
     language_item_of = language_item_or_phase(program: Program, name: &'static str) -> Option<Declaration>;
     is_language_item = is_language_item_or_phase(declaration: Declaration) -> bool;
     shape_requirement = shape_requirement_or_phase(shape: Declaration) -> Option<Declaration>;
-    shape_constant_type = shape_constant_type_or_phase(shape: Declaration, name: NameId) -> Option<Type>;
+    shape_constant_types = shape_constant_types_or_phase(shape: Declaration) -> Arc<[StatedConstant]>;
     type_parameters = type_parameters_or_phase(declaration: Declaration) -> Arc<TypeParameters>;
     template_table = template_table_or_phase(file: SourceFile) -> Arc<TemplateTable>;
     expansion = expansion_or_phase(declaration: Declaration) -> Option<Arc<Expansion>>;
@@ -1281,16 +1281,16 @@ fn shape_requirement_cyclic(_: &dyn salsa::Database, _: salsa::Id, _: Declaratio
     Ok(None)
 }
 
-/// The type a shape states for its constant `name`, R-223, once for every read of `T.bits` under a clause. A circle
-/// through the constant's own signature states none, and that signature has the error, R-198.
-#[salsa::tracked(returns(clone), cycle_result = shape_constant_type_cyclic)]
-fn shape_constant_type_or_phase(db: &dyn salsa::Database, shape: Declaration, name: NameId) -> Kept<Option<Type>> {
-    let _span = harness::probe!("shape_constant_type");
-    answer_or_phase(Owner::Check, || check::shape_constant_type_build(db, shape, name))
+/// The types a shape states for its constants, R-223, which each read of `T.bits` under a clause looks in. A circle
+/// through one of their signatures states none, and that signature has the error, R-198.
+#[salsa::tracked(returns(clone), cycle_result = shape_constant_types_cyclic)]
+fn shape_constant_types_or_phase(db: &dyn salsa::Database, shape: Declaration) -> Kept<Arc<[StatedConstant]>> {
+    let _span = harness::probe!("shape_constant_types");
+    answer_or_phase(Owner::Check, || check::shape_constant_types_build(db, shape))
 }
 
-fn shape_constant_type_cyclic(_: &dyn salsa::Database, _: salsa::Id, _: Declaration, _: NameId) -> Kept<Option<Type>> {
-    Ok(None)
+fn shape_constant_types_cyclic(_: &dyn salsa::Database, _: salsa::Id, _: Declaration) -> Kept<Arc<[StatedConstant]>> {
+    Ok(Arc::default())
 }
 
 /// The functions the file of a shape attaches to it, what it requires of a type among them, R-223, by name.
