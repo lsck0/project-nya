@@ -66,10 +66,10 @@ const Reader.head := fn(reader: *mut Reader) -> Result(Head, Malformed) {
         argument = (argument << 8) | *byte;
     }
     let least: u64 = switch short {
-        case 24 { 24 }
-        case 25 { 256 }
-        case 26 { 65536 }
-        case _ { 4294967296 }
+        case 24: { 24 };
+        case 25: { 256 };
+        case 26: { 65536 };
+        case _: { 4294967296 };
     };
     // A float's bits stand where a number would, and any of them are its shortest form.
     if major != .simple and argument < least {
@@ -88,9 +88,9 @@ pub const Reader.integer := fn(reader: *mut Reader) -> Result(s64, Malformed) {
     let head := reader.head()!;
     let magnitude := convert.checked(s64, head.argument).or_error(.malformed)!;
     return switch head.major {
-        case .unsigned { magnitude }
-        case .negative { -1 - magnitude }
-        case _ { .error(.malformed) }
+        case .unsigned: { magnitude };
+        case .negative: { -1 - magnitude };
+        case _: { .error(.malformed) };
     };
 };
 
@@ -130,14 +130,14 @@ pub const Reader.skip := fn(reader: *mut Reader) -> Result(void, Malformed) {
         left[depth] -= 1;
         let head := reader.head()!;
         let inner: u64 = switch head.major {
-            case .unsigned, .negative, .simple { 0 }
-            case .bytes, .text {
+            case .unsigned, .negative, .simple: { 0 };
+            case .bytes, .text: {
                 _ = reader.take(head.argument)!;
                 0
-            }
-            case .tag { 1 }
-            case .array { reader.fits(head.argument, 1)! }
-            case .map { 2 * reader.fits(head.argument, 2)! }
+            };
+            case .tag: { 1 };
+            case .array: { reader.fits(head.argument, 1)! };
+            case .map: { 2 * reader.fits(head.argument, 2)! };
         };
         if inner > 0 {
             if depth + 1 == DEPTH_MAX {

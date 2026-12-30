@@ -183,8 +183,8 @@ pub const Eye.create := fn(view: *View, fog: *Fog) -> Eye {
         aspect = view.aspect,
         forward = view.basis.forward,
         half_height = switch view.camera.lens {
-            case .perspective(_) { 0.0 }
-            case .orthographic(height) { height * 0.5 }
+            case .perspective(_): { 0.0 };
+            case .orthographic(height): { height * 0.5 };
         },
         position = view.camera.position,
         fog_density = fog.density,

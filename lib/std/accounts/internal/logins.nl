@@ -133,15 +133,15 @@ pub const with_password := fn(
         .none
     };
     let checked := switch shared.keeper.check(request.password, stored, asker, memory) {
-        case .value(answer) { answer }
-        case .error(.busy) {
+        case .value(answer): { answer };
+        case .error(.busy): {
             return .value(.busy);
-        }
+        };
         // Only the log tells: whoever types cannot mend the row.
-        case .error(.malformed), .error(.pepper_unknown) { password.Checked.wrong }
-        case .error(.out_of_memory) {
+        case .error(.malformed), .error(.pepper_unknown): { password.Checked.wrong };
+        case .error(.out_of_memory): {
             return .error(error.create(.out_of_memory, "no memory is left"));
-        }
+        };
     };
     let is_disabled := if let .some(row) := &found { row.disabled is .some(_) } else { false };
     let is_right := checked is .right(_) and not is_disabled;
@@ -287,14 +287,14 @@ pub const with_code := fn(
 ) -> Result(Answer, error.Error) {
     let secrets := &accounts.shared.options.secrets;
     let content := switch seal.token_open(secrets, PENDING_LABEL, pending, context.clock.now(), memory) {
-        case .value(opened) { opened }
-        case .error(.refused), .error(.expired) {
+        case .value(opened): { opened };
+        case .error(.refused), .error(.expired): {
             log.info("a second step came without a first one");
             return .value(.refused);
-        }
-        case .error(.out_of_memory) {
+        };
+        case .error(.out_of_memory): {
             return .error(error.create(.out_of_memory, "no memory is left"));
-        }
+        };
     };
     defer content.wipe();
     let (id_text, epoch_text) := text.cut(text.from_utf8(content.reveal())!, ' ').or(("", ""));
@@ -325,11 +325,11 @@ pub const with_code := fn(
     }
     let is_known := history_read(accounts, &.some(owner), &from)!.is_device_known;
     return switch factor.check(accounts, base.id_of(owner_id), typed, is_known, memory)! {
-        case .accepted, .accepted_recovery {
+        case .accepted, .accepted_recovery: {
             finish(accounts, id, &owner, .{ proof = attempt.proof, has_second_factor = true }, &from, memory)!
-        }
-        case .refused { .value(.refused) }
-        case .limited { .value(.wait(time.minutes(1))) }
+        };
+        case .refused: { .value(.refused) };
+        case .limited: { .value(.wait(time.minutes(1))) };
     };
 };
 
@@ -393,10 +393,10 @@ pub const prove_again := fn(
     memory: *mut arena.Arena,
 ) -> Result(Answer, error.Error) {
     let caller := switch sessions.check(accounts, received, memory)! {
-        case .caller(known) { known }
-        case .refused(_) {
+        case .caller(known): { known };
+        case .refused(_): {
             return .value(.refused);
-        }
+        };
     };
     let facts := caller.facts();
     let .some(id) := facts.account else {
@@ -416,45 +416,45 @@ pub const prove_again := fn(
     };
     let mut shown := sessions.Shown.{ epoch = owner.epoch };
     switch given {
-        case .password(typed) {
+        case .password(typed): {
             let stored: ?password.Stored = if let .some(kept) := owner.password {
                 .some(password.Stored.(kept))
             } else {
                 .none
             };
             switch accounts.shared.keeper.check(typed, stored, asker_of(&owner), memory) {
-                case .value(.right(_)) { shown.proof = .some(.password); }
-                case .value(.wrong), .error(.malformed), .error(.pepper_unknown) {
+                case .value(.right(_)): { shown.proof = .some(.password); };
+                case .value(.wrong), .error(.malformed), .error(.pepper_unknown): {
                     sessions.proof_failed(accounts, session)!;
                     return .value(.refused);
-                }
-                case .error(.busy) {
+                };
+                case .error(.busy): {
                     return .value(.busy);
-                }
-                case .error(.out_of_memory) {
+                };
+                case .error(.out_of_memory): {
                     return .error(error.create(.out_of_memory, "no memory is left"));
-                }
+                };
             }
-        }
-        case .code(typed) {
+        };
+        case .code(typed): {
             switch factor.check(accounts, id, typed, true, memory)! {
-                case .accepted {
+                case .accepted: {
                     // Beside a password a code is the second half and says nothing of the first. Without one it is all
                     // there is to ask for.
                     shown.proof = if owner.password is .some(_) { .none } else { .some(facts.proof) };
                     shown.has_second_factor = true;
-                }
+                };
                 // It passes the factor alone, so a found list does not make a stolen session a fresh one.
-                case .accepted_recovery { shown.has_second_factor = true; }
-                case .refused {
+                case .accepted_recovery: { shown.has_second_factor = true; };
+                case .refused: {
                     sessions.proof_failed(accounts, session)!;
                     return .value(.refused);
-                }
-                case .limited {
+                };
+                case .limited: {
                     return .value(.wait(time.minutes(1)));
-                }
+                };
             }
-        }
+        };
     }
     // Not for a password, or whoever knows their own could keep every slot for a hash busy. A code costs no hash and is
     // good once.
@@ -500,10 +500,10 @@ pub const recover := fn(
     }
     // Spent below, so a password that is refused leaves the code good.
     let stored := switch account.password_prepare(accounts, typed, asker_of(&holder), memory)! {
-        case .stored(made) { made }
-        case .refused(why) {
+        case .stored(made): { made };
+        case .refused(why): {
             return .value(.password_refused(why));
-        }
+        };
     };
     return accounts.connection.transaction(
         fn[accounts, name, code, stored, memory]() -> Result(Recovered, error.Error) {
@@ -651,11 +651,11 @@ const password_renewed := fn(
     memory: *mut arena.Arena,
 ) -> ?password.Stored {
     return switch accounts.shared.keeper.store(typed, asker_of(owner), memory) {
-        case .value(stored) { .some(stored) }
-        case .error(why) {
+        case .value(stored): { .some(stored) };
+        case .error(why): {
             log.warn("a password kept its old hash", .{ account = s64.(owner.id), why });
             .none
-        }
+        };
     };
 };
 
@@ -782,23 +782,23 @@ const attempt_store := fn(
 
 const verdict_metric := fn(verdict: risk.Verdict) -> String {
     return switch verdict {
-        case .allow { "accounts.login.allow" }
-        case .work { "accounts.login.work" }
-        case .second_factor { "accounts.login.second_factor" }
-        case .mail { "accounts.login.mail" }
-        case .refuse { "accounts.login.refuse" }
+        case .allow: { "accounts.login.allow" };
+        case .work: { "accounts.login.work" };
+        case .second_factor: { "accounts.login.second_factor" };
+        case .mail: { "accounts.login.mail" };
+        case .refuse: { "accounts.login.refuse" };
     };
 };
 
 /// A wave of stolen passwords shows as `address_hot` rising.
 const reason_metric := fn(reason: risk.Reason) -> String {
     return switch reason {
-        case .new_device { "accounts.login.reason.new_device" }
-        case .new_network { "accounts.login.reason.new_network" }
-        case .address_hot { "accounts.login.reason.address_hot" }
-        case .account_hot { "accounts.login.reason.account_hot" }
-        case .account_failures { "accounts.login.reason.account_failures" }
-        case .burst { "accounts.login.reason.burst" }
-        case .password_common { "accounts.login.reason.password_common" }
+        case .new_device: { "accounts.login.reason.new_device" };
+        case .new_network: { "accounts.login.reason.new_network" };
+        case .address_hot: { "accounts.login.reason.address_hot" };
+        case .account_hot: { "accounts.login.reason.account_hot" };
+        case .account_failures: { "accounts.login.reason.account_failures" };
+        case .burst: { "accounts.login.reason.burst" };
+        case .password_common: { "accounts.login.reason.password_common" };
     };
 };

@@ -391,9 +391,9 @@ const f := fn() {
     if a {
         b();
     } else switch x {
-        case 1 {
+        case 1: {
             c();
-        }
+        };
     }
     if a {
         b();

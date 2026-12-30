@@ -49,8 +49,8 @@ const services_of := fn(exchange: *http.Exchange) -> Services {
         return *services;
     }
     return switch exchange.attached(Services) {
-        case .some(services) { *services }
-        case .none { .{} }
+        case .some(services): { *services };
+        case .none: { .{} };
     };
 };
 
@@ -339,10 +339,10 @@ pub const link_sign := fn(
     site: meta.Location = meta.caller(),
 ) -> Result(String, LinkError) {
     let parsed := switch url.parse_target(target) {
-        case .value(parsed) { parsed }
-        case .error(failure) {
+        case .value(parsed): { parsed };
+        case .error(failure): {
             return .error(.malformed(failure));
-        }
+        };
     };
     let query := parsed.query().or("");
     for pair in url.query_pairs(query) {

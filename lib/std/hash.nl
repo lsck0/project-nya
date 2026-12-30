@@ -106,20 +106,20 @@ pub const Hasher.create_keyed := fn(key: (u64, u64)) -> Hasher {
 
 pub const Hasher.write_word := fn(hasher: *mut Hasher, word: u64) {
     switch hasher.hashing {
-        case .keyed {
+        case .keyed: {
             hasher.words_count = hasher.words_count +% 1;
             hasher.lanes[3] ^= word;
             siphash_round(&mut hasher.lanes);
             hasher.lanes[0] ^= word;
-        }
-        case .fast { hasher.lanes[0] = fold(hasher.lanes[0] ^ word, WYHASH_SECRET[1]); }
+        };
+        case .fast: { hasher.lanes[0] = fold(hasher.lanes[0] ^ word, WYHASH_SECRET[1]); };
     }
 };
 
 /// The count is part of what is hashed, so two neighbouring texts never run into each other.
 pub const Hasher.write := fn(hasher: *mut Hasher, bytes: Slice(*u8)) {
     switch hasher.hashing {
-        case .keyed {
+        case .keyed: {
             hasher.write_word(bytes.count);
             let mut offset: u64 = 0;
             while bytes.count - offset >= 8 limit none {
@@ -129,14 +129,14 @@ pub const Hasher.write := fn(hasher: *mut Hasher, bytes: Slice(*u8)) {
             if offset < bytes.count {
                 hasher.write_word(word_read(bytes, offset, bytes.count - offset));
             }
-        }
-        case .fast { hasher.lanes[0] = wyhash_from(bytes, hasher.lanes[0]); }
+        };
+        case .fast: { hasher.lanes[0] = wyhash_from(bytes, hasher.lanes[0]); };
     }
 };
 
 pub const Hasher.finish := fn(hasher: *Hasher) -> u64 {
     switch hasher.hashing {
-        case .keyed {
+        case .keyed: {
             let mut lanes := hasher.lanes;
             // SipHash's last block holds the count of bytes, modulo 256, in its highest byte.
             let last := hasher.words_count << 59;
@@ -148,8 +148,8 @@ pub const Hasher.finish := fn(hasher: *Hasher) -> u64 {
                 siphash_round(&mut lanes);
             }
             return lanes[0] ^ lanes[1] ^ lanes[2] ^ lanes[3];
-        }
-        case .fast { return fold(hasher.lanes[0] ^ WYHASH_SECRET[2], WYHASH_SECRET[3]); }
+        };
+        case .fast: { return fold(hasher.lanes[0] ^ WYHASH_SECRET[2], WYHASH_SECRET[3]); };
     }
 };
 

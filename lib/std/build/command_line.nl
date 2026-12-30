@@ -16,8 +16,8 @@
 //!
 //! const main := fn(builder: *mut build.Builder) {
 //!     switch command_line.parse(builder, Words).kind {
-//!         case .debug { build.settings(builder, .{ mode = .some(.debug) }); }
-//!         case .release { build.settings(builder, .{ mode = .some(.release) }); }
+//!         case .debug: { build.settings(builder, .{ mode = .some(.debug) }); };
+//!         case .release: { build.settings(builder, .{ mode = .some(.release) }); };
 //!     }
 //! };
 //! ```
@@ -33,7 +33,7 @@ pub const parse := fn(builder: *mut build.Builder, T: type) -> T {
     let command := f"{builder.command:?}"[1..];
     let form := cli.form(T, command, "");
     switch form.read(T, build.words_take(builder)) {
-        case .value(words) { return words; }
-        case .error(.usage(usage)) { build.usage_fail(f"{usage.message}\n{form.help()}"); }
+        case .value(words): { return words; };
+        case .error(.usage(usage)): { build.usage_fail(f"{usage.message}\n{form.help()}"); };
     }
 };

@@ -432,11 +432,11 @@ fn checked_functions(program: &mut Program, source: Scalar, target: Scalar) {
     let zero = if target.float { "0.0" } else { "0" };
     let present = format!("checked_present_{}_{}", source.name, target.name);
     let present_body =
-        format!("switch {call} {{\n        case .some(_) {{ true }}\n        case .none {{ false }}\n    }}");
+        format!("switch {call} {{\n        case .some(_): {{ true }};\n        case .none: {{ false }};\n    }}");
     program.function(&present, &[("value", source.name)], "b8", &present_body);
     let checked = format!("checked_{}_{}", source.name, target.name);
     let checked_body = format!(
-        "switch {call} {{\n        case .some(converted) {{ converted }}\n        case .none {{ {zero} }}\n    }}"
+        "switch {call} {{\n        case .some(converted): {{ converted }};\n        case .none: {{ {zero} }};\n    }}"
     );
     program.function(&checked, &[("value", source.name)], target.name, &checked_body);
     program.operations.insert(Operation {

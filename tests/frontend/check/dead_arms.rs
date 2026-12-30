@@ -54,16 +54,16 @@ const by_both := fn() -> u32 {
 
 const by_number := fn() -> u32 {
     return switch LIMITS.count {
-        case 3 { left() }
-        case _ { right() }
+        case 3: { left() };
+        case _: { right() };
     };
 };
 
 const by_guard := fn(n: u32) -> u32 {
     return switch LIMITS.count {
-        case 4 { by_number() }
-        case 3 if n > 5 { left() }
-        case _ { right() }
+        case 4: { by_number() };
+        case 3 if n > 5: { left() };
+        case _: { right() };
     };
 };
 
@@ -79,9 +79,9 @@ const DEPTH := depth_of();
 
 const by_negative := fn() -> u32 {
     return switch DEPTH {
-        case 3 { right() }
-        case -3 { left() }
-        case _ { right() }
+        case 3: { right() };
+        case -3: { left() };
+        case _: { right() };
     };
 };
 
@@ -104,8 +104,8 @@ const by_enum := fn() -> u32 {
 
 const by_enum_arm := fn() -> u32 {
     return switch MACHINE.system {
-        case .windows { right() }
-        case .linux { left() }
+        case .windows: { right() };
+        case .linux: { left() };
     };
 };
 
@@ -150,8 +150,8 @@ fn a_side_that_never_runs_is_not_generated() {
 #[test]
 fn the_arm_that_stays_binds_its_value() {
     let database = program(&format!(
-        "{BRANCHES}const by_name := fn() -> b8 {{\n    return switch WIDE {{\n        case false {{ true }}\n        \
-         case wide {{ wide }}\n    }};\n}};\n"
+        "{BRANCHES}const by_name := fn() -> b8 {{\n    return switch WIDE {{\n        case false: {{ true }};\n        \
+         case wide: {{ wide }};\n    }};\n}};\n"
     ));
     assert_eq!(reported(&database), []);
     let kept_pattern = |name: &str| {

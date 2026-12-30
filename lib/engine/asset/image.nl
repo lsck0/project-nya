@@ -117,18 +117,18 @@ const UNKNOWN := "the file is no PNG, JPEG, GIF, BMP, WebP, QOI or SVG image";
 /// memory: `decode` asks `Loading.decoding_begin` for room by it. For a vector image the size it is drawn at.
 const size_read := fn(kind: FileKind, content: Slice(*u8), options: *TextureOptions) -> Result(u32x2, String) {
     let found: ?u32x2 = switch kind {
-        case .png {
+        case .png: {
             switch png.header(content) {
-                case .value(header) { .some(.{ header.width, header.height }) }
-                case .error(reason) { return .error(png_words(reason)); }
+                case .value(header): { .some(.{ header.width, header.height }) };
+                case .error(reason): { return .error(png_words(reason)); };
             }
-        }
-        case .jpeg { jpeg_size(content) }
-        case .gif { gif_size(content) }
-        case .bmp { bmp_size(content) }
-        case .webp { webp_size(content) }
-        case .qoi { size_of(big(content, 4, 4), big(content, 8, 4)) }
-        case .svg { if options.size is .some { options.size } else { svg_size(content) } }
+        };
+        case .jpeg: { jpeg_size(content) };
+        case .gif: { gif_size(content) };
+        case .bmp: { bmp_size(content) };
+        case .webp: { webp_size(content) };
+        case .qoi: { size_of(big(content, 4, 4), big(content, 8, 4)) };
+        case .svg: { if options.size is .some { options.size } else { svg_size(content) } };
     };
     let .some(size) := found else {
         return .error("the image names no size");
@@ -244,13 +244,13 @@ const svg_length := fn(value: String) -> ?f32 {
         return .none;
     };
     let scale: f32 = switch text.trim(unit) {
-        case "", "px" { 1.0 }
-        case "in" { 96.0 }
-        case "cm" { 96.0 / 2.54 }
-        case "mm" { 96.0 / 25.4 }
-        case "pt" { 96.0 / 72.0 }
-        case "pc" { 16.0 }
-        case _ { return .none; }
+        case "", "px": { 1.0 };
+        case "in": { 96.0 };
+        case "cm": { 96.0 / 2.54 };
+        case "mm": { 96.0 / 25.4 };
+        case "pt": { 96.0 / 72.0 };
+        case "pc": { 16.0 };
+        case _: { return .none; };
     };
     return if number > 0.0 { .some(number * scale) } else { .none };
 };
@@ -301,8 +301,8 @@ pub const Texture.check := fn(content: Slice(*u8), options: *TextureOptions) -> 
         return .error("only a PNG can be decoded while compiling, as no C library runs there");
     }
     let found := switch png.decode(content, meta.arena()) {
-        case .value(found) { found }
-        case .error(reason) { return .error(png_words(reason)); }
+        case .value(found): { found };
+        case .error(reason): { return .error(png_words(reason)); };
     };
     let mut decoded: Decoded = .{ pixels = found.pixels, size = .{ found.width, found.height } };
     let .value(prepared) := prepare(&mut decoded, options, true, meta.arena()) else {
@@ -315,8 +315,8 @@ pub const Texture.check := fn(content: Slice(*u8), options: *TextureOptions) -> 
 
 const png_words := fn(reason: png.Error) -> String {
     return switch reason {
-        case .out_of_memory { "the image does not fit the memory it is decoded in" }
-        case .malformed(words) { words }
+        case .out_of_memory: { "the image does not fit the memory it is decoded in" };
+        case .malformed(words): { words };
     };
 };
 
@@ -415,17 +415,17 @@ const channel_scale := fn(channel: u8, alpha: u32) -> u8 {
 
 const block_format := fn(format: Compression) -> ?blocks.Format {
     return switch format {
-        case .none { .none }
-        case .bc1 { .some(.bc1) }
-        case .bc3 { .some(.bc3) }
+        case .none: { .none };
+        case .bc1: { .some(.bc1) };
+        case .bc3: { .some(.bc3) };
     };
 };
 
 pub const gpu_format := fn(format: Compression) -> sdl.SDL_GPUTextureFormat {
     return switch format {
-        case .none { sdl.SDL_GPU_TEXTUREFORMAT_R8G8B8A8_UNORM }
-        case .bc1 { sdl.SDL_GPU_TEXTUREFORMAT_BC1_RGBA_UNORM }
-        case .bc3 { sdl.SDL_GPU_TEXTUREFORMAT_BC3_RGBA_UNORM }
+        case .none: { sdl.SDL_GPU_TEXTUREFORMAT_R8G8B8A8_UNORM };
+        case .bc1: { sdl.SDL_GPU_TEXTUREFORMAT_BC1_RGBA_UNORM };
+        case .bc3: { sdl.SDL_GPU_TEXTUREFORMAT_BC3_RGBA_UNORM };
     };
 };
 
@@ -439,8 +439,8 @@ pub const decode := fn(
         return .error(loading.malformed(UNKNOWN));
     };
     let wanted := switch size_read(kind, content, options) {
-        case .value(size) { size }
-        case .error(reason) { return .error(loading.malformed(reason)); }
+        case .value(size): { size };
+        case .error(reason): { return .error(loading.malformed(reason)); };
     };
     let room := loading.decoding_begin(wanted)!;
     defer loading.decoding_end(room);
@@ -498,8 +498,8 @@ const surface_rows_copy := fn(
 
 const refused := fn(loading: *mut asset.Loading) -> asset.Failure {
     return switch asset.sdl_failure(loading.staging) {
-        case .unsupported(words) { .malformed(words) }
-        case _(other) { other }
+        case .unsupported(words): { .malformed(words) };
+        case _(other): { other };
     };
 };
 

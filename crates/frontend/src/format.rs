@@ -558,11 +558,23 @@ impl<'tree> Layout<'tree> {
     fn node_spacings_set(&mut self, node: NodeIndex) {
         let tree = self.tree;
         match tree.kind(node) {
+            // The one statement behind the `:` of a `case`, which its `Case` puts on the line.
+            NodeKind::Block if self.kind(self.first_token(node)) != TokenKind::BraceOpen => {}
             NodeKind::File | NodeKind::Block | NodeKind::Members | NodeKind::Annotations => {
                 self.items_start_lines(tree.children(node));
             }
             // The cases, after the scrutinee.
             NodeKind::Switch => self.items_start_lines(tree.children(node).skip(1)),
+            NodeKind::Case => {
+                if let Some(body) = tree.child_last(node) {
+                    self.flag_set(self.first_token(body), JOINS_LINE);
+                }
+            }
+            NodeKind::WholePattern => {
+                if let Some(name) = tree.slot(node, 0) {
+                    self.sides_set(self.token_after(self.last_token(name)), Sides::SPACED);
+                }
+            }
             NodeKind::Annotated => self.items_start_lines(tree.slot(node, 1)),
             NodeKind::ArgumentList
             | NodeKind::ParameterList
@@ -1552,10 +1564,10 @@ mod tests {
     #[test]
     fn blocks_indent_four_spaces_per_level() {
         let source =
-            "scope main;\nconst f := fn() {\nif a {\nswitch b {\ncase _ { go(); }\n}\n} else {\nstop();\n}\n};\n";
+            "scope main;\nconst f := fn() {\nif a {\nswitch b {\ncase _: { go(); };\n}\n} else {\nstop();\n}\n};\n";
         assert_eq!(
             stable(source),
-            "scope main;\nconst f := fn() {\n    if a {\n        switch b {\n            case _ { go(); }\n        }\n    } else {\n        stop();\n    }\n};\n"
+            "scope main;\nconst f := fn() {\n    if a {\n        switch b {\n            case _: { go(); };\n        }\n    } else {\n        stop();\n    }\n};\n"
         );
     }
 

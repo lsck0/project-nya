@@ -413,14 +413,14 @@ const Disk.find_there := fn(disk: *mut Disk, path: String, follows_last: b8) -> 
 
 const answer := fn(result: Result($T, s32), path: String, operation: file.Operation) -> Result(T, file.Error) {
     return switch result {
-        case .value(value) { .value(value) }
-        case .error(number) {
+        case .value(value): { .value(value) };
+        case .error(number): {
             if number == code.NO_ENTRY or number == code.NOT_DIRECTORY {
                 .error(.not_found(.{ path, operation, code = number }))
             } else {
                 .error(.failed(.{ path, operation, code = number }))
             }
-        }
+        };
     };
 };
 
@@ -540,10 +540,10 @@ const Node.flush := fn(node: *mut Node) {
 
 const Disk.keeps_draw := fn(disk: *mut Disk, what: String) -> durability.Keeps {
     return switch disk.world.choose(4, what) {
-        case 0 { .nothing }
-        case 1 { .some }
-        case 2 { .until }
-        case _ { .all }
+        case 0: { .nothing };
+        case 1: { .some };
+        case 2: { .until };
+        case _: { .all };
     };
 };
 
@@ -595,9 +595,9 @@ const Disk.names_settle := fn(disk: *mut Disk, keeps: durability.Keeps) {
 const Disk.names_end_draw := fn(disk: *mut Disk, first: u64, keeps: durability.Keeps) -> u64 {
     let count := disk.name_changes.items.count;
     let mut end := switch keeps {
-        case .nothing { first }
-        case .all { count }
-        case .until, .some { first + disk.world.jitter.below(count - first + 1) }
+        case .nothing: { first };
+        case .all: { count };
+        case .until, .some: { first + disk.world.jitter.below(count - first + 1) };
     };
     // Never between the halves of a rename, unless they are in two directories that know nothing of each other.
     while end > first and end < count and disk.name_changes[end].is_joined
@@ -669,9 +669,9 @@ const Disk.open := fn(
     fault: ?faults.Fault,
 ) -> Result(s64, s32) {
     switch fault {
-        case .some(.open_fails) { return .error(code.DENIED); }
-        case .some(.interrupted) { return .error(code.INTERRUPTED); }
-        case _ {}
+        case .some(.open_fails): { return .error(code.DENIED); };
+        case .some(.interrupted): { return .error(code.INTERRUPTED); };
+        case _: {};
     }
     let found := disk.find(path, not options.is_new)!;
     let node := if let .some(there) := found.node {
@@ -683,9 +683,9 @@ const Disk.open := fn(
             return .error(code.IS_DIRECTORY);
         }
         let needed := switch options.access {
-            case .read { PERMISSIONS_READ }
-            case .write { PERMISSIONS_WRITE }
-            case .read_write { PERMISSIONS_READ | PERMISSIONS_WRITE }
+            case .read: { PERMISSIONS_READ };
+            case .write: { PERMISSIONS_WRITE };
+            case .read_write: { PERMISSIONS_READ | PERMISSIONS_WRITE };
         };
         if (there.permissions & needed) != needed {
             return .error(code.DENIED);
@@ -769,8 +769,8 @@ const Disk.range_take := fn(
 ) -> Result(b8, s32) {
     let handle := disk.handle_of(opened)!;
     let is_allowed := switch sharing {
-        case .shared { handle.options.access != .write }
-        case .exclusive { handle.options.access != .read }
+        case .shared: { handle.options.access != .write };
+        case .exclusive: { handle.options.access != .read };
     };
     if not is_allowed {
         return .error(code.BAD_DESCRIPTOR);
@@ -1054,12 +1054,12 @@ const disk_of := fn(table: *mut file.Table) -> *mut Disk {
 /// The number an injected fault fails a call with, `.none` for one that only changes what the call does.
 const fault_code := fn(fault: ?faults.Fault) -> ?s32 {
     return switch fault {
-        case .some(.interrupted) { .some(code.INTERRUPTED) }
-        case .some(.no_space) { .some(code.NO_SPACE) }
-        case .some(.open_fails), .some(.rename_fails), .some(.remove_fails), .some(.change_fails) { .some(code.DENIED) }
-        case .some(.truncate_fails), .some(.information_fails) { .some(code.INPUT_OUTPUT) }
-        case .some(.directory_create_fails), .some(.list_fails) { .some(code.DENIED) }
-        case _ { .none }
+        case .some(.interrupted): { .some(code.INTERRUPTED) };
+        case .some(.no_space): { .some(code.NO_SPACE) };
+        case .some(.open_fails), .some(.rename_fails), .some(.remove_fails), .some(.change_fails): .some(code.DENIED);
+        case .some(.truncate_fails), .some(.information_fails): { .some(code.INPUT_OUTPUT) };
+        case .some(.directory_create_fails), .some(.list_fails): { .some(code.DENIED) };
+        case _: { .none };
     };
 };
 
@@ -1181,9 +1181,9 @@ const disk_seek := fn(
         fn[disk, opened, offset, origin](_) {
             let handle := disk.handle_of(opened)!;
             let base := switch origin {
-                case .start { 0 }
-                case .current { handle.position }
-                case .end { handle.node.bytes.items.count }
+                case .start: { 0 };
+                case .current: { handle.position };
+                case .end: { handle.node.bytes.items.count };
             };
             let .some(position) := convert.checked(u64, s128.(base) + offset) else {
                 return .error(code.INVALID);
@@ -1429,8 +1429,8 @@ const handed_out := fn(
     operation: file.Operation,
 ) -> Result(String, file.Error) {
     return switch kept.copy(memory) {
-        case .value(copied) { .value(copied) }
-        case .error(.out_of_memory) { answer(.error(code.NO_MEMORY), path, operation) }
+        case .value(copied): { .value(copied) };
+        case .error(.out_of_memory): { answer(.error(code.NO_MEMORY), path, operation) };
     };
 };
 

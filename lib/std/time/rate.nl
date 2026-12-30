@@ -75,8 +75,8 @@ requires backoff.jitter >= 0.0 and backoff.jitter <= 1.0
 /// Whether the same request may do better later, by the HTTP status it got, 0 for no answer at all.
 pub const is_worth_retrying := fn(status: u32) -> b8 {
     return switch status {
-        case 0, 408, 425, 429 { true }
-        case _ { status >= 500 and status < 600 }
+        case 0, 408, 425, 429: { true };
+        case _: { status >= 500 and status < 600 };
     };
 };
 
@@ -516,9 +516,9 @@ pub const Breaker.allows := fn(breaker: *mut Breaker, key: String) -> b8 {
         return true;
     };
     let goes := switch circuit.resolve(&breaker.options, now) {
-        case .closed { true }
-        case .open { false }
-        case .probing { circuit.probes < breaker.options.probes_max }
+        case .closed: { true };
+        case .open: { false };
+        case .probing: { circuit.probes < breaker.options.probes_max };
     };
     if not goes {
         context.live.add(breaker.object, BREAKER_REFUSED);
@@ -615,8 +615,8 @@ pub const Reconnect.dropped := fn(
         return .error(.exhausted(most));
     }
     let delay := switch wait {
-        case .some(named) { named }
-        case .none { reconnect.options.backoff.delay(reconnect.attempts) }
+        case .some(named): { named };
+        case .none: { reconnect.options.backoff.delay(reconnect.attempts) };
     };
     reconnect.retry_at = .some(now.add_saturate(delay));
     reconnect.attempts += 1;
@@ -624,8 +624,8 @@ pub const Reconnect.dropped := fn(
 
 pub const Reconnect.is_due := fn(reconnect: *Reconnect, now: time.Duration) -> b8 {
     return switch reconnect.retry_at {
-        case .some(at) { now >= at }
-        case .none { false }
+        case .some(at): { now >= at };
+        case .none: { false };
     };
 };
 

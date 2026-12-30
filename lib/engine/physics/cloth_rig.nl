@@ -46,11 +46,11 @@ pub const capsules_of := fn(boxes: Slice(*hitbox.Hitbox)) -> Result(Capsules, un
         let mut radius: f32 = 0.0;
         let mut half: f32 = 0.0;
         switch box.shape {
-            case .capsule(capsule) {
+            case .capsule(capsule): {
                 radius = capsule.radius;
                 half = capsule.length * 0.5;
-            }
-            case .box(size) {
+            };
+            case .box(size): {
                 let mut longest: u64 = 0;
                 for side in u64.(1) .. 3 {
                     if size[side] > size[longest] {
@@ -65,7 +65,7 @@ pub const capsules_of := fn(boxes: Slice(*hitbox.Hitbox)) -> Result(Capsules, un
                     }
                 }
                 half = math.max(size[longest] * 0.5 - radius, 0.0);
-            }
+            };
         }
         let along := turn.rotate(axis) * half;
         if made.push(.{ bone = box.bone, from = box.offset - along, to = box.offset + along, radius }) is .error(_) {
@@ -126,11 +126,11 @@ pub const attach := fn(
     placement: f32x4x4,
 ) -> Result(Attached, AttachError) {
     let mut held := switch rig.resolve(sheet, bones, frames, placement) {
-        case .value(held) { held }
-        case .error(reason) {
+        case .value(held): { held };
+        case .error(reason): {
             log.warn("a cloth rig was refused", .{ cloth = sheet.options.name, reason });
             return .error(reason);
-        }
+        };
     };
     for (place, capsule) in held.capsules.view() |> iter.enumerate() {
         let frame := placement * frames[capsule.bone];

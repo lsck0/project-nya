@@ -78,15 +78,15 @@ pub const RecordingError.format := fn(
     options: text.Options,
 ) -> Result(void, error.Error) {
     switch *failure {
-        case .file(cause) { out.write(f"{cause}")!; }
-        case .serde(cause) { out.write(f"{cause}")!; }
-        case .other_build(builds) {
+        case .file(cause): { out.write(f"{cause}")!; };
+        case .serde(cause): { out.write(f"{cause}")!; };
+        case .other_build(builds): {
             out.write(f"the recording is of build {builds.recorded}, and this is {builds.running}")!;
-        }
-        case .newer(version) { out.write(f"the recording's version {version} is newer than this program")!; }
-        case .not_whole { out.write("the recording has a gap")!; }
-        case .too_long(ticks) { out.write(f"the recording has {ticks} ticks, more than it may")!; }
-        case .out_of_memory(cause) { out.write(f"{cause}")!; }
+        };
+        case .newer(version): { out.write(f"the recording's version {version} is newer than this program")!; };
+        case .not_whole: { out.write("the recording has a gap")!; };
+        case .too_long(ticks): { out.write(f"the recording has {ticks} ticks, more than it may")!; };
+        case .out_of_memory(cause): { out.write(f"{cause}")!; };
     }
 };
 

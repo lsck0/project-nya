@@ -218,30 +218,30 @@ const code_put := fn(code: u64) {
 };
 
 const decimal_put := fn(value: u64) {
-    switch value < 10 { case true {} case false { decimal_put(value / 10); } }
+    switch value < 10 { case true: {}; case false: { decimal_put(value / 10); }; }
     code_put((value % 10) + 48);
 };
 
 const line_put := fn(value: s64) {
-    switch value < 0 { case true { code_put(45); } case false {} }
+    switch value < 0 { case true: { code_put(45); }; case false: {}; }
     decimal_put(magnitude(value));
     code_put(10);
 };
 
 const factorial := fn(n: s64) -> s64 {
-    return switch n < 2 { case true { 1 } case false { n * factorial(n - 1) } };
+    return switch n < 2 { case true: { 1 }; case false: { n * factorial(n - 1) }; };
 };
 
 const fibonacci := fn(n: s64) -> s64 {
-    return switch n < 2 { case true { n } case false { fibonacci(n - 1) + fibonacci(n - 2) } };
+    return switch n < 2 { case true: { n }; case false: { fibonacci(n - 1) + fibonacci(n - 2) }; };
 };
 
 const is_even := fn(n: u64) -> b8 {
-    return switch n == 0 { case true { true } case false { is_odd(n - 1) } };
+    return switch n == 0 { case true: { true }; case false: { is_odd(n - 1) }; };
 };
 
 const is_odd := fn(n: u64) -> b8 {
-    return switch n == 0 { case true { false } case false { is_even(n - 1) } };
+    return switch n == 0 { case true: { false }; case false: { is_even(n - 1) }; };
 };
 
 const add := fn(left: Vector, right: Vector) -> Vector {
@@ -250,8 +250,8 @@ const add := fn(left: Vector, right: Vector) -> Vector {
 
 const times := fn(vector: Vector, count: u64) -> Vector {
     return switch count == 0 {
-        case true { Vector.{ x = 0, y = 0, z = 0 } }
-        case false { add(vector, times(vector, count - 1)) }
+        case true: { Vector.{ x = 0, y = 0, z = 0 } };
+        case false: { add(vector, times(vector, count - 1)) };
     };
 };
 
@@ -262,7 +262,7 @@ const moved := fn(named: Named, by: Vector) -> Named {
 const main := fn() {
     line_put(factorial(20));
     line_put(fibonacci(20));
-    line_put(switch is_even(1001) { case true { 1 } case false { 0 } });
+    line_put(switch is_even(1001) { case true: { 1 }; case false: { 0 }; });
     let zero: s64 = 0;
     let start: Named = .{ name = "origin", at = .{ x = 1, y = 2, z = zero - 3 }, tag = 7 };
     let end := moved(moved(start, .{ x = 10, y = 20, z = 30 }), times(start.at, 5));
@@ -271,7 +271,7 @@ const main := fn() {
     line_put(end.at.z);
     line_put(start.at.x);
     line_put(s64.(end.tag));
-    line_put(switch strlen("counted by c") == 12 { case true { 12 } case false { 0 } });
+    line_put(switch strlen("counted by c") == 12 { case true: { 12 }; case false: { 0 }; });
 };
 "#;
 
@@ -411,8 +411,8 @@ const main := fn() {{
     digit_print(apply(local, 0));
     let optional: ?fn(value: s32) -> s32 = .some(double);
     switch optional {{
-        case .some(function) {{ digit_print(function(1)); }}
-        case .none {{ digit_print(0); }}
+        case .some(function): {{ digit_print(function(1)); }};
+        case .none: {{ digit_print(0); }};
     }}
 }};
 "
@@ -764,8 +764,8 @@ const ONE: ?fn(value: s32) -> s32 = one;
 
 const optional := fn(step: ?fn(value: s32) -> s32) -> s32 {
     switch step {
-        case .some(chosen) { return chosen(1); }
-        case .none { return 0; }
+        case .some(chosen): { return chosen(1); };
+        case .none: { return 0; };
     }
 };
 
@@ -781,8 +781,8 @@ const through := fn(step: fn(value: s32) -> ?s32) -> ?s32 {
 
 const shown := fn(value: ?s32) {
     switch value {
-        case .some(held) { digit_print(held); }
-        case .none { digit_print(9); }
+        case .some(held): { digit_print(held); };
+        case .none: { digit_print(9); };
     }
 };
 

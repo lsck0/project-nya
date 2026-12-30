@@ -137,8 +137,8 @@ const write_file: fn(handle: u64, from: *u8, count: u32, written: *mut u32, over
 const handle_of := fn(stream: screens.Stream) -> u64 {
     return get_std_handle(
         switch stream {
-            case .output { OUTPUT }
-            case .error_output { ERROR }
+            case .output: { OUTPUT };
+            case .error_output: { ERROR };
         },
     );
 };

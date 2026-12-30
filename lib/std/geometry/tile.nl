@@ -122,10 +122,10 @@ requires grid.kind.is_hex()
 pub const Grid.cell_at := fn(grid: Grid, point: f32x2) -> Cell {
     let local := (point - grid.origin) / grid.size;
     switch grid.kind {
-        case .square, .square_diagonal { return .{ whole(math.floor(local.x)), whole(math.floor(local.y)) }; }
-        case .hex_pointy { return hex_round(.{ (ROOT_3 * local.x - local.y) / 3.0, 2.0 * local.y / 3.0 }); }
-        case .hex_flat { return hex_round(.{ 2.0 * local.x / 3.0, (ROOT_3 * local.y - local.x) / 3.0 }); }
-        case .triangle {
+        case .square, .square_diagonal: { return .{ whole(math.floor(local.x)), whole(math.floor(local.y)) }; };
+        case .hex_pointy: { return hex_round(.{ (ROOT_3 * local.x - local.y) / 3.0, 2.0 * local.y / 3.0 }); };
+        case .hex_flat: { return hex_round(.{ 2.0 * local.x / 3.0, (ROOT_3 * local.y - local.x) / 3.0 }); };
+        case .triangle: {
             // A strip half a side wide holds the right half of one triangle and the left half of the next, and a
             // diagonal parts them.
             let row := local.y / (ROOT_3 * 0.5);
@@ -138,7 +138,7 @@ pub const Grid.cell_at := fn(grid: Grid, point: f32x2) -> Cell {
             let is_in_right := if is_up(corner) { right + down > 1.0 } else { right > down };
             let reached := if is_in_right { strip } else { math.subtract_saturate(strip, 1) };
             return .{ convert.saturate(s32, reached), corner.y };
-        }
+        };
     }
 };
 
@@ -146,13 +146,13 @@ pub const Grid.cell_at := fn(grid: Grid, point: f32x2) -> Cell {
 pub const Grid.center := fn(grid: Grid, cell: Cell) -> f32x2 {
     let place: f32x2 = .{ real(cell.x), real(cell.y) };
     let local: f32x2 = switch grid.kind {
-        case .square, .square_diagonal { place + 0.5 }
-        case .hex_pointy { .{ ROOT_3 * (place.x + place.y * 0.5), 1.5 * place.y } }
-        case .hex_flat { .{ 1.5 * place.x, ROOT_3 * (place.x * 0.5 + place.y) } }
-        case .triangle {
+        case .square, .square_diagonal: { place + 0.5 };
+        case .hex_pointy: { .{ ROOT_3 * (place.x + place.y * 0.5), 1.5 * place.y } };
+        case .hex_flat: { .{ 1.5 * place.x, ROOT_3 * (place.x * 0.5 + place.y) } };
+        case .triangle: {
             let below := if is_up(cell) { 2.0 / 3.0 } else { 1.0 / 3.0 };
             .{ (place.x + 1.0) * 0.5, (place.y + below) * (ROOT_3 * 0.5) }
-        }
+        };
     };
     return grid.origin + local * grid.size;
 };
@@ -162,14 +162,14 @@ pub const Grid.corners := fn(grid: Grid, cell: Cell) -> list.Fixed(f32x2, 6) {
     let mut corners: list.Fixed(f32x2, 6) = .{};
     let center := grid.center(cell);
     switch grid.kind {
-        case .square, .square_diagonal {
+        case .square, .square_diagonal: {
             corners.count = 4;
             corners[0] = center + f32x2.{ -0.5, -0.5 } * grid.size;
             corners[1] = center + f32x2.{ 0.5, -0.5 } * grid.size;
             corners[2] = center + f32x2.{ 0.5, 0.5 } * grid.size;
             corners[3] = center + f32x2.{ -0.5, 0.5 } * grid.size;
-        }
-        case .hex_pointy, .hex_flat {
+        };
+        case .hex_pointy, .hex_flat: {
             corners.count = 6;
             let offsets: Slice(*f32x2) = if grid.kind == .hex_pointy { HEX_POINTY_CORNERS[..] } else { HEX_FLAT_CORNERS[
                 ..
@@ -177,8 +177,8 @@ pub const Grid.corners := fn(grid: Grid, cell: Cell) -> list.Fixed(f32x2, 6) {
             for index in u64.(0) .. 6 {
                 corners[index] = center + offsets[index] * grid.size;
             }
-        }
-        case .triangle {
+        };
+        case .triangle: {
             corners.count = 3;
             // From the corner of the box around it, whose width is the side.
             let near := grid.origin + f32x2.{ real(cell.x) * 0.5, real(cell.y) * (ROOT_3 * 0.5) } * grid.size;
@@ -193,7 +193,7 @@ pub const Grid.corners := fn(grid: Grid, cell: Cell) -> list.Fixed(f32x2, 6) {
                 corners[1] = near + width;
                 corners[2] = near + width * 0.5 + height;
             }
-        }
+        };
     }
     return corners;
 };
@@ -203,10 +203,10 @@ pub const Grid.neighbours := fn(grid: Grid, cell: Cell) -> list.Fixed(Cell, 8) {
     // A triangle that points up has its flat edge, and so its third neighbour, below.
     let triangle_steps: Cell[3] = .{ .{ 1, 0 }, .{ 0, if is_up(cell) { 1 } else { -1 } }, .{ -1, 0 } };
     let steps: Slice(*Cell) = switch grid.kind {
-        case .square { SQUARE_STEPS[..4] }
-        case .square_diagonal { SQUARE_STEPS[..] }
-        case .hex_pointy, .hex_flat { HEX_STEPS[..] }
-        case .triangle { triangle_steps[..] }
+        case .square: { SQUARE_STEPS[..4] };
+        case .square_diagonal: { SQUARE_STEPS[..] };
+        case .hex_pointy, .hex_flat: { HEX_STEPS[..] };
+        case .triangle: { triangle_steps[..] };
     };
     let mut cells: list.Fixed(Cell, 8) = .{};
     for step in steps {
@@ -225,14 +225,14 @@ pub const Grid.distance := fn(grid: Grid, from: Cell, to: Cell) -> u64 {
     let across := s64.(to.x) - from.x;
     let down := s64.(to.y) - from.y;
     let steps: s64 = switch grid.kind {
-        case .square { math.abs(across) + math.abs(down) }
-        case .square_diagonal { math.max(math.abs(across), math.abs(down)) }
-        case .hex_pointy, .hex_flat { (math.abs(across) + math.abs(down) + math.abs(across + down)) / 2 }
-        case .triangle {
+        case .square: { math.abs(across) + math.abs(down) };
+        case .square_diagonal: { math.max(math.abs(across), math.abs(down)) };
+        case .hex_pointy, .hex_flat: { (math.abs(across) + math.abs(down) + math.abs(across + down)) / 2 };
+        case .triangle: {
             let start := bands_of(from);
             let end := bands_of(to);
             math.abs(end.x - start.x) + math.abs(end.y - start.y) + math.abs(end.z - start.z)
-        }
+        };
     };
     return convert.exact(u64, steps);
 };

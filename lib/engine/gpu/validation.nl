@@ -70,8 +70,8 @@ pub const read := fn(validation: *mut Validation) -> Counts {
         return counts;
     }
     let mut opened := switch file.File.open(validation.path) {
-        case .value(made) { made }
-        case .error(_) { return counts; }
+        case .value(made): { made };
+        case .error(_): { return counts; };
     };
     defer opened.close();
     let .value(size) := opened.seek(0, .end) else {

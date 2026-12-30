@@ -101,23 +101,23 @@ pub const BookProblem.format := fn(
     _: text.Options,
 ) -> Result(void, error.Error) {
     switch *problem {
-        case .missing_quest(quest) { out.write(f"the book has no quest `{quest}`")!; }
-        case .quest_twice(quest) { out.write(f"the book has the quest `{quest}` twice")!; }
-        case .no_stages(quest) { out.write(f"the quest `{quest}` has no stages")!; }
-        case .too_many_stages(quest) { out.write(f"the quest `{quest}` has more than {STAGES_MAX} stages")!; }
-        case .no_ending(quest) { out.write(f"no stage ends the quest `{quest}`, so it could never finish")!; }
-        case .stage_twice(at) { out.write(f"the quest `{at.quest}` has two stages `{at.stage}`")!; }
-        case .unknown_stage(at) { out.write(f"the quest `{at.quest}` has no stage `{at.stage}`")!; }
-        case .unreachable_stage(at) {
+        case .missing_quest(quest): { out.write(f"the book has no quest `{quest}`")!; };
+        case .quest_twice(quest): { out.write(f"the book has the quest `{quest}` twice")!; };
+        case .no_stages(quest): { out.write(f"the quest `{quest}` has no stages")!; };
+        case .too_many_stages(quest): { out.write(f"the quest `{quest}` has more than {STAGES_MAX} stages")!; };
+        case .no_ending(quest): { out.write(f"no stage ends the quest `{quest}`, so it could never finish")!; };
+        case .stage_twice(at): { out.write(f"the quest `{at.quest}` has two stages `{at.stage}`")!; };
+        case .unknown_stage(at): { out.write(f"the quest `{at.quest}` has no stage `{at.stage}`")!; };
+        case .unreachable_stage(at): {
             out.write(f"the stage `{at.stage}` of the quest `{at.quest}` can never finish, it waits on itself")!;
-        }
-        case .unreachable_quest(quest) { out.write(f"the quest `{quest}` can never start")!; }
-        case .stage_before_quest(quest) {
+        };
+        case .unreachable_quest(quest): { out.write(f"the quest `{quest}` can never start")!; };
+        case .stage_before_quest(quest): {
             out.write(f"the quest `{quest}` asks for one of its stages before it starts")!;
-        }
-        case .too_deep(quest) {
+        };
+        case .too_deep(quest): {
             out.write(f"a condition of the quest `{quest}` nests more than {condition.DEPTH_MAX} deep")!;
-        }
+        };
     }
 };
 
@@ -172,8 +172,8 @@ pub const Book.checked := fn(book: Book($Quest, $T)) -> Result(Book(Quest, T), B
 /// `.nc` file.
 pub const Book.of := fn($source: Book($Quest, $T)) -> Book(Quest, T) {
     switch source.checked() {
-        case .value(sound) { return sound.ids_made(); }
-        case .error(problem) { meta.fail_at_value(source.place_of(&problem), f"{problem}"); }
+        case .value(sound): { return sound.ids_made(); };
+        case .error(problem): { meta.fail_at_value(source.place_of(&problem), f"{problem}"); };
     }
 };
 
@@ -204,13 +204,12 @@ const Stage.id_of := fn(stage: *Stage($Quest, $T)) -> u64 {
 
 const Book.place_of := fn(book: *Book($Quest, $T), problem: *BookProblem(Quest)) -> String {
     return switch *problem {
-        case .stage_twice(at), .unknown_stage(at), .unreachable_stage(at) { at.stage }
-        case .missing_quest(_) { if book.quests.count == 0 { "" } else { book.quests[0].title } }
+        case .stage_twice(at), .unknown_stage(at), .unreachable_stage(at): { at.stage };
+        case .missing_quest(_): { if book.quests.count == 0 { "" } else { book.quests[0].title } };
         case .quest_twice(quest), .no_stages(quest), .too_many_stages(quest), .no_ending(quest),
-            .stage_before_quest(quest), .too_deep(quest), .unreachable_quest(quest)
-            {
+            .stage_before_quest(quest), .too_deep(quest), .unreachable_quest(quest): {
                 book.get(quest).title
-            }
+            };
     };
 };
 
@@ -272,36 +271,36 @@ const may_hold := fn(
 limit depth condition.DEPTH_MAX
 {
     switch *wanted {
-        case .always, .none_of(_) { return true; }
-        case .check(check) {
+        case .always, .none_of(_): { return true; };
+        case .check(check): {
             return switch check {
-                case .tale(_), .stage_unfinished(_) { true }
-                case .quest_finished(other) { *reach.quests[other] }
-                case .stage_finished(name) {
+                case .tale(_), .stage_unfinished(_): { true };
+                case .quest_finished(other): { *reach.quests[other] };
+                case .stage_finished(name): {
                     if let .some(index) := definition.stage_index(name) {
                         reach.stages[definition.quest][index]
                     } else {
                         false
                     }
-                }
+                };
             };
-        }
-        case .all(parts) {
+        };
+        case .all(parts): {
             for part in parts {
                 if not may_hold(definition, reach, part) {
                     return false;
                 }
             }
             return true;
-        }
-        case .any(parts) {
+        };
+        case .any(parts): {
             for part in parts {
                 if may_hold(definition, reach, part) {
                     return true;
                 }
             }
             return false;
-        }
+        };
     }
 };
 
@@ -333,8 +332,8 @@ const Definition.is_too_deep := fn(definition: *Definition($Quest, $T)) -> b8 {
 
 const parts_of := fn(wanted: *condition.Condition($Check)) -> Slice(*condition.Condition(Check)) {
     return switch *wanted {
-        case .all(parts), .any(parts), .none_of(parts) { parts }
-        case .always, .check(_) { .{} }
+        case .all(parts), .any(parts), .none_of(parts): { parts };
+        case .always, .check(_): { .{} };
     };
 };
 
@@ -360,12 +359,12 @@ limit depth condition.DEPTH_MAX
 {
     if let .check(check) := *wanted {
         switch check {
-            case .stage_finished(name), .stage_unfinished(name) {
+            case .stage_finished(name), .stage_unfinished(name): {
                 if definition.stage_index(name) is .none {
                     return .error(.unknown_stage(.{ quest = definition.quest, stage = name }));
                 }
-            }
-            case .tale(_), .quest_finished(_) {}
+            };
+            case .tale(_), .quest_finished(_): {};
         }
     }
     for part in parts_of(wanted) {
@@ -461,11 +460,11 @@ pub const Progress.show := fn(progress: *Progress($Quest), object: live.Object) 
     let mut counts: u64[6] = meta.zero(u64[6]);
     for (_, quest) in progress.quests.walk() {
         let number := switch quest.state {
-            case .inactive { INACTIVE }
-            case .active { ACTIVE }
-            case .finished { FINISHED }
-            case .failed { FAILED }
-            case .abandoned { ABANDONED }
+            case .inactive: { INACTIVE };
+            case .active: { ACTIVE };
+            case .finished: { FINISHED };
+            case .failed: { FAILED };
+            case .abandoned: { ABANDONED };
         };
         counts[number] += 1;
         for stage in quest.stages[..] {
@@ -519,13 +518,13 @@ pub const QuestError.format := fn(
     _: text.Options,
 ) -> Result(void, error.Error) {
     switch *failure {
-        case .already_started(quest) { out.write(f"the quest `{quest}` has started already")!; }
-        case .not_yet(quest) { out.write(f"the quest `{quest}` cannot start before what it requires holds")!; }
-        case .not_active(quest) { out.write(f"the quest `{quest}` is not active")!; }
-        case .unknown_stage(name) { out.write(f"the quest has no stage `{name}`")!; }
-        case .stage_not_open(name) { out.write(f"the stage `{name}` is not open")!; }
-        case .never_settles(quest) { out.write(f"the quests change each other for ever, `{quest}` among them")!; }
-        case .out_of_memory { out.write("there is no memory for the list of changes")!; }
+        case .already_started(quest): { out.write(f"the quest `{quest}` has started already")!; };
+        case .not_yet(quest): { out.write(f"the quest `{quest}` cannot start before what it requires holds")!; };
+        case .not_active(quest): { out.write(f"the quest `{quest}` is not active")!; };
+        case .unknown_stage(name): { out.write(f"the quest has no stage `{name}`")!; };
+        case .stage_not_open(name): { out.write(f"the stage `{name}` is not open")!; };
+        case .never_settles(quest): { out.write(f"the quests change each other for ever, `{quest}` among them")!; };
+        case .out_of_memory: { out.write("there is no memory for the list of changes")!; };
     }
 };
 
@@ -558,10 +557,10 @@ const quest_holds := fn(
 
 const check_holds := fn(progress: *Progress($Quest), tale: *$T, quest: Quest, check: *QuestCheck(Quest, T)) -> b8 {
     return switch *check {
-        case .tale(own) { tale.holds(&own) }
-        case .quest_finished(other) { progress[other].was_finished }
-        case .stage_finished(name) { progress[quest].stage(name) == .finished }
-        case .stage_unfinished(name) { progress[quest].stage(name) != .finished }
+        case .tale(own): { tale.holds(&own) };
+        case .quest_finished(other): { progress[other].was_finished };
+        case .stage_finished(name): { progress[quest].stage(name) == .finished };
+        case .stage_unfinished(name): { progress[quest].stage(name) != .finished };
     };
 };
 
@@ -713,9 +712,9 @@ const repair := fn(progress: *mut QuestProgress, definition: *Definition($Quest,
     for index in 0 .. definition.stages.count {
         let stage := &mut progress.stages[index];
         let fitting: StageState = switch progress.state {
-            case .active { if stage.state == .closed { .locked } else { stage.state } }
-            case .inactive, .abandoned { .locked }
-            case .finished, .failed { if stage.state == .finished { .finished } else { .closed } }
+            case .active: { if stage.state == .closed { .locked } else { stage.state } };
+            case .inactive, .abandoned: { .locked };
+            case .finished, .failed: { if stage.state == .finished { .finished } else { .closed } };
         };
         let has_given := stage.has_given or stage.state == .finished;
         if stage.state != fitting or stage.has_given != has_given {
@@ -986,9 +985,9 @@ pub const Book.leave := fn(
     }
     walk.room_make(definition.changes_max())!;
     switch how {
-        case .stopped { walk.leave(definition, .inactive, .locked, .quest_stopped); }
-        case .failed { walk.leave(definition, .failed, .closed, .quest_failed); }
-        case .abandoned { walk.leave(definition, .abandoned, .locked, .quest_abandoned); }
+        case .stopped: { walk.leave(definition, .inactive, .locked, .quest_stopped); };
+        case .failed: { walk.leave(definition, .failed, .closed, .quest_failed); };
+        case .abandoned: { walk.leave(definition, .abandoned, .locked, .quest_abandoned); };
     }
     return walk.settle();
 };
@@ -1117,8 +1116,8 @@ pub const Book.take := fn(
     changes: *mut list.DynamicArray(QuestChange(Quest)),
 ) -> Result(void, QuestError(Quest)) {
     return switch *move {
-        case .start(quest) { book.start(progress, tale, quest, changes) }
-        case .finish(at) { book.stage_finish(progress, tale, at.quest, at.stage, changes) }
+        case .start(quest): { book.start(progress, tale, quest, changes) };
+        case .finish(at): { book.stage_finish(progress, tale, at.quest, at.stage, changes) };
     };
 };
 
@@ -1236,14 +1235,14 @@ pub const QuestsSeen.note := fn(
         return .value(.{});
     };
     switch failure {
-        case .never_settles(quest) {
+        case .never_settles(quest): {
             if seen.unsettled is .none {
                 seen.unsettled = .some(quest);
             }
-        }
-        case .out_of_memory { return .error(.out_of_memory); }
+        };
+        case .out_of_memory: { return .error(.out_of_memory); };
         // A walk takes only moves that are allowed.
-        case .already_started(_), .not_yet(_), .not_active(_), .unknown_stage(_), .stage_not_open(_) { unreachable; }
+        case .already_started(_), .not_yet(_), .not_active(_), .unknown_stage(_), .stage_not_open(_): { unreachable; };
     }
 };
 
@@ -1337,15 +1336,15 @@ pub const Situation.take := fn(
     changes: *mut list.DynamicArray(QuestChange(Quest)),
 ) -> Result(void, QuestError(Quest)) {
     switch *move {
-        case .quest(own) {
+        case .quest(own): {
             let mut progress := book.progress_of(&at.progress);
             let taken := book.take(&mut progress, &mut at.tale, &own, changes);
             at.progress = progress.outline();
             return taken;
-        }
-        case .deed(deed) {
+        };
+        case .deed(deed): {
             at.tale.apply(&deeds[deed]);
             return at.update(book, changes);
-        }
+        };
     }
 };

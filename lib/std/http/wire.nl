@@ -59,40 +59,40 @@ pub const Rule := enum {
 
 pub const Rule.text := fn(rule: Rule) -> String {
     return switch rule {
-        case .head_too_long { "the head is longer than the server takes" }
-        case .request_line_malformed { "the request line is not a method, a target and a version" }
-        case .method_unknown { "the method is unknown" }
-        case .version_unknown { "the version is neither HTTP/1.1 nor HTTP/1.0" }
-        case .target_malformed { "the target is not a plain path and query" }
-        case .target_too_long { "the target is longer than a URL may be" }
-        case .path_not_text { "the decoded path is not UTF-8 or holds a zero byte" }
-        case .header_folded { "a header is folded over two lines" }
-        case .header_without_colon { "a header has no colon" }
-        case .header_name_malformed { "a header's name is not a token" }
-        case .header_value_malformed { "a header's value holds a control character, a bare CR or LF among them" }
-        case .header_value_not_text { "a header's value is not UTF-8" }
-        case .too_many_headers { "there are more headers than the server takes" }
-        case .host_missing { "HTTP/1.1 needs a Host" }
-        case .host_repeated { "Host stands there twice" }
-        case .host_malformed { "Host is not a host and maybe a port" }
-        case .length_malformed { "Content-Length is not a plain number" }
-        case .length_repeated { "Content-Length stands there twice" }
-        case .length_and_chunked { "Content-Length and Transfer-Encoding both state the length" }
-        case .transfer_coding_unknown { "Transfer-Encoding is not chunked alone" }
-        case .transfer_coding_repeated { "Transfer-Encoding stands there twice" }
-        case .chunked_in_1_0 { "HTTP/1.0 has no Transfer-Encoding" }
-        case .body_not_allowed { "the method takes no body" }
-        case .content_type_repeated { "Content-Type stands there twice" }
-        case .expectation_unknown { "Expect asks for something other than 100-continue" }
-        case .body_too_large { "the body is larger than the route takes" }
-        case .chunk_line_too_long { "a chunk's first line is too long" }
-        case .chunk_size_malformed { "a chunk's size is not a hexadecimal number" }
-        case .chunk_extension_malformed { "a chunk's extension holds a control character" }
-        case .chunk_end_missing { "a chunk does not end where its size says" }
-        case .too_many_chunks { "the body comes in more chunks than the server takes" }
-        case .trailer_too_long { "a trailer is too long" }
-        case .trailer_malformed { "a trailer is not a header" }
-        case .too_many_trailers { "there are more trailers than the server takes" }
+        case .head_too_long: { "the head is longer than the server takes" };
+        case .request_line_malformed: { "the request line is not a method, a target and a version" };
+        case .method_unknown: { "the method is unknown" };
+        case .version_unknown: { "the version is neither HTTP/1.1 nor HTTP/1.0" };
+        case .target_malformed: { "the target is not a plain path and query" };
+        case .target_too_long: { "the target is longer than a URL may be" };
+        case .path_not_text: { "the decoded path is not UTF-8 or holds a zero byte" };
+        case .header_folded: { "a header is folded over two lines" };
+        case .header_without_colon: { "a header has no colon" };
+        case .header_name_malformed: { "a header's name is not a token" };
+        case .header_value_malformed: { "a header's value holds a control character, a bare CR or LF among them" };
+        case .header_value_not_text: { "a header's value is not UTF-8" };
+        case .too_many_headers: { "there are more headers than the server takes" };
+        case .host_missing: { "HTTP/1.1 needs a Host" };
+        case .host_repeated: { "Host stands there twice" };
+        case .host_malformed: { "Host is not a host and maybe a port" };
+        case .length_malformed: { "Content-Length is not a plain number" };
+        case .length_repeated: { "Content-Length stands there twice" };
+        case .length_and_chunked: { "Content-Length and Transfer-Encoding both state the length" };
+        case .transfer_coding_unknown: { "Transfer-Encoding is not chunked alone" };
+        case .transfer_coding_repeated: { "Transfer-Encoding stands there twice" };
+        case .chunked_in_1_0: { "HTTP/1.0 has no Transfer-Encoding" };
+        case .body_not_allowed: { "the method takes no body" };
+        case .content_type_repeated: { "Content-Type stands there twice" };
+        case .expectation_unknown: { "Expect asks for something other than 100-continue" };
+        case .body_too_large: { "the body is larger than the route takes" };
+        case .chunk_line_too_long: { "a chunk's first line is too long" };
+        case .chunk_size_malformed: { "a chunk's size is not a hexadecimal number" };
+        case .chunk_extension_malformed: { "a chunk's extension holds a control character" };
+        case .chunk_end_missing: { "a chunk does not end where its size says" };
+        case .too_many_chunks: { "the body comes in more chunks than the server takes" };
+        case .trailer_too_long: { "a trailer is too long" };
+        case .trailer_malformed: { "a trailer is not a header" };
+        case .too_many_trailers: { "there are more trailers than the server takes" };
     };
 };
 
@@ -100,11 +100,11 @@ pub const Rule.text := fn(rule: Rule) -> String {
 /// server broke.
 pub const Rule.status := fn(rule: Rule) -> message.Status {
     return switch rule {
-        case .head_too_long, .too_many_headers, .trailer_too_long, .too_many_trailers { .headers_too_large }
-        case .target_too_long { .uri_too_long }
-        case .body_too_large, .too_many_chunks { .payload_too_large }
-        case .expectation_unknown { .expectation_failed }
-        case _ { .bad_request }
+        case .head_too_long, .too_many_headers, .trailer_too_long, .too_many_trailers: { .headers_too_large };
+        case .target_too_long: { .uri_too_long };
+        case .body_too_large, .too_many_chunks: { .payload_too_large };
+        case .expectation_unknown: { .expectation_failed };
+        case _: { .bad_request };
     };
 };
 
@@ -221,7 +221,7 @@ pub const Framed.header_take := fn(
     offset: u64,
 ) -> Result(void, ParseError) {
     switch header.name {
-        case "content-length" {
+        case "content-length": {
             // Even two equal ones: whoever sends two leaves it to luck which one the reader believes.
             if framed.length is .some {
                 return .error(refused(.length_repeated, offset));
@@ -230,8 +230,8 @@ pub const Framed.header_take := fn(
                 return .error(refused(.length_malformed, offset));
             };
             framed.length = .some(length);
-        }
-        case "transfer-encoding" {
+        };
+        case "transfer-encoding": {
             if framed.is_chunked {
                 return .error(refused(.transfer_coding_repeated, offset));
             }
@@ -239,8 +239,8 @@ pub const Framed.header_take := fn(
                 return .error(refused(.transfer_coding_unknown, offset));
             }
             framed.is_chunked = true;
-        }
-        case _ {}
+        };
+        case _: {};
     }
 };
 

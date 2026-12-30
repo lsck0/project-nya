@@ -58,12 +58,12 @@ pub const base64_encode_into := fn(out: Slice(*mut u8), bytes: Slice(*u8)) {
 
 const base64_digit_value := fn(digit: u8) -> ?u8 {
     return switch digit {
-        case 'A' ..= 'Z' { digit - 'A' }
-        case 'a' ..= 'z' { digit - 'a' + 26 }
-        case '0' ..= '9' { digit - '0' + 52 }
-        case '+' { 62 }
-        case '/' { 63 }
-        case _ { .none }
+        case 'A' ..= 'Z': { digit - 'A' };
+        case 'a' ..= 'z': { digit - 'a' + 26 };
+        case '0' ..= '9': { digit - '0' + 52 };
+        case '+': { 62 };
+        case '/': { 63 };
+        case _: { .none };
     };
 };
 

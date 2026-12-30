@@ -139,9 +139,9 @@ const hexadecimal_read := fn(digits: Slice(*u8), into: Slice(*mut u8)) -> b8 {
     for index in 0 .. digits.count {
         let digit := digits[index];
         let value: u8 = switch digit {
-            case '0' ..= '9' { digit - '0' }
-            case 'a' ..= 'f' { digit - 'a' + 10 }
-            case _ { return false; }
+            case '0' ..= '9': { digit - '0' };
+            case 'a' ..= 'f': { digit - 'a' + 10 };
+            case _: { return false; };
         };
         into[index / 2] = (into[index / 2] << 4) | value;
     }
@@ -313,8 +313,8 @@ const Capture.prepare := fn(
     capture.frames_left.store(options.frames.or(0), .relaxed);
     let opening: file.OpenOptions = .{ access = .write, creates = true, permissions = PERMISSIONS };
     switch file.File.open(path, opening, site) {
-        case .value(opened) { capture.opened = .some(opened); }
-        case .error(failure) { return .error(.file(failure)); }
+        case .value(opened): { capture.opened = .some(opened); };
+        case .error(failure): { return .error(.file(failure)); };
     }
     if let .some(opened) := &mut capture.opened {
         if let .error(failure) := own_make(opened) {
@@ -655,38 +655,38 @@ const Shown.format := fn(shown: *Shown, out: *mut io.Writer, options: text.Optio
     let track := if event.has_track { u64.(event.thread) } else { TRACKLESS };
     out.write(f"{{\"pid\":{shown.process},\"tid\":{track},\"ts\":{at / 1000}.{at % 1000:0>3},")!;
     switch event.kind {
-        case .span_begin {
+        case .span_begin: {
             let feature := shown.names.feature(shown.profiler, convert.truncate(u32, event.arguments[0]));
             let name := shown.names.site(shown.profiler, event.name);
             out.write(f"\"ph\":\"B\",\"name\":{name},\"cat\":{feature}}}")!;
-        }
-        case .span_end { out.write(f"\"ph\":\"E\",\"args\":{{\"allocated_bytes\":{event.arguments[0]}}}}}")!; }
-        case .log {
+        };
+        case .span_end: { out.write(f"\"ph\":\"E\",\"args\":{{\"allocated_bytes\":{event.arguments[0]}}}}}")!; };
+        case .log: {
             let level := log.Level.from_value(event.level).or(.info);
             let (words, message_count) := (shown.words(), event.arguments[0]);
             let message := log.JsonText.{ words = text.truncate(words, message_count) };
             let fields := log.JsonText.{ words = text.trim(words[message.words.count .. words.count]) };
             out.write(f"\"ph\":\"i\",\"s\":\"t\",\"cat\":\"log.{level}\",\"name\":{message}")!;
             out.write(if fields.words.count > 0 { f",\"args\":{{\"fields\":{fields}}}}}" } else { "}" })!;
-        }
-        case .counter {
+        };
+        case .counter: {
             let value := convert.from_bits(f64, event.arguments[0]);
             // JSON has no word for infinity or for what is no number.
             let number := if value - value == 0.0 { value } else { 0.0 };
             let name := log.JsonText.{ words = shown.words() };
             out.write(f"\"ph\":\"C\",\"name\":{name},\"args\":{{\"value\":{number}}}}}")!;
-        }
-        case .flow_begin {
+        };
+        case .flow_begin: {
             let name := log.JsonText.{ words = shown.words() };
             // As text, since a reader keeps no more than 53 bits of a number.
             out.write(f"\"ph\":\"s\",\"cat\":\"flow\",\"id\":\"{event.arguments[0]}\",\"name\":{name}}}")!;
-        }
-        case .flow_end {
+        };
+        case .flow_end: {
             let name := log.JsonText.{ words = shown.words() };
             // Bound to the span around it, not to the next one that begins.
             let number := event.arguments[0];
             out.write(f"\"ph\":\"f\",\"bp\":\"e\",\"cat\":\"flow\",\"id\":\"{number}\",\"name\":{name}}}")!;
-        }
+        };
     }
 };
 

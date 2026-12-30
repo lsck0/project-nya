@@ -231,6 +231,7 @@ fn context_read(tokens: &Tokens, source: &[u8], offset: u32, name_start: u32) ->
     let Some(last) = before.last_token() else { return Context::Declaration };
     match tokens.kind(last) {
         TokenKind::Dot => member_context(tokens, source, last),
+        TokenKind::Colon if before.ends_a_pattern(last) => Context::Value,
         TokenKind::Colon => Context::Type,
         TokenKind::Symbol if before.text(last) == "->" => Context::Type,
         TokenKind::Semicolon if before.open_bracket(before.end).is_none() => Context::Declaration,
@@ -311,6 +312,18 @@ impl<'source> TokensBefore<'source> {
             }
         }
         None
+    }
+
+    /// Whether the `colon` stands behind the pattern or the guard of a `case`, R-046, and no type follows it.
+    fn ends_a_pattern(&self, colon: TokenIndex) -> bool {
+        let around = self.open_bracket(colon);
+        let ends_before = |kind| matches!(kind, TokenKind::Case | TokenKind::Semicolon | TokenKind::Colon);
+        let nearest = (0..colon.0)
+            .rev()
+            .map(TokenIndex)
+            .take_while(|&earlier| Some(earlier) != around)
+            .find(|&earlier| ends_before(self.tokens.kind(earlier)) && self.open_bracket(earlier) == around);
+        nearest.is_some_and(|nearest| self.tokens.kind(nearest) == TokenKind::Case)
     }
 
     /// Whether the name being written is a declared one: behind `let`, `const` or `scope`, or a parameter's, a field's
@@ -1130,6 +1143,9 @@ mod tests {
             ("const f := fn(na|", Context::Unknown),
             ("const f := fn(name: u8, ot|", Context::Unknown),
             ("const f := fn(name: |", Context::Type),
+            ("const f := fn() {\n    switch a { case .b(c), .d: |", Context::Value),
+            ("const f := fn() {\n    switch a { case .b(c) if c in (1, 2): |", Context::Value),
+            ("const f := fn() {\n    switch a { case 1: let b: |", Context::Type),
             ("const f := fn() -> |", Context::Type),
             ("const S := struct { a: u8; b|", Context::Unknown),
             ("const f := fn() {\n    io.|", member("io")),

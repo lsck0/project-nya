@@ -194,9 +194,9 @@ const claim_of := fn(present: Present) -> Claim {
         format = sdl.SDL_GPU_TEXTUREFORMAT_B8G8R8A8_UNORM,
         composition = sdl.SDL_GPU_SWAPCHAINCOMPOSITION_SDR,
         present = switch present {
-            case .vertical_sync { sdl.SDL_GPU_PRESENTMODE_VSYNC }
-            case .mailbox { sdl.SDL_GPU_PRESENTMODE_MAILBOX }
-            case .immediate { sdl.SDL_GPU_PRESENTMODE_IMMEDIATE }
+            case .vertical_sync: { sdl.SDL_GPU_PRESENTMODE_VSYNC };
+            case .mailbox: { sdl.SDL_GPU_PRESENTMODE_MAILBOX };
+            case .immediate: { sdl.SDL_GPU_PRESENTMODE_IMMEDIATE };
         },
     };
 };
@@ -330,11 +330,11 @@ const Screen.claim_fit := fn(screen: *mut Screen) -> Result(void, tables.Refused
     let mut wanted := claim_of(present);
     if not screen.is_claimed {
         switch table.window_claim(device.raw, screen.view.raw, wanted) {
-            case .value(claim) {
+            case .value(claim): {
                 screen.is_claimed = true;
                 screen.claim_take(claim);
-            }
-            case .error(refusal) { return .error(device.refused(refusal)); }
+            };
+            case .error(refusal): { return .error(device.refused(refusal)); };
         }
         if not has_high_dynamic_range {
             return;
@@ -349,18 +349,18 @@ const Screen.claim_fit := fn(screen: *mut Screen) -> Result(void, tables.Refused
         } {
             wanted.composition = composition;
             switch table.window_change(device.raw, screen.view.raw, wanted) {
-                case .value(claim) {
+                case .value(claim): {
                     if claim.composition == composition {
                         screen.claim_take(claim);
                         return;
                     }
-                }
-                case .error(refusal) {
+                };
+                case .error(refusal): {
                     if device.refused(refusal).is_lost {
                         return .error(refusal);
                     }
                     reason = refusal.reason;
-                }
+                };
             }
         }
         log.info(
@@ -370,11 +370,11 @@ const Screen.claim_fit := fn(screen: *mut Screen) -> Result(void, tables.Refused
         wanted.composition = sdl.SDL_GPU_SWAPCHAINCOMPOSITION_SDR;
     }
     let refusal := switch table.window_change(device.raw, screen.view.raw, wanted) {
-        case .value(claim) {
+        case .value(claim): {
             screen.claim_take(claim);
             return;
-        }
-        case .error(answered) { device.refused(answered) }
+        };
+        case .error(answered): { device.refused(answered) };
     };
     // SDL has let go of the textures the window had by now, so what it had before has to be asked for again.
     screen.has_output = false;
@@ -382,8 +382,8 @@ const Screen.claim_fit := fn(screen: *mut Screen) -> Result(void, tables.Refused
         return .error(refusal);
     }
     let again := switch table.window_change(device.raw, screen.view.raw, before) {
-        case .value(claim) { claim }
-        case .error(answered) { return .error(device.refused(answered)); }
+        case .value(claim): { claim };
+        case .error(answered): { return .error(device.refused(answered)); };
     };
     screen.claim_take(again);
     log.warn(
@@ -539,13 +539,13 @@ requires screen.frame is .none
     @trace("gpu frame begin") {
         let begun := screen.frame_take();
         switch begun {
-            case .error(failure) {
+            case .error(failure): {
                 // A loss was told by the call that found it.
                 if not screen.device.is_lost {
                     screen.frame_missed(f"{failure}");
                 }
-            }
-            case .value(taken) {
+            };
+            case .value(taken): {
                 if taken is .some(_) and screen.missed_in_a_row > 0 {
                     log.info(
                         "the window has frames again",
@@ -553,7 +553,7 @@ requires screen.frame is .none
                     );
                     screen.missed_in_a_row = 0;
                 }
-            }
+            };
         }
         return begun;
     }
@@ -580,12 +580,12 @@ const Screen.frame_take := fn(screen: *mut Screen) -> Result(?*mut Frame, Error)
     let commands := device.commands_acquire()!;
     let before := context.clock.elapsed();
     let swapchain := switch device.swapchain_acquire(commands, screen.view) {
-        case .value(taken) { taken }
-        case .error(refusal) {
+        case .value(taken): { taken };
+        case .error(refusal): {
             // Nothing was taken, and only what has asked for a texture makes SDL take memory back when it is submitted.
             _ = device.submit(commands);
             return .error(refusal);
-        }
+        };
     };
     let began := context.clock.elapsed();
     if not swapchain.is_visible {
@@ -608,11 +608,11 @@ const Screen.frame_take := fn(screen: *mut Screen) -> Result(?*mut Frame, Error)
     // it waits until the others are submitted.
     let split: ?(?*mut sdl.SDL_GPUCommandBuffer) = if is_timed {
         switch device.commands_acquire() {
-            case .value(first) { .some(first) }
-            case .error(refusal) {
+            case .value(first): { .some(first) };
+            case .error(refusal): {
                 _ = device.submit(commands);
                 return .error(refusal);
-            }
+            };
         }
     } else {
         .none
@@ -1008,9 +1008,9 @@ const textures_resolve := fn(
         let binding := bindings[index];
         let entry := device.texture(binding.texture);
         switch entry.state {
-            case .ready {}
-            case .reserved { return .some(.texture_loading); }
-            case .failed { return .some(.texture_failed); }
+            case .ready: {};
+            case .reserved: { return .some(.texture_loading); };
+            case .failed: { return .some(.texture_failed); };
         }
         let sampler: ?*mut sdl.SDL_GPUSampler = if has_sampler {
             device.sampler(binding.sampler.or(entry.sampler))
@@ -1307,8 +1307,8 @@ const Frame.compute_run := fn(frame: *mut Frame, dispatch: *Dispatch, site: meta
     frame.pass_end();
     let trap_place: ?reports.Place = if let .some(read) := entry.made.trap_read {
         switch reports.open(device, frame.screen, frame.commands, entry.name, read, site) {
-            case .value(place) { .some(place) }
-            case .error(failure) {
+            case .value(place): { .some(place) };
+            case .error(failure): {
                 if not device.is_lost {
                     log.error(
                         "a compute shader has no buffer to report traps in, so it does not run",
@@ -1316,7 +1316,7 @@ const Frame.compute_run := fn(frame: *mut Frame, dispatch: *Dispatch, site: meta
                     );
                 }
                 return .memory_refused;
-            }
+            };
         }
     } else {
         .none
@@ -1390,14 +1390,14 @@ pub const Frame.section_set := fn(frame: *mut Frame, name: Label) -> Label {
 const Frame.commands_cut := fn(frame: *mut Frame) {
     frame.pass_end();
     let next := switch frame.device.commands_acquire() {
-        case .value(taken) { taken }
-        case .error(refusal) {
+        case .value(taken): { taken };
+        case .error(refusal): {
             // The same one goes on, and the two sections are timed as one.
             if not frame.device.is_lost {
                 log.warn("a section of the frame is not timed on its own", .{ reason = refusal.reason });
             }
             return;
-        }
+        };
     };
     let submitted := timing.submit(frame.device, frame.commands, frame.section);
     if let .error(refusal) := submitted and not frame.device.is_lost {
@@ -1621,11 +1621,11 @@ const Frame.capture_record := fn(frame: *mut Frame, picture: ?Texture) -> ?*mut 
     information.usage = sdl.SDL_GPU_TRANSFERBUFFERUSAGE_DOWNLOAD;
     information.size = screen.size.x * screen.size.y * 4;
     let made := switch table.transfer_create(frame.device.raw, &information) {
-        case .value(raw) { raw }
-        case .error(refusal) {
+        case .value(raw): { raw };
+        case .error(refusal): {
             log.error("no memory to capture a frame into", .{ reason = refusal.reason });
             return .none;
-        }
+        };
     };
     if made is .some(_) {
         frame.device.numbers.transfer_bytes += capture_bytes(screen.size);

@@ -352,15 +352,15 @@ requires hz > 0.0 and q > 0.0
     let above := amplitude + 1.0;
     let below := amplitude - 1.0;
     let (b0: f32, b1: f32, b2: f32, a0: f32, a1: f32, a2: f32) := switch shape {
-        case .lowpass {
+        case .lowpass: {
             let share := 1.0 - cosine;
             (share / 2, share, share / 2, 1.0 + alpha, -2.0 * cosine, 1.0 - alpha)
-        }
-        case .highpass {
+        };
+        case .highpass: {
             let share := 1.0 + cosine;
             (share / 2, -share, share / 2, 1.0 + alpha, -2.0 * cosine, 1.0 - alpha)
-        }
-        case .bell {
+        };
+        case .bell: {
             (
                 1.0 + alpha * amplitude,
                 -2.0 * cosine,
@@ -369,8 +369,8 @@ requires hz > 0.0 and q > 0.0
                 -2.0 * cosine,
                 1.0 - alpha / amplitude,
             )
-        }
-        case .low_shelf {
+        };
+        case .low_shelf: {
             (
                 amplitude * (above - below * cosine + slope),
                 2.0 * amplitude * (below - above * cosine),
@@ -379,8 +379,8 @@ requires hz > 0.0 and q > 0.0
                 -2.0 * (below + above * cosine),
                 above + below * cosine - slope,
             )
-        }
-        case .high_shelf {
+        };
+        case .high_shelf: {
             (
                 amplitude * (above + below * cosine + slope),
                 -2.0 * amplitude * (below + above * cosine),
@@ -389,7 +389,7 @@ requires hz > 0.0 and q > 0.0
                 2.0 * (below - above * cosine),
                 above - below * cosine - slope,
             )
-        }
+        };
     };
     biquad.b0 = b0 / a0;
     biquad.b1 = b1 / a0;

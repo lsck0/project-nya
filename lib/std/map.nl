@@ -468,8 +468,8 @@ pub const WalkMut.walk := fn(walk: WalkMut($K, $V)) -> WalkMut(K, V) {
 /// `ensure`, trapping with kind `out_of_memory` where it fails.
 const Map.ensure_or_trap := fn(map: *mut Map($K, $V), key: K, default: V, site: meta.Location) -> Ensured(V) {
     return switch map.ensure(key, default, site) {
-        case .value(ensured) { ensured }
-        case .error(.out_of_memory) { meta.trap(.out_of_memory, f"a map of {map.count} entries could not grow") }
+        case .value(ensured): { ensured };
+        case .error(.out_of_memory): { meta.trap(.out_of_memory, f"a map of {map.count} entries could not grow") };
     };
 };
 
@@ -538,8 +538,8 @@ const Map.fingerprint := fn(map: *Map($K, $V), key: *K) -> u32 {
     let fingerprint := convert.truncate(
         u32,
         switch map.hashing {
-            case .keyed { hash.of_keyed(key, map.hash_key) }
-            case .fast { hash.of_seeded(key, map.hash_key.0) }
+            case .keyed: { hash.of_keyed(key, map.hash_key) };
+            case .fast: { hash.of_seeded(key, map.hash_key.0) };
         },
     );
     return if fingerprint == FINGERPRINT_GAP { FINGERPRINT_GAP - 1 } else { fingerprint };

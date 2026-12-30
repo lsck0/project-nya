@@ -252,17 +252,17 @@ const fill := fn(@gpu.storage(0) data: Slice(*mut u32), @gpu.invocation id: u32x
         let mut step: u32 = 0;
         loop {{
             switch step % 3 {{
-                case 0 {{
+                case 0: {{
                     total += quarter(index + step).or(1);
-                }}
-                case 1 {{
+                }};
+                case 1: {{
                     total += 2;
-                }}
-                case _ {{
+                }};
+                case _: {{
                     if total > 15 {{
                         break search;
                     }}
-                }}
+                }};
             }}
             step += 1;
             if step == 16 {{
@@ -378,8 +378,8 @@ fn r090_each_region_is_one_spirv_construct_with_its_merge_block() {
         ("count_if", "    if total > 3 {\n        total += 1;\n    }\n", (0, 1)),
         (
             "count_switch",
-            "    switch total % 3 {\n        case 0 {\n            total += 1;\n        }\n        case _ {\n            \
-             total += 2;\n        }\n    }\n",
+            "    switch total % 3 {\n        case 0: {\n            total += 1;\n        };\n        case _: {\n            \
+             total += 2;\n        };\n    }\n",
             (0, 1),
         ),
     ];

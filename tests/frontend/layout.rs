@@ -70,8 +70,8 @@ scope main;
 
 const target_read := fn(target: ?*u32) -> u32 {
     return switch target {
-        case .some(pointer) { *pointer }
-        case .none { 0 }
+        case .some(pointer): { *pointer };
+        case .none: { 0 };
     };
 };
 
@@ -439,12 +439,12 @@ const address_write: fn(descriptor: s32, value: **Line, count: u64) -> s64;
 
 const lines_place := fn(memory: *mut arena.Arena) {
     let byte := switch memory.push_slice(u8, 1) {
-        case .value(pushed) { pushed }
-        case .error(_) { return; }
+        case .value(pushed): { pushed };
+        case .error(_): { return; };
     };
     let lines := switch memory.push_slice(Line, 2) {
-        case .value(pushed) { pushed }
-        case .error(_) { return; }
+        case .value(pushed): { pushed };
+        case .error(_): { return; };
     };
     let first := &lines[0];
     let second := &lines[1];
@@ -454,8 +454,8 @@ const lines_place := fn(memory: *mut arena.Arena) {
 
 const main := fn() {
     let mut memory := switch arena.Arena.create(.{ capacity_bytes = 4096 }) {
-        case .value(created) { created }
-        case .error(_) { return; }
+        case .value(created): { created };
+        case .error(_): { return; };
     };
     lines_place(&mut memory);
     memory.destroy();

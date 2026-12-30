@@ -112,16 +112,16 @@ impl Enumeration {
         }
         writeln!(program, "    byte_put(58);\n    decimal_put(switch value {{")?;
         for position in 0..self.members.len() {
-            writeln!(program, "        case .v{position} {{ {position} }}")?;
+            writeln!(program, "        case .v{position}: {{ {position} }};")?;
         }
         if self.open {
-            writeln!(program, "        case _ {{ 99 }}")?;
+            writeln!(program, "        case _: {{ 99 }};")?;
         }
         writeln!(program, "    }});\n    byte_put(10);\n}};\n")?;
         writeln!(program, "const probe{index} := fn(number: {backing}) {{")?;
         writeln!(program, "    switch E{index}.from_value(number) {{")?;
-        writeln!(program, "        case .some(value) {{ show{index}(value); }}")?;
-        writeln!(program, "        case .none {{ byte_put(45); byte_put(10); }}\n    }}\n}};\n")?;
+        writeln!(program, "        case .some(value): {{ show{index}(value); }};")?;
+        writeln!(program, "        case .none: {{ byte_put(45); byte_put(10); }};\n    }}\n}};\n")?;
 
         writeln!(main, "    decimal_put(meta.size_of(E{index}));\n    byte_put(10);")?;
         writeln!(main, "    let values{index} := meta.values(E{index});")?;
@@ -268,8 +268,8 @@ const main := fn() {
     if event.kind != .A { putchar(event.kind); }
     let filled := memset(event, 65, meta.size_of(Letter));
     switch filled.kind {
-        case .A { putchar(.line_end); }
-        case _ { putchar(.a); }
+        case .A: { putchar(.line_end); };
+        case _: { putchar(.a); };
     }
     let made := Event.{};
     putchar(made.letters[0]);
@@ -325,14 +325,14 @@ const index_of := fn(value: $T) -> u64 {
     return 99;
 };
 const next_of := fn(way: Way) -> Way {
-    return switch way { case .north { .east } case .east { .south } case .south { .north } };
+    return switch way { case .north: { .east }; case .east: { .south }; case .south: { .north }; };
 };
 const digit_of := fn(found: Found) -> u64 {
     return switch found {
-        case .one(.north), .many(_) { 1 }
-        case .one(LAST) { 2 }
-        case .one(.east) { 3 }
-        case .nothing { 4 }
+        case .one(.north), .many(_): { 1 };
+        case .one(LAST): { 2 };
+        case .one(.east): { 3 };
+        case .nothing: { 4 };
     };
 };
 
@@ -350,7 +350,7 @@ const main := fn() {
     holds_put(meta.enum_value(Wide.high) == 340282366920938463463374607431768211455);
     holds_put(meta.enum_value(Deep.least) < 0);
     let next := Deep.from_value(-170141183460469231731687303715884105727);
-    holds_put(switch next { case .some(.next) { true } case _ { false } });
+    holds_put(switch next { case .some(.next): { true }; case _: { false }; });
     let mut holder := Holder.{};
     let written := &mut holder;
     written.more[1] = .east;

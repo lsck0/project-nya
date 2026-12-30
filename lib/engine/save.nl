@@ -250,8 +250,8 @@ const value_write := fn(relative: String, value: *$T, options: Options) -> Resul
         let mark := memory.scope_begin();
         defer(.success) memory.scope_end(mark);
         return switch options.format {
-            case .binary { binary_write(relative, value, options, memory) }
-            case .text { text_write(relative, value, options, memory) }
+            case .binary: { binary_write(relative, value, options, memory) };
+            case .text: { text_write(relative, value, options, memory) };
         };
     }
 };
@@ -343,9 +343,9 @@ const whole_read := fn(relative: String, memory: *mut arena.Arena) -> Result(Sli
 
 const bytes_read := fn(place: String, memory: *mut arena.Arena) -> Result(Slice(*u8), Error) {
     return switch file.read_all(place, memory) {
-        case .value(bytes) { .value(bytes) }
-        case .error(.not_found(_)) { .error(.not_found) }
-        case .error(refusal) { .error(.file(refusal)) }
+        case .value(bytes): { .value(bytes) };
+        case .error(.not_found(_)): { .error(.not_found) };
+        case .error(refusal): { .error(.file(refusal)) };
     };
 };
 
@@ -390,8 +390,8 @@ pub const remove := fn(relative: String) -> Result(void, Error) {
 const file_remove := fn(relative: String, memory: *mut arena.Arena) -> Result(void, Error) {
     let place := place_of(relative, memory)!;
     return switch file.remove(place) {
-        case .value, .error(.not_found(_)) { .value }
-        case .error(refusal) { .error(.file(refusal)) }
+        case .value, .error(.not_found(_)): { .value };
+        case .error(refusal): { .error(.file(refusal)) };
     };
 };
 

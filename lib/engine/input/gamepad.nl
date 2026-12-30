@@ -269,8 +269,8 @@ pub const rested := fn(axis: Axis, value: f32) -> f32 {
 /// Both axes with one round rest between them, so a stick held diagonally does not snap to a line. Never longer than 1.
 pub const Gamepad.stick := fn(pad: *Gamepad, stick: Stick) -> f32x2 {
     let at: f32x2 = switch stick {
-        case .left { .{ pad.axis(.left_x), pad.axis(.left_y) } }
-        case .right { .{ pad.axis(.right_x), pad.axis(.right_y) } }
+        case .left: { .{ pad.axis(.left_x), pad.axis(.left_y) } };
+        case .right: { .{ pad.axis(.right_x), pad.axis(.right_y) } };
     };
     let size := math.length(at);
     if size < STICK_REST {
@@ -357,10 +357,10 @@ const LABELS: String[11][5] = .{
 
 pub const button_label := fn(kind: GamepadKind, button: Button) -> String {
     return switch button {
-        case .pad_up { "D-pad up" }
-        case .pad_down { "D-pad down" }
-        case .pad_left { "D-pad left" }
-        case .pad_right { "D-pad right" }
-        case _ { LABELS[meta.enum_value(kind)][meta.enum_value(button)] }
+        case .pad_up: { "D-pad up" };
+        case .pad_down: { "D-pad down" };
+        case .pad_left: { "D-pad left" };
+        case .pad_right: { "D-pad right" };
+        case _: { LABELS[meta.enum_value(kind)][meta.enum_value(button)] };
     };
 };

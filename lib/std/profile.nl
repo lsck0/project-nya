@@ -302,13 +302,13 @@ pub const Profiler.reset := fn(profiler: *mut Profiler) {
 pub const Profiler.now := fn(profiler: *Profiler) -> u64 {
     if profiler.source == .processor {
         switch build.target.arch {
-            case .x86_64 {
+            case .x86_64: {
                 let (low, high) := asm(.x86_64)[out low: u32 = eax, out high: u32 = edx] { "rdtsc" };
                 let high_wide: u64 = high;
                 return (high_wide << 32) | low;
-            }
-            case .aarch64 { return asm(.aarch64)[out ticks: u64 = x0] { "mrs x0, cntvct_el0" }; }
-            case _ {}
+            };
+            case .aarch64: { return asm(.aarch64)[out ticks: u64 = x0] { "mrs x0, cntvct_el0" }; };
+            case _: {};
         }
     }
     return convert.exact(u64, context.clock.elapsed().nanoseconds());
@@ -496,8 +496,8 @@ const raise := fn(cell: *atomic.Atomic(u64), amount: u64) {
 
 const parent_of := fn(frame: *Frame) -> u32 {
     return switch frame.site {
-        case .some(site) { site.index + 1 }
-        case .none { 0 }
+        case .some(site): { site.index + 1 };
+        case .none: { 0 };
     };
 };
 
@@ -543,11 +543,11 @@ const Profiler.sites_grow := fn(profiler: *Profiler, site: u32) {
     let mut known := profiler.sites_count.load(.relaxed);
     while known < wanted limit none {
         switch profiler.sites_count.compare_exchange_weak(known, wanted, .relaxed) {
-            case .value(_) {
+            case .value(_): {
                 context.live.set(profiler.object, SITES, wanted);
                 return;
-            }
-            case .error(seen) { known = seen; }
+            };
+            case .error(seen): { known = seen; };
         }
     }
 };
@@ -567,9 +567,9 @@ const Profiler.place_take := fn(profiler: *mut Profiler, is_reserved: b8) -> ?u6
             let track := &profiler.tracks[index];
             let is_used := track.is_used.load(.relaxed);
             let is_fitting := switch wish {
-                case 0 { not is_reserved and is_used and track.thread == context.thread.index }
-                case 1 { not track.was_used.load(.relaxed) }
-                case _ { not is_used }
+                case 0: { not is_reserved and is_used and track.thread == context.thread.index };
+                case 1: { not track.was_used.load(.relaxed) };
+                case _: { not is_used };
             };
             if place is .none and is_fitting {
                 place = .some(index);
@@ -919,13 +919,13 @@ pub const Ranking := enum u8 {
 
 const Ranking.is_before := fn(order: Ranking, left: *Span, right: *Span) -> b8 {
     return switch order {
-        case .own { left.own_ns > right.own_ns }
-        case .total { left.total_ns > right.total_ns }
-        case .own_most { left.own_most_ns > right.own_most_ns }
-        case .calls { left.calls > right.calls }
-        case .allocated { left.allocated_own_bytes > right.allocated_own_bytes }
-        case .frame { left.frame_mean_ns > right.frame_mean_ns }
-        case .name { left.name < right.name }
+        case .own: { left.own_ns > right.own_ns };
+        case .total: { left.total_ns > right.total_ns };
+        case .own_most: { left.own_most_ns > right.own_most_ns };
+        case .calls: { left.calls > right.calls };
+        case .allocated: { left.allocated_own_bytes > right.allocated_own_bytes };
+        case .frame: { left.frame_mean_ns > right.frame_mean_ns };
+        case .name: { left.name < right.name };
     };
 };
 
@@ -1133,8 +1133,8 @@ pub const frame_end := fn() {
 const Profiler.history_begin := fn(profiler: *mut Profiler) {
     let rows_count := FEATURES_MAX + profiler.sites_max + 1;
     switch History.create(rows_count) {
-        case .value(history) { profiler.history = .some(history); }
-        case .error(_) { log.warn("the profiler has no memory for frames", .{ rows_count }); }
+        case .value(history): { profiler.history = .some(history); };
+        case .error(_): { log.warn("the profiler has no memory for frames", .{ rows_count }); };
     }
 };
 
@@ -1294,11 +1294,11 @@ const Escaped.format := fn(shown: *Escaped, out: *mut io.Writer, options: text.O
     let mut start: u64 = 0;
     for index in 0 .. bytes.count {
         let escaped := switch bytes[index] {
-            case '<' { "&lt;" }
-            case '>' { "&gt;" }
-            case '&' { "&amp;" }
-            case '"' { "&quot;" }
-            case _ { continue; }
+            case '<': { "&lt;" };
+            case '>': { "&gt;" };
+            case '&': { "&amp;" };
+            case '"': { "&quot;" };
+            case _: { continue; };
         };
         out.write(bytes[start .. index])!;
         out.write(escaped)!;

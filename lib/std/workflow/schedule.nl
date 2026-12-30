@@ -30,16 +30,16 @@ pub const ScheduleError := union {
 /// `.none` for `never`, and for a line that matches no day there is.
 pub const Schedule.next := fn(when: *Schedule, after: time.Instant) -> Result(?time.Instant, ScheduleError) {
     return switch when {
-        case .never { .value(.none) }
-        case .every(gap) {
+        case .never: { .value(.none) };
+        case .every(gap): {
             if *gap < time.seconds(1) { .error(.too_often) } else { .value(after.add_checked(*gap)) }
-        }
-        case .cron(source) {
+        };
+        case .cron(source): {
             switch Cron.parse(*source) {
-                case .value(cron) { .value(cron.next(after)) }
-                case .error(wrong) { .error(.cron(wrong)) }
+                case .value(cron): { .value(cron.next(after)) };
+                case .error(wrong): { .error(.cron(wrong)) };
             }
-        }
+        };
     };
 };
 

@@ -44,19 +44,19 @@ pub const write := fn(
     out: *mut io.Writer,
 ) -> Result(b8, error.Error) {
     switch subject {
-        case .variable { return variables.read(console, caller, name, out); }
-        case .metric(index) {
+        case .variable: { return variables.read(console, caller, name, out); };
+        case .metric(index): {
             if let .some(metric) := context.live.metric_read(index) {
                 out.write(f"{metric}")!;
                 return .value(true);
             }
-        }
-        case .object(object) {
+        };
+        case .object(object): {
             if let .some(entry) := context.live.read(object) {
                 out.write(f"{entry}")!;
                 return .value(true);
             }
-        }
+        };
     }
     return .value(false);
 };

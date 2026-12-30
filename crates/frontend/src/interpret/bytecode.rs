@@ -2136,6 +2136,9 @@ impl Compiler<'_> {
 
     /// The jump taken when a pattern matches, the one instruction this emits.
     fn pattern_jump(&mut self, pattern: Pattern, scrutinee: Scrutinee) -> u32 {
+        if let Pattern::Whole { pattern, .. } = pattern {
+            return self.pattern_jump(self.body.patterns[pattern as usize], scrutinee);
+        }
         self.pattern_flat(pattern);
         let Some(bits) = self.body.pattern_value(pattern) else { return self.emit_plain(Opcode::Jump, 0, 0, 0) };
         // Without one the scrutinee has no value, and its evaluation ended in a trap.
@@ -2241,8 +2244,12 @@ impl Compiler<'_> {
         }
     }
 
-    /// Gives a pattern's local its value: the payload of the variant it names, or the whole scrutinee.
+    /// Gives a pattern's locals their values: the payload of the variant it names, or the whole scrutinee.
     fn pattern_bind(&mut self, pattern: Pattern, scrutinee: Scrutinee) {
+        if let Pattern::Whole { name, pattern } = pattern {
+            self.pattern_bind(self.body.patterns[name as usize], scrutinee);
+            return self.pattern_bind(self.body.patterns[pattern as usize], scrutinee);
+        }
         let Some(local) = self.pattern_flat(pattern) else { return };
         let bound = match (scrutinee.location, pattern) {
             (Location::Memory(address), Pattern::Variant { index, .. }) => {

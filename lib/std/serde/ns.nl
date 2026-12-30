@@ -109,8 +109,8 @@ pub const ns_version := fn(bytes: Slice(*u8), source: String = "") -> Result(u32
     let mut input: Input = .{ memory = context.temporary, bytes, source, is_text };
     let header := if is_text { ns_header_read(&mut input) } else { binary_header_read(&mut input) };
     return switch header {
-        case .value(found) { .value(found.data_version) }
-        case .error(stopped) { .error(input.error(stopped)) }
+        case .value(found): { .value(found.data_version) };
+        case .error(stopped): { .error(input.error(stopped)) };
     };
 };
 

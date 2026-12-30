@@ -121,14 +121,14 @@ pub const local := fn(memory: *mut arena.Arena) -> Result(Zone, Error) {
             return load_file(name, name, memory);
         }
         return switch load(name, memory) {
-            case .value(found) { .value(found) }
-            case .error(.not_found(_)), .error(.invalid_name) { from_rule(name, memory) }
-            case .error(failure) { .error(failure) }
+            case .value(found): { .value(found) };
+            case .error(.not_found(_)), .error(.invalid_name): { from_rule(name, memory) };
+            case .error(failure): { .error(failure) };
         };
     }
     return switch load_file("local", "/etc/localtime", memory) {
-        case .error(.not_found(_)) { .value(.{}) }
-        case found { found }
+        case .error(.not_found(_)): { .value(.{}) };
+        case found: { found };
     };
 };
 
@@ -388,9 +388,9 @@ const Rule.kind_at := fn(rule: *Rule, seconds: s64) -> Kind {
 const RuleDate.seconds_in := fn(date: *RuleDate, year: s32) -> s64 {
     let first := time.Date.{ year }.days();
     let days := switch date.day {
-        case .julian(day) { first + day - 1 + (if day >= 60 and time.is_leap_year(year) { 1 } else { 0 }) }
-        case .of_year(day) { first + day }
-        case .of_month(place) {
+        case .julian(day): { first + day - 1 + (if day >= 60 and time.is_leap_year(year) { 1 } else { 0 }) };
+        case .of_year(day): { first + day };
+        case .of_month(place): {
             let month_first := time.Date.{ year, month = place.month };
             // `Weekday` counts from Monday.
             let first_weekday := (meta.enum_value(month_first.weekday()) + 1) % 7;
@@ -399,7 +399,7 @@ const RuleDate.seconds_in := fn(date: *RuleDate, year: s32) -> s64 {
                 day -= 7;
             }
             month_first.days() + day
-        }
+        };
     };
     return days * SECONDS_PER_DAY + date.seconds;
 };
@@ -504,8 +504,8 @@ const Reader.abbreviation := fn(reader: *mut Reader) -> ?String {
         return .none;
     }
     return switch text.from_utf8(reader.bytes[start .. end]) {
-        case .value(word) { .some(word) }
-        case .error(_) { .none }
+        case .value(word): { .some(word) };
+        case .error(_): { .none };
     };
 };
 

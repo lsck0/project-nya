@@ -113,7 +113,7 @@ impl BodyChecker<'_> {
         Some(self.arm_giving_value(branch_type, BRANCH_STOP, None, trap))
     }
 
-    /// `case .stop(residual) { return from_residual(residual); }`. The `return` row runs the deferred statements after
+    /// `case .stop(residual): { return from_residual(residual); };`. The `return` row runs the deferred statements after
     /// it has the value, R-056.
     fn stop_arm_build(
         &mut self,

@@ -352,17 +352,17 @@ pub const Input.read := fn(
 const press_reads := fn(press: Press, edge: enum u8 { pressed; down; }) -> b8 {
     let is_pressed := edge == .pressed;
     return switch press {
-        case .up { if is_pressed { input.pressed(.up) } else { input.down(.up) } }
-        case .down { if is_pressed { input.pressed(.down) } else { input.down(.down) } }
-        case .left { if is_pressed { input.pressed(.left) } else { input.down(.left) } }
-        case .right { if is_pressed { input.pressed(.right) } else { input.down(.right) } }
-        case .tab { key_reads(.tab, is_pressed) }
-        case .caret_left { key_reads(.left, is_pressed) }
-        case .caret_right { key_reads(.right, is_pressed) }
-        case .caret_up { key_reads(.up, is_pressed) }
-        case .caret_down { key_reads(.down, is_pressed) }
-        case .backspace { key_reads(.backspace, is_pressed) }
-        case .delete { key_reads(.delete, is_pressed) }
+        case .up: { if is_pressed { input.pressed(.up) } else { input.down(.up) } };
+        case .down: { if is_pressed { input.pressed(.down) } else { input.down(.down) } };
+        case .left: { if is_pressed { input.pressed(.left) } else { input.down(.left) } };
+        case .right: { if is_pressed { input.pressed(.right) } else { input.down(.right) } };
+        case .tab: { key_reads(.tab, is_pressed) };
+        case .caret_left: { key_reads(.left, is_pressed) };
+        case .caret_right: { key_reads(.right, is_pressed) };
+        case .caret_up: { key_reads(.up, is_pressed) };
+        case .caret_down: { key_reads(.down, is_pressed) };
+        case .backspace: { key_reads(.backspace, is_pressed) };
+        case .delete: { key_reads(.delete, is_pressed) };
     };
 };
 
@@ -2177,9 +2177,9 @@ const dock_rest := fn(area: Rect, dock: Dock, taken: f32) -> Rect {
 /// The length of something that is nobody's child, within `available`.
 const State.extent := fn(state: *State, size: Size, measured: f32, available: f32) -> f32 {
     let wanted := switch size.kind {
-        case .fixed { state.pixels(size.value) }
-        case .grow { math.round(available * size.value) }
-        case .auto, .fit { measured }
+        case .fixed: { state.pixels(size.value) };
+        case .grow: { math.round(available * size.value) };
+        case .auto, .fit: { measured };
     };
     return math.min(state.bounded(size, wanted), available);
 };

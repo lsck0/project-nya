@@ -63,19 +63,19 @@ const property_get: fn(name: *u8, value: *mut u8) -> s32;
 
 pub const fact := fn(_: *mut platform.Table, asked: platform.Fact, into: Slice(*mut u8)) -> ?u64 {
     return switch asked {
-        case .processor { .some(processor_name(into)) }
-        case .distribution { .some(distribution_name(into)) }
-        case .kernel { kernel_name(into) }
-        case .name { host_name(into) }
+        case .processor: { .some(processor_name(into)) };
+        case .distribution: { .some(distribution_name(into)) };
+        case .kernel: { kernel_name(into) };
+        case .name: { host_name(into) };
     };
 };
 
 pub const measure := fn(_: *mut platform.Table, asked: platform.Measure) -> ?u64 {
     return switch asked {
-        case .processor_count { .some(process.processor_count()) }
-        case .processor_idle_count { processor_idle_count() }
-        case .memory_bytes { memory_bytes() }
-        case .graphics_memory_bytes { graphics_memory_bytes() }
+        case .processor_count: { .some(process.processor_count()) };
+        case .processor_idle_count: { processor_idle_count() };
+        case .memory_bytes: { memory_bytes() };
+        case .graphics_memory_bytes: { graphics_memory_bytes() };
     };
 };
 

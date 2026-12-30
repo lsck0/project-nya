@@ -153,23 +153,23 @@ pub const Fault := enum u8 {
 /// The fault of `std/net` this one is.
 pub const Fault.network := fn(fault: Fault) -> ?net.Fault {
     return switch fault {
-        case .lost { .some(.lost) }
-        case .duplicated { .some(.duplicated) }
-        case .delayed { .some(.delayed) }
-        case .reordered { .some(.reordered) }
-        case .corrupted { .some(.corrupted) }
-        case .partitioned { .some(.partitioned) }
-        case .reset { .some(.reset) }
-        case .refused { .some(.refused) }
-        case .unreachable { .some(.unreachable) }
-        case .short_send { .some(.short_send) }
-        case .short_receive { .some(.short_receive) }
-        case .blocked { .some(.blocked) }
-        case .accept_fails { .some(.accept_failed) }
-        case .wait_fails { .some(.wait_failed) }
-        case .wait_interrupted { .some(.wait_interrupted) }
-        case .unresolved { .some(.unresolved) }
-        case _ { .none }
+        case .lost: { .some(.lost) };
+        case .duplicated: { .some(.duplicated) };
+        case .delayed: { .some(.delayed) };
+        case .reordered: { .some(.reordered) };
+        case .corrupted: { .some(.corrupted) };
+        case .partitioned: { .some(.partitioned) };
+        case .reset: { .some(.reset) };
+        case .refused: { .some(.refused) };
+        case .unreachable: { .some(.unreachable) };
+        case .short_send: { .some(.short_send) };
+        case .short_receive: { .some(.short_receive) };
+        case .blocked: { .some(.blocked) };
+        case .accept_fails: { .some(.accept_failed) };
+        case .wait_fails: { .some(.wait_failed) };
+        case .wait_interrupted: { .some(.wait_interrupted) };
+        case .unresolved: { .some(.unresolved) };
+        case _: { .none };
     };
 };
 
@@ -180,19 +180,19 @@ pub const is_network := fn(operation: Operation) -> b8 {
 
 const network_operation := fn(operation: Operation) -> ?(net.Operation, b8) {
     return switch operation {
-        case .network_listen { .some((.listen, false)) }
-        case .network_bind { .some((.bind, true)) }
-        case .network_connect { .some((.connect, false)) }
-        case .network_accept { .some((.accept, false)) }
-        case .network_send { .some((.send, false)) }
-        case .network_receive { .some((.receive, false)) }
-        case .network_send_to { .some((.send, true)) }
-        case .network_receive_from { .some((.receive, true)) }
-        case .network_wait { .some((.wait, false)) }
-        case .network_watch { .some((.watch, false)) }
-        case .network_look_up { .some((.look_up, false)) }
-        case .network_configure { .some((.configure, false)) }
-        case _ { .none }
+        case .network_listen: { .some((.listen, false)) };
+        case .network_bind: { .some((.bind, true)) };
+        case .network_connect: { .some((.connect, false)) };
+        case .network_accept: { .some((.accept, false)) };
+        case .network_send: { .some((.send, false)) };
+        case .network_receive: { .some((.receive, false)) };
+        case .network_send_to: { .some((.send, true)) };
+        case .network_receive_from: { .some((.receive, true)) };
+        case .network_wait: { .some((.wait, false)) };
+        case .network_watch: { .some((.watch, false)) };
+        case .network_look_up: { .some((.look_up, false)) };
+        case .network_configure: { .some((.configure, false)) };
+        case _: { .none };
     };
 };
 
@@ -205,47 +205,47 @@ pub const Fault.strikes := fn(fault: Fault, operation: Operation) -> b8 {
         return if let .some(wire) := fault.network() { wire.strikes(called, is_datagram) } else { false };
     }
     return switch fault {
-        case .short_read { operation == .file_read or operation == .input_read }
-        case .read_fails { operation == .file_read or operation == .input_read or operation == .process_wait }
-        case .write_fails { operation == .file_write or operation == .output_write }
-        case .short_write { operation == .file_write or operation == .output_write }
-        case .interrupted { operation == .file_open or operation == .file_read or operation == .file_write
-            or operation == .file_lock or operation == .file_flush }
-        case .write_reordered, .write_dropped { operation == .file_write }
-        case .delayed { operation == .file_open or operation == .file_read or operation == .file_write
-            or operation == .file_flush or operation == .process_wait or operation == .output_write }
-        case .read_corrupted { operation == .file_read }
-        case .no_space { operation == .file_open or operation == .file_write or operation == .file_flush
-            or operation == .directory_create or operation == .file_link }
-        case .open_fails { operation == .file_open }
-        case .flush_fails { operation == .file_flush or operation == .directory_flush }
-        case .close_fails { operation == .file_close }
-        case .truncate_fails { operation == .file_truncate }
-        case .rename_fails { operation == .file_rename }
-        case .remove_fails { operation == .file_remove }
-        case .change_fails { operation == .file_change }
-        case .information_fails { operation == .file_information }
-        case .directory_create_fails { operation == .directory_create }
-        case .list_fails { operation == .directory_list or operation == .local_list or operation == .process_read }
-        case .lock_busy { operation == .file_lock }
-        case .clock_jumps_back, .clock_jumps_forward { operation == .clock_now }
-        case .sleeps_late { operation == .clock_sleep }
-        case .entropy_fails { operation == .entropy_fill }
-        case .thread_refused { operation == .thread_start }
-        case .wakes_early { operation == .thread_wait }
-        case .start_fails { operation == .process_start }
-        case .signal_fails { operation == .process_signal or operation == .signal_watch
-            or operation == .signal_raise }
-        case .keyring_fails { operation == .keyring_read or operation == .keyring_change }
-        case .listen_fails { operation == .local_listen }
-        case .connect_fails { operation == .local_connect }
-        case .accept_fails, .stranger { operation == .local_accept }
-        case .closed { operation == .local_send or operation == .local_receive }
-        case .blocked { operation == .local_send or operation == .local_receive }
-        case .short_send { operation == .local_send }
-        case .short_receive { operation == .local_receive }
-        case .allocation_fails { operation == .allocation }
-        case _ { false }
+        case .short_read: { operation == .file_read or operation == .input_read };
+        case .read_fails: { operation == .file_read or operation == .input_read or operation == .process_wait };
+        case .write_fails: { operation == .file_write or operation == .output_write };
+        case .short_write: { operation == .file_write or operation == .output_write };
+        case .interrupted: { operation == .file_open or operation == .file_read or operation == .file_write
+            or operation == .file_lock or operation == .file_flush };
+        case .write_reordered, .write_dropped: { operation == .file_write };
+        case .delayed: { operation == .file_open or operation == .file_read or operation == .file_write
+            or operation == .file_flush or operation == .process_wait or operation == .output_write };
+        case .read_corrupted: { operation == .file_read };
+        case .no_space: { operation == .file_open or operation == .file_write or operation == .file_flush
+            or operation == .directory_create or operation == .file_link };
+        case .open_fails: { operation == .file_open };
+        case .flush_fails: { operation == .file_flush or operation == .directory_flush };
+        case .close_fails: { operation == .file_close };
+        case .truncate_fails: { operation == .file_truncate };
+        case .rename_fails: { operation == .file_rename };
+        case .remove_fails: { operation == .file_remove };
+        case .change_fails: { operation == .file_change };
+        case .information_fails: { operation == .file_information };
+        case .directory_create_fails: { operation == .directory_create };
+        case .list_fails: { operation == .directory_list or operation == .local_list or operation == .process_read };
+        case .lock_busy: { operation == .file_lock };
+        case .clock_jumps_back, .clock_jumps_forward: { operation == .clock_now };
+        case .sleeps_late: { operation == .clock_sleep };
+        case .entropy_fails: { operation == .entropy_fill };
+        case .thread_refused: { operation == .thread_start };
+        case .wakes_early: { operation == .thread_wait };
+        case .start_fails: { operation == .process_start };
+        case .signal_fails: { operation == .process_signal or operation == .signal_watch
+            or operation == .signal_raise };
+        case .keyring_fails: { operation == .keyring_read or operation == .keyring_change };
+        case .listen_fails: { operation == .local_listen };
+        case .connect_fails: { operation == .local_connect };
+        case .accept_fails, .stranger: { operation == .local_accept };
+        case .closed: { operation == .local_send or operation == .local_receive };
+        case .blocked: { operation == .local_send or operation == .local_receive };
+        case .short_send: { operation == .local_send };
+        case .short_receive: { operation == .local_receive };
+        case .allocation_fails: { operation == .allocation };
+        case _: { false };
     };
 };
 

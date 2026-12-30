@@ -282,16 +282,16 @@ pub const look_build := fn(painter: *mut Painter, depth: u64, style: *ui.Style, 
     };
     let mono := if style.mono_font.count > 0 { painter.face_named(style.mono_font) } else { render2d.FACE_MONO };
     switch painter.reading.face {
-        case .style {
-        }
-        case .plain {
+        case .style: {
+        };
+        case .plain: {
             body = render2d.FACE_TEXT;
             title = render2d.FACE_STRONG;
-        }
-        case .mono {
+        };
+        case .mono: {
             body = render2d.FACE_MONO;
             title = render2d.FACE_MONO;
-        }
+        };
     }
 
     // Whole pixels, since the letters are placed on them.
@@ -299,10 +299,10 @@ pub const look_build := fn(painter: *mut Painter, depth: u64, style: *ui.Style, 
     let mut fonts: render2d.Font[ROLES] = .{};
     for role in meta.values(ui.TextRole) {
         let (face, size) := switch role {
-            case .inherit, .body { (body, style.body_size) }
-            case .small { (body, style.small_size) }
-            case .title { (title, style.title_size) }
-            case .mono { (mono, style.body_size) }
+            case .inherit, .body: { (body, style.body_size) };
+            case .small: { (body, style.small_size) };
+            case .title: { (title, style.title_size) };
+            case .mono: { (mono, style.body_size) };
         };
         // At the scaled size, so text is as sharp at 4K as at 720p, and in whole points, which are few atlases.
         let font: render2d.Font = .{ face, size = math.max(math.round(size * scale), 1.0), letter_spacing = spacing };
@@ -834,9 +834,9 @@ pub const Painter.paragraph := fn(
     let is_mirrored := painter.mirror > 0.0;
     let x := if is_mirrored { painter.mirror - at.x - room } else { at.x };
     let shown: render2d.Align = switch align {
-        case .start { if is_mirrored { .end } else { .start } }
-        case .center { .center }
-        case .end { if is_mirrored { .start } else { .end } }
+        case .start: { if is_mirrored { .end } else { .start } };
+        case .center: { .center };
+        case .end: { if is_mirrored { .start } else { .end } };
     };
     render2d.text(painter.view, font, content, .{ x, at.y }, .{ color = painter.faded(color), room, align = shown });
 };
@@ -844,9 +844,9 @@ pub const Painter.paragraph := fn(
 /// The part of the free space that lies before the text.
 pub const align_share := fn(align: ui.Align) -> f32 {
     return switch align {
-        case .start { 0.0 }
-        case .center { 0.5 }
-        case .end { 1.0 }
+        case .start: { 0.0 };
+        case .center: { 0.5 };
+        case .end: { 1.0 };
     };
 };
 
@@ -1108,17 +1108,17 @@ pub const Painter.mark := fn(painter: *mut Painter, mark: ui.Mark, bounds: Rect,
     let center := bounds.center();
 
     switch mark {
-        case .close {
+        case .close: {
             painter.strokes(.{ .{ x, y }, .{ right, bottom } }, thickness, color);
             painter.strokes(.{ .{ right, y }, .{ x, bottom } }, thickness, color);
-        }
-        case .expanded {
+        };
+        case .expanded: {
             painter.triangle(.{ .{ x, y }, .{ right, y }, .{ center.x, bottom } }, color);
-        }
-        case .collapsed, .play {
+        };
+        case .collapsed, .play: {
             painter.triangle(.{ .{ x, y }, .{ right, center.y }, .{ x, bottom } }, color);
-        }
-        case .menu {
+        };
+        case .menu: {
             // Whole pixels throughout, so that both gaps are the same.
             let step := math.max(math.floor((height - thickness) * 0.5), thickness * 2.0);
             let top := math.round(y + (height - (step * 2.0 + thickness)) * 0.5);
@@ -1127,54 +1127,54 @@ pub const Painter.mark := fn(painter: *mut Painter, mark: ui.Mark, bounds: Rect,
                 let down := top + step * convert.round_nearest(f32, index);
                 painter.fill(.{ x = left, y = down, width = math.round(right) - left, height = thickness }, color);
             }
-        }
-        case .grip {
+        };
+        case .grip: {
             for index in 1 .. 3 {
                 let inset := width * convert.round_nearest(f32, index) / 3.0;
                 painter.strokes(.{ .{ x + inset, bottom }, .{ right, y + inset } }, thickness, color);
             }
-        }
-        case .add {
+        };
+        case .add: {
             painter.cross(bounds, thickness, color);
-        }
-        case .split_row {
+        };
+        case .split_row: {
             // What the pane will look like after.
             painter.outline(bounds, color, hairline, hairline);
             painter.fill(.{ x = math.round(center.x - hairline * 0.5), y, width = hairline, height }, color);
-        }
-        case .split_column {
+        };
+        case .split_column: {
             painter.outline(bounds, color, hairline, hairline);
             painter.fill(.{ x, y = math.round(center.y - hairline * 0.5), width, height = hairline }, color);
-        }
-        case .maximize {
+        };
+        case .maximize: {
             painter.outline(bounds, color, hairline, hairline);
             painter.fill(.{ x, y, width, height = math.max(math.round(height * 0.2), hairline) }, color);
-        }
-        case .restore {
+        };
+        case .restore: {
             let side := math.round(width * 0.72);
             painter.outline(.{ x = right - side, y, width = side, height = side }, color, hairline, hairline);
             painter.outline(.{ x, y = bottom - side, width = side, height = side }, color, hairline, hairline);
-        }
-        case .pause {
+        };
+        case .pause: {
             let bar := math.round(width * 0.3);
             let inset := math.round(width * 0.1);
             painter.fill(.{ x = x + inset, y, width = bar, height }, color);
             painter.fill(.{ x = right - inset - bar, y, width = bar, height }, color);
-        }
-        case .step_back {
+        };
+        case .step_back: {
             let bar := math.max(math.round(width * 0.18), thickness);
             painter.fill(.{ x, y, width = bar, height }, color);
             painter.triangle(.{ .{ right, y }, .{ x + bar, center.y }, .{ right, bottom } }, color);
-        }
-        case .step_forward {
+        };
+        case .step_forward: {
             let bar := math.max(math.round(width * 0.18), thickness);
             painter.fill(.{ x = right - bar, y, width = bar, height }, color);
             painter.triangle(.{ .{ x, y }, .{ right - bar, center.y }, .{ x, bottom } }, color);
-        }
-        case .stop {
+        };
+        case .stop: {
             painter.fill(present.inset(bounds, math.round(width * 0.1)), color);
-        }
-        case .step_many {
+        };
+        case .step_many: {
             let bar := math.max(math.round(width * 0.14), thickness);
             let half := (width - bar) * 0.5;
             for index in 0 .. 2 {
@@ -1182,8 +1182,8 @@ pub const Painter.mark := fn(painter: *mut Painter, mark: ui.Mark, bounds: Rect,
                 painter.triangle(.{ .{ left, y }, .{ left + half, center.y }, .{ left, bottom } }, color);
             }
             painter.fill(.{ x = right - bar, y, width = bar, height }, color);
-        }
-        case .new {
+        };
+        case .new: {
             // A page with its corner folded down.
             let left := x + math.round(width * 0.15);
             let edge := right - math.round(width * 0.15);
@@ -1191,8 +1191,8 @@ pub const Painter.mark := fn(painter: *mut Painter, mark: ui.Mark, bounds: Rect,
             painter.sheet(.{ x = left, y, width = edge - left, height }, fold, thickness, color);
             let folded: f32x2[3] = .{ .{ edge - fold, y }, .{ edge - fold, y + fold }, .{ edge, y + fold } };
             painter.strokes(folded, thickness, color);
-        }
-        case .open {
+        };
+        case .open: {
             // A tray with its front lifted.
             let top := y + math.round(height * 0.2);
             let lid := y + math.round(height * 0.45);
@@ -1208,11 +1208,11 @@ pub const Painter.mark := fn(painter: *mut Painter, mark: ui.Mark, bounds: Rect,
                 thickness,
                 color,
             );
-        }
-        case .save {
+        };
+        case .save: {
             painter.disk(.{ x, y = bottom - width, width, height = width }, thickness, color);
-        }
-        case .save_as {
+        };
+        case .save_as: {
             // Smaller, with a plus beside it.
             let side := math.round(width * 0.72);
             painter.disk(.{ x, y = bottom - side, width = side, height = side }, thickness, color);
@@ -1220,13 +1220,13 @@ pub const Painter.mark := fn(painter: *mut Painter, mark: ui.Mark, bounds: Rect,
             let middle: f32x2 = .{ right - arm * 0.5, y + arm * 0.5 };
             painter.strokes(.{ .{ right - arm, middle.y }, .{ right, middle.y } }, thickness, color);
             painter.strokes(.{ .{ middle.x, y }, .{ middle.x, y + arm } }, thickness, color);
-        }
-        case .undo {
+        };
+        case .undo: {
             painter.turn_arrow(bounds, x, right, thickness, color);
-        }
-        case .redo {
+        };
+        case .redo: {
             painter.turn_arrow(bounds, right, x, thickness, color);
-        }
+        };
     }
 };
 

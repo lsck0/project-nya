@@ -272,7 +272,7 @@ pub fn report_program(declarations: &str, locals: &str, cases: &[(&str, &str)]) 
     let mut source = String::from(
         "scope main;\n\n@c_import const write: fn(descriptor: s32, bytes: *u8, count: u64) -> s64;\n\n\
          const report := fn(holds: b8, label: *u8, count: u64) {\n    switch holds {\n        \
-         case true { write(1, label, count); }\n        case false { write(1, \"wrong\\n\", 6); }\n    }\n};\n\n",
+         case true: { write(1, label, count); };\n        case false: { write(1, \"wrong\\n\", 6); };\n    }\n};\n\n",
     );
     source.push_str(declarations);
     source.push_str("const main := fn() {\n");
@@ -502,7 +502,7 @@ fn r050_a_body_returns_only_through_return() {
     assert_eq!((code, diagnostics.len()), (1, 1), "a body's last expression is never its value: {diagnostics:?}");
     assert_eq!(diagnostic_positions(&diagnostics), [(4, 5)], "the error is at the bare value");
     assert_ne!(checker_codes(&diagnostics).remove(0), unmarked, "a bare value ending a body is its own refusal");
-    let returning = b"scope main;\n\n@c_import const exit: fn(status: s32) -> noreturn;\n@c_import const abs: fn(value: s32) -> s32;\n\npub const one := fn() -> u32 {\n    return 1;\n};\n\nconst parity := fn(value: u32) -> u32 {\n    return switch (value % 2) == 0 {\n        case true { 0 }\n        case false { 1 }\n    };\n};\n\nconst stop := fn() -> u32 {\n    exit(3);\n};\n\nconst nothing := fn() {\n    let value: u32 = 1;\n};\n\nconst twice := fn(value: u32) -> u32 {\n    const double := fn(input: u32) -> u32 {\n        return input * 2;\n    };\n    return double(value);\n};\n\nconst magnitude := fn(value: s32) -> s32 {\n    return abs(value);\n};\n";
+    let returning = b"scope main;\n\n@c_import const exit: fn(status: s32) -> noreturn;\n@c_import const abs: fn(value: s32) -> s32;\n\npub const one := fn() -> u32 {\n    return 1;\n};\n\nconst parity := fn(value: u32) -> u32 {\n    return switch (value % 2) == 0 {\n        case true: { 0 };\n        case false: { 1 };\n    };\n};\n\nconst stop := fn() -> u32 {\n    exit(3);\n};\n\nconst nothing := fn() {\n    let value: u32 = 1;\n};\n\nconst twice := fn(value: u32) -> u32 {\n    const double := fn(input: u32) -> u32 {\n        return input * 2;\n    };\n    return double(value);\n};\n\nconst magnitude := fn(value: s32) -> s32 {\n    return abs(value);\n};\n";
     let (_, code, diagnostics) = check_run(&platform, returning);
     assert_eq!(
         (code, diagnostics.len()),
@@ -563,8 +563,8 @@ const moved := fn(point: *mut geometry.Point) {
 
 const radius := fn(shape: geometry.Shape) -> s32 {
     return switch shape {
-        case .circle(value) { value }
-        case .empty { 0 }
+        case .circle(value): { value };
+        case .empty: { 0 };
     };
 };
 
@@ -799,12 +799,12 @@ const search := fn(target: s32) -> s32 {
         let mut index: s32 = 0;
         loop limit iterations 10 {
             switch index == target {
-                case true { break scan index; }
-                case false {}
+                case true: { break scan index; };
+                case false: {};
             }
             switch index == 6 {
-                case true { break; }
-                case false {}
+                case true: { break; };
+                case false: {};
             }
             index = index + 1;
         }
@@ -819,8 +819,8 @@ const main := fn() {
         count = 2;
         {
             switch count == 2 {
-                case true { break skip; }
-                case false {}
+                case true: { break skip; };
+                case false: {};
             }
         }
         count = 5;
@@ -876,12 +876,12 @@ const main := fn() {
         row = row + 1;
         loop:inner limit none {
             switch row == 4 {
-                case true { break outer; }
-                case false {}
+                case true: { break outer; };
+                case false: {};
             }
             switch row == 2 {
-                case true { continue outer; }
-                case false { break inner; }
+                case true: { continue outer; };
+                case false: { break inner; };
             }
         }
     }
@@ -1328,18 +1328,18 @@ const Sample := union {
 const shadow := fn(count: u32, flag: b8, sample: Sample) -> u32 {
     let base: u32 = 1;
     switch flag {
-        case true {
+        case true: {
             let count: u32 = 2;
             let base: u32 = 3;
             return count + base;
-        }
-        case false {}
+        };
+        case false: {};
     }
     switch sample {
-        case .counted(count) {
+        case .counted(count): {
             return count;
-        }
-        case .missing {}
+        };
+        case .missing: {};
     }
     return count + base;
 };
@@ -1350,11 +1350,11 @@ const SHADOW_MUTABLE: &str = "scope main;
 const shadow := fn(flag: b8) -> u32 {
     let mut total: u32 = 1;
     switch flag {
-        case true {
+        case true: {
             let total: u32 = 2;
             return total;
-        }
-        case false {}
+        };
+        case false: {};
     }
     total = total + 1;
     return total;
@@ -1371,10 +1371,10 @@ const Sample := union {
 const shadow := fn(sample: Sample) -> u32 {
     let mut count: u32 = 1;
     switch sample {
-        case .counted(count) {
+        case .counted(count): {
             return count;
-        }
-        case .missing {}
+        };
+        case .missing: {};
     }
     count = count + 1;
     return count;
@@ -1463,10 +1463,10 @@ const Sample := union {
 
 const first := fn(sample: Sample) -> u32 {
     return switch sample {
-        case .counted(count) { count }
-        case .pair(pair) { pair.high }
-        case .pointed(pointer) { pointer.low }
-        case .missing { 0 }
+        case .counted(count): { count };
+        case .pair(pair): { pair.high };
+        case .pointed(pointer): { pointer.low };
+        case .missing: { 0 };
     };
 };
 ";
@@ -1481,9 +1481,9 @@ const Sample := union {
 
 const flag := fn(sample: Sample) -> b8 {
     return switch sample {
-        case .counted(count) { count }
-        case .flagged(flagged) { flagged }
-        case .missing { false }
+        case .counted(count): { count };
+        case .flagged(flagged): { flagged };
+        case .missing: { false };
     };
 };
 ";
@@ -1497,9 +1497,9 @@ const Sample := union {
 
 const first := fn(sample: Sample) -> u32 {
     return switch sample {
-        case .counted(count) { count }
-        case .absent { 0 }
-        case .missing { 0 }
+        case .counted(count): { count };
+        case .absent: { 0 };
+        case .missing: { 0 };
     };
 };
 ";
@@ -3512,24 +3512,24 @@ const pick := fn(found: ?u16, fallback: Option(u16)) -> Branch(u16, void) {
     let mut chosen: u16 = 0;
     let mut present: b8 = false;
     switch found {
-        case .some(port) {
+        case .some(port): {
             chosen = port;
             present = true;
-        }
-        case .none {}
+        };
+        case .none: {};
     }
     if not present {
         switch fallback {
-            case .some(port) {
+            case .some(port): {
                 chosen = port;
                 present = true;
-            }
-            case .none {}
+            };
+            case .none: {};
         }
     }
     let result: Branch(u16, void) = switch present {
-        case true { .proceed(chosen) }
-        case false { .stop(.{}) }
+        case true: { .proceed(chosen) };
+        case false: { .stop(.{}) };
     };
     return result;
 };
@@ -3658,10 +3658,10 @@ const Entry := struct {
 const entry_port := fn(found: ?Entry) -> u16 {
     let mut result: u16 = 0;
     switch found {
-        case .some(entry) if let .some(port) := entry.port and port > 1024 {
+        case .some(entry) if let .some(port) := entry.port and port > 1024: {
             result = port;
-        }
-        case _ {}
+        };
+        case _: {};
     }
     return result;
 };
@@ -3858,8 +3858,8 @@ const Shape := union(T: type) {
 
 const radius := fn(shape: Shape(u32)) -> u32 {
     return switch shape {
-        case .circle(value) { value }
-        case .point { 0 }
+        case .circle(value): { value };
+        case .point: { 0 };
     };
 };
 
@@ -3877,10 +3877,10 @@ const Shape := union(T: type) {
 
 const radius := fn(shape: Shape(u64)) -> u32 {
     switch shape {
-        case .circle(value) {
+        case .circle(value): {
             return value;
-        }
-        case .point {}
+        };
+        case .point: {};
     }
     return 0;
 };
@@ -3895,8 +3895,8 @@ const Shape := union(T: type) {
 
 const radius := fn(shape: Shape(u32)) -> u32 {
     return switch shape {
-        case .circle(value) { value }
-        case .point { 0 }
+        case .circle(value): { value };
+        case .point: { 0 };
     };
 };
 
@@ -3980,8 +3980,8 @@ const first_unless_equal := fn(low: u32, high: u32) -> ?u32 {
 
 const or_zero := fn(found: Option(u32)) -> u32 {
     return switch found {
-        case .some(value) { value }
-        case .none { 0 }
+        case .some(value): { value };
+        case .none: { 0 };
     };
 };
 
@@ -4001,9 +4001,9 @@ const OPTION_VARIANT_UNKNOWN: &str = "scope main;
 
 const or_zero := fn(found: ?u32) -> u32 {
     return switch found {
-        case .some(value) { value }
-        case .nothing { 0 }
-        case .none { 0 }
+        case .some(value): { value };
+        case .nothing: { 0 };
+        case .none: { 0 };
     };
 };
 ";
@@ -4037,15 +4037,15 @@ const Maybe := union(T: type) {
 
 const from_option := fn(option: ?u32) -> Maybe(u32) {
     return switch option {
-        case .some(value) { .just(value) }
-        case .none { .nothing }
+        case .some(value): { .just(value) };
+        case .none: { .nothing };
     };
 };
 
 const to_option := fn(maybe: Maybe(u32)) -> ?u32 {
     return switch maybe {
-        case .just(value) { .some(value) }
-        case .nothing { .none }
+        case .just(value): { .some(value) };
+        case .nothing: { .none };
     };
 };
 ";
@@ -4059,10 +4059,10 @@ const Maybe := union(T: type) {
 
 const from_option := fn(option: ?b8) -> Maybe(u32) {
     switch option {
-        case .some(value) {
+        case .some(value): {
             return .just(value);
-        }
-        case .none {}
+        };
+        case .none: {};
     }
     return .nothing;
 };
@@ -5885,10 +5885,10 @@ const orders := fn(left: Order, right: Order) -> b8 {
 const absent := fn(maybe: ?*u32) -> b8 {
     let mut empty: b8 = false;
     switch maybe {
-        case .none {
+        case .none: {
             empty = true;
-        }
-        case .some(_) {}
+        };
+        case .some(_): {};
     }
     return empty;
 };
@@ -6002,13 +6002,13 @@ fn r111_switch_over_string_takes_literal_cases_and_a_catch_all() {
 const rank := fn(word: String) -> u32 {
     let mut found: u32 = 0;
     switch word {
-        case "alpha" {
+        case "alpha": {
             found = 1;
-        }
-        case "beta" {
+        };
+        case "beta": {
             found = 2;
-        }
-        case _ {}
+        };
+        case _: {};
     }
     return found;
 };
@@ -6018,10 +6018,10 @@ const rank := fn(word: String) -> u32 {
 const rank := fn(word: String) -> u32 {
     let mut found: u32 = 0;
     switch word {
-        case 1 {
+        case 1: {
             found = 1;
-        }
-        case _ {}
+        };
+        case _: {};
     }
     return found;
 };
@@ -6041,10 +6041,10 @@ const text := scope "std/text";
 const whole := fn(memory: *mut arena.Arena, parts: Slice(*String)) -> String {
     let mut line: String = "out of memory";
     switch text.join(memory, parts) {
-        case .value(joined) {
+        case .value(joined): {
             line = joined;
-        }
-        case .error(_) {}
+        };
+        case .error(_): {};
     }
     return line;
 };
@@ -6952,20 +6952,20 @@ const FAST: b8 = cpu.Feature.avx2 in build.target.features;
 
 const arch_number := fn(arch: build.Arch) -> u32 {
     return switch arch {
-        case .x86_64 { 1 }
-        case .aarch64 { 2 }
-        case .riscv64 { 3 }
-        case .wasm64 { 4 }
+        case .x86_64: { 1 };
+        case .aarch64: { 2 };
+        case .riscv64: { 3 };
+        case .wasm64: { 4 };
     };
 };
 
 const os_number := fn(os: build.Os) -> u32 {
     return switch os {
-        case .linux { 1 }
-        case .windows { 2 }
-        case .android { 3 }
-        case .none { 4 }
-        case .web { 5 }
+        case .linux: { 1 };
+        case .windows: { 2 };
+        case .android: { 3 };
+        case .none: { 4 };
+        case .web: { 5 };
     };
 };
 
@@ -8884,10 +8884,10 @@ requires build.target.os == .windows
 
 const main := fn() {{
     switch build.target.os {{
-        case .{os} {{
+        case .{os}: {{
             {statement}
-        }}
-        case _ {{}}
+        }};
+        case _: {{}};
     }}
     io.println(\"linux\");
 }};
@@ -9662,12 +9662,12 @@ const Shape := union {
 
 const measure := fn(shape: Shape) -> u32 {
     return switch shape {
-        case .circle(_) { 0 }
-        case .box(.{ width, height }) { width * height }
-        case .pair((first, second)) { first + second }
-        case .maybe(.some(count)) { count }
-        case .maybe(.none) { 1 }
-        case .point { 2 }
+        case .circle(_): { 0 };
+        case .box(.{ width, height }): { width * height };
+        case .pair((first, second)): { first + second };
+        case .maybe(.some(count)): { count };
+        case .maybe(.none): { 1 };
+        case .point: { 2 };
     };
 };
 
@@ -9680,8 +9680,8 @@ const counted := fn(count: u32) -> Result(u32, union { empty; }) {
 
 const or_zero := fn(result: Result(u32, union { empty; })) -> u32 {
     return switch result {
-        case .value(count) { count }
-        case .error(.empty) { 0 }
+        case .value(count): { count };
+        case .error(.empty): { 0 };
     };
 };
 
@@ -10033,9 +10033,9 @@ const Expr := union {
 
 const evaluate := fn(expression: *Expr) -> s64 {
     return switch *expression {
-        case .number(value) { value }
-        case .negate(inner) { -evaluate(inner) }
-        case .add(.{ left, right }) { evaluate(left) + evaluate(right) }
+        case .number(value): { value };
+        case .negate(inner): { -evaluate(inner) };
+        case .add(.{ left, right }): { evaluate(left) + evaluate(right) };
     };
 };
 
@@ -10131,8 +10131,8 @@ const Either := union(L: type, R: type) {
 
 const describe := fn(value: Either(u32, String)) -> String {
     return switch value {
-        case .left(_) { "left" }
-        case .right(text) { text }
+        case .left(_): { "left" };
+        case .right(text): { text };
     };
 };
 
@@ -10144,7 +10144,7 @@ const Outcome := union {
 
 const finished := fn(outcome: Outcome) -> u32 {
     return switch outcome {
-        case .done(count) { count }
+        case .done(count): { count };
     };
 };
 
@@ -10154,7 +10154,7 @@ const always := fn(count: u32) -> Result(u32, noreturn) {
 
 const read := fn(result: Result(u32, noreturn)) -> u32 {
     return switch result {
-        case .value(count) { count }
+        case .value(count): { count };
     };
 };
 
@@ -10197,7 +10197,7 @@ const Either := union(L: type, R: type) {
 
 const left_only := fn(value: Either(u32, u8)) -> u32 {
     return switch value {
-        case .left(count) { count }
+        case .left(count): { count };
     };
 };
 ";
@@ -10248,8 +10248,8 @@ const limit_of := fn(given: b8) -> ?u32 {
 
 const count_or_zero := fn(bound: ?u32) -> u32 {
     return switch bound {
-        case .some(count) { count }
-        case .none { 0 }
+        case .some(count): { count };
+        case .none: { 0 };
     };
 };
 
@@ -10290,8 +10290,8 @@ const main := fn() {
     let chosen: ?u32 = if flag { 7 } else { .none };
     report(chosen is .some(7), "the expected type reaches the arms of an if");
     let picked: ?u32 = switch flag {
-        case true { 7 }
-        case false { .none }
+        case true: { 7 };
+        case false: { .none };
     };
     report(picked is .some(7), "the expected type reaches the arms of a switch");
     let count: u32 = 9;
@@ -10471,8 +10471,8 @@ const first_even := fn(count: u32) -> Result(?u32, union { empty; }) {
 
 const or_default := fn(value: ?$T, fallback: T) -> T {
     return switch value {
-        case .some(item) { item }
-        case .none { fallback }
+        case .some(item): { item };
+        case .none: { fallback };
     };
 };
 
@@ -10593,8 +10593,8 @@ const report := fn(holds: b8, label: String) {
 
 const token_size := fn(token: OneOf(String, s64)) -> u64 {
     return switch token {
-        case .String(text) { text.count }
-        case .s64(_) { 8 }
+        case .String(text): { text.count };
+        case .s64(_): { 8 };
     };
 };
 
@@ -10697,9 +10697,9 @@ const DIRECTION_COUNT := meta.values(Direction).count;
 
 const code_text := fn(code: Code) -> String {
     return switch code {
-        case .ok { "ok" }
-        case .missing { "missing" }
-        case _ { "other" }
+        case .ok: { "ok" };
+        case .missing: { "missing" };
+        case _: { "other" };
     };
 };
 
@@ -11655,39 +11655,39 @@ const ORIGIN := Point.{ x = 0, y = 0 };
 
 const count_kind := fn(count: u8) -> u8 {
     return switch count {
-        case 0 { 0 }
-        case LIMIT { 2 }
-        case _ { 1 }
+        case 0: { 0 };
+        case LIMIT: { 2 };
+        case _: { 1 };
     };
 };
 
 const flag_kind := fn(flag: b8) -> u8 {
     return switch flag {
-        case ENABLED { 1 }
-        case false { 0 }
+        case ENABLED: { 1 };
+        case false: { 0 };
     };
 };
 
 const key_kind := fn(key: char) -> u8 {
     return switch key {
-        case QUIT_KEY { 1 }
-        case 'h' { 2 }
-        case _ { 0 }
+        case QUIT_KEY: { 1 };
+        case 'h': { 2 };
+        case _: { 0 };
     };
 };
 
 const direction_kind := fn(direction: Direction) -> u8 {
     return switch direction {
-        case HOME { 1 }
-        case .east, .south, .west { 0 }
+        case HOME: { 1 };
+        case .east, .south, .west: { 0 };
     };
 };
 
 const word_kind := fn(word: String) -> u8 {
     return switch word {
-        case QUIT { 1 }
-        case "help" { 2 }
-        case _ { 0 }
+        case QUIT: { 1 };
+        case "help": { 2 };
+        case _: { 0 };
     };
 };
 "#;
@@ -11695,8 +11695,8 @@ const word_kind := fn(word: String) -> u8 {
 const ORIGIN_SWITCH: &str = "
 const at_origin := fn(point: Point) -> b8 {
     return switch point {
-        case ORIGIN { true }
-        case _ { false }
+        case ORIGIN: { true };
+        case _: { false };
     };
 };
 ";
@@ -11704,7 +11704,7 @@ const at_origin := fn(point: Point) -> b8 {
 #[test]
 fn r212_constant_patterns_match_by_value_and_any_other_constant_offers_a_guard() {
     assert_program_checks(CONSTANT_PATTERNS, "constants of an integer, b8, char, enum and String type as patterns");
-    let by_value = variant(CONSTANT_PATTERNS, "case .east, .south, .west { 0 }", "case .east, .south { 0 }");
+    let by_value = variant(CONSTANT_PATTERNS, "case .east, .south, .west: { 0 };", "case .east, .south: { 0 };");
     program_one_error_at(&by_value, "switch direction", "HOME matches .north alone, so .west is missing");
     let struct_constant = format!("{CONSTANT_PATTERNS}{ORIGIN_SWITCH}");
     let diagnostic = program_one_error_at(&struct_constant, "case ORIGIN", "a struct constant as a pattern");
@@ -11717,25 +11717,25 @@ const LIMIT: u8 = 9;
 
 const grade := fn(score: u8) -> u8 {
     return switch score {
-        case 0 { 0 }
-        case 1..5 { 1 }
-        case 5..=LIMIT { 2 }
-        case _ { 3 }
+        case 0: { 0 };
+        case 1..5: { 1 };
+        case 5..=LIMIT: { 2 };
+        case _: { 3 };
     };
 };
 
 const letter := fn(character: char) -> u8 {
     return switch character {
-        case 'a'..='z' { 1 }
-        case 'A'..'[' { 2 }
-        case _ { 0 }
+        case 'a'..='z': { 1 };
+        case 'A'..'[': { 2 };
+        case _: { 0 };
     };
 };
 
 const sign := fn(ratio: f32) -> u8 {
     return switch ratio {
-        case negative if negative < 0.0 { 1 }
-        case _ { 0 }
+        case negative if negative < 0.0: { 1 };
+        case _: { 0 };
     };
 };
 
@@ -11751,8 +11751,8 @@ const (_ in _) := fn(value: $T, span: *Span(T)) -> b8
 
 const within := fn(score: u32, span: *Span(u32)) -> u8 {
     return switch score {
-        case inside if inside in span { 1 }
-        case _ { 0 }
+        case inside if inside in span: { 1 };
+        case _: { 0 };
     };
 };
 
@@ -11761,14 +11761,14 @@ const LAST := "m";
 
 const word_rank := fn(word: String) -> u8 {
     return switch word {
-        case early if early == FIRST { 1 }
-        case late if late == LAST { 2 }
-        case _ { 0 }
+        case early if early == FIRST: { 1 };
+        case late if late == LAST: { 2 };
+        case _: { 0 };
     };
 };
 "#;
 
-const FLOAT_GUARD: &str = "        case negative if negative < 0.0 { 1 }";
+const FLOAT_GUARD: &str = "        case negative if negative < 0.0: { 1 };";
 
 #[test]
 fn r212_ranges_match_integer_and_character_constants_and_no_float_is_a_pattern() {
@@ -11776,21 +11776,21 @@ fn r212_ranges_match_integer_and_character_constants_and_no_float_is_a_pattern()
         RANGE_PATTERNS,
         "a..b and a..=b over integer and character constants, a float and a library type through a guard",
     );
-    let literal = variant(RANGE_PATTERNS, FLOAT_GUARD, "        case 0.0 { 1 }");
+    let literal = variant(RANGE_PATTERNS, FLOAT_GUARD, "        case 0.0: { 1 };");
     program_one_error_at(&literal, "case 0.0", "a float literal as a pattern");
     let constant = variant(
-        &variant(RANGE_PATTERNS, FLOAT_GUARD, "        case HALF { 1 }"),
+        &variant(RANGE_PATTERNS, FLOAT_GUARD, "        case HALF: { 1 };"),
         "const LIMIT: u8 = 9;\n",
         "const LIMIT: u8 = 9;\nconst HALF: f32 = 0.5;\n",
     );
     program_one_error_at(&constant, "case HALF", "a float constant as a pattern");
-    let range = variant(RANGE_PATTERNS, FLOAT_GUARD, "        case 0.0..1.0 { 1 }");
+    let range = variant(RANGE_PATTERNS, FLOAT_GUARD, "        case 0.0..1.0: { 1 };");
     program_one_error_at(&range, "case 0.0..1.0", "a float range as a pattern");
     let bound = format!(
-        "{RANGE_PATTERNS}\nconst below := fn(score: u8, bound: u8) -> u8 {{\n    return switch score {{\n        case 0..bound {{ 1 }}\n        case _ {{ 0 }}\n    }};\n}};\n"
+        "{RANGE_PATTERNS}\nconst below := fn(score: u8, bound: u8) -> u8 {{\n    return switch score {{\n        case 0..bound: {{ 1 }};\n        case _: {{ 0 }};\n    }};\n}};\n"
     );
     program_one_error_at(&bound, "case 0..bound", "a range pattern over a bound that is no constant");
-    let library = variant(RANGE_PATTERNS, "case early if early == FIRST { 1 }", "case FIRST..LAST { 1 }");
+    let library = variant(RANGE_PATTERNS, "case early if early == FIRST: { 1 };", "case FIRST..LAST: { 1 };");
     program_one_error_at(
         &library,
         "case FIRST..LAST",
@@ -11802,14 +11802,14 @@ const RANGE_ENDS: &str = r#"scope main;
 
 const ends := fn(score: u8, letter: char) {
     switch score {
-        case 1..5 { }
-        case 5 { }
-        case _ { }
+        case 1..5: { };
+        case 5: { };
+        case _: { };
     }
     switch letter {
-        case 'a'..'e' { }
-        case 'e' { }
-        case _ { }
+        case 'a'..'e': { };
+        case 'e': { };
+        case _: { };
     }
 };
 "#;
@@ -11817,16 +11817,16 @@ const ends := fn(score: u8, letter: char) {
 #[test]
 fn r212_a_range_excludes_its_end_and_an_inclusive_range_holds_it() {
     assert_program_checks(RANGE_ENDS, "5 after 1..5 and 'e' after 'a'..'e', each end left to the next arm");
-    let integer = variant(RANGE_ENDS, "case 1..5 { }", "case 1..=5 { }");
-    program_one_error_at(&integer, "case 5 { }", "5 after 1..=5, which already holds it");
-    let character = variant(RANGE_ENDS, "case 'a'..'e' { }", "case 'a'..='e' { }");
-    program_one_error_at(&character, "case 'e' { }", "'e' after 'a'..='e', which already holds it");
+    let integer = variant(RANGE_ENDS, "case 1..5: { };", "case 1..=5: { };");
+    program_one_error_at(&integer, "case 5: { };", "5 after 1..=5, which already holds it");
+    let character = variant(RANGE_ENDS, "case 'a'..'e': { };", "case 'a'..='e': { };");
+    program_one_error_at(&character, "case 'e': { };", "'e' after 'a'..='e', which already holds it");
 }
 
 #[test]
 fn r212_a_slice_is_never_taken_apart_by_a_pattern() {
     let sliced = format!(
-        "{RANGE_PATTERNS}\nconst head := fn(values: Slice(*u32)) -> u32 {{\n    return switch values {{\n        case [first, ..] {{ first }}\n        case _ {{ 0 }}\n    }};\n}};\n"
+        "{RANGE_PATTERNS}\nconst head := fn(values: Slice(*u32)) -> u32 {{\n    return switch values {{\n        case [first, ..]: {{ first }};\n        case _: {{ 0 }};\n    }};\n}};\n"
     );
     program_one_error_at(&sliced, "case [first, ..]", "a slice-shaped pattern over a Slice(*u32)");
 }
@@ -11852,23 +11852,23 @@ const Point := struct {
 
 const extent := fn(shape: Shape) -> f32 {
     return switch shape {
-        case .circle(.{ radius }) { radius }
-        case .rectangle(.{ width, .. }) { width }
-        case .point { 0.0 }
+        case .circle(.{ radius }): { radius };
+        case .rectangle(.{ width, .. }): { width };
+        case .point: { 0.0 };
     };
 };
 
 const has_area := fn(shape: Shape) -> b8 {
     return switch shape {
-        case .circle, .rectangle(_) { true }
-        case .point { false }
+        case .circle, .rectangle(_): { true };
+        case .point: { false };
     };
 };
 
 const column := fn(point: Point) -> s32 {
     return switch point {
-        case .{ x = 0, y } { y }
-        case .{ x as across, .. } { across }
+        case .{ x = 0, y }: { y };
+        case .{ x as across, .. }: { across };
     };
 };
 
@@ -11893,7 +11893,7 @@ fn r212_variant_struct_scope_and_tuple_patterns_bind_names() {
     program_one_error_at(&unnamed, "case .{ x as across }", "a struct pattern without `..` names every field");
     let rest = variant(SHAPE_PATTERNS, "const .{ println as say } :=", "const .{ println as say, .. } :=");
     program_one_error_at(&rest, "println as say, ..", "a scope pattern takes no `..`");
-    let payload = variant(SHAPE_PATTERNS, "case .circle(.{ radius }) { radius }", "case .circle(whole) { whole }");
+    let payload = variant(SHAPE_PATTERNS, "case .circle(.{ radius }): { radius };", "case .circle(whole): { whole };");
     program_one_error_at(
         &payload,
         "case .circle(whole)",
@@ -11922,15 +11922,15 @@ const Slot := union {
 
 const degrees := fn(reading: Reading) -> s32 {
     return switch reading {
-        case .celsius(amount), .kelvin(amount) { amount }
-        case .label(_) { 0 }
+        case .celsius(amount), .kelvin(amount): { amount };
+        case .label(_): { 0 };
     };
 };
 
 const slot_read := fn(slot: Slot) -> u32 {
     return switch slot {
-        case .shared(target) { target }
-        case .owned(target) { target }
+        case .shared(target): { target };
+        case .owned(target): { target };
     };
 };
 "#;
@@ -11938,12 +11938,12 @@ const slot_read := fn(slot: Slot) -> u32 {
 #[test]
 fn r212_alternatives_bind_only_names_both_bind_each_of_one_type_and_mutability() {
     assert_program_checks(ALTERNATIVE_PATTERNS, "case p1, p2 binding one name of one type in both");
-    let one_side = variant(ALTERNATIVE_PATTERNS, ".kelvin(amount) { amount }", ".kelvin(_) { amount }");
-    program_one_error_at(&one_side, ".kelvin(_) { amount }", "a name only one alternative binds");
+    let one_side = variant(ALTERNATIVE_PATTERNS, ".kelvin(amount): { amount }", ".kelvin(_): { amount }");
+    program_one_error_at(&one_side, ".kelvin(_): { amount }", "a name only one alternative binds");
     let types = variant(
         ALTERNATIVE_PATTERNS,
-        "        case .celsius(amount), .kelvin(amount) { amount }\n        case .label(_) { 0 }",
-        "        case .celsius(amount), .label(amount) { 0 }\n        case .kelvin(_) { 0 }",
+        "        case .celsius(amount), .kelvin(amount): { amount };\n        case .label(_): { 0 };",
+        "        case .celsius(amount), .label(amount): { 0 };\n        case .kelvin(_): { 0 };",
     );
     let diagnostic = program_one_error_at(&types, ".label(amount)", "a name bound as an s32 and as a String");
     for binding in [".celsius(amount)", ".label(amount)"] {
@@ -11952,8 +11952,8 @@ fn r212_alternatives_bind_only_names_both_bind_each_of_one_type_and_mutability()
     }
     let mutability = variant(
         ALTERNATIVE_PATTERNS,
-        "        case .shared(target) { target }\n        case .owned(target) { target }",
-        "        case .shared(target), .owned(target) { target }",
+        "        case .shared(target): { target };\n        case .owned(target): { target };",
+        "        case .shared(target), .owned(target): { target };",
     );
     let diagnostic = program_one_error_at(&mutability, ".owned(target)", "a name bound as a *u32 and as a *mut u32");
     for binding in [".shared(target)", ".owned(target)"] {
@@ -11965,8 +11965,8 @@ fn r212_alternatives_bind_only_names_both_bind_each_of_one_type_and_mutability()
 const SLOT_BUMP: &str = "
 const slot_bump := fn(slot: Slot) {
     switch &slot {
-        case .owned(target) { *target += 1; }
-        case _ { }
+        case .owned(target): { *target += 1; };
+        case _: { };
     }
 };
 ";
@@ -11975,7 +11975,7 @@ const slot_bump := fn(slot: Slot) {
 fn r212_a_pointer_payload_binds_as_itself_through_a_pointer_never_as_a_pointer_to_a_pointer() {
     let bump = format!("{ALTERNATIVE_PATTERNS}{SLOT_BUMP}");
     assert_program_checks(&bump, "a write through a *mut u32 payload bound through a read-only *Slot");
-    let shared = variant(&bump, "case .owned(target) { *target += 1; }", "case .shared(target) { *target += 1; }");
+    let shared = variant(&bump, "case .owned(target): { *target += 1; };", "case .shared(target): { *target += 1; };");
     program_one_error_at(&shared, "*target += 1;", "a write through a *u32 payload");
 }
 
@@ -11985,14 +11985,14 @@ fn r212_a_guard_is_ignored_by_the_coverage_check() {
 
 const size := fn(found: ?u32) -> u32 {
     return switch found {
-        case .some(count) if count > 3 { count }
-        case .some(_) { 3 }
-        case .none { 0 }
+        case .some(count) if count > 3: { count };
+        case .some(_): { 3 };
+        case .none: { 0 };
     };
 };
 ";
     assert_program_checks(guarded, "a guarded arm and an unguarded one over .some");
-    let only_guarded = variant(guarded, "        case .some(_) { 3 }\n", "");
+    let only_guarded = variant(guarded, "        case .some(_): { 3 };\n", "");
     program_one_error_at(&only_guarded, "switch found", ".some covered only under a guard");
 }
 
@@ -12084,7 +12084,7 @@ fn r212_patterns_stand_in_if_let_while_let_for_let_else_and_is() {
     );
     program_one_error_at(&open_else, "let .some(near)", "a let ... else whose else does not end its path");
     let parenthesized = format!(
-        "{PATTERN_SITES}\nconst settled := fn(flag: b8) -> u32 {{\n    let .some(count) := (switch flag {{\n        case true {{ find(1) }}\n        case false {{ find(0) }}\n    }}) else {{\n        return 0;\n    }};\n    return count;\n}};\n"
+        "{PATTERN_SITES}\nconst settled := fn(flag: b8) -> u32 {{\n    let .some(count) := (switch flag {{\n        case true: {{ find(1) }};\n        case false: {{ find(0) }};\n    }}) else {{\n        return 0;\n    }};\n    return count;\n}};\n"
     );
     assert_program_checks(&parenthesized, "a let ... else value ending in `}` inside parentheses");
     let bare = variant(&variant(&parenthesized, ":= (switch flag", ":= switch flag"), "    }) else {", "    } else {");
@@ -12114,8 +12114,8 @@ const Expr := union {
 
 const grow := fn(shape: *mut Shape) {
     switch shape {
-        case .circle(circle) { circle.radius *= 2.0; }
-        case _ {}
+        case .circle(circle): { circle.radius *= 2.0; };
+        case _: {};
     }
 };
 
@@ -12123,10 +12123,10 @@ const evaluate := fn(expr: *Expr) -> f64
 limit depth 64
 {
     return switch expr {
-        case .number(number) { number }
-        case .negate(inner) { 0.0 - evaluate(inner) }
-        case .add(.{ left = .number(first), right = .number(second) }) { first + second }
-        case .add(.{ left, right }) { evaluate(left) + evaluate(right) }
+        case .number(number): { number };
+        case .negate(inner): { 0.0 - evaluate(inner) };
+        case .add(.{ left = .number(first), right = .number(second) }): { first + second };
+        case .add(.{ left, right }): { evaluate(left) + evaluate(right) };
     };
 };
 "#;
@@ -12154,34 +12154,34 @@ const Signal := struct {
 
 const turned := fn(direction: Direction) -> Direction {
     return switch direction {
-        case .north { .east }
-        case .east { .south }
-        case .south { .west }
-        case .west { .north }
+        case .north: { .east };
+        case .east: { .south };
+        case .south: { .west };
+        case .west: { .north };
     };
 };
 
 const heading := fn(found: ?Direction) -> u8 {
     return switch found {
-        case .some(.north), .some(.south) { 1 }
-        case .some(.east) { 2 }
-        case .some(.west) { 3 }
-        case .none { 0 }
+        case .some(.north), .some(.south): { 1 };
+        case .some(.east): { 2 };
+        case .some(.west): { 3 };
+        case .none: { 0 };
     };
 };
 
 const priority := fn(signal: Signal) -> u8 {
     return switch signal {
-        case .{ ready = true, urgent = true } { 3 }
-        case .{ ready = true, urgent = false } { 2 }
-        case .{ ready = false, .. } { 0 }
+        case .{ ready = true, urgent = true }: { 3 };
+        case .{ ready = true, urgent = false }: { 2 };
+        case .{ ready = false, .. }: { 0 };
     };
 };
 
 const flag_value := fn(flag: b8) -> u8 {
     return switch flag {
-        case true { 1 }
-        case false { 0 }
+        case true: { 1 };
+        case false: { 0 };
     };
 };
 "#;
@@ -12190,26 +12190,26 @@ const flag_value := fn(flag: b8) -> u8 {
 fn r046_switch_over_a_closed_enum_union_or_b8_covers_every_value_through_nested_patterns() {
     assert_program_checks(CLOSED_SWITCHES, "switches covering a closed enum, ?Direction, a struct of b8 and a b8");
     let missing = [
-        ("        case .west { .north }\n", "switch direction", "a closed enum missing .west"),
-        ("        case .some(.west) { 3 }\n", "switch found", "a union missing .some(.west) under nesting"),
-        ("        case .{ ready = true, urgent = false } { 2 }\n", "switch signal", "struct fields missing a pair"),
-        ("        case false { 0 }\n", "switch flag", "a b8 missing false"),
+        ("        case .west: { .north };\n", "switch direction", "a closed enum missing .west"),
+        ("        case .some(.west): { 3 };\n", "switch found", "a union missing .some(.west) under nesting"),
+        ("        case .{ ready = true, urgent = false }: { 2 };\n", "switch signal", "struct fields missing a pair"),
+        ("        case false: { 0 };\n", "switch flag", "a b8 missing false"),
     ];
     for (arm, needle, what) in missing {
         program_one_error_at(&variant(CLOSED_SWITCHES, arm, ""), needle, what);
     }
     let after_every_value = variant(
         CLOSED_SWITCHES,
-        "        case .west { .north }\n",
-        "        case .west { .north }\n        case _ { .north }\n",
+        "        case .west: { .north };\n",
+        "        case .west: { .north };\n        case _: { .north };\n",
     );
-    program_one_error_at(&after_every_value, "case _ { .north }", "a `case _` no value of a closed enum reaches");
+    program_one_error_at(&after_every_value, "case _: { .north };", "a `case _` no value of a closed enum reaches");
     let repeated = variant(
         CLOSED_SWITCHES,
-        "        case .some(.west) { 3 }\n",
-        "        case .some(.west) { 3 }\n        case .some(.east) { 4 }\n",
+        "        case .some(.west): { 3 };\n",
+        "        case .some(.west): { 3 };\n        case .some(.east): { 4 };\n",
     );
-    program_one_error_at(&repeated, "case .some(.east) { 4 }", "an arm an earlier arm already takes");
+    program_one_error_at(&repeated, "case .some(.east): { 4 };", "an arm an earlier arm already takes");
 }
 
 #[test]
@@ -12218,19 +12218,19 @@ fn r046_arms_are_tried_in_order() {
 
 const bucket := fn(count: u8) -> u8 {
     return switch count {
-        case 5 { 2 }
-        case 1..10 { 1 }
-        case _ { 0 }
+        case 5: { 2 };
+        case 1..10: { 1 };
+        case _: { 0 };
     };
 };
 ";
     assert_program_checks(ordered, "5 before the range holding it");
     let shadowed = variant(
         ordered,
-        "        case 5 { 2 }\n        case 1..10 { 1 }\n",
-        "        case 1..10 { 1 }\n        case 5 { 2 }\n",
+        "        case 5: { 2 };\n        case 1..10: { 1 };\n",
+        "        case 1..10: { 1 };\n        case 5: { 2 };\n",
     );
-    program_one_error_at(&shadowed, "case 5 { 2 }", "5 after the range that takes it first");
+    program_one_error_at(&shadowed, "case 5: { 2 };", "5 after the range that takes it first");
 }
 
 /// `bucket(5)` evaluated at compile time, R-210, and checked by an `assert` over that constant, which fails the build
@@ -12240,9 +12240,9 @@ const ARM_ORDER: &str = "scope main;
 const bucket := fn(count: u8) -> u8 {
     let mut result: u8 = 0;
     switch count {
-        case 5 { result += 2; }
-        case 1..10 { result += 1; }
-        case _ { }
+        case 5: { result += 2; };
+        case 1..10: { result += 1; };
+        case _: { };
     }
     return result;
 };
@@ -12260,8 +12260,8 @@ fn r046_the_first_matching_arm_runs_alone_and_no_arm_falls_through() {
     for other in ["assert BUCKET == 1;", "assert BUCKET == 3;"] {
         program_one_error_at(&variant(ARM_ORDER, "assert BUCKET == 2;", other), other, "bucket(5) is no other value");
     }
-    let arrow = variant(ARM_ORDER, "        case _ { }\n", "        case _ => { }\n");
-    program_one_error_at(&arrow, "case _ => { }", "a switch arm written with an arrow");
+    let arrow = variant(ARM_ORDER, "        case _: { };\n", "        case _ =>: { };\n");
+    program_one_error_at(&arrow, "case _ =>: { };", "a switch arm written with an arrow");
 }
 
 const OPEN_SWITCHES: &str = r#"scope main;
@@ -12273,31 +12273,31 @@ const Key := enum open u8 {
 
 const byte_kind := fn(count: u8) -> u8 {
     return switch count {
-        case 0..=127 { 1 }
-        case 128..=255 { 2 }
-        case _ { 0 }
+        case 0..=127: { 1 };
+        case 128..=255: { 2 };
+        case _: { 0 };
     };
 };
 
 const letter_kind := fn(letter: char) -> u8 {
     return switch letter {
-        case 'a'..='z' { 1 }
-        case _ { 3 }
+        case 'a'..='z': { 1 };
+        case _: { 3 };
     };
 };
 
 const word_kind := fn(word: String) -> u8 {
     return switch word {
-        case "quit" { 1 }
-        case _ { 4 }
+        case "quit": { 1 };
+        case _: { 4 };
     };
 };
 
 const key_kind := fn(key: Key) -> u8 {
     return switch key {
-        case .escape { 1 }
-        case .space { 2 }
-        case _ { 5 }
+        case .escape: { 1 };
+        case .space: { 2 };
+        case _: { 5 };
     };
 };
 "#;
@@ -12306,17 +12306,17 @@ const key_kind := fn(key: Key) -> u8 {
 fn r046_switch_over_an_open_enum_integer_char_or_string_ends_in_exactly_one_case_underscore() {
     assert_program_checks(OPEN_SWITCHES, "open switches ending in `case _`, one of them left unreachable over u8");
     let missing = [
-        ("        case _ { 0 }\n", "switch count", "an integer switch without `case _`, every value covered"),
-        ("        case _ { 3 }\n", "switch letter", "a char switch without `case _`"),
-        ("        case _ { 4 }\n", "switch word", "a String switch without `case _`"),
-        ("        case _ { 5 }\n", "switch key", "an open enum switch naming every value without `case _`"),
+        ("        case _: { 0 };\n", "switch count", "an integer switch without `case _`, every value covered"),
+        ("        case _: { 3 };\n", "switch letter", "a char switch without `case _`"),
+        ("        case _: { 4 };\n", "switch word", "a String switch without `case _`"),
+        ("        case _: { 5 };\n", "switch key", "an open enum switch naming every value without `case _`"),
     ];
     for (arm, needle, what) in missing {
         program_one_error_at(&variant(OPEN_SWITCHES, arm, ""), needle, what);
     }
-    let twice = variant(OPEN_SWITCHES, "        case _ { 3 }\n", "        case _ { 3 }\n        case _ { 6 }\n");
-    program_one_error_at(&twice, "case _ { 6 }", "a second `case _`");
-    let default = variant(OPEN_SWITCHES, "        case _ { 4 }\n", "        default { 4 }\n");
+    let twice = variant(OPEN_SWITCHES, "        case _: { 3 };\n", "        case _: { 3 };\n        case _: { 6 };\n");
+    program_one_error_at(&twice, "case _: { 6 };", "a second `case _`");
+    let default = variant(OPEN_SWITCHES, "        case _: { 4 };\n", "        default { 4 }\n");
     program_one_error_at(&default, "default { 4 }", "there is no `default`");
 }
 
@@ -12326,9 +12326,10 @@ fn columns_program(open: bool) -> String {
     const COLUMNS: u32 = 30;
     let fields: String = (0..COLUMNS).map(|column| format!("    c{column:02}: b8;\n")).collect();
     let arms: String =
-        (0..COLUMNS).map(|column| format!("        case .{{ c{column:02} = true, .. }} {{ {column} }}\n")).collect();
+        (0..COLUMNS).map(|column| format!("        case .{{ c{column:02} = true, .. }}: {{ {column} }};\n")).collect();
     let clear: Vec<String> = (0..COLUMNS).map(|column| format!("c{column:02} = false")).collect();
-    let last = if open { String::new() } else { format!("        case .{{ {} }} {{ {COLUMNS} }}\n", clear.join(", ")) };
+    let last =
+        if open { String::new() } else { format!("        case .{{ {} }}: {{ {COLUMNS} }};\n", clear.join(", ")) };
     format!(
         "scope main;\n\nconst Columns := struct {{\n{fields}}};\n\nconst first_set := fn(columns: Columns) -> u8 {{\n    return switch columns {{\n{arms}{last}    }};\n}};\n"
     )
@@ -12357,14 +12358,14 @@ fn pigeonhole_program() -> String {
     let mut value = 0;
     for pigeon in 0..PIGEONS {
         let clear: Vec<String> = (0..HOLES).map(|hole| format!("{} = false", flag(pigeon, hole))).collect();
-        arms.push_str(&format!("        case .{{ {}, .. }} {{ {value} }}\n", clear.join(", ")));
+        arms.push_str(&format!("        case .{{ {}, .. }}: {{ {value} }};\n", clear.join(", ")));
         value += 1;
     }
     for hole in 0..HOLES {
         for first in 0..PIGEONS {
             for second in first + 1..PIGEONS {
                 let (first, second) = (flag(first, hole), flag(second, hole));
-                arms.push_str(&format!("        case .{{ {first} = true, {second} = true, .. }} {{ {value} }}\n"));
+                arms.push_str(&format!("        case .{{ {first} = true, {second} = true, .. }}: {{ {value} }};\n"));
                 value += 1;
             }
         }
@@ -12394,8 +12395,8 @@ const Readings := struct {
 
 const value_or_zero := fn(T: type, result: T) -> u32 {
     return switch result {
-        case .value(found) { found }
-        case .error(_) { 0 }
+        case .value(found): { found };
+        case .error(_): { 0 };
     };
 };
 
@@ -12403,8 +12404,8 @@ const readings_total := fn(T: type, readings: T) -> u32 {
     let mut total: u32 = 0;
     unroll for field in meta.fields(T) {
         total += switch meta.field_get(readings, field) {
-            case .value(found) { found }
-            case .error(_) { 0 }
+            case .value(found): { found };
+            case .error(_): { 0 };
         };
     }
     return total;
@@ -12426,9 +12427,9 @@ fn r046_an_arm_unreachable_in_a_copy_checked_per_instance_never_errors() {
         "error arms that the noreturn instance and the noreturn field copy leave dead",
     );
     let concrete = format!(
-        "{PER_INSTANCE_SWITCHES}\nconst direct := fn() -> u32 {{\n    return switch never_fails() {{\n        case .value(found) {{ found }}\n        case .error(_) {{ 0 }}\n    }};\n}};\n"
+        "{PER_INSTANCE_SWITCHES}\nconst direct := fn() -> u32 {{\n    return switch never_fails() {{\n        case .value(found): {{ found }};\n        case .error(_): {{ 0 }};\n    }};\n}};\n"
     );
-    let dead_offset = concrete.rfind("case .error(_) { 0 }").expect("the dead arm stands");
+    let dead_offset = concrete.rfind("case .error(_): { 0 };").expect("the dead arm stands");
     let dead = u64::try_from(concrete[..dead_offset].matches('\n').count() + 1).expect("a line fits");
     let diagnostic = one_error(&concrete, "the same error arm in a body checked once over Result(u32, noreturn)");
     assert_eq!(primary_of(&diagnostic)["line"].as_u64(), Some(dead), "the error is at the dead arm of `direct`");
@@ -12445,8 +12446,8 @@ const Outcome := union {
 
 const value_or := fn(result: Result($T, $E), fallback: T) -> T {
     return switch result {
-        case .value(found) { found }
-        case .error(_) { fallback }
+        case .value(found): { found };
+        case .error(_): { fallback };
     };
 };
 
@@ -12460,21 +12461,21 @@ const generic_read := fn() -> u32 {
 
 const direct_read := fn() -> u32 {
     return switch never_fails() {
-        case .value(found) { found }
+        case .value(found): { found };
     };
 };
 
 const finished := fn(outcome: Outcome) -> u32 {
     return switch outcome {
-        case .done(count) { count }
+        case .done(count): { count };
     };
 };
 
 const foreign := fn(any: meta.Any) -> u32 {
     if let .some(cast) := meta.cast(Outcome, any) {
         return switch cast {
-            case .done(count) { count }
-            case .stuck(_) { 0 }
+            case .done(count): { count };
+            case .stuck(_): { 0 };
         };
     }
     return 1;
@@ -12485,8 +12486,8 @@ const foreign := fn(any: meta.Any) -> u32 {
 const imported := fn() -> u32 {
     if let .some(current) := outcome_current() {
         return switch current {
-            case .done(count) { count }
-            case .stuck(_) { 2 }
+            case .done(count): { count };
+            case .stuck(_): { 2 };
         };
     }
     return 3;
@@ -12499,9 +12500,9 @@ fn r046_coverage_leaves_out_built_noreturn_payloads_and_judges_reachability_at_t
         EMPTY_PAYLOAD_SWITCHES,
         "a generic error arm dead for E = noreturn, noreturn payloads without arms on built values",
     );
-    let foreign = variant(EMPTY_PAYLOAD_SWITCHES, "            case .stuck(_) { 0 }\n", "");
+    let foreign = variant(EMPTY_PAYLOAD_SWITCHES, "            case .stuck(_): { 0 };\n", "");
     assert_program_checks(&foreign, "an empty payload behind a pointer from meta.cast needs no arm");
-    let imported = variant(EMPTY_PAYLOAD_SWITCHES, "            case .stuck(_) { 2 }\n", "");
+    let imported = variant(EMPTY_PAYLOAD_SWITCHES, "            case .stuck(_): { 2 };\n", "");
     assert_program_checks(&imported, "an empty payload behind a pointer from @c_import needs no arm");
 }
 
@@ -12522,8 +12523,8 @@ const size := fn(found: ?u32, other: ?u32) -> u32 {
 
 const parity := fn(count: u32) -> String {
     let name: String = switch count % 2 {
-        case 0 { "even" }
-        case _ { "odd" }
+        case 0: { "even" };
+        case _: { "odd" };
     };
     return name;
 };
@@ -12698,13 +12699,13 @@ const Outcome := union {
 
 const finish := fn(outcome: Outcome) -> u32 {
     return switch outcome {
-        case .done(count) { count }
-        case .idle(_) { 0 }
+        case .done(count): { count };
+        case .idle(_): { 0 };
     };
 };
 ";
     assert_program_checks(empty, "payloads with an empty by-value part left out of coverage");
-    let idle = variant(empty, "        case .idle(_) { 0 }\n", "");
+    let idle = variant(empty, "        case .idle(_): { 0 };\n", "");
     program_one_error_at(&idle, "switch outcome", "noreturn[0] holds one value, as void does, and needs its arm");
 }
 
@@ -13070,16 +13071,16 @@ const halve := fn(count: u32) -> ?u32 {
 
 const describe := fn(found: ?u32) {
     switch found {
-        case .some(value) {
+        case .some(value): {
             if value == 3 {
                 io.println("some 3");
             } else {
                 io.println("some other");
             }
-        }
-        case .none {
+        };
+        case .none: {
             io.println("none");
-        }
+        };
     }
 };
 
@@ -13240,12 +13241,12 @@ const meta := scope "std/meta";
 const main := fn() {
     let absent := meta.zero(?*u32);
     switch absent {
-        case .some(_) {
+        case .some(_): {
             io.println("wrong");
-        }
-        case .none {
+        };
+        case .none: {
             io.println("the zero of ?*u32 is none");
-        }
+        };
     }
     if meta.size_of(?*u32) == meta.size_of(*u32) {
         io.println("?*u32 carries no tag");
@@ -13375,40 +13376,40 @@ const lookup := fn(key: ?u32) -> Lookup {
 const main := fn() {
     let pair: Pair = .{ first = 3, second = 4 };
     switch first_of(pair) {
-        case .some(first) {
+        case .some(first): {
             if first == 3 {
                 io.println("first 3");
             } else {
                 io.println("wrong");
             }
-        }
-        case .none {
+        };
+        case .none: {
             io.println("wrong");
-        }
+        };
     }
     switch first_of(.none) {
-        case .some(_) {
+        case .some(_): {
             io.println("wrong");
-        }
-        case .none {
+        };
+        case .none: {
             io.println("none");
-        }
+        };
     }
     switch lookup(5) {
-        case .found(_) {
+        case .found(_): {
             io.println("found");
-        }
-        case .absent {
+        };
+        case .absent: {
             io.println("wrong");
-        }
+        };
     }
     switch lookup(.none) {
-        case .found(_) {
+        case .found(_): {
             io.println("wrong");
-        }
-        case .absent {
+        };
+        case .absent: {
             io.println("absent");
-        }
+        };
     }
 };
 "#;
@@ -13499,34 +13500,34 @@ const widened := fn(text: String) -> Result(u64, union { empty; too_long: u64; }
 
 const describe := fn(result: Result(u64, Failure)) {
     switch result {
-        case .value(count) {
+        case .value(count): {
             if count == 5 {
                 io.println("value 5");
             } else {
                 io.println("wrong");
             }
-        }
-        case .error(.empty) {
+        };
+        case .error(.empty): {
             io.println("error empty");
-        }
-        case .error(.too_long(count)) {
+        };
+        case .error(.too_long(count)): {
             if count == 11 {
                 io.println("error too_long 11");
             } else {
                 io.println("wrong");
             }
-        }
+        };
     }
 };
 
 const confirm := fn(result: Result(void, Failure)) {
     switch result {
-        case .value(_) {
+        case .value(_): {
             io.println("void value");
-        }
-        case .error(_) {
+        };
+        case .error(_): {
             io.println("void error");
-        }
+        };
     }
 };
 
@@ -13537,15 +13538,15 @@ const main := fn() {
     confirm(require_short("hi"));
     confirm(require_short("hello world"));
     switch widened("") {
-        case .value(_) {
+        case .value(_): {
             io.println("wrong");
-        }
-        case .error(.empty) {
+        };
+        case .error(.empty): {
             io.println("widened empty");
-        }
-        case .error(.too_long(_)) {
+        };
+        case .error(.too_long(_)): {
             io.println("wrong");
-        }
+        };
     }
 };
 "#;
@@ -13600,24 +13601,24 @@ const first_doubled := fn(text: String) -> Result(u64, union { empty; }) {
 
 const main := fn() {
     switch first_doubled("abc") {
-        case .value(doubled) {
+        case .value(doubled): {
             if doubled == 6 {
                 io.println("value 6");
             } else {
                 io.println("wrong");
             }
-        }
-        case .error(.empty) {
+        };
+        case .error(.empty): {
             io.println("wrong");
-        }
+        };
     }
     switch first_doubled("") {
-        case .value(_) {
+        case .value(_): {
             io.println("wrong");
-        }
-        case .error(.empty) {
+        };
+        case .error(.empty): {
             io.println("stopped with empty");
-        }
+        };
     }
 };
 "#;
@@ -13646,24 +13647,24 @@ const length := fn(text: String) -> ?u64 {
 
 const main := fn() {
     switch length("abc") {
-        case .some(count) {
+        case .some(count): {
             if count == 3 {
                 io.println("some 3");
             } else {
                 io.println("wrong");
             }
-        }
-        case .none {
+        };
+        case .none: {
             io.println("wrong");
-        }
+        };
     }
     switch length("") {
-        case .some(_) {
+        case .some(_): {
             io.println("wrong");
-        }
-        case .none {
+        };
+        case .none: {
             io.println("none");
-        }
+        };
     }
 };
 "#;
@@ -13692,7 +13693,7 @@ const Fault := union {
 
 const Fault.propagated := fn(error: *mut Fault, site: meta.Location) {
     switch error {
-        case .broken(trail) {
+        case .broken(trail): {
             trail.passes += 1;
             if site.line == 38 {
                 trail.middle = true;
@@ -13700,7 +13701,7 @@ const Fault.propagated := fn(error: *mut Fault, site: meta.Location) {
             if site.line == 42 {
                 trail.outer = true;
             }
-        }
+        };
     }
 };
 
@@ -13721,10 +13722,10 @@ const outer := fn(count: u32) -> Result(u32, Fault) {
 
 const main := fn() {
     switch outer(0) {
-        case .value(_) {
+        case .value(_): {
             io.println("wrong");
-        }
-        case .error(.broken(trail)) {
+        };
+        case .error(.broken(trail)): {
             if trail.passes == 2 {
                 io.println("broken after 2 passes");
             } else {
@@ -13736,19 +13737,19 @@ const main := fn() {
             if trail.outer {
                 io.println("passed the bang in outer");
             }
-        }
+        };
     }
     switch outer(1) {
-        case .value(total) {
+        case .value(total): {
             if total == 3 {
                 io.println("value 3");
             } else {
                 io.println("wrong");
             }
-        }
-        case .error(_) {
+        };
+        case .error(_): {
             io.println("wrong");
-        }
+        };
     }
 };
 "#;
@@ -13948,9 +13949,9 @@ const parse := fn(text: String) -> Result(u64, union { empty; too_long: u64; }) 
 
 const handled := fn(text: String) -> Result(u64, union { empty; }) {
     return switch parse(text) {
-        case .value(count) { count }
-        case .error(.empty) { .error(.empty) }
-        case .error(.too_long(_)) { 8 }
+        case .value(count): { count };
+        case .error(.empty): { .error(.empty) };
+        case .error(.too_long(_)): { 8 };
     };
 };
 
@@ -14000,15 +14001,15 @@ const parse := fn(text: String) -> Result(u64, union { empty; too_long: u64; }) 
 
 const failure_code := fn(failure: union { empty; too_long: u64; }) -> u64 {
     return switch failure {
-        case .empty { 0 }
-        case .too_long(count) { count }
+        case .empty: { 0 };
+        case .too_long(count): { count };
     };
 };
 
 const any_failure := fn(text: String) -> u64 {
     return switch parse(text) {
-        case .value(count) { count }
-        case .error(failure) { failure_code(failure) }
+        case .value(count): { count };
+        case .error(failure): { failure_code(failure) };
     };
 };
 "#;
@@ -14019,7 +14020,7 @@ const any_failure := fn(text: String) -> u64 {
 fn r253_switch_over_an_error_union_names_every_variant_and_an_error_arm_covers_all() {
     let partial = format!(
         "{ERROR_SWITCH_PARSE}\nconst partial := fn(text: String) -> u64 {{\n    let code := switch parse(text) {{\n        \
-         case .value(count) {{ count }}\n        case .error(.empty) {{ 0 }}\n    }};\n    return code;\n}};\n"
+         case .value(count): {{ count }};\n        case .error(.empty): {{ 0 }};\n    }};\n    return code;\n}};\n"
     );
     let needle = "let code := switch parse(text) {";
     errors_one_error_at(&partial, needle, &["too_long"], "the switch leaves out `too_long`");
@@ -14229,23 +14230,23 @@ const opened := fn(step: u32) -> Result(void, error.Error) {
 
 const report := fn(outcome: Result(void, error.Error)) {
     switch outcome {
-        case .value(_) {
+        case .value(_): {
             io.println("opened");
-        }
-        case .error(failure) {
+        };
+        case .error(failure): {
             io.println(failure.name);
             switch failure.exit_code {
-                case 1 {
+                case 1: {
                     io.println("exit code 1");
-                }
-                case 65 {
+                };
+                case 65: {
                     io.println("exit code 65");
-                }
-                case _ {
+                };
+                case _: {
                     io.println("wrong");
-                }
+                };
             }
-        }
+        };
     }
 };
 
@@ -14257,12 +14258,12 @@ const main := fn() {
     report(opened(4));
     report(opened(5));
     switch opened(3) {
-        case .value(_) {
+        case .value(_): {
             io.println("wrong");
-        }
-        case .error(failure) {
+        };
+        case .error(failure): {
             io.println(failure.message);
-        }
+        };
     }
 };
 "#;
@@ -14288,8 +14289,8 @@ const VALIDATED: &str = r#"const Validated := union(T: type) {
 
 const Validated.(_!) := fn(checked: Validated($T)) -> Branch(T, String) {
     return switch checked {
-        case .valid(value) { .proceed(value) }
-        case .invalid(reason) { .stop(reason) }
+        case .valid(value): { .proceed(value) };
+        case .invalid(reason): { .stop(reason) };
     };
 };
 
@@ -14319,16 +14320,16 @@ const VALIDATED_MAIN: &str = r#"const ages_sum := fn(first: u32, second: u32) ->
 
 const report := fn(checked: Validated(u32)) {
     switch checked {
-        case .valid(total) {
+        case .valid(total): {
             if total == 70 {
                 io.println("valid 70");
             } else {
                 io.println("wrong");
             }
-        }
-        case .invalid(reason) {
+        };
+        case .invalid(reason): {
             io.println(reason);
-        }
+        };
     }
 };
 
@@ -14367,19 +14368,19 @@ const checked_age := fn(age: ?u32) -> Outcome(u32) {
 
 const report := fn(outcome: Outcome(u32)) {
     switch outcome {
-        case .done(age) {
+        case .done(age): {
             if age == 30 {
                 io.println("done 30");
             } else {
                 io.println("wrong");
             }
-        }
-        case .missing {
+        };
+        case .missing: {
             io.println("missing");
-        }
-        case .failed(reason) {
+        };
+        case .failed(reason): {
             io.println(reason);
-        }
+        };
     }
 };
 
@@ -14413,12 +14414,12 @@ const length := fn(text: String) -> Outcome(u64) {
 
 const main := fn() {
     switch length("abc") {
-        case .done(_) {
+        case .done(_): {
             io.println("done");
-        }
-        case .failed(reason) {
+        };
+        case .failed(reason): {
             io.println(reason);
-        }
+        };
     }
 };
 "#;
@@ -14440,8 +14441,8 @@ const TALLY: &str = r#"const Coded := union(T: type) {
 
 const Coded.(_!) := fn(coded: Coded($T)) -> Branch(T, u8) {
     return switch coded {
-        case .fine(value) { .proceed(value) }
-        case .code(code) { .stop(code) }
+        case .fine(value): { .proceed(value) };
+        case .code(code): { .stop(code) };
     };
 };
 
@@ -14511,16 +14512,16 @@ const positive := fn(value: s32) -> ~s32 {
 
 const report := fn(checked: ~s32) {
     switch checked {
-        case .fine(value) {
+        case .fine(value): {
             if value == 4 {
                 io.println("fine 4");
             } else {
                 io.println("wrong");
             }
-        }
-        case .rejected {
+        };
+        case .rejected: {
             io.println("rejected");
-        }
+        };
     }
 };
 

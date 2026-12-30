@@ -87,18 +87,21 @@ fn enums_compare_by_equality_and_order_only_by_their_compare() {
 fn a_switch_over_a_closed_enum_names_every_value() {
     let switch =
         |arms: &str| format!("const f := fn(way: Direction) -> u8 {{\n    return switch way {{\n{arms}    }};\n}};\n");
-    let all = switch("        case .north { 1 }\n        case .east, .south { 2 }\n");
+    let all = switch("        case .north: { 1 };\n        case .east, .south: { 2 };\n");
     programs_check(&[
         (&all, None),
-        (&switch("        case Direction.north { 1 }\n        case _ { 2 }\n"), None),
-        (&switch("        case .north { 1 }\n        case .south { 2 }\n"), Some(("N0035", 4))),
-        (&switch("        case .north, .north { 1 }\n        case _ { 2 }\n"), None),
-        (&switch("        case .north { 1 }\n        case .north { 1 }\n        case _ { 2 }\n"), Some(("N0036", 6))),
-        (&switch("        case .west { 1 }\n        case _ { 2 }\n"), Some(("N0037", 5))),
-        (&switch("        case .north(n) { 1 }\n        case _ { 2 }\n"), Some(("N0037", 5))),
+        (&switch("        case Direction.north: { 1 };\n        case _: { 2 };\n"), None),
+        (&switch("        case .north: { 1 };\n        case .south: { 2 };\n"), Some(("N0035", 4))),
+        (&switch("        case .north, .north: { 1 };\n        case _: { 2 };\n"), None),
+        (
+            &switch("        case .north: { 1 };\n        case .north: { 1 };\n        case _: { 2 };\n"),
+            Some(("N0036", 6)),
+        ),
+        (&switch("        case .west: { 1 };\n        case _: { 2 };\n"), Some(("N0037", 5))),
+        (&switch("        case .north(n): { 1 };\n        case _: { 2 };\n"), Some(("N0037", 5))),
     ]);
     let platform = platform_with_std(Seed(0));
-    let missing = switch("        case .north { 1 }\n        case .south { 2 }\n");
+    let missing = switch("        case .north: { 1 };\n        case .south: { 2 };\n");
     let (_, _, diagnostics) = check_run(&platform, format!("scope main;\n{DIRECTION}{missing}").as_bytes());
     assert_eq!(diagnostics[0]["message"], "no arm of this `switch` takes `.east`");
 }
@@ -112,8 +115,8 @@ fn a_switch_over_an_open_enum_ends_in_a_wildcard() {
         )
     };
     programs_check(&[
-        (&switch("        case .a { 1 }\n        case .b { 2 }\n        case _ { 3 }\n"), None),
-        (&switch("        case .a { 1 }\n        case .b { 2 }\n"), Some(("N0035", 5))),
+        (&switch("        case .a: { 1 };\n        case .b: { 2 };\n        case _: { 3 };\n"), None),
+        (&switch("        case .a: { 1 };\n        case .b: { 2 };\n"), Some(("N0035", 5))),
     ]);
 }
 
@@ -203,7 +206,7 @@ fn a_name_of_an_enum_in_error_is_silent() {
         (
             &format!(
                 "{broken}const X: E = .a;\nconst f := fn(value: E) -> u8 {{\n    \
-                 return switch value {{ case X {{ 1 }} case _ {{ 2 }} }};\n}};\n"
+                 return switch value {{ case X: {{ 1 }}; case _: {{ 2 }}; }};\n}};\n"
             ),
             Some(("N0010", 4)),
         ),
@@ -228,11 +231,11 @@ fn a_constant_of_an_enum_is_matched_by_its_value() {
     let switch = |parameter: &str, arms: &str| {
         format!("{head}const f := fn(way: {parameter}) -> u8 {{\n    return switch way {{\n{arms}    }};\n}};\n")
     };
-    let all = "        case EAST { 1 }\n        case TURNED { 2 }\n        case .north { 3 }\n";
-    let nested = "        case .some(EAST), .some(TURNED) { 1 }\n        case .some(.north), .none { 3 }\n";
-    let missing = "        case EAST { 1 }\n        case .north { 3 }\n";
-    let twice = "        case EAST { 1 }\n        case .east { 2 }\n        case _ { 3 }\n";
-    let other = "        case OTHER { 1 }\n        case _ { 3 }\n";
+    let all = "        case EAST: { 1 };\n        case TURNED: { 2 };\n        case .north: { 3 };\n";
+    let nested = "        case .some(EAST), .some(TURNED): { 1 };\n        case .some(.north), .none: { 3 };\n";
+    let missing = "        case EAST: { 1 };\n        case .north: { 3 };\n";
+    let twice = "        case EAST: { 1 };\n        case .east: { 2 };\n        case _: { 3 };\n";
+    let other = "        case OTHER: { 1 };\n        case _: { 3 };\n";
     programs_check(&[
         (&switch("Direction", all), None),
         (&switch("*Direction", all), None),
@@ -249,7 +252,7 @@ fn a_constant_of_an_enum_is_matched_by_its_value() {
 fn a_constant_that_needs_its_own_pattern_is_one_error() {
     let source = format!(
         "scope main;\n{DIRECTION}const FIRST := f(.north);\nconst f := fn(way: Direction) -> Direction {{\n    \
-         return switch way {{ case FIRST {{ .east }} case _ {{ .north }} }};\n}};\n"
+         return switch way {{ case FIRST: {{ .east }}; case _: {{ .north }}; }};\n}};\n"
     );
     let (_, code, diagnostics) = check_run(&platform_with_std(Seed(0)), source.as_bytes());
     assert_eq!((code, diagnostics.len()), (1, 1), "{diagnostics:?}");
@@ -261,8 +264,8 @@ fn a_second_name_in_a_case_is_an_error_that_writes_the_first() {
     let source = |pattern: &str| {
         format!(
             "scope main;\n{DIRECTION}const Direction.UP: Direction = .north;\n\
-             const f := fn(way: Direction) -> u8 {{\n    return switch way {{\n        case {pattern} {{ 1 }}\n        \
-             case _ {{ 2 }}\n    }};\n}};\n"
+             const f := fn(way: Direction) -> u8 {{\n    return switch way {{\n        case {pattern}: {{ 1 }};\n        \
+             case _: {{ 2 }};\n    }};\n}};\n"
         )
     };
     let platform = platform_with_std(Seed(0));
@@ -287,9 +290,9 @@ fn a_missing_value_names_the_enum_inside_it() {
         assert_eq!(codes_and_lines(&diagnostics), [("N0035".to_owned(), 5)], "{arms}: {diagnostics:?}");
         diagnostics[0]["message"].as_str().expect("a message").to_owned()
     };
-    let pair = "case .none { 0 } case .some((.left, _)) { 1 } case .some((_, .left)) { 2 }";
+    let pair = "case .none: { 0 }; case .some((.left, _)): { 1 }; case .some((_, .left)): { 2 };";
     assert_eq!(missing("?(Side, Side)", pair), "no arm of this `switch` takes `.some((.right, .right))`");
-    let kinds = "case .some(.a), .some(.b), .none { 0 }";
+    let kinds = "case .some(.a), .some(.b), .none: { 0 };";
     assert_eq!(missing("?Kind", kinds), "no arm of this `switch` takes `.some(_)`");
 }
 
@@ -314,7 +317,7 @@ fn an_attached_name_that_is_no_value_is_one_error_in_a_case() {
         for pattern in [".e", ".e(n)", ".north, .e"] {
             let program = format!(
                 "{head}const Direction.e{attached};\nconst f := fn(way: Direction) -> u8 {{\n    \
-                 return switch way {{ case {pattern} {{ 1 }} case _ {{ 2 }} }};\n}};\n"
+                 return switch way {{ case {pattern}: {{ 1 }}; case _: {{ 2 }}; }};\n}};\n"
             );
             programs_check(&[(&program, Some(error))]);
         }

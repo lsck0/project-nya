@@ -98,9 +98,9 @@ pub const register := fn(
     memory: *mut arena.Arena,
 ) -> Result(Made, error.Error) {
     return switch accounts.shared.options.registration {
-        case .closed { .value(.refused(.closed)) }
-        case .invited { make(accounts, .none, new, true, true, handle, memory)! }
-        case .open { make(accounts, .none, new, true, false, handle, memory)! }
+        case .closed: { .value(.refused(.closed)) };
+        case .invited: { make(accounts, .none, new, true, true, handle, memory)! };
+        case .open: { make(accounts, .none, new, true, false, handle, memory)! };
     };
 };
 
@@ -114,13 +114,13 @@ const make := fn(
     memory: *mut arena.Arena,
 ) -> Result(Made, error.Error) {
     let folded := switch name_fold(new.name, memory) {
-        case .value(name) { name }
-        case .error(.name_malformed) {
+        case .value(name): { name };
+        case .error(.name_malformed): {
             return .value(.refused(.name_malformed));
-        }
-        case .error(.out_of_memory) {
+        };
+        case .error(.out_of_memory): {
             return .error(error.create(.out_of_memory, "no memory is left"));
-        }
+        };
     };
     if is_stranger and not accounts.shared.options.is_name_allowed(folded) {
         return .value(.refused(.name_reserved));
@@ -136,10 +136,10 @@ const make := fn(
     let mut stored: ?String = .none;
     if let .some(typed) := new.password {
         switch password_prepare(accounts, typed, .stranger(accounts.shared.watch.name_key(new.name)), memory)! {
-            case .stored(made) { stored = .some(made); }
-            case .refused(why) {
+            case .stored(made): { stored = .some(made); };
+            case .refused(why): {
                 return .value(.refused(why));
-            }
+            };
         }
     }
     let mut drawn: u8[HANDLE_BYTES] = .{};
@@ -203,12 +203,12 @@ pub const password_prepare := fn(
         return .value(.refused(.password_common));
     }
     return switch accounts.shared.keeper.store(typed, asker, memory) {
-        case .value(stored) { .value(.stored(String.(stored))) }
-        case .error(.too_short) { .value(.refused(.password_too_short)) }
-        case .error(.too_long) { .value(.refused(.password_too_long)) }
-        case .error(.busy) { .value(.refused(.busy)) }
-        case .error(.entropy_unavailable) { .error(.entropy_unavailable) }
-        case .error(.out_of_memory) { .error(.out_of_memory) }
+        case .value(stored): { .value(.stored(String.(stored))) };
+        case .error(.too_short): { .value(.refused(.password_too_short)) };
+        case .error(.too_long): { .value(.refused(.password_too_long)) };
+        case .error(.busy): { .value(.refused(.busy)) };
+        case .error(.entropy_unavailable): { .error(.entropy_unavailable) };
+        case .error(.out_of_memory): { .error(.out_of_memory) };
     };
 };
 
@@ -227,13 +227,13 @@ pub const find_by_name := fn(
     memory: *mut arena.Arena,
 ) -> Result(?Account, error.Error) {
     let folded := switch name_fold(name, memory) {
-        case .value(found) { found }
-        case .error(.name_malformed) {
+        case .value(found): { found };
+        case .error(.name_malformed): {
             return .value(.none);
-        }
-        case .error(.out_of_memory) {
+        };
+        case .error(.out_of_memory): {
             return .error(error.create(.out_of_memory, "no memory is left"));
-        }
+        };
     };
     return accounts.store.accounts.first(memory, orm.where(Account, .name_folded, .equal, folded))!;
 };
@@ -280,10 +280,10 @@ pub const password_set := fn(
     memory: *mut arena.Arena,
 ) -> Result(PasswordSet, error.Error) {
     let stored := switch password_prepare(accounts, typed, .known(convert.exact(u64, s64.(id))), memory)! {
-        case .stored(made) { made }
-        case .refused(why) {
+        case .stored(made): { made };
+        case .refused(why): {
             return .value(.refused(why));
-        }
+        };
     };
     let is_done := password_put(accounts, actor, id, stored, kept)!;
     return .value(if is_done { .done } else { .missing });

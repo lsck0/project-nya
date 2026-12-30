@@ -2,8 +2,8 @@
 //!
 //! ```nya
 //! switch session.check(&accounts, received, memory)! {
-//!     case .caller(caller) { }
-//!     case .refused(_) { }
+//!     case .caller(caller): { };
+//!     case .refused(_): { };
 //! }
 //! ```
 scope session;

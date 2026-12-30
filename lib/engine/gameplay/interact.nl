@@ -4,9 +4,9 @@
 //! ```nya
 //! let focus := interact.focus(viewer, candidates);
 //! switch hands.tick(focus, .{ is_pressed = input.pressed(Play.use), is_held = input.held(Play.use) }, delta_s) {
-//!     case .used(door) { ... }
-//!     case .holding(hold) { ring_draw(hold.share); }
-//!     case .cancelled(_), .nothing {}
+//!     case .used(door): { ... };
+//!     case .holding(hold): { ring_draw(hold.share); };
+//!     case .cancelled(_), .nothing: {};
 //! }
 //! ```
 scope interact;

@@ -42,7 +42,7 @@ pub const ConditionProblem.format := fn(
     _: text.Options,
 ) -> Result(void, error.Error) {
     switch *problem {
-        case .too_deep { out.write(f"a condition or a term in it nests more than {DEPTH_MAX} deep")!; }
+        case .too_deep: { out.write(f"a condition or a term in it nests more than {DEPTH_MAX} deep")!; };
     }
 };
 
@@ -64,11 +64,11 @@ limit depth DEPTH_MAX + 1
         return true;
     }
     let parts: Slice(*Condition(Check)) = switch *condition {
-        case .always { .{} }
-        case .check(check) {
+        case .always: { .{} };
+        case .check(check): {
             return holds_too_deep(&check);
-        }
-        case .all(inner), .any(inner), .none_of(inner) { inner }
+        };
+        case .all(inner), .any(inner), .none_of(inner): { inner };
     };
     for part in parts {
         if part.is_deeper_than(levels - 1) {
@@ -90,13 +90,13 @@ limit depth TYPE_DEPTH_MAX
     }
     let mut holds := false;
     switch meta.kind(T) {
-        case .struct, .tuple {
+        case .struct, .tuple: {
             unroll for field in meta.fields(T) {
                 let part := meta.field_get(*item, field);
                 holds = holds or holds_too_deep(&part);
             }
-        }
-        case .union {
+        };
+        case .union: {
             unroll for variant in meta.variants(T) {
                 if variant.type != void {
                     if let .some(payload) := meta.variant_get(item, variant) {
@@ -104,18 +104,18 @@ limit depth TYPE_DEPTH_MAX
                     }
                 }
             }
-        }
-        case .array {
+        };
+        case .array: {
             for index in 0 .. T.count {
                 let part := (*item)[index];
                 holds = holds or holds_too_deep(&part);
             }
-        }
-        case .distinct {
+        };
+        case .distinct: {
             let base := meta.part_types(T)[0].(*item);
             holds = holds_too_deep(&base);
-        }
-        case _ {}
+        };
+        case _: {};
     }
     return holds;
 };
@@ -125,32 +125,32 @@ pub const Condition.holds := fn(condition: *Condition($Check), $answer: fn(check
 limit depth DEPTH_MAX
 {
     switch *condition {
-        case .always { return true; }
-        case .check(check) { return answer(&check); }
-        case .all(parts) {
+        case .always: { return true; };
+        case .check(check): { return answer(&check); };
+        case .all(parts): {
             for part in parts {
                 if not part.holds(answer) {
                     return false;
                 }
             }
             return true;
-        }
-        case .any(parts) {
+        };
+        case .any(parts): {
             for part in parts {
                 if part.holds(answer) {
                     return true;
                 }
             }
             return false;
-        }
-        case .none_of(parts) {
+        };
+        case .none_of(parts): {
             for part in parts {
                 if part.holds(answer) {
                     return false;
                 }
             }
             return true;
-        }
+        };
     }
 };
 
@@ -179,8 +179,8 @@ const Condition.parts_count := fn(condition: *Condition($Check)) -> u64
 limit depth DEPTH_MAX
 {
     let parts: Slice(*Condition(Check)) = switch *condition {
-        case .always, .check(_) { .{} }
-        case .all(inner), .any(inner), .none_of(inner) { inner }
+        case .always, .check(_): { .{} };
+        case .all(inner), .any(inner), .none_of(inner): { inner };
     };
     let mut count: u64 = 1;
     for part in parts {
@@ -201,24 +201,24 @@ limit depth DEPTH_MAX
     _ = lines.push(.{ condition, depth, holds = true })!;
     let mut holding: u64 = 0;
     let parts: Slice(*Condition(Check)) = switch *condition {
-        case .always { .{} }
-        case .check(check) {
+        case .always: { .{} };
+        case .check(check): {
             lines.items[line].holds = answer(&check);
             return .value(lines.items[line].holds);
-        }
-        case .all(parts) { parts }
-        case .any(parts) { parts }
-        case .none_of(parts) { parts }
+        };
+        case .all(parts): { parts };
+        case .any(parts): { parts };
+        case .none_of(parts): { parts };
     };
     for part in parts {
         holding += if part.lines_write(answer, depth + 1, lines)! { 1 } else { 0 };
     }
     let holds := switch *condition {
-        case .always { true }
-        case .check(_) { unreachable }
-        case .all(_) { holding == parts.count }
-        case .any(_) { holding > 0 }
-        case .none_of(_) { holding == 0 }
+        case .always: { true };
+        case .check(_): { unreachable };
+        case .all(_): { holding == parts.count };
+        case .any(_): { holding > 0 };
+        case .none_of(_): { holding == 0 };
     };
     lines.items[line].holds = holds;
     return .value(holds);
@@ -233,11 +233,11 @@ requires Check: Formattable
     }
     out.write(if line.holds { "yes  " } else { "no   " })!;
     switch *line.condition {
-        case .always { out.write("always")!; }
-        case .check(check) { out.write(f"{check}")!; }
-        case .all(_) { out.write("all of")!; }
-        case .any(_) { out.write("any of")!; }
-        case .none_of(_) { out.write("none of")!; }
+        case .always: { out.write("always")!; };
+        case .check(check): { out.write(f"{check}")!; };
+        case .all(_): { out.write("all of")!; };
+        case .any(_): { out.write("any of")!; };
+        case .none_of(_): { out.write("none of")!; };
     }
 };
 
@@ -266,8 +266,8 @@ limit depth DEPTH_MAX + 1
         return true;
     }
     let parts: Slice(*Term(Name)) = switch *term {
-        case .number(_), .named(_) { .{} }
-        case .sum(inner), .product(inner), .difference(inner), .quotient(inner) { inner }
+        case .number(_), .named(_): { .{} };
+        case .sum(inner), .product(inner), .difference(inner), .quotient(inner): { inner };
     };
     for part in parts {
         if part.is_deeper_than(levels - 1) {
@@ -282,31 +282,31 @@ pub const Term.value := fn(term: *Term($Name), $read: fn(name: Name) -> f32) -> 
 limit depth DEPTH_MAX
 {
     switch *term {
-        case .number(number) { return .value(number); }
-        case .named(name) { return .value(read(name)); }
-        case .sum(parts) {
+        case .number(number): { return .value(number); };
+        case .named(name): { return .value(read(name)); };
+        case .sum(parts): {
             let mut total: f32 = 0.0;
             for part in parts {
                 total += part.value(read)!;
             }
             return .value(total);
-        }
-        case .product(parts) {
+        };
+        case .product(parts): {
             let mut total: f32 = 1.0;
             for part in parts {
                 total *= part.value(read)!;
             }
             return .value(total);
-        }
-        case .difference(parts) {
+        };
+        case .difference(parts): {
             let mut total: f32 = 0.0;
             for position in 0 .. parts.count {
                 let value := parts[position].value(read)!;
                 total = if position == 0 { value } else { total - value };
             }
             return .value(total);
-        }
-        case .quotient(parts) {
+        };
+        case .quotient(parts): {
             let mut total: f32 = 1.0;
             for position in 0 .. parts.count {
                 let value := parts[position].value(read)!;
@@ -316,7 +316,7 @@ limit depth DEPTH_MAX
                 total = if position == 0 { value } else { total / value };
             }
             return .value(total);
-        }
+        };
     }
 };
 
@@ -348,12 +348,12 @@ pub const Compare.holds := fn(
     let right := compare.right.value(read)!;
     return .value(
         switch compare.comparison {
-            case .equal { left == right }
-            case .not_equal { left != right }
-            case .less { left < right }
-            case .at_most { left <= right }
-            case .greater { left > right }
-            case .at_least { left >= right }
+            case .equal: { left == right };
+            case .not_equal: { left != right };
+            case .less: { left < right };
+            case .at_most: { left <= right };
+            case .greater: { left > right };
+            case .at_least: { left >= right };
         },
     );
 };

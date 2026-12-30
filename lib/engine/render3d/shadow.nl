@@ -118,7 +118,7 @@ const slice_ball := fn(camera: *Camera, aspect: f32, shadows: *Shadows, cascade:
     let forward := camera.basis().forward;
     let near := math.max(shadows.start, camera.near);
     return switch camera.lens {
-        case .perspective(field_of_view) {
+        case .perspective(field_of_view): {
             let far := math.max(shadows.range, near * 1.001);
             let slice := slice_perspective(.{ near, far }, cascade, shadows.cascades);
             // How far a corner of the view leans out per unit of distance.
@@ -140,8 +140,8 @@ const slice_ball := fn(camera: *Camera, aspect: f32, shadows: *Shadows, cascade:
                     ),
                 }
             }
-        }
-        case .orthographic(height) {
+        };
+        case .orthographic(height): {
             let far := math.max(math.min(shadows.range, camera.far), near + 0.001);
             // A texel covers the same ground at every depth, so the slices are even.
             let slice := (far - near) / convert.exact(f32, shadows.cascades);
@@ -150,7 +150,7 @@ const slice_ball := fn(camera: *Camera, aspect: f32, shadows: *Shadows, cascade:
                 center = camera.position + forward * (near + slice * (convert.exact(f32, cascade) + 0.5)),
                 radius = math.length(half),
             }
-        }
+        };
     };
 };
 

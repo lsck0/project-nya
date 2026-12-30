@@ -18,7 +18,7 @@ use std::ops::Range;
 use harness::log::Level;
 use harness::meter::{Owner, owner_enter};
 
-use crate::diagnostic::{Applicability, Code, Diagnostic, FileId, Span};
+use crate::diagnostic::{Applicability, Code, Diagnostic, Edit, FileId, Span};
 
 /// One token per 2.5 bytes of source, measured, the arrays' starting capacity.
 const BYTES_PER_TOKEN_NUMERATOR: usize = 2;
@@ -1150,7 +1150,7 @@ node_kinds! {
     Defer = "defer" Pair,
     // An expression and its `;`, or a block's value without one: expression.
     ExpressionStatement = "expression_statement" Pair,
-    // `{ statements }`.
+    // `{ statements }`, or the one statement that stands for them behind the `:` of a `case`, R-046.
     Block = "block" Range,
     // `[captures] { ... }`: captures, block, R-066.
     CaptureBlock = "capture_block" Pair,
@@ -1164,7 +1164,7 @@ node_kinds! {
     Requires = "requires" Pair,
     // `switch scrutinee { case ... }`: the scrutinee, then the cases.
     Switch = "switch" Range,
-    // `case pattern, pattern if guard { ... }`: the patterns, the guard, the block.
+    // `case pattern, pattern if guard: body;`: the patterns, the guard, the body, a `Block`.
     Case = "case" Range,
     // `if a and let p := b`, a case's guard: its conditions.
     Guard = "guard" Range,
@@ -1216,6 +1216,8 @@ node_kinds! {
     ItemList = "item_list" Range,
     // `field as name` of a pattern, R-212: the field, its new name.
     Rename = "rename" Pair,
+    // `name @ pattern`, R-212: the name of the whole value, the pattern.
+    WholePattern = "whole_pattern" Pair,
     // `{ fields; declarations; }` of a struct, union or enum.
     Members = "members" Range,
     // `name: T = default`: name, type, default.
@@ -1303,12 +1305,13 @@ pub struct SyntaxTree {
     pub data: Vec<[u32; 2]>,
     pub extra: Vec<u32>,
     pub diagnostics: Vec<Diagnostic>,
-    /// The items `pattern_names_check` judges, in source order: every `field = name` and `field as name` of a pattern,
-    /// and every `field as name` of a literal.
+    /// The items `pattern_names_check` judges, in the order they end: every `field = name`, `field as name` and
+    /// `name @ pattern` of a pattern, and every `field as name` and `name @ pattern` of a literal.
     pub named_items: Vec<NamedItem>,
 }
 
-/// Where a `field = name` or `field as name` stands.
+/// Where a `field = name`, `field as name` or `name @ pattern` stands. `Tested` is the pattern after an `is`, which binds
+/// nothing and else is a `Pattern`.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum ItemPlace {
     /// A literal so far, whose holder may still turn out to be a pattern.
@@ -1319,11 +1322,18 @@ pub enum ItemPlace {
     Unresolved,
     /// A pattern that may fail, where a constant's name after `=` matches its value.
     Pattern,
+    Tested,
     /// A `const` pattern, which binds every name in it.
     Constant,
 }
 
-/// A `field = name` or `field as name` with its place.
+impl ItemPlace {
+    fn matches_constants(self) -> bool {
+        matches!(self, Self::Pattern | Self::Tested)
+    }
+}
+
+/// A `field = name`, `field as name` or `name @ pattern` with its place.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub struct NamedItem {
     pub node: NodeIndex,
@@ -1717,7 +1727,9 @@ enum Assigns {
 /// is a chain of operands alone; `RESTRICTED`, a scrutinee or a pattern, ends at a `{` and opens only reserved forms;
 /// `FORM` is an operand of a form, which also ends at `in`; `GUARD` and `BINDING`, a `let` entry's value, stop at
 /// `and`; `REQUIRES` and `ALTERNATIVES`, the parentheses in a clause, take the membership test `T: Shape` as an operand,
-/// whose `SHAPE` stops at `and` and `or`, R-084.
+/// whose `SHAPE` stops at `and` and `or`, R-084. A `name @ pattern` stands in `CASE_PATTERN` and `LET_PATTERN`, and in
+/// `FORM`, `FIELD` and `ITEM`, an argument or a tuple's element, which may turn out to be patterns, R-212; in a `FIELD`
+/// it is the value after the `=`.
 #[derive(Clone, Copy)]
 struct Context {
     standalone: Standalone,
@@ -1727,6 +1739,7 @@ struct Context {
     or_ends: bool,
     bindings: bool,
     memberships: bool,
+    whole_patterns: bool,
     /// The expression is a whole statement, so a form that ends in a block ends the statement, R-027.
     statement: bool,
     /// A type here takes its own `requires` and `limit`, as none in a function's result does, R-240.
@@ -1752,16 +1765,20 @@ const OPERAND: Context = Context {
     or_ends: false,
     bindings: false,
     memberships: false,
+    whole_patterns: false,
     statement: false,
     clauses: true,
 };
 const NORMAL: Context = Context { standalone: Standalone::All, ..OPERAND };
 const STATEMENT: Context = Context { assigns: Assigns::Statement, statement: true, ..NORMAL };
-const FIELD: Context = Context { assigns: Assigns::Field, ..NORMAL };
+const ITEM: Context = Context { whole_patterns: true, ..NORMAL };
+const FIELD: Context = Context { assigns: Assigns::Field, ..ITEM };
 const TYPE: Context = Context { standalone: Standalone::Function, ..OPERAND };
 const RESULT: Context = Context { standalone: Standalone::FunctionType, clauses: false, ..OPERAND };
 const RESTRICTED: Context = Context { standalone: Standalone::Reserved, ..OPERAND };
-const FORM: Context = Context { in_ends: true, assigns: Assigns::Form, bindings: true, ..RESTRICTED };
+const CASE_PATTERN: Context = Context { whole_patterns: true, ..RESTRICTED };
+const LET_PATTERN: Context = Context { whole_patterns: true, ..OPERAND };
+const FORM: Context = Context { in_ends: true, assigns: Assigns::Form, bindings: true, ..CASE_PATTERN };
 const GUARD: Context = Context { and_ends: true, ..RESTRICTED };
 const BINDING: Context = Context { in_ends: true, and_ends: true, ..OPERAND };
 const REQUIRES: Context = Context { memberships: true, ..OPERAND };
@@ -1796,13 +1813,15 @@ enum ListItem {
     AsmOperand,
 }
 
-/// What a run of statements is: a file's body, a `scope`'s, a block's, or the members of a struct, union or enum.
+/// What a run of statements is: a file's body, a `scope`'s, a block's, the one statement of a body without braces, whose
+/// `;` ends what holds the body, or the members of a struct, union or enum.
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum StatementsOf {
     File,
     Scope,
     Block,
     Quote,
+    ShortBody,
     Members(NodeKind),
 }
 
@@ -1898,6 +1917,7 @@ struct Parser<'source> {
     quotes_open: u32,
     /// Within a `requires` clause, whose parentheses take a membership test `T: Shape`, R-084.
     in_clause: bool,
+    in_short_body: bool,
 }
 
 impl<'source> Parser<'source> {
@@ -1937,6 +1957,7 @@ impl<'source> Parser<'source> {
             in_operator_name: false,
             quotes_open: 0,
             in_clause: false,
+            in_short_body: false,
         }
     }
 
@@ -2420,7 +2441,7 @@ impl<'source> Parser<'source> {
         if found || self.kind_before() == TokenKind::Semicolon {
             return;
         }
-        let goes_on = self.line_continues();
+        let goes_on = self.line_continues() && !self.next_arm_starts();
         if goes_on && self.kind_here() == TokenKind::Limit {
             self.misplaced_limit_report();
         } else if goes_on && self.kind_here().is_keyword() && !self.statement_starts() {
@@ -2440,6 +2461,11 @@ impl<'source> Parser<'source> {
         if goes_on {
             self.recovery_pending = true;
         }
+    }
+
+    /// Whether an arm's short body ends here, before the `case` of the next arm.
+    fn next_arm_starts(&self) -> bool {
+        self.in_short_body && self.kind_here() == TokenKind::Case
     }
 
     /// Reports the `limit` here, which stands as a name or opens no clause, as the reserved word it is, R-122.
@@ -2646,7 +2672,7 @@ impl<'source> Parser<'source> {
             let statement = match mode {
                 StatementsOf::Members(aggregate) => self.member_read(aggregate),
                 StatementsOf::File | StatementsOf::Scope => self.scope_statement_read(mode),
-                StatementsOf::Block | StatementsOf::Quote => self.statement_read(mode),
+                StatementsOf::Block | StatementsOf::Quote | StatementsOf::ShortBody => self.statement_read(mode),
             };
             if statement != 0 {
                 self.stack.push(statement);
@@ -2701,11 +2727,11 @@ impl<'source> Parser<'source> {
     fn statement_read(&mut self, mode: StatementsOf) -> u32 {
         match self.kind_here() {
             TokenKind::Scope if self.is_misplaced_scope_line() => self.scope_line_read(false),
-            TokenKind::At | TokenKind::Hash => self.annotated_statement_read(),
+            TokenKind::At | TokenKind::Hash => self.annotated_statement_read(mode),
             TokenKind::Pub | TokenKind::Const | TokenKind::Let if !self.distinct_starts(0) => self.declaration_read(),
             TokenKind::Return => self.return_read(),
             TokenKind::Break | TokenKind::Continue => self.jump_read(),
-            TokenKind::Defer => self.defer_read(),
+            TokenKind::Defer => self.defer_read(mode),
             TokenKind::Semicolon => self.empty_statement_read(),
             _ => self.expression_statement_read(mode),
         }
@@ -2732,7 +2758,9 @@ impl<'source> Parser<'source> {
         let label = if self.is_name(0) {
             self.leaf_add(NodeKind::Identifier)
         } else {
-            self.reserved_word_report("a label");
+            if !self.statement_ends() {
+                self.reserved_word_report("a label");
+            }
             0
         };
         let has_value = kind == NodeKind::Break && label != 0 && !self.statement_ends();
@@ -2742,14 +2770,17 @@ impl<'source> Parser<'source> {
     }
 
     /// `defer(arguments) expression;`
-    fn defer_read(&mut self) -> u32 {
+    fn defer_read(&mut self, mode: StatementsOf) -> u32 {
         let first = self.token_take();
         let arguments = self.touching_arguments_read();
         let expression = self.expression_read(STATEMENT);
         if expression == 0 {
             self.expected_report("an expression to defer");
         }
-        self.statement_end_read(expression, StatementsOf::Scope);
+        let is_ended_outside = mode == StatementsOf::ShortBody && self.tree.ends_in_block(NodeIndex(expression));
+        if !is_ended_outside {
+            self.statement_end_read(expression, StatementsOf::Scope);
+        }
         self.node_add(NodeKind::Defer, first, [arguments, expression])
     }
 
@@ -2798,12 +2829,19 @@ impl<'source> Parser<'source> {
     }
 
     /// The `;` after a statement's `expression` in a run of `mode`: none after one that ends in a block, R-027, nor
-    /// after a block's value, which an assignment is not, R-269, but in a `quote`, whose code may be one, R-255.
+    /// after a block's value, which an assignment is not, R-269, but in a `quote`, whose code may be one, R-255. A short
+    /// body leaves the `;` after a value or a block to what holds it, R-046.
     fn statement_end_read(&mut self, expression: u32, mode: StatementsOf) {
         if expression == 0 {
             return self.semicolon_read();
         }
         let node = NodeIndex(expression);
+        if mode == StatementsOf::ShortBody {
+            if self.tree.is_assignment(node, self.source) {
+                self.semicolon_read();
+            }
+            return;
+        }
         if self.tree.ends_in_block(node) {
             if self.kind_here() == TokenKind::Semicolon {
                 // Without the `;` a name on the `}`'s line would go on with the form, R-270: `if a { }; go();`.
@@ -2818,7 +2856,7 @@ impl<'source> Parser<'source> {
             && match mode {
                 StatementsOf::Quote => true,
                 StatementsOf::Block => !self.tree.is_assignment(node, self.source),
-                StatementsOf::File | StatementsOf::Scope | StatementsOf::Members(_) => false,
+                StatementsOf::File | StatementsOf::Scope | StatementsOf::ShortBody | StatementsOf::Members(_) => false,
             };
         if !is_value {
             self.semicolon_read();
@@ -2826,12 +2864,12 @@ impl<'source> Parser<'source> {
     }
 
     /// Marks and tags, then what they stand before, R-073: a declaration, or a block after marks alone, `@trace`'s.
-    fn annotated_statement_read(&mut self) -> u32 {
+    fn annotated_statement_read(&mut self, mode: StatementsOf) -> u32 {
         let first = self.token_ahead(0);
         let annotations = self.annotations_read();
         let item = match self.kind_here() {
             TokenKind::Pub | TokenKind::Const | TokenKind::Let if !self.distinct_starts(0) => self.declaration_read(),
-            TokenKind::BraceOpen if annotations.marks_only => self.statement_read(StatementsOf::Block),
+            TokenKind::BraceOpen if annotations.marks_only => self.statement_read(mode),
             TokenKind::Scope if self.is_misplaced_scope_line() => self.scope_line_read(false),
             _ => {
                 self.expected_report("a declaration or a marked block");
@@ -2844,6 +2882,7 @@ impl<'source> Parser<'source> {
 
     fn statement_ends(&self) -> bool {
         matches!(self.kind_here(), TokenKind::Semicolon | TokenKind::BraceClose | TokenKind::Eof)
+            || self.next_arm_starts()
     }
 
     /// `pub const name: T := value requires ... ;` or `let mut name := value requires ... else { ... };`, R-027, R-210:
@@ -2860,7 +2899,7 @@ impl<'source> Parser<'source> {
             self.expected_report("`const`");
             self.token_take_if(TokenKind::Let);
         }
-        let name = self.pattern_read("a name", is_let, |parser| parser.operand_read(OPERAND));
+        let name = self.pattern_read("a name", is_let, Self::declared_pattern_read);
         self.stack.push(name);
         let declared_type = if self.token_take_if(TokenKind::Colon) { self.required_type_read() } else { 0 };
         self.stack.push(declared_type);
@@ -2876,6 +2915,15 @@ impl<'source> Parser<'source> {
         self.stack.push(otherwise);
         self.semicolon_read();
         self.list_node_add(NodeKind::Declaration, first, children_start)
+    }
+
+    /// The operand a declaration names or takes apart, or its `name @ pattern`.
+    fn declared_pattern_read(&mut self) -> u32 {
+        let operand = self.operand_read(OPERAND);
+        if !self.names_whole(operand) {
+            return operand;
+        }
+        self.whole_pattern_read(operand, |parser| parser.expression_read(LET_PATTERN))
     }
 
     /// What a declaration names or takes apart: an operand, but no type's own expression, whose word is no name, R-122.
@@ -2941,8 +2989,8 @@ impl<'source> Parser<'source> {
             let item = tree.named_items[index];
             let is_dropped = match item.place {
                 ItemPlace::Unresolved => true,
-                ItemPlace::Literal => tree.kinds[item.node.0 as usize] != NodeKind::Rename,
-                ItemPlace::Value | ItemPlace::Pattern | ItemPlace::Constant => false,
+                ItemPlace::Literal => tree.kinds[item.node.0 as usize] == NodeKind::Chain,
+                ItemPlace::Value | ItemPlace::Pattern | ItemPlace::Tested | ItemPlace::Constant => false,
             };
             if !is_dropped {
                 tree.named_items[kept] = item;
@@ -2980,6 +3028,16 @@ impl<'source> Parser<'source> {
             self.tree.named_items.push(NamedItem { node: NodeIndex(rename), place: ItemPlace::Value });
         }
         rename
+    }
+
+    /// Reports the `name @ pattern` just read right behind an `is`, where no pattern stands that binds a name, R-212.
+    fn tested_name_report(&mut self) {
+        let Some(item) = self.tree.named_items.pop() else { return };
+        let tested = NamedItem { place: ItemPlace::Tested, ..item };
+        let constants = Constants::new();
+        let check = NamedItemCheck { tree: &self.tree, source: self.source, file: self.file, constants: &constants };
+        let diagnostic = check.whole_name_check(tested);
+        self.tree.diagnostics.extend(diagnostic);
     }
 
     fn symbol_take_if(&mut self, text: &[u8]) -> bool {
@@ -3345,15 +3403,56 @@ impl<'source> Parser<'source> {
             }
             return false;
         }
-        let operand = self.placed_operand_read(expression.place);
+        let mut operand = self.placed_operand_read(expression.place);
+        let mut ends_chain = false;
         if let Some(items) = expression.tested_items.take() {
-            self.named_items_place(items, ItemPlace::Pattern);
+            if self.names_whole(operand) {
+                operand = self.whole_pattern_read(operand, |parser| parser.operand_read(OPERAND));
+                self.tested_name_report();
+            }
+            self.named_items_place(items, ItemPlace::Tested);
+        } else if self.names_whole(operand) && self.is_whole_value(expression) {
+            let pattern = Context { assigns: Assigns::Never, bindings: false, statement: false, ..expression.place };
+            operand = self.whole_pattern_read(operand, |parser| parser.expression_read(pattern));
+            ends_chain = true;
         }
         if operand == 0 {
             return false;
         }
         self.stack.push(operand);
-        true
+        !ends_chain
+    }
+
+    /// Whether the operand just read is the name of a `name @ pattern`. An `@` that touches the word behind it is a mark's
+    /// only where the name before it opens a form, `f @trace("a") { }`, and is never read as an operand there.
+    #[inline]
+    fn names_whole(&self, operand: u32) -> bool {
+        self.kind_here() == TokenKind::At && self.tree.kinds.get(operand as usize) == Some(&NodeKind::Identifier)
+    }
+
+    /// Whether the operand just read starts a whole pattern of the chain: the chain itself or a field's value.
+    fn is_whole_value(&self, expression: &ExpressionRead) -> bool {
+        let children_before = self.stack.len() - expression.children_start;
+        let is_field_value = expression.context.assigns == Assigns::Field
+            && expression.place.assigns == Assigns::Never
+            && children_before == 2;
+        expression.context.whole_patterns && (children_before == 0 || is_field_value)
+    }
+
+    /// The `@ pattern` after its `name`, one pattern that `read` takes, R-212.
+    fn whole_pattern_read<Read>(&mut self, name: u32, read: Read) -> u32
+    where
+        Read: FnOnce(&mut Self) -> u32,
+    {
+        let first = self.node_first_token(name);
+        self.token_take();
+        let pattern = self.bounded_operand_read(|parser| parser.nested_read(read));
+        if pattern == 0 {
+            self.expected_report("a pattern after `@`");
+        }
+        let whole = self.node_add(NodeKind::WholePattern, first, [name, pattern]);
+        self.tree.named_items.push(NamedItem { node: NodeIndex(whole), place: ItemPlace::Value });
+        whole
     }
 
     /// Pushes the postfix operators here and the assignment or the infix operator after them; false where the chain
@@ -3505,13 +3604,15 @@ impl<'source> Parser<'source> {
             return false;
         }
         let left = self.stack.get(children_start).map(|&node| self.tree.kind(NodeIndex(node)));
+        let is_one_operand = self.stack.len() == children_start + 1;
         match context.assigns {
             Assigns::Never => false,
             Assigns::Statement => true,
-            Assigns::Form => text == b"=" && left != Some(NodeKind::LetOperand),
+            // A `let` alone keeps its `=` as the mistake for `:=`; after its chain the checker names the assignment.
+            Assigns::Form => text == b"=" && !(is_one_operand && left == Some(NodeKind::LetOperand)),
             Assigns::Field => {
                 let names_field = matches!(left, Some(NodeKind::Identifier | NodeKind::EnumLiteral));
-                text == b"=" && names_field && self.stack.len() == children_start + 1
+                text == b"=" && names_field && is_one_operand
             }
         }
     }
@@ -3592,14 +3693,16 @@ impl<'source> Parser<'source> {
             | TokenKind::Switch
             | TokenKind::Loop => all || context.standalone == Standalone::Reserved,
             TokenKind::Fn => all || matches!(context.standalone, Standalone::Function | Standalone::FunctionType),
-            TokenKind::Block
-            | TokenKind::Quote
-            | TokenKind::Asm
-            | TokenKind::At
-            | TokenKind::BraceOpen
-            | TokenKind::BracketOpen => all,
+            TokenKind::Block | TokenKind::Quote | TokenKind::Asm | TokenKind::BraceOpen | TokenKind::BracketOpen => all,
+            TokenKind::At => all && self.mark_starts(offset),
             _ => false,
         }
+    }
+
+    /// Whether the `@` at `offset` is a mark's, whose name touches it, R-073, and not that of a `name @ pattern`.
+    fn mark_starts(&self, offset: usize) -> bool {
+        let name = self.kind_ahead(offset + 1);
+        (name == TokenKind::Identifier || name.is_keyword()) && self.touches_previous(offset + 1)
     }
 
     /// Whether an operand of a chain starts at `offset`, a prefix operator before it included.
@@ -4159,7 +4262,8 @@ impl<'source> Parser<'source> {
     #[inline]
     fn list_item_push(&mut self, item: ListItem, commas: u32) {
         let node = match item {
-            ListItem::Argument | ListItem::Index => self.expression_read(NORMAL),
+            ListItem::Argument => self.expression_read(ITEM),
+            ListItem::Index => self.expression_read(NORMAL),
             ListItem::TupleElement => self.tuple_element_read(commas),
             ListItem::Alternatives => self.alternatives_read(),
             ListItem::Initializer => self.initializer_read(),
@@ -4208,7 +4312,7 @@ impl<'source> Parser<'source> {
 
     /// An element of a tuple, `name: T` naming it; one alone is a tuple only with its `,`.
     fn tuple_element_read(&mut self, commas: u32) -> u32 {
-        let value = self.expression_read(NORMAL);
+        let value = self.expression_read(ITEM);
         if value == 0 {
             self.expected_report("an expression");
             return 0;
@@ -4301,7 +4405,9 @@ impl<'source> Parser<'source> {
         let first = self.token_take();
         let children_start = self.stack.len();
         let items = self.tree.named_items.len();
+        let is_in_short_body = std::mem::replace(&mut self.in_short_body, false);
         self.statements_read(mode);
+        self.in_short_body = is_in_short_body;
         self.named_items_filter(items);
         self.closer_read(TokenKind::BraceClose, "`}`");
         self.list_node_add(NodeKind::Block, first, children_start)
@@ -4500,7 +4606,23 @@ impl<'source> Parser<'source> {
                 break;
             }
             self.stack.push(case);
+            if std::mem::take(&mut self.recovery_pending) {
+                let skipped = self.arm_rest_skip();
+                if skipped != 0 {
+                    self.stack.push(skipped);
+                }
+            }
         }
+    }
+
+    /// Skips, balanced, past the `;` of an arm that ended before it, or to the next arm or the switch's `}`.
+    fn arm_rest_skip(&mut self) -> u32 {
+        let start = self.position;
+        self.tokens_skip_until(|parser| {
+            matches!(parser.kind_here(), TokenKind::Semicolon | TokenKind::Case | TokenKind::BraceClose)
+        });
+        self.token_take_if(TokenKind::Semicolon);
+        self.skipped_tokens_node_add(start)
     }
 
     /// Skips, balanced, to the next `case` or the switch's `}`.
@@ -4512,16 +4634,33 @@ impl<'source> Parser<'source> {
         self.skipped_tokens_node_add(start)
     }
 
-    /// `case pattern, pattern if guard { ... }`.
+    /// Skips what stands where a pattern does, balanced, to where the arm goes on.
+    fn pattern_rest_skip(&mut self) -> u32 {
+        let start = self.position;
+        self.tokens_skip_until(|parser| {
+            parser.statement_ends()
+                || matches!(
+                    parser.kind_here(),
+                    TokenKind::Colon | TokenKind::BraceOpen | TokenKind::Case | TokenKind::If
+                )
+        });
+        self.skipped_tokens_node_add(start)
+    }
+
+    /// `case pattern, pattern if guard: body;`, R-046.
     fn case_read(&mut self) -> u32 {
         let first = self.token_take();
         let children_start = self.stack.len();
         loop {
             let items = self.tree.named_items.len();
-            let pattern = self.expression_read(RESTRICTED);
+            let pattern = self.expression_read(CASE_PATTERN);
             self.named_items_place(items, ItemPlace::Pattern);
             if pattern == 0 {
                 self.expected_report("a pattern");
+                let skipped = self.pattern_rest_skip();
+                if skipped != 0 {
+                    self.stack.push(skipped);
+                }
                 break;
             }
             self.stack.push(pattern);
@@ -4533,11 +4672,100 @@ impl<'source> Parser<'source> {
             let guard = self.case_guard_read();
             self.stack.push(guard);
         }
-        let block = self.required_block_read();
-        if block != 0 {
-            self.stack.push(block);
+        let has_colon = self.token_take_if(TokenKind::Colon);
+        let missing_colon = if has_colon { None } else { self.missing_colon_report() };
+        let body = if self.kind_here() == TokenKind::BraceOpen {
+            self.block_read(StatementsOf::Block)
+        } else if has_colon || self.statement_starts() {
+            self.short_body_read()
+        } else {
+            0
+        };
+        if body != 0 {
+            self.stack.push(body);
+        }
+        if has_colon {
+            self.arm_semicolon_read();
+        } else {
+            self.arm_without_colon_end(missing_colon);
         }
         self.list_node_add(NodeKind::Case, first, children_start)
+    }
+
+    /// Reports the `:` that is missing before an arm's body, its fix writing it where a body starts; the index of the
+    /// diagnostic, `None` where another one covers the place.
+    fn missing_colon_report(&mut self) -> Option<usize> {
+        let starts_body = self.kind_here() == TokenKind::BraceOpen || self.statement_starts();
+        if !self.expected_report("`:`") {
+            return None;
+        }
+        let after = self.span_after_previous();
+        let index = self.tree.diagnostics.len() - 1;
+        if starts_body && let Some(mut diagnostic) = self.tree.diagnostics.pop() {
+            for label in &mut diagnostic.labels {
+                label.span = after;
+            }
+            let fixed = diagnostic.with_help("write `case pattern: body;`");
+            self.tree.diagnostics.push(fixed.with_edit(Applicability::Certain, after, ":"));
+        }
+        Some(index)
+    }
+
+    /// The one statement behind a `:` that stands for a block, as that block, 0 where none stands. The `;` after a value
+    /// or a block is left to what holds the body; any other statement holds its own.
+    fn short_body_read(&mut self) -> u32 {
+        let first = self.token_ahead(0);
+        if matches!(self.kind_here(), TokenKind::Semicolon | TokenKind::Case | TokenKind::BraceClose | TokenKind::Eof) {
+            self.missing_body_report();
+            return 0;
+        }
+        let items = self.tree.named_items.len();
+        let is_in_short_body = std::mem::replace(&mut self.in_short_body, true);
+        let statement = self.statement_read(StatementsOf::ShortBody);
+        self.in_short_body = is_in_short_body;
+        self.named_items_filter(items);
+        if statement == 0 {
+            return 0;
+        }
+        let children_start = self.stack.len();
+        self.stack.push(statement);
+        self.list_node_add(NodeKind::Block, first, children_start)
+    }
+
+    /// Reports that no body stands behind a `:`, its fix writing the one that does nothing.
+    fn missing_body_report(&mut self) {
+        let text = if self.kind_here() == TokenKind::Semicolon { " {}" } else { " {};" };
+        if self.expected_report("a statement or a block")
+            && let Some(diagnostic) = self.tree.diagnostics.pop()
+        {
+            let after = self.span_after_previous();
+            let fixed = diagnostic.with_help("a body that does nothing is `{}`");
+            self.tree.diagnostics.push(fixed.with_edit(Applicability::Certain, after, text));
+        }
+    }
+
+    /// The `;` that ends an arm, unless the statement that is its body holds it.
+    fn arm_semicolon_read(&mut self) {
+        let is_in_short_body = std::mem::replace(&mut self.in_short_body, true);
+        self.semicolon_read();
+        self.in_short_body = is_in_short_body;
+    }
+
+    /// The end of an arm that lacks its `:`, for which `missing_colon` stands. A `;` that is missing too is the same
+    /// mistake, whose fix writes both.
+    fn arm_without_colon_end(&mut self, missing_colon: Option<usize>) {
+        if self.token_take_if(TokenKind::Semicolon) || self.kind_before() == TokenKind::Semicolon {
+            return;
+        }
+        let after = self.span_after_previous();
+        self.recovery_pending |= self.line_continues() && self.kind_here() != TokenKind::Case;
+        let diagnostic = missing_colon.and_then(|index| self.tree.diagnostics.get_mut(index));
+        if let Some(diagnostic) = diagnostic
+            && let Some(colon) = diagnostic.edits.first()
+            && colon.span != after
+        {
+            diagnostic.edits.push(Edit { applicability: Applicability::Certain, span: after, text: ";".to_owned() });
+        }
     }
 
     /// `if condition and let pattern := value` of a case.
@@ -4565,7 +4793,7 @@ impl<'source> Parser<'source> {
     /// `let pattern := value`, an entry of a form or a guard, R-276, its value ending at the `and` that joins the next.
     fn let_condition_read(&mut self) -> u32 {
         let first = self.token_take();
-        let pattern = self.pattern_read("a pattern", true, |parser| parser.expression_read(OPERAND));
+        let pattern = self.pattern_read("a pattern", true, |parser| parser.expression_read(LET_PATTERN));
         if !self.token_take_if(TokenKind::ColonEqual) {
             self.expected_report("`:=`");
         }
@@ -4813,10 +5041,11 @@ pub fn pattern_names_check(tree: &SyntaxTree, source: &[u8], file: FileId) -> Ve
     if tree.named_items.is_empty() {
         return Vec::new();
     }
-    let matches_name = |item: &NamedItem| tree.kind(item.node) == NodeKind::Chain && item.place == ItemPlace::Pattern;
+    let matches_name = |item: &NamedItem| tree.kind(item.node) != NodeKind::Rename && item.place.matches_constants();
     let constants =
         if tree.named_items.iter().any(matches_name) { constants_find(tree, source) } else { BTreeMap::new() };
-    tree.named_items.iter().filter_map(|&item| pattern_name_check(tree, source, file, item, &constants)).collect()
+    let check = NamedItemCheck { tree, source, file, constants: &constants };
+    tree.named_items.iter().filter_map(|&item| check.item_check(item)).collect()
 }
 
 /// The names of a file known at compile time, each with every place that gives it.
@@ -4853,39 +5082,103 @@ struct NameFault {
     word: Option<&'static str>,
 }
 
-fn pattern_name_check(
-    tree: &SyntaxTree,
-    source: &[u8],
+/// The named items of one file and the names it knows at compile time.
+struct NamedItemCheck<'tree> {
+    tree: &'tree SyntaxTree,
+    source: &'tree [u8],
     file: FileId,
-    item: NamedItem,
-    constants: &Constants<'_>,
-) -> Option<Diagnostic> {
-    let renames = tree.kind(item.node) == NodeKind::Rename;
-    let FieldName { field, name } = if renames {
-        FieldName { field: tree.slot(item.node, 0)?, name: tree.slot(item.node, 1)? }
-    } else {
-        tree.field_named(item.node, source)?
-    };
-    let text = |node: NodeIndex| tree.tokens.text(tree.main_token(node), source);
-    let name_start = tree.byte_range(name).start;
-    let is_seen = |kind: ConstantKind| {
-        let given = constants.get(text(name)).filter(|_| item.place == ItemPlace::Pattern);
-        given.is_some_and(|given| given.iter().any(|one| one.kind == kind && one.seen.contains(&name_start)))
-    };
-    let matches_constant = !renames && is_seen(ConstantKind::Declared);
-    let fault = name_fault(item.place, renames, matches_constant, text(field), text(name))?;
-    let is_unsure = item.place == ItemPlace::Literal || (!renames && is_seen(ConstantKind::Expanded));
-    let applicability = if is_unsure { Applicability::Suggested } else { Applicability::Certain };
-    let bytes = tree.byte_range(item.node);
-    let mut diagnostic = Diagnostic::error(Code::PatternNameInvalid, fault.message)
-        .with_primary(Span::new(file, bytes.start, bytes.end), fault.label)
-        .with_note("in a pattern `as` gives a field its new name and `=` matches what is inside it")
-        .with_help(fault.help);
-    for edit in name_edits(tree, source, FieldName { field, name }, fault.word)? {
-        let span = Span::new(file, edit.bytes.start, edit.bytes.end);
-        diagnostic = diagnostic.with_edit(applicability, span, edit.text);
+    constants: &'tree Constants<'tree>,
+}
+
+impl NamedItemCheck<'_> {
+    fn item_check(&self, item: NamedItem) -> Option<Diagnostic> {
+        let Self { tree, source, file, .. } = *self;
+        if tree.kind(item.node) == NodeKind::WholePattern {
+            return self.whole_name_check(item);
+        }
+        let renames = tree.kind(item.node) == NodeKind::Rename;
+        let FieldName { field, name } = if renames {
+            FieldName { field: tree.slot(item.node, 0)?, name: tree.slot(item.node, 1)? }
+        } else {
+            tree.field_named(item.node, source)?
+        };
+        let text = |node: NodeIndex| tree.tokens.text(tree.main_token(node), source);
+        let is_seen = |kind: ConstantKind| item.place.matches_constants() && self.constant_seen(name, kind);
+        let matches_constant = !renames && is_seen(ConstantKind::Declared);
+        let fault = name_fault(item.place, renames, matches_constant, text(field), text(name))?;
+        let is_unsure = item.place == ItemPlace::Literal || (!renames && is_seen(ConstantKind::Expanded));
+        let applicability = if is_unsure { Applicability::Suggested } else { Applicability::Certain };
+        let bytes = tree.byte_range(item.node);
+        let mut diagnostic = Diagnostic::error(Code::PatternNameInvalid, fault.message)
+            .with_primary(Span::new(file, bytes.start, bytes.end), fault.label)
+            .with_note("in a pattern `as` gives a field its new name and `=` matches what is inside it")
+            .with_help(fault.help);
+        for edit in name_edits(tree, source, FieldName { field, name }, fault.word)? {
+            let span = Span::new(file, edit.bytes.start, edit.bytes.end);
+            diagnostic = diagnostic.with_edit(applicability, span, edit.text);
+        }
+        Some(diagnostic)
     }
-    Some(diagnostic)
+
+    /// Whether a constant of `kind` gives the name at the node `name`, as seen from there.
+    fn constant_seen(&self, name: NodeIndex, kind: ConstantKind) -> bool {
+        let bytes = self.tree.byte_range(name);
+        let text = self.source.get(bytes.start as usize..bytes.end as usize);
+        let given = text.and_then(|text| self.constants.get(text));
+        given.is_some_and(|given| given.iter().any(|one| one.kind == kind && one.seen.contains(&bytes.start)))
+    }
+
+    /// `PatternNameInvalid` for a `name @ pattern`, R-212: where nothing binds a name, for a name that is none, and over a
+    /// pattern that is a name itself or `_`, which one name says.
+    fn whole_name_check(&self, item: NamedItem) -> Option<Diagnostic> {
+        let Self { tree, source, file, .. } = *self;
+        let name = tree.slot(item.node, 0)?;
+        let pattern = tree.slot(item.node, 1)?;
+        let text = |node: NodeIndex| String::from_utf8_lossy(tree.tokens.text(tree.main_token(node), source));
+        let (name_bytes, pattern_bytes) = (tree.byte_range(name), tree.byte_range(pattern));
+        let label = format!("`{}` would name the whole value", text(name));
+        let report = |message: &str, label: String, help: &str, applicability: Applicability, removed: Range<u32>| {
+            Diagnostic::error(Code::PatternNameInvalid, message)
+                .with_primary(Span::new(file, name_bytes.start, pattern_bytes.end), label)
+                .with_note("`name @ pattern` binds the whole value that the pattern matches")
+                .with_help(help)
+                .with_edit(applicability, Span::new(file, removed.start, removed.end), "")
+        };
+        let before_pattern = name_bytes.start..pattern_bytes.start;
+        if item.place == ItemPlace::Literal {
+            let message = "a value gives no name with `@`";
+            return Some(report(message, label, "write the value alone", Applicability::Suggested, before_pattern));
+        }
+        if item.place == ItemPlace::Tested {
+            let message = "`is` binds no name";
+            return Some(report(message, label, "test the pattern alone", Applicability::Certain, before_pattern));
+        }
+        if text(name) == "_" {
+            let label = "names nothing".to_owned();
+            return Some(report(
+                "`_` is no name",
+                label,
+                "write the pattern alone",
+                Applicability::Certain,
+                before_pattern,
+            ));
+        }
+        let is_seen = |kind: ConstantKind| item.place.matches_constants() && self.constant_seen(pattern, kind);
+        if tree.kind(pattern) != NodeKind::Identifier || is_seen(ConstantKind::Declared) {
+            return None;
+        }
+        let label = format!("`{}` alone takes the same value", text(name));
+        let is_unsure = is_seen(ConstantKind::Expanded);
+        let applicability = if is_unsure { Applicability::Suggested } else { Applicability::Certain };
+        let after_name = name_bytes.end..pattern_bytes.end;
+        Some(report(
+            "`@` over a pattern that takes every value",
+            label,
+            "write the one name",
+            applicability,
+            after_name,
+        ))
+    }
 }
 
 /// What is wrong with `field as name`, which `renames`, or `field = name`, `None` for one R-212 allows.
@@ -4984,6 +5277,7 @@ pub fn names_bound<'source>(
             NodeKind::Identifier => take(tree.tokens.text(tree.main_token(name), source)),
             NodeKind::CompileTime => patterns.extend(tree.slot(name, 0)),
             NodeKind::Rename | NodeKind::Literal => patterns.extend(tree.slot(name, 1)),
+            NodeKind::WholePattern => patterns.extend(tree.slot(name, 0).into_iter().chain(tree.slot(name, 1))),
             NodeKind::Chain => patterns.extend(tree.child_last(name)),
             NodeKind::ItemList | NodeKind::Tuple | NodeKind::Paren => patterns.extend(tree.children(name)),
             _ => {}
@@ -5504,11 +5798,11 @@ mod tests {
 
     #[test]
     fn what_stands_whole_is_no_operand_and_takes_no_suffix() {
-        for value in ["switch a { case _ { 1 } } + 2", "1 + retry 3 { }", "{ a }-b", "fn() { }(1)", "{ a }.b"] {
+        for value in ["switch a { case _: { 1 }; } + 2", "1 + retry 3 { }", "{ a }-b", "fn() { }(1)", "{ a }.b"] {
             let body = format!("const x := {value};");
             assert!(statements(&body).1.contains(&Code::UnexpectedToken), "{body:?}");
         }
-        assert_eq!(expression("(switch a { case _ { 1 } }) + 2").matches("(chain (paren (switch").count(), 1);
+        assert_eq!(expression("(switch a { case _: { 1 }; }) + 2").matches("(chain (paren (switch").count(), 1);
     }
 
     #[test]
@@ -5627,7 +5921,7 @@ mod tests {
     #[test]
     fn switch_scrutinee_and_patterns_end_at_a_brace() {
         assert_eq!(
-            statement("switch shape { case .a(x), .b if x > 1 and let .some(y) := f(x) { y } case _ {} }"),
+            statement("switch shape { case .a(x), .b if x > 1 and let .some(y) := f(x): { y }; case _: {}; }"),
             "(expression_statement (switch identifier:shape (case (call enum_literal:. (argument_list identifier:x)) \
              enum_literal:. (guard (chain identifier:x infix:> number:1) (let_operand (call enum_literal:. \
              (argument_list identifier:y)) (call identifier:f (argument_list identifier:x)))) (block \
@@ -5925,7 +6219,7 @@ mod tests {
     #[test]
     fn bad_input_becomes_error_nodes_with_diagnostics() {
         let bodies =
-            ["const x := (1 2;\n}", "}}}", "fn ( { [ ;", "switch x { 1 2 case _ {} }", "const := ;", "@", "x.;"];
+            ["const x := (1 2;\n}", "}}}", "fn ( { [ ;", "switch x { 1 2 case _: {}; }", "const := ;", "@", "x.;"];
         for body in bodies.into_iter().chain(["a + ;", "f(a b, c)", "struct { a }", "switch x ) case"]) {
             let source = format!("scope main;\n{body}");
             let tree = parse(source.as_bytes(), FileId(0), "main");
@@ -6121,7 +6415,7 @@ mod tests {
             ("while x < 5. limit iterations 3 {}", "while x < 5.0 limit iterations 3 {}"),
             ("loop limit iterations 5. { }", "loop limit iterations 5.0 { }"),
             ("switch 5. { }", "switch 5.0 { }"),
-            ("switch x { case 5. { } }", "switch x { case 5.0 { } }"),
+            ("switch x { case 5.: { }; }", "switch x { case 5.0: { }; }"),
         ] {
             let source = body_source;
             let dot = source(wrong).find("5.").unwrap_or_default() + 1;
@@ -6194,7 +6488,7 @@ mod tests {
         "if x { }",
         "for y in z { }",
         "while x { }",
-        "switch x { case 1 { } }",
+        "switch x { case 1: { }; }",
         "loop { }",
         "block:a { }",
         "return x;",
@@ -6449,7 +6743,7 @@ mod tests {
     #[test]
     fn statements_end_with_a_semicolon_unless_they_end_in_a_block() {
         assert!(statements("x = 1").1.contains(&Code::UnexpectedToken));
-        assert!(statements("switch x { case _ {} }\nloop { }\nblock:b { }\n[a] { }\n").1.is_empty());
+        assert!(statements("switch x { case _: {}; }\nloop { }\nblock:b { }\n[a] { }\n").1.is_empty());
         assert!(statements("const f := fn() { 1 };").1.is_empty(), "a block's last expression is its value");
         assert_eq!(statements(";").1, [Code::UnexpectedToken]);
         let source = b"scope main;\nloop { };\n";

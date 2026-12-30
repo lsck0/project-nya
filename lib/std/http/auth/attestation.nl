@@ -197,13 +197,13 @@ const instant_of := fn(seconds: u64) -> ?time.Instant {
 
 const bytes_read := fn($COUNT: u64, source: String, memory: *mut arena.Arena) -> Result(u8[COUNT], ReadError) {
     let decoded := switch encoding.base64url_decode(source, memory) {
-        case .value(bytes) { bytes }
-        case .error(.malformed(_)) {
+        case .value(bytes): { bytes };
+        case .error(.malformed(_)): {
             return .error(.malformed);
-        }
-        case .error(.out_of_memory) {
+        };
+        case .error(.out_of_memory): {
             return .error(.out_of_memory);
-        }
+        };
     };
     if decoded.count != COUNT {
         return .error(.malformed);

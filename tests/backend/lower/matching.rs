@@ -55,10 +55,10 @@ const matched := fn(left: u32, right: u32) -> u32 {
 
 const measure := fn(shape: Shape) -> u32 {
     return switch shape {
-        case .circle(radius) { radius }
-        case .pair((large, _)) { large }
-        case .maybe(_) { 3 }
-        case .none { 0 }
+        case .circle(radius): { radius };
+        case .pair((large, _)): { large };
+        case .maybe(_): { 3 };
+        case .none: { 0 };
     };
 };
 
@@ -412,7 +412,7 @@ impl Program<'_> {
                 }
                 sum = sum_text(&sum, &digest);
             }
-            arms.push_str(&format!("        case {}{guard} {{ {sum} }}\n", patterns.join(", ")));
+            arms.push_str(&format!("        case {}{guard}: {{ {sum} }};\n", patterns.join(", ")));
         }
         arms
     }
@@ -469,10 +469,10 @@ impl Program<'_> {
                 body.push_str("    return switch value {\n");
                 for (variant, payload) in self.unions[*union].clone().iter().enumerate() {
                     let arm = match payload {
-                        None => format!("case .v{variant} {{ {} }}", variant + 11),
+                        None => format!("case .v{variant}: {{ {} }};", variant + 11),
                         Some(payload) => {
                             let digest = self.digest_text(payload, "held", functions);
-                            format!("case .v{variant}(held) {{ {} }}", sum_text(&(variant + 11).to_string(), &digest))
+                            format!("case .v{variant}(held): {{ {} }};", sum_text(&(variant + 11).to_string(), &digest))
                         }
                     };
                     writeln!(body, "        {arm}").expect("a string is written");
@@ -481,8 +481,11 @@ impl Program<'_> {
             }
             Kind::OptionalPointer(pointee) => {
                 let digest = sum_text("12", &self.digest_text(pointee, "held", functions));
-                writeln!(body, "    return switch value {{ case .none {{ 11 }} case .some(held) {{ {digest} }} }};")
-                    .expect("a string is written");
+                writeln!(
+                    body,
+                    "    return switch value {{ case .none: {{ 11 }}; case .some(held): {{ {digest} }}; }};"
+                )
+                .expect("a string is written");
             }
             Kind::Truth | Kind::Byte | Kind::Pointer(_) => {}
         }
@@ -662,11 +665,11 @@ const Outer := union { left: Inner; right: Inner; none; };
 
 const letter := fn(outer: Outer) -> s32 {
     return switch outer {
-        case .left(.long(true)) { 65 }
-        case .right(.empty), .none { 66 }
-        case .left(.empty) { 67 }
-        case .right(.long(_)) { 68 }
-        case .left(.long(false)) { 69 }
+        case .left(.long(true)): { 65 };
+        case .right(.empty), .none: { 66 };
+        case .left(.empty): { 67 };
+        case .right(.long(_)): { 68 };
+        case .left(.long(false)): { 69 };
     };
 };
 
@@ -695,29 +698,29 @@ const Shape := union { circle: u32; square: u32; empty; };
 
 const nested := fn(shape: ?*Shape) -> s32 {
     return switch shape {
-        case .some(.circle(7)) { 65 }
-        case .some(.circle(_)) { 66 }
-        case .some(.square(_)) { 67 }
-        case .some(.empty) { 68 }
-        case .none { 69 }
+        case .some(.circle(7)): { 65 };
+        case .some(.circle(_)): { 66 };
+        case .some(.square(_)): { 67 };
+        case .some(.empty): { 68 };
+        case .none: { 69 };
     };
 };
 
 const beside := fn(pair: (?*u32, b8)) -> s32 {
     return switch pair {
-        case (.none, true) { 70 }
-        case (.some(number), true) if *number == 7 { 71 }
-        case (.some(_), _) { 72 }
-        case (.none, false) { 73 }
+        case (.none, true): { 70 };
+        case (.some(number), true) if *number == 7: { 71 };
+        case (.some(_), _): { 72 };
+        case (.none, false): { 73 };
     };
 };
 
 const guarded := fn(first: ?*u32, second: ?*u32) -> s32 {
     return switch first {
-        case .some(left) if let .some(right) := second { if *left == *right { 74 } else { 75 } }
-        case .some(_) { 76 }
-        case .none if let .none := second { 77 }
-        case .none { 78 }
+        case .some(left) if let .some(right) := second: { if *left == *right { 74 } else { 75 } };
+        case .some(_): { 76 };
+        case .none if let .none := second: { 77 };
+        case .none: { 78 };
     };
 };
 
@@ -752,20 +755,20 @@ fn a_null_from_c_is_none_in_every_holder() {
          const Held := struct { count: u32; found: ?*u8; };\n\n\
          const Choice := union { empty; first: ?*u8; second: ?*u8; };\n\n\
          const in_tuple := fn(pair: (u32, ?*u8)) -> s32 {\n    \
-         return switch pair { case (_, .none) { 1 } case (3, .some(98)) { 2 } case (_, .some(_)) { 4 } };\n};\n\n\
+         return switch pair { case (_, .none): { 1 }; case (3, .some(98)): { 2 }; case (_, .some(_)): { 4 }; };\n};\n\n\
          const in_struct := fn(held: *Held) -> s32 {\n    \
-         return switch held.found { case .none { 1 } case .some(98) { 2 } case .some(_) { 4 } };\n};\n\n\
+         return switch held.found { case .none: { 1 }; case .some(98): { 2 }; case .some(_): { 4 }; };\n};\n\n\
          const in_union := fn(choice: Choice) -> s32 {\n    return switch choice {\n        \
-         case .second(.none) { 1 }\n        case .second(.some(98)) { 2 }\n        case .second(.some(_)) { 4 }\n        \
-         case .first(_) { 5 }\n        case .empty { 6 }\n    };\n};\n\n\
+         case .second(.none): { 1 };\n        case .second(.some(98)): { 2 };\n        case .second(.some(_)): { 4 };\n        \
+         case .first(_): { 5 };\n        case .empty: { 6 };\n    };\n};\n\n\
          const looked_up := fn(character: s32) -> Result(?*u8, union { refused; }) {\n    \
          if character == 0 { return .error(.refused); }\n    return strchr(\"abc\", character);\n};\n\n\
          const in_result := fn(result: Result(?*u8, union { refused; })) -> s32 {\n    return switch result {\n        \
-         case .value(.none) { 1 }\n        case .value(.some(98)) { 2 }\n        case .value(.some(_)) { 4 }\n        \
-         case .error(.refused) { 7 }\n    };\n};\n\n\
+         case .value(.none): { 1 };\n        case .value(.some(98)): { 2 };\n        case .value(.some(_)): { 4 };\n        \
+         case .error(.refused): { 7 };\n    };\n};\n\n\
          const in_optional := fn(outer: ??*u8) -> s32 {\n    return switch outer {\n        \
-         case .none { 8 }\n        case .some(.none) { 1 }\n        case .some(.some(98)) { 2 }\n        \
-         case .some(.some(_)) { 4 }\n    };\n};\n",
+         case .none: { 8 };\n        case .some(.none): { 1 };\n        case .some(.some(98)): { 2 };\n        \
+         case .some(.some(_)): { 4 };\n    };\n};\n",
         "    let absent := strchr(\"abc\", 122);\n    let present := strchr(\"abc\", 98);\n    \
          let held_absent: Held = .{ count = 3, found = absent };\n    \
          let held_present: Held = .{ count = 3, found = present };\n    \
@@ -804,10 +807,10 @@ const name_taken := fn(into: Step) -> String {
     let mut step: Step = .second;
     let at := &mut step;
     return switch at {
-        case .first { \"first\" }
-        case .second if change(at, into) { \"changed\" }
-        case .second { \"second\" }
-        case .third { \"third\" }
+        case .first: { \"first\" };
+        case .second if change(at, into): { \"changed\" };
+        case .second: { \"second\" };
+        case .third: { \"third\" };
     };
 };
 
@@ -841,19 +844,19 @@ fn a_variant_without_a_value_from_c_takes_its_arm_or_traps() {
                  const Outcome := union { stuck: noreturn; done: u32; };\n\n\
                  const Paired := union { pair: (u32, noreturn); done: u32; };\n\n\
                  const written := fn(outcome: *Outcome) -> s32 {\n    \
-                 return switch outcome { case .done(_) { 1 } case .stuck(_) { 2 } };\n};\n\n\
+                 return switch outcome { case .done(_): { 1 }; case .stuck(_): { 2 }; };\n};\n\n\
                  const named := fn(outcome: *Outcome) -> s32 {\n    \
-                 return switch outcome { case .done(_) { 1 } case .stuck(reason) { 20 } };\n};\n\n\
+                 return switch outcome { case .done(_): { 1 }; case .stuck(reason): { 20 }; };\n};\n\n\
                  const wildcard := fn(outcome: *Outcome) -> s32 {\n    \
-                 return switch outcome { case .done(_) { 1 } case _ { 200 } };\n};\n\n\
+                 return switch outcome { case .done(_): { 1 }; case _: { 200 }; };\n};\n\n\
                  const whole := fn(paired: *Paired) -> s32 {\n    \
-                 return switch paired { case .done(_) { 1 } case .pair(_) { 2000 } };\n};\n\n\
+                 return switch paired { case .done(_): { 1 }; case .pair(_): { 2000 }; };\n};\n\n\
                  const left_out := fn(outcome: *Outcome) -> s32 {\n    \
-                 return switch outcome { case .done(_) { 1 } };\n};\n\n\
+                 return switch outcome { case .done(_): { 1 }; };\n};\n\n\
                  const looks_inside := fn(paired: *Paired) -> s32 {\n    \
-                 return switch paired { case .done(_) { 1 } case .pair((0, _)) { 2 } case .pair(_) { 3 } };\n};\n\n\
+                 return switch paired { case .done(_): { 1 }; case .pair((0, _)): { 2 }; case .pair(_): { 3 }; };\n};\n\n\
                  const guard_looks_inside := fn(paired: *Paired) -> s32 {\n    \
-                 return switch paired { case _ if let .pair((0, _)) := paired { 2 } case _ { 3 } };\n};\n",
+                 return switch paired { case _ if let .pair((0, _)) := paired: { 2 }; case _: { 3 }; };\n};\n",
                 &format!(
                     "    let outcome := outcome_zeroed(1, 8);\n    \
                      let sum := written(outcome) + named(outcome) + wildcard(outcome) + whole(pair_zeroed(1, 8));\n    \

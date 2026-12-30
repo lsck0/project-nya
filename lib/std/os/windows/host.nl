@@ -50,31 +50,31 @@ const registry_value: fn(
 
 pub const fact := fn(_: *mut platform.Table, asked: platform.Fact, into: Slice(*mut u8)) -> ?u64 {
     return switch asked {
-        case .processor { .some(processor.name(into)) }
-        case .distribution { .some(distribution_name(into)) }
+        case .processor: { .some(processor.name(into)) };
+        case .distribution: { .some(distribution_name(into)) };
         // The build number of the distribution is the only version a kernel here has.
-        case .kernel { .some(processor.text_write("Windows NT".bytes(), into)) }
-        case .name {
+        case .kernel: { .some(processor.text_write("Windows NT".bytes(), into)) };
+        case .name: {
             let mut count := convert.saturate(u32, into.count);
             if computer_name(into.start, &mut count) != 0 { .some(count) } else { .none }
-        }
+        };
     };
 };
 
 pub const measure := fn(table: *mut platform.Table, asked: platform.Measure) -> ?u64 {
     return switch asked {
-        case .processor_count { .some(start.processor_count()) }
-        case .processor_idle_count { processor_idle_count(table.times_started) }
-        case .memory_bytes {
+        case .processor_count: { .some(start.processor_count()) };
+        case .processor_idle_count: { processor_idle_count(table.times_started) };
+        case .memory_bytes: {
             let mut status: MemoryStatus = .{};
             if memory_status(&mut status) != 0 and status.physical_bytes > 0 {
                 .some(status.physical_bytes)
             } else {
                 .none
             }
-        }
+        };
         // DXGI alone knows it, which is a library more for one line of a report.
-        case .graphics_memory_bytes { .none }
+        case .graphics_memory_bytes: { .none };
     };
 };
 

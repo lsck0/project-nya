@@ -199,34 +199,34 @@ const effect_write := fn(connection: db.Connection, name: String, effect: *rules
     let memberships := orm.Table.bind(MembershipRow, connection);
     let overwrites := orm.Table.bind(OverwriteRow, connection);
     switch effect {
-        case .role_added(role) {
+        case .role_added(role): {
             let mut row := role_row(name, role);
             roles.insert(&mut row)!;
-        }
-        case .role_edited(edited) {
+        };
+        case .role_edited(edited): {
             // `seed` writes over the row of that key. `@everyone` has none until it is first edited.
             let row := role_row(name, &edited.after);
             roles.seed(slice_of(&row))!;
-        }
-        case .role_removed(removed) {
+        };
+        case .role_removed(removed): {
             let role := number_write(removed.role.id);
             roles.delete(role_key(name, removed.role.id))!;
             _ = memberships.delete_where(
                 orm.where(MembershipRow, .table_name, .equal, name).where(.role, .equal, role),
             )!;
             _ = overwrites.delete_where(orm.where(OverwriteRow, .table_name, .equal, name).where(.role, .equal, role))!;
-        }
-        case .role_granted(membership) {
+        };
+        case .role_granted(membership): {
             // A role may be granted twice.
             let row := membership_row(name, membership);
             memberships.seed(slice_of(&row))!;
-        }
-        case .role_revoked(membership) {
+        };
+        case .role_revoked(membership): {
             // And revoked from one who does not hold it.
             let key := membership_row(name, membership).key;
             _ = memberships.delete_where(orm.where(MembershipRow, .key, .equal, key))!;
-        }
-        case .subject_forbidden(forbidden) {
+        };
+        case .subject_forbidden(forbidden): {
             let table := orm.Table.bind(ForbiddenRow, connection);
             let subject := f"{forbidden.subject}";
             let row: ForbiddenRow = .{
@@ -240,8 +240,8 @@ const effect_write := fn(connection: db.Connection, name: String, effect: *rules
             } else {
                 table.seed(slice_of(&row))!;
             }
-        }
-        case .overwrite_set(set) {
+        };
+        case .overwrite_set(set): {
             let resource := f"{set.resource}";
             let mut row: OverwriteRow = .{
                 key = "",
@@ -253,22 +253,22 @@ const effect_write := fn(connection: db.Connection, name: String, effect: *rules
                 deny = f"{set.after.deny}",
             };
             switch &set.target {
-                case .role(id) {
+                case .role(id): {
                     row.role = .some(number_write(*id));
                     row.key = f"{prefix(name)}{prefix(resource)}role:{id}";
-                }
-                case .subject(subject) {
+                };
+                case .subject(subject): {
                     row.subject = .some(f"{subject}");
                     row.key = f"{prefix(name)}{prefix(resource)}subject:{subject}";
-                }
+                };
             }
             if set.after.is_empty() {
                 _ = overwrites.delete_where(orm.where(OverwriteRow, .key, .equal, row.key))!;
             } else {
                 overwrites.seed(slice_of(&row))!;
             }
-        }
-        case .owner_set(set) {
+        };
+        case .owner_set(set): {
             let owners := orm.Table.bind(OwnerRow, connection);
             if let .some(owner) := &set.after {
                 let row: OwnerRow = .{ key = prefix(name), table_name = name, subject = f"{owner}" };
@@ -276,7 +276,7 @@ const effect_write := fn(connection: db.Connection, name: String, effect: *rules
             } else {
                 _ = owners.delete_where(orm.where(OwnerRow, .key, .equal, prefix(name)))!;
             }
-        }
+        };
     }
 };
 
@@ -323,8 +323,8 @@ const entry_row := fn(name: String, entry: *rules.Entry) -> EntryRow {
         number = convert.exact(s64, entry.number),
         at = entry.at,
         actor = switch &entry.actor {
-            case .program { .none }
-            case .subject(subject) { .some(f"{subject}") }
+            case .program: { .none };
+            case .subject(subject): { .some(f"{subject}") };
         },
         change = f"{meta.variant(entry.effect)}"[1..],
     };
@@ -332,29 +332,29 @@ const entry_row := fn(name: String, entry: *rules.Entry) -> EntryRow {
         row.role = .some(number_write(role));
     }
     switch &entry.effect {
-        case .role_added(role) { row.after = role_words(role); }
-        case .role_edited(edited) {
+        case .role_added(role): { row.after = role_words(role); };
+        case .role_edited(edited): {
             row.before = role_words(&edited.before);
             row.after = role_words(&edited.after);
-        }
-        case .role_removed(removed) {
+        };
+        case .role_removed(removed): {
             row.before = f"{role_words(&removed.role)}; {removed.subjects} subjects, {removed.overwrites} overwrites";
-        }
-        case .role_granted(membership), .role_revoked(membership) { row.subject = .some(f"{membership.subject}"); }
-        case .subject_forbidden(forbidden) {
+        };
+        case .role_granted(membership), .role_revoked(membership): { row.subject = .some(f"{membership.subject}"); };
+        case .subject_forbidden(forbidden): {
             row.subject = .some(f"{forbidden.subject}");
             row.before = f"forbids [{forbidden.before}]";
             row.after = f"forbids [{forbidden.after}]";
-        }
-        case .overwrite_set(set) {
+        };
+        case .overwrite_set(set): {
             row.resource = .some(f"{set.resource}");
             if let .subject(subject) := &set.target {
                 row.subject = .some(f"{subject}");
             }
             row.before = f"allows [{set.before.allow}], denies [{set.before.deny}]";
             row.after = f"allows [{set.after.allow}], denies [{set.after.deny}]";
-        }
-        case .owner_set(set) {
+        };
+        case .owner_set(set): {
             if let .some(before) := &set.before {
                 row.before = f"{before}";
             }
@@ -362,7 +362,7 @@ const entry_row := fn(name: String, entry: *rules.Entry) -> EntryRow {
                 row.subject = .some(f"{after}");
                 row.after = f"{after}";
             }
-        }
+        };
     }
     return row;
 };
@@ -448,9 +448,9 @@ const OverwriteRow.read := fn(row: *OverwriteRow) -> Result(rules.Row, error.Err
         return .error(unreadable(row.key, "the resource"));
     };
     let target: rules.Target = switch (row.role, row.subject) {
-        case (.some(role), .none) { .role(role_read(role, row.key)!) }
-        case (.none, .some(subject)) { .subject(subject_read(subject)!) }
-        case (.some(_), .some(_)), (.none, .none) { return .error(unreadable(row.key, "whom it is about")); }
+        case (.some(role), .none): { .role(role_read(role, row.key)!) };
+        case (.none, .some(subject)): { .subject(subject_read(subject)!) };
+        case (.some(_), .some(_)), (.none, .none): { return .error(unreadable(row.key, "whom it is about")); };
     };
     let overwrite: rules.Overwrite = .{ allow = set_read(row.allow, row.key)!, deny = set_read(row.deny, row.key)! };
     return .overwrite(.{ resource, target, overwrite });
@@ -458,11 +458,11 @@ const OverwriteRow.read := fn(row: *OverwriteRow) -> Result(rules.Row, error.Err
 
 const set_read := fn(words: String, key: String) -> Result(rules.Set, error.Error) {
     return switch rules.Set.parse(words) {
-        case .value(permissions) { .value(permissions) }
-        case .error(.unknown(word)) {
+        case .value(permissions): { .value(permissions) };
+        case .error(.unknown(word)): {
             .error(unreadable(key, f"the permission {word}, which the program no longer has"))
-        }
-        case .error(.malformed) { .error(unreadable(key, "its set")) }
+        };
+        case .error(.malformed): { .error(unreadable(key, "its set")) };
     };
 };
 

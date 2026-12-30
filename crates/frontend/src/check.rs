@@ -605,7 +605,7 @@ fn binding_spans(db: Db<'_>, view: &View<'_>, node: NodeIndex, declaration: Decl
         Some(path) => path.iter().map(|name| name.span).collect(),
         None => Vec::new(),
     };
-    if view.kind(name) != NodeKind::Literal {
+    if !matches!(view.kind(name), NodeKind::Literal | NodeKind::WholePattern) {
         return Some(BindingSpans { name: view.span(name), path: base });
     }
     let bindings = queries::pattern_bindings(view.tree, view.source, name)?;
@@ -877,7 +877,8 @@ pub struct Block {
     pub value: Option<u32>,
 }
 
-/// What a value is matched against, R-212. The type of the value is `CheckedBody::pattern_types`'.
+/// What a value is matched against, R-212. The type of the value is `CheckedBody::pattern_types`'. A `Whole` is a
+/// `name @ pattern`: a `Bind` or a `Point`, and the pattern, both of the same value.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Pattern {
     /// `_`.
@@ -898,6 +899,10 @@ pub enum Pattern {
     Parts([u32; 2]),
     /// A pointer, by a pattern of what it points to.
     Pointee(u32),
+    Whole {
+        name: u32,
+        pattern: u32,
+    },
 }
 
 /// A `case`: its patterns, a range of `CheckedBody::patterns`, all of which bind the same locals, its guard, a range of
@@ -1008,6 +1013,7 @@ impl CheckedBody {
             Pattern::Integer(index) => Some(self.integers[index as usize]),
             Pattern::Boolean(value) => Some(u128::from(value)),
             Pattern::Variant { index, .. } => Some(u128::from(index)),
+            Pattern::Whole { pattern, .. } => self.pattern_value(self.patterns[pattern as usize]),
         }
     }
 
@@ -1945,6 +1951,7 @@ impl BodyChecker<'_> {
             NodeKind::Annotated => harness::not_supported("P7"),
             NodeKind::Asm => harness::not_supported("P8"),
             NodeKind::Rename => self.rename_refuse(node),
+            NodeKind::WholePattern => self.whole_name_refuse(node),
             kind => panic!("the parser puts no `{}` node where a value stands", kind.name()),
         }
     }

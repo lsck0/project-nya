@@ -399,12 +399,12 @@ const State.configure := fn(state: *mut State, options: CreateOptions) -> Result
         chosen.synchronous.or(if chosen.journal == .write_ahead { .normal } else { .full }),
     );
     let journal := switch chosen.journal {
-        case .write_ahead { "wal" }
-        case .rollback { "delete" }
+        case .write_ahead: { "wal" };
+        case .rollback: { "delete" };
     };
     let flush := switch synchronous {
-        case .normal { "normal" }
-        case .full { "full" }
+        case .normal: { "normal" };
+        case .full: { "full" };
     };
     let kibibytes := math.max(chosen.cache_bytes / 1024, 1);
     // The first one that reads the file, so a wrong key shows here.
@@ -910,15 +910,15 @@ const start_of := fn(bytes: Slice(*u8)) -> *u8 {
 const bind := fn(handle: *mut sqlite.sqlite3_stmt, place: c_int, value: queries.Value) -> c_int {
     // Nothing is copied: the values outlive the statement, which forgets them when it closes.
     return switch value {
-        case .null { sqlite.sqlite3_bind_null(handle, place) }
-        case .integer(number) { sqlite.sqlite3_bind_int64(handle, place, number) }
-        case .real(number) { sqlite.sqlite3_bind_double(handle, place, number) }
-        case .text(words) {
+        case .null: { sqlite.sqlite3_bind_null(handle, place) };
+        case .integer(number): { sqlite.sqlite3_bind_int64(handle, place, number) };
+        case .real(number): { sqlite.sqlite3_bind_double(handle, place, number) };
+        case .text(words): {
             let bytes := words.bytes();
             sqlite.sqlite3_bind_text64(handle, place, start_of(bytes), bytes.count, .none, sqlite.SQLITE_UTF8)
-        }
-        case .blob(bytes) { sqlite.sqlite3_bind_blob64(handle, place, start_of(bytes), bytes.count, .none) }
-        case .too_large(_) { unreachable("a value SQLite cannot hold was refused before") }
+        };
+        case .blob(bytes): { sqlite.sqlite3_bind_blob64(handle, place, start_of(bytes), bytes.count, .none) };
+        case .too_large(_): { unreachable("a value SQLite cannot hold was refused before") };
     };
 };
 
@@ -1361,9 +1361,9 @@ pub const Connection.query := fn(
 const value_copy := fn(value: queries.Value, memory: *mut arena.Arena) -> Result(queries.Value, arena.OutOfMemory) {
     return .value(
         switch value {
-            case .text(words) { .text(words.copy(memory)!) }
-            case .blob(bytes) { .blob(memory.copy(bytes)!) }
-            case .null, .integer(_), .real(_), .too_large(_) { value }
+            case .text(words): { .text(words.copy(memory)!) };
+            case .blob(bytes): { .blob(memory.copy(bytes)!) };
+            case .null, .integer(_), .real(_), .too_large(_): { value };
         },
     );
 };

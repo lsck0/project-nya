@@ -27,8 +27,8 @@ pub const STACK_FRAMES_MAX: u64 = 16;
 /// Whether an error keeps the stack that made it. A capture takes about as long as a small file read, so the builds
 /// that are timed or shipped do without.
 pub const HAS_STACKS: b8 = switch build.mode {
-    case .debug, .dev, .test, .fuzz { build.target.os == .linux }
-    case .release, .bench, .profile, .coverage { false }
+    case .debug, .dev, .test, .fuzz: { build.target.os == .linux };
+    case .release, .bench, .profile, .coverage: { false };
 };
 
 /// How many errors of a thread keep their stack. The oldest are overwritten.

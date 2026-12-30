@@ -202,18 +202,18 @@ const is_settable := fn(T: type) -> b8 {
         return true;
     }
     return switch meta.kind(Inner) {
-        case .integer, .float, .boolean, .enum { true }
-        case .distinct { is_settable(meta.part_types(Inner)[0]) }
-        case _ { meta.is_attached(Inner, "parse") and not holds_pointer(Inner) }
+        case .integer, .float, .boolean, .enum: { true };
+        case .distinct: { is_settable(meta.part_types(Inner)[0]) };
+        case _: { meta.is_attached(Inner, "parse") and not holds_pointer(Inner) };
     };
 };
 
 const holds_pointer := fn(T: type) -> b8 {
     return switch meta.kind(T) {
-        case .integer, .float, .boolean, .enum { false }
-        case .distinct { holds_pointer(meta.part_types(T)[0]) }
-        case .struct { meta.fields(T) |> iter.any(fn(field) holds_pointer(field.type)) }
-        case _ { true }
+        case .integer, .float, .boolean, .enum: { false };
+        case .distinct: { holds_pointer(meta.part_types(T)[0]) };
+        case .struct: { meta.fields(T) |> iter.any(fn(field) holds_pointer(field.type)) };
+        case _: { true };
     };
 };
 
@@ -238,10 +238,10 @@ pub const is_secret_name := fn(name: String) -> b8 {
 pub const names_private := fn(given: *commands.Given) -> b8 {
     for private in PRIVATE_NAMES {
         let is_named := switch *given {
-            case .words(words) {
+            case .words(words): {
                 words |> iter.any(fn[private](word) text.contains(*word, *private))
-            }
-            case .json(written) { text.contains(written, *private) }
+            };
+            case .json(written): { text.contains(written, *private) };
         };
         if is_named {
             return true;
@@ -267,12 +267,12 @@ pub const SetError := union {
 pub const SetError.format := fn(failure: *SetError, out: *mut io.Writer, _: text.Options) -> Result(void, error.Error) {
     out.write(
         switch *failure {
-            case .unknown { "there is no such variable for you" }
-            case .fixed { "the program alone sets this variable" }
-            case .usage(usage) { usage }
-            case .broken(clause) { f"the value would break {clause}" }
-            case .no_memory_for_texts { "this program keeps no texts that a console sets" }
-            case .out_of_memory { "no memory is left to keep the value" }
+            case .unknown: { "there is no such variable for you" };
+            case .fixed: { "the program alone sets this variable" };
+            case .usage(usage): { usage };
+            case .broken(clause): { f"the value would break {clause}" };
+            case .no_memory_for_texts: { "this program keeps no texts that a console sets" };
+            case .out_of_memory: { "no memory is left to keep the value" };
         },
     )!;
 };

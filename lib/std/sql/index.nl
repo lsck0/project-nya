@@ -53,9 +53,9 @@ pub const Value.is_null := fn(value: Value) -> b8 {
 /// a query that binds such a value, since SQLite would store a NaN as null and say nothing.
 pub const Value.refusal := fn(value: Value) -> ?String {
     return switch value {
-        case .too_large(_) { .some("is larger than SQLite's 64-bit signed integer") }
-        case .real(number) { if math.is_nan(number) { .some("is a NaN, which SQLite stores as null") } else { .none } }
-        case .null, .integer(_), .text(_), .blob(_) { .none }
+        case .too_large(_): { .some("is larger than SQLite's 64-bit signed integer") };
+        case .real(number): if math.is_nan(number) { .some("is a NaN, which SQLite stores as null") } else { .none };
+        case .null, .integer(_), .text(_), .blob(_): { .none };
     };
 };
 
@@ -63,18 +63,18 @@ pub const Value.refusal := fn(value: Value) -> ?String {
 pub const Value.format := fn(value: *Value, out: *mut io.Writer, _: text.Options) -> Result(void, error.Error) {
     const SHOWN_BYTES_MAX: u64 = 64;
     switch *value {
-        case .null { out.write("null")!; }
-        case .integer(number) { out.write(f"{number}")!; }
-        case .real(number) { out.write(f"{number}")!; }
-        case .text(words) {
+        case .null: { out.write("null")!; };
+        case .integer(number): { out.write(f"{number}")!; };
+        case .real(number): { out.write(f"{number}")!; };
+        case .text(words): {
             let shown := text.truncate(words, SHOWN_BYTES_MAX);
             out.write(f"'{shown}'")!;
             if shown.count < words.count {
                 out.write(f" of {words.count} bytes")!;
             }
-        }
-        case .blob(bytes) { out.write(f"a blob of {bytes.count} bytes")!; }
-        case .too_large(number) { out.write(f"{number}, too large")!; }
+        };
+        case .blob(bytes): { out.write(f"a blob of {bytes.count} bytes")!; };
+        case .too_large(number): { out.write(f"{number}, too large")!; };
     }
 };
 
@@ -123,9 +123,9 @@ pub const b8.to_sql := fn(value: *b8) -> Value {
 
 pub const b8.from_sql := fn(value: Value) -> Result(b8, Mismatch) {
     return switch value {
-        case .integer(0) { false }
-        case .integer(1) { true }
-        case _ { .error(.mismatch) }
+        case .integer(0): { false };
+        case .integer(1): { true };
+        case _: { .error(.mismatch) };
     };
 };
 
@@ -194,8 +194,8 @@ pub const u32.from_sql := fn(value: Value) -> Result(u32, Mismatch) {
 
 pub const u64.to_sql := fn(value: *u64) -> Value {
     return switch convert.checked(s64, *value) {
-        case .some(number) { .integer(number) }
-        case .none { .too_large(*value) }
+        case .some(number): { .integer(number) };
+        case .none: { .too_large(*value) };
     };
 };
 
@@ -219,9 +219,9 @@ pub const f64.to_sql := fn(value: *f64) -> Value {
 /// A column without a type stores `2.0` as the integer it equals, so both are read.
 pub const f64.from_sql := fn(value: Value) -> Result(f64, Mismatch) {
     return switch value {
-        case .real(number) { number }
-        case .integer(number) { convert.round_nearest(f64, number) }
-        case _ { .error(.mismatch) }
+        case .real(number): { number };
+        case .integer(number): { convert.round_nearest(f64, number) };
+        case _: { .error(.mismatch) };
     };
 };
 
@@ -231,8 +231,8 @@ pub const String.to_sql := fn(value: *String) -> Value {
 
 pub const String.from_sql := fn(value: Value) -> Result(String, Mismatch) {
     return switch value {
-        case .text(words) { words }
-        case _ { .error(.mismatch) }
+        case .text(words): { words };
+        case _: { .error(.mismatch) };
     };
 };
 
@@ -242,8 +242,8 @@ pub const Slice.to_sql := fn(value: *Slice(*u8)) -> Value {
 
 pub const Slice.from_sql := fn(value: Value) -> Result(Slice(*u8), Mismatch) {
     return switch value {
-        case .blob(bytes) { bytes }
-        case _ { .error(.mismatch) }
+        case .blob(bytes): { bytes };
+        case _: { .error(.mismatch) };
     };
 };
 
@@ -260,8 +260,8 @@ pub const Option.to_sql := fn(value: *?$T) -> Value
 requires T: Bindable
 {
     return switch value {
-        case .some(inner) { inner.to_sql() }
-        case .none { .null }
+        case .some(inner): { inner.to_sql() };
+        case .none: { .null };
     };
 };
 
@@ -358,9 +358,9 @@ pub const Query.copy := fn(query: *Query, memory: *mut arena.Arena) -> Result(Qu
         let parameter := query.parameters[index];
         parameters[index] = .{
             value = switch parameter.value {
-                case .text(words) { .text(words.copy(memory)!) }
-                case .blob(bytes) { .blob(memory.copy(bytes)!) }
-                case .null, .integer(_), .real(_), .too_large(_) { parameter.value }
+                case .text(words): { .text(words.copy(memory)!) };
+                case .blob(bytes): { .blob(memory.copy(bytes)!) };
+                case .null, .integer(_), .real(_), .too_large(_): { parameter.value };
             },
             is_secret = parameter.is_secret,
         };
@@ -379,12 +379,12 @@ pub const Query.copy_into := fn(query: *Query, bytes: Slice(*mut u8), parameters
         let parameter := query.parameters[index];
         parameters[index] = .{
             value = switch parameter.value {
-                case .text(words) {
+                case .text(words): {
                     let kept := bytes_put(bytes, &mut used, words.bytes())?;
                     .text(.{ start = kept.start, count = kept.count })
-                }
-                case .blob(held) { .blob(bytes_put(bytes, &mut used, held)?) }
-                case .null, .integer(_), .real(_), .too_large(_) { parameter.value }
+                };
+                case .blob(held): { .blob(bytes_put(bytes, &mut used, held)?) };
+                case .null, .integer(_), .real(_), .too_large(_): { parameter.value };
             },
             is_secret = parameter.is_secret,
         };
@@ -422,11 +422,11 @@ pub const Query.create := fn(
 /// `text_hash` is `hash_of_text(source)`, which the literal made while compiling.
 pub const query_bound := fn(source: String, text_hash: u64, parameters: Slice(*Parameter)) -> Query {
     return switch context.temporary.copy(parameters) {
-        case .value(kept) { .{ text = source, hash = text_hash, parameters = kept } }
-        case .error(.out_of_memory) { meta.trap(
+        case .value(kept): { .{ text = source, hash = text_hash, parameters = kept } };
+        case .error(.out_of_memory): { meta.trap(
             .out_of_memory,
             "`context.temporary` has no room for a query's values",
-        ) }
+        ) };
     };
 };
 
@@ -512,8 +512,8 @@ pub const Template.problem := fn(template: *Template, written: String, is_condit
     let mut found: u64 = 0;
     loop limit iterations template.source.count + 1 {
         let token := switch syntax.token_next(template.source, offset) {
-            case .value(read) { read }
-            case .error(.malformed(wrong)) { return (template.literal_offset(wrong.offset, written), wrong.message); }
+            case .value(read): { read };
+            case .error(.malformed(wrong)): { return (template.literal_offset(wrong.offset, written), wrong.message); };
         };
         if found < marks.count and token.start > marks[found] {
             return (holes[found].offset, "a value cannot stand inside a quote or a comment; write the hole alone");
@@ -690,31 +690,31 @@ pub const LiteralError := union {
 /// what is written here stands in the statement's text, in logs and in the schema, so it must never be a secret.
 pub const Builder.write_literal := fn(builder: *mut Builder, value: Value) -> Result(void, LiteralError) {
     switch value {
-        case .null { builder.source.write("null")!; }
-        case .integer(number) {
+        case .null: { builder.source.write("null")!; };
+        case .integer(number): {
             // SQLite reads the digits of the smallest one as a real, since the sign is an operator.
             if number == s64.minimum {
                 builder.source.write("(-9223372036854775807 - 1)")!;
             } else {
                 builder.source.write(f"{number}")!;
             }
-        }
-        case .real(number) {
+        };
+        case .real(number): {
             // Infinity and NaN alone differ from themselves here.
             if number - number != 0.0 {
                 return .error(.not_a_literal);
             }
             builder.source.write(f"{number}")!;
-        }
-        case .text(words) {
+        };
+        case .text(words): {
             if text.find(words, "\0") is .some(_) {
                 return .error(.not_a_literal);
             }
             builder.source.write("'")!;
             builder.write_quoted(words)!;
             builder.source.write("'")!;
-        }
-        case .blob(bytes) {
+        };
+        case .blob(bytes): {
             builder.source.reserve(bytes.count * 2 + 3)!;
             builder.source.write("x'")!;
             let digits := HEX_DIGITS;
@@ -725,8 +725,8 @@ pub const Builder.write_literal := fn(builder: *mut Builder, value: Value) -> Re
                 builder.source.write(digits[low .. low + 1])!;
             }
             builder.source.write("'")!;
-        }
-        case .too_large(_) { return .error(.not_a_literal); }
+        };
+        case .too_large(_): { return .error(.not_a_literal); };
     }
 };
 

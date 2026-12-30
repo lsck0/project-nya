@@ -28,7 +28,7 @@ const leaf_read := fn(leaf: u32) -> u32[4] {
 /// AMD with spaces behind it.
 pub const name := fn(into: Slice(*mut u8)) -> u64 {
     return switch build.target.arch {
-        case .x86_64 {
+        case .x86_64: {
             if leaf_read(EXTENDED_LEAF_MAX)[0] < BRAND_LEAF_LAST {
                 return text_write("x86_64".bytes(), into);
             }
@@ -45,10 +45,10 @@ pub const name := fn(into: Slice(*mut u8)) -> u64 {
                 count += 1;
             }
             if count == 0 { text_write("x86_64".bytes(), into) } else { text_write(brand[..count], into) }
-        }
-        case .aarch64 { text_write("aarch64".bytes(), into) }
-        case .riscv64 { text_write("riscv64".bytes(), into) }
-        case .wasm64 { text_write("wasm64".bytes(), into) }
+        };
+        case .aarch64: { text_write("aarch64".bytes(), into) };
+        case .riscv64: { text_write("riscv64".bytes(), into) };
+        case .wasm64: { text_write("wasm64".bytes(), into) };
     };
 };
 

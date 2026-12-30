@@ -99,8 +99,8 @@ requires meta.require(find(bundle.files, name) is .some(_), f"the bundle has no 
 {
     const FOUND := find(bundle.files, name);
     return switch FOUND {
-        case .some(served) { served.url }
-        case .none { unreachable("the clause found it") }
+        case .some(served): { served.url };
+        case .none: { unreachable("the clause found it") };
     };
 };
 
@@ -279,14 +279,14 @@ const serve := fn(served: *Served, is_immutable: b8, page_policy: String, exchan
     // Before the validators: each coding is a thing of its own, with a tag of its own.
     let encoding := http.Encoding.negotiate(exchange.request.header("Accept-Encoding"), available.view());
     let bytes := switch encoding {
-        case .gzip { served.gzip }
-        case .brotli { served.brotli }
-        case _ { served.bytes }
+        case .gzip: { served.gzip };
+        case .brotli: { served.brotli };
+        case _: { served.bytes };
     };
     let etag := switch encoding {
-        case .gzip { served.etag_gzip }
-        case .brotli { served.etag_brotli }
-        case _ { served.etag_identity }
+        case .gzip: { served.etag_gzip };
+        case .brotli: { served.etag_brotli };
+        case _: { served.etag_identity };
     };
 
     let mut status: http.Status = .not_modified;

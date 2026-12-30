@@ -27,15 +27,15 @@ pub const draw := fn(view: *mut window.Window) {
     let before := canvas.state_set(.{ layer = s32.maximum });
     let size := canvas.size();
     switch overlay.kind {
-        case .fade_out, .fade_in {
+        case .fade_out, .fade_in: {
             let area: Rect = .{ width = size.x, height = size.y };
             shapes.rectangle(view, area, .{ color = faded(overlay.color, overlay.covered) });
-        }
-        case .wipe_out, .wipe_in {
+        };
+        case .wipe_out, .wipe_in: {
             let area: Rect = .{ width = size.x * overlay.covered, height = size.y };
             shapes.rectangle(view, area, .{ color = overlay.color });
-        }
-        case .iris { iris_draw(view, &overlay, size); }
+        };
+        case .iris: { iris_draw(view, &overlay, size); };
     }
     _ = canvas.state_set(before);
 };

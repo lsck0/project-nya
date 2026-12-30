@@ -208,9 +208,9 @@ pub const origin_is_valid := fn(origin: String) -> b8 {
 /// weight that the next one replaces.
 pub const Mailer.letter := fn(mailer: *Mailer, letter: *link.Letter) -> b8 {
     let kind: Kind = switch letter.purpose {
-        case .email_confirm { .confirm }
-        case .password_reset { .reset }
-        case .login_code { .login_code }
+        case .email_confirm: { .confirm };
+        case .password_reset: { .reset };
+        case .login_code: { .login_code };
     };
     return mailer.queue(kind, letter.to, letter.name, "", letter.token.reveal(), letter.life);
 };
@@ -232,11 +232,11 @@ pub const Mailer.reset_ask := fn(mailer: *Mailer, address: String) {
 /// `Options.notice` of `std/accounts`: `notice = fn(notice) { the_mailer().notice(notice) }`.
 pub const Mailer.notice := fn(mailer: *Mailer, notice: *people.Notice) -> b8 {
     let kind: Kind = switch notice.kind {
-        case .login_code { .login_code }
-        case .second_factor_failed { .factor_failed }
-        case .second_factor_reset { .factor_reset }
-        case .recovery_drawn { .recovery_drawn }
-        case .password_guessed { .password_guessed }
+        case .login_code: { .login_code };
+        case .second_factor_failed: { .factor_failed };
+        case .second_factor_reset: { .factor_reset };
+        case .recovery_drawn: { .recovery_drawn };
+        case .password_guessed: { .password_guessed };
     };
     return mailer.queue(kind, notice.to, notice.name, "", notice.code, notice.life);
 };
@@ -295,12 +295,12 @@ const reset_send := fn(options: *Options, asked: *Queued, object: live.Object) {
     let mark := memory.scope_begin();
     defer memory.scope_end(mark);
     let found := switch options.reset_begin(asked.to.text(), memory) {
-        case .value(letter) { letter }
-        case .error(failure) {
+        case .value(letter): { letter };
+        case .error(failure): {
             context.live.failed(object, "an account could not be looked up");
             log.warn("a wish for a new password failed", .{ failure });
             return;
-        }
+        };
     };
     let .some(letter) := found else {
         return;
@@ -316,22 +316,22 @@ const letter_send := fn(options: *Options, letter: *Queued, object: live.Object)
     defer memory.scope_end(mark);
     @trace("accounts.mail.send") {
         let sent := switch mail_of(options, letter, memory) {
-            case .value(whole) { options.post.send(options.post.state, &whole, memory) }
-            case .error(failure) { .error(failure) }
+            case .value(whole): { options.post.send(options.post.state, &whole, memory) };
+            case .error(failure): { .error(failure) };
         };
         switch sent {
-            case .value(_) {
+            case .value(_): {
                 context.live.add(object, MAILER_SENT, 1);
                 log.count("accounts.mail.sent", 1);
                 log.info("an account mail was sent", .{ kind = letter.kind });
-            }
+            };
             // Neither the address nor the link, which are personal and a key.
-            case .error(failure) {
+            case .error(failure): {
                 context.live.add(object, MAILER_FAILED, 1);
                 context.live.failed(object, "a mail could not be sent");
                 log.count("accounts.mail.failed", 1);
                 log.warn("an account mail could not be sent", .{ kind = letter.kind, failure });
-            }
+            };
         }
     }
 };
@@ -352,8 +352,8 @@ const wording_of := fn(
     let product := options.product;
     let minutes := letter.minutes;
     return switch letter.kind {
-        case .reset_asked { unreachable("`reset_send` makes a letter of it") }
-        case .confirm {
+        case .reset_asked: { unreachable("`reset_send` makes a letter of it") };
+        case .confirm: {
             .value(
                 .{
                     subject = arena.print(memory, f"Confirm your email address for {product}")!,
@@ -368,8 +368,8 @@ const wording_of := fn(
                     )!,
                 },
             )
-        }
-        case .reset {
+        };
+        case .reset: {
             .value(
                 .{
                     subject = arena.print(memory, f"Set a new {product} password")!,
@@ -384,8 +384,8 @@ const wording_of := fn(
                     )!,
                 },
             )
-        }
-        case .move_notice {
+        };
+        case .move_notice: {
             .value(
                 .{
                     subject = arena.print(memory, f"Your {product} email address is about to change")!,
@@ -397,8 +397,8 @@ const wording_of := fn(
                     after = "If that was you, there is nothing to do. If not, change your password now, which signs out every session.",
                 },
             )
-        }
-        case .login_code {
+        };
+        case .login_code: {
             .value(
                 .{
                     subject = arena.print(memory, f"Your {product} sign in code")!,
@@ -413,8 +413,8 @@ const wording_of := fn(
                     )!,
                 },
             )
-        }
-        case .factor_failed {
+        };
+        case .factor_failed: {
             .value(
                 .{
                     subject = arena.print(memory, f"Wrong codes for your {product} account")!,
@@ -426,8 +426,8 @@ const wording_of := fn(
                     after = "If that was not you, change your password now.",
                 },
             )
-        }
-        case .factor_reset {
+        };
+        case .factor_reset: {
             .value(
                 .{
                     subject = arena.print(memory, f"Your {product} second factor was taken away")!,
@@ -439,8 +439,8 @@ const wording_of := fn(
                     after = "If you did not ask for that, tell them at once.",
                 },
             )
-        }
-        case .password_guessed {
+        };
+        case .password_guessed: {
             .value(
                 .{
                     subject = arena.print(memory, f"Many failed sign ins at your {product} account")!,
@@ -452,8 +452,8 @@ const wording_of := fn(
                     after = "A long password that you use nowhere else holds. A passkey or a second factor keeps out even someone who has it.",
                 },
             )
-        }
-        case .recovery_drawn {
+        };
+        case .recovery_drawn: {
             .value(
                 .{
                     subject = arena.print(memory, f"New recovery codes for your {product} account")!,
@@ -465,7 +465,7 @@ const wording_of := fn(
                     after = "If you did not ask for that, tell them at once.",
                 },
             )
-        }
+        };
     };
 };
 

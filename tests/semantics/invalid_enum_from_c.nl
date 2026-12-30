@@ -13,7 +13,7 @@ const probe := fn() -> u32 {
     let mut mode: Mode = .idle;
     let filled := memset(&mut mode, 7, 1);
     return switch *filled {
-        case .idle { 1 }
-        case .running { 2 }
+        case .idle: { 1 };
+        case .running: { 2 };
     };
 };

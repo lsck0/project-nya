@@ -299,11 +299,11 @@ pub const backdrop_blur := fn(view: *mut window.Window, area: Rect, radius: f32,
         return;
     };
     let blurred := switch backdrop_make(canvas, sharp, area, radius, site) {
-        case .value(texture) { texture }
-        case .error(reason) {
+        case .value(texture): { texture };
+        case .error(reason): {
             canvas.drop("backdrop_blur", reason, site);
             return;
-        }
+        };
     };
     let size := canvas.size();
     let mut state := canvas.state;

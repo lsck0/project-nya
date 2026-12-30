@@ -228,14 +228,14 @@ pub const Session.answer := fn(session: *mut Session, message: Slice(*u8)) -> An
         let mut id: Id = .{};
         let replied := with context.temporary = memory { session.message_answer(message, &mut id, memory) };
         return switch replied {
-            case .value(answered) { answered }
-            case .error(failure) {
+            case .value(answered): { answered };
+            case .error(failure): {
                 // The reason is a constant of the kind of failure and stands in no memory that is emptied now.
                 log.warn("an mcp message was not answered", .{ failure = f"{failure}", bytes = message.count });
                 memory.reset();
                 let words := "the answer needs more room than there is";
                 failure_reply(id.view(), .internal, words, memory).or(.{ is_accepted = false })
-            }
+            };
         };
     }
 };
@@ -298,10 +298,10 @@ const Session.message_answer := fn(
         return failure_reply(answered, .invalid_parameters, "`params` is one object", memory);
     };
     return switch method {
-        case "initialize" { session.initialize(answered, &given, memory) }
-        case "ping" { result_reply(answered, "{}", memory) }
-        case "tools/list" { session.tools_list(answered, memory) }
-        case _ { failure_reply(answered, .unknown_method, "there is no such method", memory) }
+        case "initialize": { session.initialize(answered, &given, memory) };
+        case "ping": { result_reply(answered, "{}", memory) };
+        case "tools/list": { session.tools_list(answered, memory) };
+        case _: { failure_reply(answered, .unknown_method, "there is no such method", memory) };
     };
 };
 
@@ -340,18 +340,18 @@ const Session.initialize := fn(
 /// is rendered once and kept. A program that was started again may have other commands, so a broken connection drops it.
 const Session.tools_list := fn(session: *mut Session, id: String, memory: *mut arena.Arena) -> Replied {
     switch &session.target {
-        case .remote(client) {
+        case .remote(client): {
             if client.is_broken {
                 session.listed = .none;
             }
-        }
-        case .own(_) {}
+        };
+        case .own(_): {};
     }
     if session.listed is .none {
         session.listing.reset();
         let body := switch session.tools_render(memory) {
-            case .value(body) { body }
-            case .error(words) { return failure_reply(id, .internal, words, memory); }
+            case .value(body): { body };
+            case .error(words): { return failure_reply(id, .internal, words, memory); };
         };
         session.listed = .some(body);
     }
@@ -367,13 +367,13 @@ const Session.tools_list := fn(session: *mut Session, id: String, memory: *mut a
 const Session.tools_render := fn(session: *mut Session, memory: *mut arena.Arena) -> Result(String, String) {
     let mut known: Slice(*console.Tool) = .{};
     switch &session.target {
-        case .own(own) {
+        case .own(own): {
             let .value(tools) := console.tools(own.shell, &own.caller, memory) else {
                 return .error("the program's tools do not read");
             };
             known = tools;
-        }
-        case .remote(client) {
+        };
+        case .remote(client): {
             let options := &session.options;
             let .value(answer) := remote_request(client, .{ operation = .tools }, options.timeout, memory) else {
                 return .error("the program does not answer");
@@ -383,7 +383,7 @@ const Session.tools_render := fn(session: *mut Session, memory: *mut arena.Arena
                 return .error("the program's tools do not read");
             };
             known = tools;
-        }
+        };
     }
     let mut out := text.Buffer.create(&mut session.listing);
     let is_written := tools_write(known, &mut out);
@@ -437,8 +437,8 @@ const Session.tool_call := fn(
     let arguments := given.arguments.or(.{ text = "{}" });
     context.live.add(session.object, CALLS);
     let mut ran := switch &session.target {
-        case .own(own) { own_run(session, own, name, arguments.text) }
-        case .remote(client) { remote_run(client, name, arguments, session.options.timeout, memory) }
+        case .own(own): { own_run(session, own, name, arguments.text) };
+        case .remote(client): { remote_run(client, name, arguments, session.options.timeout, memory) };
     };
     defer session.outcome_release(&ran);
     if not ran.is_known {
@@ -485,22 +485,22 @@ const Session.outcome_release := fn(session: *Session, ran: *Outcome) {
         return;
     };
     switch &session.target {
-        case .own(own) {
+        case .own(own): {
             let shell := own.shell;
             shell.release(ticket);
-        }
-        case .remote(_) {}
+        };
+        case .remote(_): {};
     }
 };
 
 const own_run := fn(session: *Session, own: *OwnTarget, name: String, arguments: String) -> Outcome {
     let shell := own.shell;
     let ticket := switch shell.run(own.caller, .tool(.{ name, arguments })) {
-        case .value(ticket) { ticket }
-        case .error(refused) {
+        case .value(ticket): { ticket };
+        case .error(refused): {
             let is_known := not (refused is .unknown(_) or refused is .not_permitted(_));
             return .{ is_known, is_done = false, text = f"{refused}" };
-        }
+        };
     };
     // `tool_call` releases it, which cancels a command that still holds.
     let started := context.clock.elapsed();
@@ -551,7 +551,7 @@ const remote_run := fn(
     memory: *mut arena.Arena,
 ) -> Outcome {
     return switch remote_request(client, .{ operation = .call, name, arguments }, timeout, memory) {
-        case .value(answer) {
+        case .value(answer): {
             .{
                 is_known = answer.status != "unknown",
                 is_done = answer.is_done(),
@@ -559,8 +559,8 @@ const remote_run := fn(
                 data = answer.data,
                 attachments = answer.attachments,
             }
-        }
-        case .error(failure) { .{ is_done = false, text = f"the program did not answer: {failure:?}" } }
+        };
+        case .error(failure): { .{ is_done = false, text = f"the program did not answer: {failure:?}" } };
     };
 };
 

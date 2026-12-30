@@ -515,7 +515,7 @@ const sum := fn(values: Slice(*$T), pair: Pair(T)) -> T requires T: Integer {
     let mut total: T = pair.first;
     let mut walk := values.walk();
     loop limit none {
-        switch walk.next() { case .some(value) { total = total + *value; } case .none { break; } }
+        switch walk.next() { case .some(value): { total = total + *value; }; case .none: { break; }; }
     }
     return total;
 };
@@ -1327,23 +1327,23 @@ const CALL_SOURCES: &[&str] = &[
 const CONTROL_SOURCES: &[&str] = &[
     "scope main;\nconst P := struct { left: u32; right: u8; };\nconst U := union { one: u32; pair: P; none; };\n\
      const f := fn(u: U, flag: b8) -> u32 {\n    return switch u {\n        \
-     case .one(n) if n > 3 and let .pair(p) := u and p.right == 2 { p.left }\n        case .one(n) { n }\n        \
-     case .pair(p) { block:b { switch flag { case true { break b p.left; } case false {} } 1 } }\n        \
-     case .none { return 0; }\n    };\n};\n",
+     case .one(n) if n > 3 and let .pair(p) := u and p.right == 2: { p.left };\n        case .one(n): { n };\n        \
+     case .pair(p): { block:b { switch flag { case true: { break b p.left; }; case false: {}; } 1 } };\n        \
+     case .none: { return 0; };\n    };\n};\n",
     "scope main;\nconst f := fn(count: u8) -> s32 {\n    let mut total: s32 = 0;\n    loop:rows limit iterations count {\n        \
-     total = total + 1;\n        loop {\n            switch total {\n                case 1, -2 { continue rows; }\n                \
-     case n if n > 9 { break rows; }\n                case _ { break; }\n            }\n        }\n    }\n    return total;\n};\n",
+     total = total + 1;\n        loop {\n            switch total {\n                case 1, -2: { continue rows; };\n                \
+     case n if n > 9: { break rows; };\n                case _: { break; };\n            }\n        }\n    }\n    return total;\n};\n",
     "scope main;\nconst P := struct { left: u32; right: u8; };\nconst f := fn(flag: b8) -> P {\n    \
-     let p: P = switch flag { case true { .{ left = 1, right = 2 } } case _ { return .{ left = 0, right = 0 }; } };\n    \
-     block:early { switch flag { case true { break early; } case false { loop limit none {} } } }\n    return p;\n};\n",
+     let p: P = switch flag { case true: { .{ left = 1, right = 2 } }; case _: { return .{ left = 0, right = 0 }; }; };\n    \
+     block:early { switch flag { case true: { break early; }; case false: { loop limit none {} }; } }\n    return p;\n};\n",
     // Values where a pattern, a bound and a jump's value stand, which the checker reads another way than a place's.
     "scope main;\nconst P := struct { at: *u8; to: *mut u8; byte: u8; };\nconst same := fn(at: *u8) -> *u8 { return at; };\n\
-     const f := fn(p: P, v: u8, at: *u8) -> u8 {\n    switch v { case (at) { return 1; } case _ {} }\n    \
-     switch v { case p.at { return 1; } case p.byte {} case (same(at)) {} case _ if let (at) := v {} case _ {} }\n    \
-     return switch v { case (p.to) { 5 } case _ if let -1 := v { 6 } case _ { 7 } };\n};\n",
+     const f := fn(p: P, v: u8, at: *u8) -> u8 {\n    switch v { case (at): { return 1; }; case _: {}; }\n    \
+     switch v { case p.at: { return 1; }; case p.byte: {}; case (same(at)): {}; case _ if let (at) := v: {}; case _: {}; }\n    \
+     return switch v { case (p.to): { 5 }; case _ if let -1 := v: { 6 }; case _: { 7 }; };\n};\n",
     "scope main;\n@c_import const exit: fn(status: s32) -> noreturn;\nconst same := fn(x: u64) -> u64 { return x; };\n\
      const f := fn(flag: b8) -> u64 {\n    loop limit iterations ({ 3 }) { break; }\n    \
-     loop limit iterations (switch flag { case true { 3 } case false { 4 } }) { break; }\n    \
+     loop limit iterations (switch flag { case true: { 3 }; case false: { 4 }; }) { break; }\n    \
      let x: u64 = loop:a { break a 4; };\n    let y: u64 = block:a { break a same(exit(1)); };\n};\n",
 ];
 /// Programs of literals, writes, addresses, pointer reads and `meta.element`, values without bytes among them.

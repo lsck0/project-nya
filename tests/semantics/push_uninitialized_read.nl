@@ -13,14 +13,14 @@ const stepped := fn(created: arena.Arena) -> u32 {
     let mut memory := created;
     defer memory.destroy();
     return switch step(&mut memory) {
-        case .value(read) { read }
-        case .error(_) { 0 }
+        case .value(read): { read };
+        case .error(_): { 0 };
     };
 };
 
 const probe := fn() -> u32 {
     return switch arena.Arena.create(.{ capacity_bytes = 65536 }) {
-        case .value(created) { stepped(created) }
-        case .error(_) { 0 }
+        case .value(created): { stepped(created) };
+        case .error(_): { 0 };
     };
 };

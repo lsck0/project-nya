@@ -254,11 +254,11 @@ pub const LoadError.format := fn(
     options: text.Options,
 ) -> Result(void, error.Error) {
     switch *failure {
-        case .file(cause) { out.write(f"{cause}")!; }
-        case .malformed { out.write("it is no ledger of this game")!; }
-        case .broken_chain { out.write("its entries were changed after the match")!; }
-        case .other_signature { out.write("the key given did not sign it")!; }
-        case .out_of_memory(cause) { out.write(f"{cause}")!; }
+        case .file(cause): { out.write(f"{cause}")!; };
+        case .malformed: { out.write("it is no ledger of this game")!; };
+        case .broken_chain: { out.write("its entries were changed after the match")!; };
+        case .other_signature: { out.write("the key given did not sign it")!; };
+        case .out_of_memory(cause): { out.write(f"{cause}")!; };
     }
 };
 

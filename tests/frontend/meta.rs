@@ -110,15 +110,15 @@ const Walk := struct {
 
 const is_none := fn(target: ?*u32) -> b8 {
     return switch target {
-        case .some(_) { false }
-        case .none { true }
+        case .some(_): { false };
+        case .none: { true };
     };
 };
 
 const is_absent := fn(callback: ?c_fn(value: s32) -> s32) -> b8 {
     return switch callback {
-        case .some(_) { false }
-        case .none { true }
+        case .some(_): { false };
+        case .none: { true };
     };
 };
 
@@ -185,8 +185,8 @@ const Settings := struct {
 
 const is_none := fn(bound: ?u32) -> b8 {
     return switch bound {
-        case .some(_) { false }
-        case .none { true }
+        case .some(_): { false };
+        case .none: { true };
     };
 };
 
@@ -216,8 +216,8 @@ const ITEMS: u32[4] = .{ 1, 2, 3, 4 };
 
 const is_less := fn(order: Order) -> b8 {
     return switch order {
-        case .less { true }
-        case .equal, .greater { false }
+        case .less: { true };
+        case .equal, .greater: { false };
     };
 };
 
@@ -232,8 +232,8 @@ const SECOND: u32 = 2;
 
 const is_less := fn(order: Order) -> b8 {
     return switch order {
-        case .less { true }
-        case .equal, .greater { false }
+        case .less: { true };
+        case .equal, .greater: { false };
     };
 };
 ";

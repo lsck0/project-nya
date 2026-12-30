@@ -108,13 +108,13 @@ pub const History := struct {
 /// `.none` where no job has the id.
 pub const history_read := fn(store: *Store, memory: *mut arena.Arena, id: JobId) -> Result(?History, error.Error) {
     let job := switch model.job_get(store, memory, id) {
-        case .value(row) { row }
-        case .error(failure) {
+        case .value(row): { row };
+        case .error(failure): {
             if failure.name == "missing" {
                 return .value(.none);
             }
             return .error(failure);
-        }
+        };
     };
     let gate := queues.Gate.read(store, context.temporary)!;
     let is_due := job.state == .pending and job.run_at <= context.clock.now();
@@ -318,11 +318,11 @@ pub const statistics_read := fn(store: *Store, memory: *mut arena.Arena) -> Resu
         let statistics := entry_of(&mut found, row.kind)!;
         let count := convert.exact(u64, row.count);
         switch row.state {
-            case .running { statistics.running = count; }
-            case .changed { statistics.changed = count; }
-            case .undoing { statistics.undoing = count; }
-            case .dead { statistics.dead = count; }
-            case .pending, .done, .expired, .cancelled {}
+            case .running: { statistics.running = count; };
+            case .changed: { statistics.changed = count; };
+            case .undoing: { statistics.undoing = count; };
+            case .dead: { statistics.dead = count; };
+            case .pending, .done, .expired, .cancelled: {};
         }
     }
     for index in 0 .. found.items.count {
@@ -525,9 +525,9 @@ const board_state_read := fn(
         sql"select id, state, waits_for, kind, version_run, run_at, attempts, attempts_max, claim, parent, last_error
             from workflow_jobs where state = {state} order by kind, version_run, priority, run_at limit {room}",
     ) {
-        case .value(read) { read }
-        case .error(.unreadable(_)) { return .value(false); }
-        case .error(failure) { return .error(failure); }
+        case .value(read): { read };
+        case .error(.unreadable(_)): { return .value(false); };
+        case .error(failure): { return .error(failure); };
     };
     for job in read {
         let held := BoardJob.{
@@ -747,24 +747,24 @@ pub const replay := fn(queue: *queues.Queue, memory: *mut arena.Arena, id: JobId
     }
     let matched := math.min(run.position, done);
     let mut difference: ?String = switch run.attempt.halt {
-        case .changed(difference), .replaced(difference) { .some(difference) }
-        case .history_ended {
+        case .changed(difference), .replaced(difference): { .some(difference) };
+        case .history_ended: {
             if job.state == .done {
                 .some(arena.print(memory, f"the run was done after {done} steps, and the code asks for more")!)
             } else {
                 .none
             }
-        }
+        };
         // The run would end here, which it did before where the reason is the same.
-        case .refused(reason) {
+        case .refused(reason): {
             let is_known := (job.state == .dead or job.state == .undoing) and job.last_error == text.truncate(
                 reason,
                 model.ERROR_BYTES_MAX,
             );
             if is_known { .none } else { .some(arena.print(memory, f"the code refuses: {reason}")!) }
-        }
-        case .failed(reason) { .some(arena.print(memory, f"the code cannot go on: {reason}")!) }
-        case .none, .settled, .lease_lost, .cancelled { ending_difference(&run, &job, &result, done)! }
+        };
+        case .failed(reason): { .some(arena.print(memory, f"the code cannot go on: {reason}")!) };
+        case .none, .settled, .lease_lost, .cancelled: { ending_difference(&run, &job, &result, done)! };
     };
     let is_newer := job.version_run > kind.version;
     if is_newer and difference is .none {
@@ -793,14 +793,14 @@ const ending_difference := fn(
     }
     return .value(
         switch result {
-            case .error(failure) { .some(
+            case .error(failure): { .some(
                 arena.print(memory, f"the run was done, and the code fails: {failure.message}")!,
-            ) }
-            case .value(value) {
+            ) };
+            case .value(value): {
                 let recorded := model.value_get(&run.attempt.queue.store, memory, job.id, .result)!;
                 // Both are the canonical bytes of a value, and neither is shown, since it may hold a secret.
                 if slice.equal(*value, recorded) { .none } else { .some("the results differ") }
-            }
+            };
         },
     );
 };

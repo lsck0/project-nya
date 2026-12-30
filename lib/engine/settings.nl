@@ -318,11 +318,11 @@ pub const volumes_set := fn(new: Volumes) {
 
 pub const Volumes.of := fn(levels: *mut Volumes, channel: Channel) -> *mut f32 {
     return switch channel {
-        case .master { &mut levels.master }
-        case .sound { &mut levels.sound }
-        case .music { &mut levels.music }
-        case .voice { &mut levels.voice }
-        case .ui { &mut levels.ui }
+        case .master: { &mut levels.master };
+        case .sound: { &mut levels.sound };
+        case .music: { &mut levels.music };
+        case .voice: { &mut levels.voice };
+        case .ui: { &mut levels.ui };
     };
 };
 
@@ -514,14 +514,14 @@ const file_load := fn() -> Result(Loaded, saves.Error) {
     // The texts of an error stand until the frame ends.
     defer(.success) memory.scope_end(mark);
     let bytes := switch file_read(memory) {
-        case .value(bytes) { bytes }
-        case .error(.not_found) { return .missing; }
-        case .error(refusal) { return .error(refusal); }
+        case .value(bytes): { bytes };
+        case .error(.not_found): { return .missing; };
+        case .error(refusal): { return .error(refusal); };
     };
     let found := switch document_read(bytes, memory) {
-        case .value(found) { found }
-        case .error(.out_of_memory(_)) { return .error(.out_of_memory); }
-        case .error(refusal) {
+        case .value(found): { found };
+        case .error(.out_of_memory(_)): { return .error(.out_of_memory); };
+        case .error(refusal): {
             context.live.failed(context.settings_file.object, f"{refusal}");
             let kept := name_aside(bytes, memory)!;
             if not app.is_replaying() {
@@ -529,7 +529,7 @@ const file_load := fn() -> Result(Loaded, saves.Error) {
             }
             log.error("the settings cannot be read and are set aside", .{ refusal, kept });
             return .refused;
-        }
+        };
     };
     let document := &found.document;
     let mut is_kept_beside := true;
@@ -799,13 +799,13 @@ const file_save := fn() -> Result(void, saves.Error) {
     // The texts of an error stand until the frame ends.
     defer(.success) memory.scope_end(mark);
     switch saves.read_bytes(FILE, memory) {
-        case .value(bytes) {
+        case .value(bytes): {
             if context.settings_file.content != .some(hash.xxh3(bytes)) {
                 other_take(bytes, memory)!;
             }
-        }
-        case .error(.not_found) {}
-        case .error(refusal) { return .error(refusal); }
+        };
+        case .error(.not_found): {};
+        case .error(refusal): { return .error(refusal); };
     }
     let bytes := document_write(memory)!.bytes();
     saves.write_bytes(FILE, bytes)!;
@@ -818,13 +818,13 @@ const file_save := fn() -> Result(void, saves.Error) {
 const other_take := fn(bytes: Slice(*u8), memory: *mut arena.Arena) -> Result(void, saves.Error) {
     aside_copy(bytes, "it was changed by something else since it was read", memory)!;
     let found := switch document_read(bytes, memory) {
-        case .value(found) { found }
-        case .error(.out_of_memory(_)) { return .error(.out_of_memory); }
+        case .value(found): { found };
+        case .error(.out_of_memory(_)): { return .error(.out_of_memory); };
         // The copy beside is all there is of it.
-        case .error(refusal) {
+        case .error(refusal): {
             log.warn("the settings file could not be read before it was written", .{ refusal });
             return;
-        }
+        };
     };
     let ours := values_now();
     let kept := &context.settings_file.values_kept;

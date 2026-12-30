@@ -120,13 +120,13 @@ const directory := fn() -> Result(String, interprocess.Error) {
         return .error(failed(.directory, number));
     }
     return switch file.status(path, false) {
-        case .value(status) {
+        case .value(status): {
             if status.kind != file.MODE_DIRECTORY or not status.is_owned or (status.permissions & 0o077) != 0 {
                 return .error(.not_private);
             }
             .value(path)
-        }
-        case .error(.refused(number)) { .error(failed(.directory, number)) }
+        };
+        case .error(.refused(number)): { .error(failed(.directory, number)) };
     };
 };
 
@@ -172,14 +172,14 @@ pub const listen := fn(
     place: *interprocess.Endpoint,
 ) -> Result(interprocess.Handle, interprocess.Error) {
     let lock := switch file.open(lock_path(place), file.READ_WRITE | file.CREATE, SOCKET_PERMISSIONS) {
-        case .value(opened) { opened }
-        case .error(.refused(number)) { return .error(failed(.listen, number)); }
+        case .value(opened): { opened };
+        case .error(.refused(number)): { return .error(failed(.listen, number)); };
     };
     defer(.error) file.close(lock);
     switch file.range_lock(lock, 0, 1, true, false) {
-        case .value(true) {}
-        case .value(false) { return .error(.name_taken); }
-        case .error(.refused(number)) { return .error(failed(.listen, number)); }
+        case .value(true): {};
+        case .value(false): { return .error(.name_taken); };
+        case .error(.refused(number)): { return .error(failed(.listen, number)); };
     }
     // Whoever made a socket that is still there is gone, or its lock file was cleaned away under it, as in `/tmp`. Only
     // a socket left there is asked, so a listener sees such a connect in no other case.
@@ -274,10 +274,10 @@ pub const connect := fn(
         let number := code.last();
         return .error(
             switch number {
-                case code.NO_ENTRY, CONNECTION_REFUSED { .not_listening }
-                case code.DENIED, code.NOT_PERMITTED { .not_private }
-                case code.WOULD_BLOCK { .busy }
-                case _ { failed(.connect, number) }
+                case code.NO_ENTRY, CONNECTION_REFUSED: { .not_listening };
+                case code.DENIED, code.NOT_PERMITTED: { .not_private };
+                case code.WOULD_BLOCK: { .busy };
+                case _: { failed(.connect, number) };
             },
         );
     }
@@ -328,16 +328,16 @@ pub const close := fn(_: *mut platform.Table, connection: interprocess.Handle) {
 pub const names := fn(_: *mut platform.Table, into: Slice(*mut interprocess.Name)) -> Result(u64, interprocess.Error) {
     let place := directory()!;
     let mut listing := switch file.Listing.open(place) {
-        case .value(opened) { opened }
-        case .error(.refused(number)) { return .error(failed(.list, number)); }
+        case .value(opened): { opened };
+        case .error(.refused(number)): { return .error(failed(.list, number)); };
     };
     defer listing.close();
     let mut count: u64 = 0;
     loop limit none {
         let entry := switch listing.next() {
-            case .value(.some(entry)) { entry }
-            case .value(.none) { return count; }
-            case .error(.refused(number)) { return .error(failed(.list, number)); }
+            case .value(.some(entry)): { entry };
+            case .value(.none): { return count; };
+            case .error(.refused(number)): { return .error(failed(.list, number)); };
         };
         let .value(leaf) := text.from_utf8(entry) else {
             continue;

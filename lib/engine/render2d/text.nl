@@ -657,11 +657,11 @@ pub const run_of := fn(font: Font, words: String, room: f32 = 0.0) -> ?*Run {
     context.live.add(fonts.object, MISSES);
     @trace("text layout") {
         return switch run_make(opened, words, wrap) {
-            case .value(made) { run_keep(fonts, key, &made) }
-            case .error(failure) {
+            case .value(made): { run_keep(fonts, key, &made) };
+            case .error(failure): {
                 log.error("a text was not laid out", .{ words, failure = f"{failure}" });
                 .none
-            }
+            };
         };
     }
 };
@@ -1412,9 +1412,9 @@ pub const text := fn(
         let line := &run.lines[index];
         let free := options.room - convert.round_nearest(f32, line.width);
         let shift: f32 = switch options.align {
-            case .start { 0.0 }
-            case .center { free * 0.5 }
-            case .end { free }
+            case .start: { 0.0 };
+            case .center: { free * 0.5 };
+            case .end: { free };
         };
         // Letters stand relative to the run, and the lines are placed here.
         let down := convert.round_nearest(f32, index) * line_height - convert.round_nearest(f32, line.y);

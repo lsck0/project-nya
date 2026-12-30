@@ -597,7 +597,7 @@ impl BodyChecker<'_> {
         BoundPayload { local, read: self.push(Expression::Read(place), payload_type) }
     }
 
-    /// `case .variant(bound) { value }`, over a value of type `matched`.
+    /// `case .variant(bound): { value };`, over a value of type `matched`.
     pub(super) fn arm_giving_value(
         &mut self,
         matched: Type,

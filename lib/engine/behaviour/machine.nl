@@ -78,16 +78,16 @@ pub const MachineProblem.format := fn(
     _: text.Options,
 ) -> Result(void, error.Error) {
     switch *problem {
-        case .unreachable_state(state) { out.write(f"no transition leads to the state `{state}`")!; }
-        case .never_taken(index) { out.write(f"transitions[{index}] is never taken, one before it always is")!; }
-        case .negative_time(index) { out.write(f"transitions[{index}] waits for less than no time")!; }
-        case .too_deep(index) {
+        case .unreachable_state(state): { out.write(f"no transition leads to the state `{state}`")!; };
+        case .never_taken(index): { out.write(f"transitions[{index}] is never taken, one before it always is")!; };
+        case .negative_time(index): { out.write(f"transitions[{index}] waits for less than no time")!; };
+        case .too_deep(index): {
             out.write(f"the condition of transitions[{index}] nests more than {condition.DEPTH_MAX} deep")!;
-        }
-        case .reentrant_from_state(index) {
+        };
+        case .reentrant_from_state(index): {
             out.write(f"transitions[{index}] is reentrant, which only one from any state can be")!;
-        }
-        case .to_itself(index) { out.write(f"transitions[{index}] goes from a state to itself")!; }
+        };
+        case .to_itself(index): { out.write(f"transitions[{index}] goes from a state to itself")!; };
     }
 };
 

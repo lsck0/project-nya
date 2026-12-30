@@ -1177,14 +1177,14 @@ fn r143_exhaustiveness_error_shows_the_path_that_breaks_it() {
             "",
             "const code := fn(color: ?Color) -> u32 {",
             "    return switch color {",
-            "        case .some(.red) { 1 }",
-            "        case .some(.green) { 2 }",
+            "        case .some(.red): { 1 };",
+            "        case .some(.green): { 2 };",
         ];
         lines.extend(arm);
-        lines.extend(["        case .none { 0 }", "    };", "};"]);
+        lines.extend(["        case .none: { 0 };", "    };", "};"]);
         program(&lines)
     };
-    let (_, code, diagnostics) = check_run(&platform, &source(Some("        case .some(.blue) { 3 }")));
+    let (_, code, diagnostics) = check_run(&platform, &source(Some("        case .some(.blue): { 3 };")));
     assert_eq!((code, diagnostics.len()), (0, 0), "every value is covered: {diagnostics:?}");
     let (_, code, diagnostics) = check_run(&platform, &source(None));
     assert_eq!((code, diagnostics.len()), (1, 1), "`.some(.blue)` reaches no arm: {diagnostics:?}");

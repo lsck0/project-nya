@@ -7,9 +7,9 @@
 //! defer host.close();
 //! while let .some(event) := host.poll() limit none {
 //!     switch event {
-//!         case .connected(peer) { host.send(peer, .reliable, greeting)!; }
-//!         case .message((peer, message)) { answer(peer, message.bytes); }
-//!         case .disconnected((_, reason)) { log.info("a peer left", .{ reason }); }
+//!         case .connected(peer): { host.send(peer, .reliable, greeting)!; };
+//!         case .message((peer, message)): { answer(peer, message.bytes); };
+//!         case .disconnected((_, reason)): { log.info("a peer left", .{ reason }); };
 //!     }
 //! }
 //! ```
@@ -173,8 +173,8 @@ const SeatLimits.of := fn(limits: *SeatLimits, host: *net.Host) -> (u64, u32)[3]
     // A v4 address has only the one, three times over.
     let address := (4, limits.address_v4);
     return switch *host {
-        case .v4(_) { .{ address, address, address } }
-        case .v6(_) { .{ (8, limits.network_64), (7, limits.network_56), (6, limits.network_48) } }
+        case .v4(_): { .{ address, address, address } };
+        case .v6(_): { .{ (8, limits.network_64), (7, limits.network_56), (6, limits.network_48) } };
     };
 };
 
@@ -556,9 +556,9 @@ const Endpoint.events_void := fn(endpoint: *mut Endpoint, peer: Peer) {
 /// Whom an event is about, `.none` for one that is about nobody.
 const event_about := fn(event: *Event) -> ?Peer {
     return switch *event {
-        case .connected(it) { .some(it) }
-        case .message((it, _)) { .some(it) }
-        case .disconnected((it, _)) { it }
+        case .connected(it): { .some(it) };
+        case .message((it, _)): { .some(it) };
+        case .disconnected((it, _)): { it };
     };
 };
 
@@ -863,16 +863,16 @@ const Endpoint.datagrams_receive := fn(endpoint: *mut Endpoint, now: time.Durati
             return;
         };
         switch socket.receive(datagram[..]) {
-            case .value(.none) { return; }
-            case .value(.some((count, from))) {
+            case .value(.none): { return; };
+            case .value(.some((count, from))): {
                 if count > 0 and count <= datagram.count {
                     endpoint.datagram_take(datagram[0 .. count], from, now);
                 }
-            }
-            case .error(failure) {
+            };
+            case .error(failure): {
                 // Some systems report here that an earlier datagram was refused. The others still come.
                 log.debug("a datagram was not received", .{ reason = failure });
-            }
+            };
         }
     }
 };
@@ -1245,10 +1245,10 @@ const Endpoint.handshake_follow := fn(
 
 const reason_or_full := fn(byte: u8) -> Reason {
     return switch session.reason_read(byte) {
-        case .version { .version }
-        case .identity { .identity }
-        case .unsupported { .unsupported }
-        case _ { .full }
+        case .version: { .version };
+        case .identity: { .identity };
+        case .unsupported: { .unsupported };
+        case _: { .full };
     };
 };
 
@@ -1330,16 +1330,16 @@ const Endpoint.accept_follow := fn(
     }
     let host_key := answer.host_key;
     switch endpoint.seat_open(0, attempt.to, keys.key(), now) {
-        case .value(seat) { seat.identity = host_key; }
-        case .error(.unsupported) {
+        case .value(seat): { seat.identity = host_key; };
+        case .error(.unsupported): {
             endpoint.attempt_fail(.unsupported);
             return;
-        }
-        case .error(.out_of_memory) {
+        };
+        case .error(.out_of_memory): {
             log.error("no memory for the connection", .{ address = attempt.to });
             endpoint.attempt_fail(.full);
             return;
-        }
+        };
     }
     endpoint.attempt_end(meta.caller());
     context.live.state_set(endpoint.object, meta.enum_value(State.open));
@@ -1357,13 +1357,13 @@ const Endpoint.attempt_update := fn(endpoint: *mut Endpoint, now: time.Duration)
     }
     if let .some(lookup) := &attempt.lookup {
         switch lookup.poll() {
-            case .value(.none) { return; }
-            case .value(.some(found)) { attempt.to = found; }
-            case .error(failure) {
+            case .value(.none): { return; };
+            case .value(.some(found)): { attempt.to = found; };
+            case .error(failure): {
                 log.warn("the host's name did not resolve", .{ reason = failure });
                 endpoint.attempt_fail(.timeout);
                 return;
-            }
+            };
         }
         if let .error(failure) := endpoint.attempt_open(attempt, now) {
             log.warn("no socket to join with", .{ reason = failure });
@@ -1399,8 +1399,8 @@ const Endpoint.attempt_open := fn(
     now: time.Duration,
 ) -> Result(void, net.Error) {
     let host := switch attempt.to.host.family() {
-        case .v4 { net.Host.any_v4 }
-        case .v6 { net.Host.any_v6 }
+        case .v4: { net.Host.any_v4 };
+        case .v6: { net.Host.any_v6 };
     };
     let options: net.BindOptions = .{
         name = endpoint.options.name,

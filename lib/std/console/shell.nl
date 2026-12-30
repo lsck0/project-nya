@@ -289,17 +289,17 @@ pub const Refused := union {
 pub const Refused.format := fn(refused: *Refused, out: *mut io.Writer, _: text.Options) -> Result(void, error.Error) {
     out.write(
         switch *refused {
-            case .nothing { "there is no command in this" }
-            case .line(failure) { f"{failure}" }
-            case .unknown(.some(near)) { f"no command has this name, did you mean `{near}`?" }
-            case .unknown(.none) { "no command has this name, `help` lists them" }
-            case .not_permitted(name) { f"you may not run `{name}`" }
-            case .full { "too many commands stand already" }
-            case .arguments_too_long(count) {
+            case .nothing: { "there is no command in this" };
+            case .line(failure): { f"{failure}" };
+            case .unknown(.some(near)): { f"no command has this name, did you mean `{near}`?" };
+            case .unknown(.none): { "no command has this name, `help` lists them" };
+            case .not_permitted(name): { f"you may not run `{name}`" };
+            case .full: { "too many commands stand already" };
+            case .arguments_too_long(count): {
                 f"the arguments have {count} bytes, and {ARGUMENTS_BYTES_MAX} are the most"
-            }
-            case .replaying { "a recording is being replayed, which takes no command" }
-            case .out_of_memory { "no memory is left for a command" }
+            };
+            case .replaying: { "a recording is being replayed, which takes no command" };
+            case .out_of_memory: { "no memory is left for a command" };
         },
     )!;
 };
@@ -738,7 +738,7 @@ pub const Console.allows := fn(console: Console, caller: *calls.Caller, subject:
 /// The reason, for the log alone.
 const forbids := fn(console: Console, caller: *calls.Caller, subject: *Subject) -> ?String {
     switch *subject {
-        case .command(command) {
+        case .command(command): {
             if not caller.role.covers(command.role) {
                 return .some("role");
             }
@@ -748,17 +748,17 @@ const forbids := fn(console: Console, caller: *calls.Caller, subject: *Subject) 
             if caller.origin.is_remote() and not command.is_remote {
                 return .some("remote");
             }
-        }
-        case .variable(variable) {
+        };
+        case .variable(variable): {
             if not caller.role.covers(variable.role) {
                 return .some("role");
             }
-        }
-        case .notice(notice) {
+        };
+        case .notice(notice): {
             if console.holder(caller) != notice.audience {
                 return .some("audience");
             }
-        }
+        };
     }
     return program_forbids(console, caller, subject);
 };
@@ -855,17 +855,17 @@ const entry_push := fn(state: *mut State, entered: *Entered) -> Result(void, are
         unreachable("a recording has its memory");
     };
     let kept: Entered = switch *entered {
-        case .command(command) {
+        case .command(command): {
             let input: commands.Input = switch command.input {
-                case .line(source) { .line(arena.print(memory, source)!) }
-                case .tool(tool) {
+                case .line(source): { .line(arena.print(memory, source)!) };
+                case .tool(tool): {
                     .tool(.{ name = arena.print(memory, tool.name)!, arguments = arena.print(memory, tool.arguments)! })
-                }
+                };
             };
             .command(.{ caller = command.caller.copy(memory)!, input, runs_now = command.runs_now })
-        }
-        case .released(sequence) { .released(sequence) }
-        case .script(script) {
+        };
+        case .released(sequence): { .released(sequence) };
+        case .script(script): {
             .script(
                 .{
                     source = arena.print(memory, script.source)!,
@@ -873,12 +873,12 @@ const entry_push := fn(state: *mut State, entered: *Entered) -> Result(void, are
                     caller = script.caller.copy(memory)!,
                 },
             )
-        }
-        case .bound(bound) {
+        };
+        case .bound(bound): {
             .bound(.{ name = arena.print(memory, bound.name)!, line = arena.print(memory, bound.line)! })
-        }
-        case .unbound(name) { .unbound(arena.print(memory, name)!) }
-        case .forgotten(caller) { .forgotten(caller.copy(memory)!) }
+        };
+        case .unbound(name): { .unbound(arena.print(memory, name)!) };
+        case .forgotten(caller): { .forgotten(caller.copy(memory)!) };
     };
     state.recorded.entries.push(.{ tick = state.tick, phase = state.phase, entered = kept })!;
 };
@@ -926,7 +926,7 @@ const submitted := fn(
     }
     let taken := take(console, &caller, input, .none);
     switch taken {
-        case .value(ticket) {
+        case .value(ticket): {
             if let .some((_, run)) := run_of(state, ticket) {
                 if run.is_secret {
                     entry_lose(state, "a command");
@@ -934,8 +934,8 @@ const submitted := fn(
                     entry_keep(state, .command(.{ caller, input, runs_now }));
                 }
             }
-        }
-        case .error(refused) { refusal_log(state, &caller, &refused); }
+        };
+        case .error(refused): { refusal_log(state, &caller, &refused); };
     }
     return taken;
 };
@@ -948,14 +948,14 @@ const refusal_log := fn(state: *mut State, caller: *calls.Caller, refused: *Refu
         return;
     }
     let reason := switch *refused {
-        case .nothing { "empty" }
-        case .line(_) { "line" }
-        case .unknown(_) { "unknown" }
-        case .not_permitted(_) { "not permitted" }
-        case .full { "full" }
-        case .arguments_too_long(_) { "arguments too long" }
-        case .replaying { "replaying" }
-        case .out_of_memory { "out of memory" }
+        case .nothing: { "empty" };
+        case .line(_): { "line" };
+        case .unknown(_): { "unknown" };
+        case .not_permitted(_): { "not permitted" };
+        case .full: { "full" };
+        case .arguments_too_long(_): { "arguments too long" };
+        case .replaying: { "replaying" };
+        case .out_of_memory: { "out of memory" };
     };
     log.warn(
         "console command refused",
@@ -974,19 +974,19 @@ const take := fn(
     let lane := lane_of(state);
     // Whether it may run at all is asked first, since a place may be another's until it is given to this one.
     let name := switch input {
-        case .line(source) {
+        case .line(source): {
             let words := line.split(source, context.temporary).map_error(fn(failure) Refused.line(failure))!;
             if words.items.count == 0 {
                 return .error(.nothing);
             }
             words.items[0]
-        }
-        case .tool(tool) {
+        };
+        case .tool(tool): {
             if tool.arguments.count > ARGUMENTS_BYTES_MAX {
                 return .error(.arguments_too_long(tool.arguments.count));
             }
             tool.name
-        }
+        };
     };
     let .some(command) := commands.find(name) else {
         return .error(.unknown(nearest(console, caller, name)));
@@ -1007,11 +1007,11 @@ const take := fn(
     run.memory.reset();
     let memory := &mut run.memory;
     let given: commands.Given = switch input {
-        case .line(source) {
+        case .line(source): {
             let words := line.split(source, memory).map_error(fn(failure) Refused.line(failure))!;
             .words(words.items[1..])
-        }
-        case .tool(tool) { .json(arena.print(memory, tool.arguments)!) }
+        };
+        case .tool(tool): { .json(arena.print(memory, tool.arguments)!) };
     };
     let who := caller.copy(memory)!;
     let is_secret := command.takes_secret(&given);
@@ -1190,16 +1190,16 @@ const start := fn(console: Console, run: *mut Run) {
     let ran := with context.temporary = &mut run.memory { commands.run(command.position, run.given, call) };
     state.depth -= 1;
     switch ran {
-        case .value(_) {
+        case .value(_): {
             if call.held is .some(_) {
                 run.stage = .held;
                 context.live.state_set(run.object, meta.enum_value(Stage.held));
             } else {
                 finish(state, lane, run, .done, "");
             }
-        }
-        case .error(.usage(told)) { finish(state, lane, run, .usage, told); }
-        case .error(.failed(failure)) { finish(state, lane, run, .failed, failure.message); }
+        };
+        case .error(.usage(told)): { finish(state, lane, run, .usage, told); };
+        case .error(.failed(failure)): { finish(state, lane, run, .failed, failure.message); };
     }
 };
 
@@ -1221,15 +1221,15 @@ const step := fn(console: Console, run: *mut Run) {
     let ready := with context.temporary = &mut run.memory { held.step(held.state, call) };
     state.depth -= 1;
     switch ready {
-        case .value(true) { finish(state, lane, run, .done, ""); }
-        case .value(false) {
+        case .value(true): { finish(state, lane, run, .done, ""); };
+        case .value(false): {
             if run.ticks_held >= ticks_max {
                 finish(state, lane, run, .timed_out, f"it did not answer within {ticks_max} ticks");
             } else {
                 run.stage = .held;
             }
-        }
-        case .error(failure) { finish(state, lane, run, .failed, failure.message); }
+        };
+        case .error(failure): { finish(state, lane, run, .failed, failure.message); };
     }
 };
 
@@ -1846,11 +1846,11 @@ const script_step := fn(console: Console, lane: *mut Lane, index: u64) {
     let statement := script.statements[script.next];
     script.next += 1;
     switch take(console, &script.caller, statement.line, .some(index)) {
-        case .value(ticket) { script.ticket = .some(ticket); }
-        case .error(refused) {
+        case .value(ticket): { script.ticket = .some(ticket); };
+        case .error(refused): {
             refusal_log(state, &script.caller, &refused);
             script_fail(state, lane, script, f"{refused}");
-        }
+        };
     }
 };
 
@@ -2043,10 +2043,10 @@ const binding_ask := fn(console: Console, binding: *mut Binding) {
 const binding_run := fn(console: Console, binding: *Binding, caller: *calls.Caller) {
     let name := binding.name_text();
     switch script_begin(console, name, binding.line_text(), .{ caller = *caller }) {
-        case .value(_) { script_record(console.state, name, binding.line_text(), caller); }
-        case .error(failure) {
+        case .value(_): { script_record(console.state, name, binding.line_text(), caller); };
+        case .error(failure): {
             log.warn("console binding did not run", .{ binding = name, failure = f"{failure:?}" });
-        }
+        };
     }
 };
 
@@ -2069,10 +2069,10 @@ const trace_end := fn(state: *mut State, why: String) {
         return;
     }
     switch trace.capture_stop() {
-        case .value(captured) {
+        case .value(captured): {
             log.info("a trace was ended", .{ why, events = captured.events_count, dropped = captured.dropped_count });
-        }
-        case .error(failure) { log.warn("a trace could not be ended", .{ failure = f"{failure:?}" }); }
+        };
+        case .error(failure): { log.warn("a trace could not be ended", .{ failure = f"{failure:?}" }); };
     }
 };
 
@@ -2289,9 +2289,9 @@ const entry_enter := fn(console: Console, entered: *Entered) {
     let state := console.state;
     let lane := lane_of(state);
     switch *entered {
-        case .command(command) {
+        case .command(command): {
             switch take(console, &command.caller, command.input, .none) {
-                case .value(ticket) {
+                case .value(ticket): {
                     if let .some((_, run)) := run_of(state, ticket) {
                         run.is_replayed = true;
                         if command.runs_now {
@@ -2299,33 +2299,33 @@ const entry_enter := fn(console: Console, entered: *Entered) {
                             settle(state, lane, run);
                         }
                     }
-                }
-                case .error(refused) { differs(state, f"a command is refused: {refused}"); }
+                };
+                case .error(refused): { differs(state, f"a command is refused: {refused}"); };
             }
-        }
-        case .released(sequence) {
+        };
+        case .released(sequence): {
             let found := lane.runs |> iter.find(fn[sequence](run) run.is_taken and run.sequence == sequence);
             if let .some(run) := found {
                 run_give_up(state, lane, run, "it was released in the recording");
             } else {
                 differs(state, "a command that was released does not stand");
             }
-        }
-        case .script(script) {
+        };
+        case .script(script): {
             if let .error(failure) := script_begin(console, script.source, script.lines, .{ caller = script.caller }) {
                 differs(state, f"a script does not begin: {failure:?}");
             }
-        }
-        case .bound(bound) {
+        };
+        case .bound(bound): {
             if let .error(failure) := binding_put(state, lane, bound.name, bound.line, .{}) {
                 differs(state, f"a line is not bound: {failure:?}");
             }
-        }
-        case .unbound(name) {
+        };
+        case .unbound(name): {
             if let .some(place) := binding_find(lane, name) {
                 lane.bindings[place].is_taken = false;
             }
-        }
-        case .forgotten(caller) { lane_forget(state, lane, console.holder(&caller)); }
+        };
+        case .forgotten(caller): { lane_forget(state, lane, console.holder(&caller)); };
     }
 };

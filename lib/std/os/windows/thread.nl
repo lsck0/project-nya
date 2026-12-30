@@ -128,11 +128,11 @@ pub const detach := fn(handle: u64) -> Result(void, code.Refused) {
 /// may return early for no reason, so the caller looks at the word again.
 pub const wait := fn(word: *atomic.Atomic(u32), expected: u32, timeout_nanoseconds: ?u64) -> b8 {
     let milliseconds := switch timeout_nanoseconds {
-        case .none { WAIT_FOREVER }
-        case .some(nanoseconds) {
+        case .none: { WAIT_FOREVER };
+        case .some(nanoseconds): {
             let rounded := math.div_ceil(nanoseconds, NANOSECONDS_PER_MILLISECOND);
             convert.exact(u32, math.min(rounded, WAIT_FOREVER - 1))
-        }
+        };
     };
     if wait_on_address(&word.value, &expected, 4, milliseconds) != 0 {
         return true;

@@ -531,7 +531,9 @@ impl BodyChecker<'_> {
         match self.body.patterns[pattern as usize] {
             Pattern::Any | Pattern::Bind(_) | Pattern::Point(_) => next,
             // A pointer holds what it points to, and its column's type looks through it too.
-            Pattern::Pointee(inner) => self.test_push(coverage, inner, column, next),
+            Pattern::Pointee(inner) | Pattern::Whole { pattern: inner, .. } => {
+                self.test_push(coverage, inner, column, next)
+            }
             pattern => {
                 coverage.tests.push(Test { column, pattern, next });
                 coverage.tests.len() as u32 - 1
@@ -564,7 +566,9 @@ impl BodyChecker<'_> {
                     let written = self.body.pattern_types[pattern as usize];
                     named.insert((written.index(), self.body.integers[bits as usize]));
                 }
-                Pattern::Variant { payload: Some(inner), .. } | Pattern::Pointee(inner) => waiting.push(inner),
+                Pattern::Variant { payload: Some(inner), .. }
+                | Pattern::Pointee(inner)
+                | Pattern::Whole { pattern: inner, .. } => waiting.push(inner),
                 Pattern::Parts(parts) => waiting.extend(self.body.list(parts)),
                 _ => {}
             }

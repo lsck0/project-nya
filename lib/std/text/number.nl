@@ -75,9 +75,9 @@ const padding_of := fn(options: text.Options, count: u64, default: text.Alignmen
     }
     let missing := options.width - count;
     return switch options.alignment.or(default) {
-        case .left { .{ after = missing } }
-        case .right { .{ before = missing } }
-        case .center { .{ before = missing / 2, after = missing - missing / 2 } }
+        case .left: { .{ after = missing } };
+        case .right: { .{ before = missing } };
+        case .center: { .{ before = missing / 2, after = missing - missing / 2 } };
     };
 };
 
@@ -185,10 +185,10 @@ pub const ParseOptions := struct {
 
 const radix_number := fn(radix: Radix) -> u8 {
     return switch radix {
-        case .binary { 2 }
-        case .octal { 8 }
-        case .auto, .decimal { 10 }
-        case .hexadecimal { 16 }
+        case .binary: { 2 };
+        case .octal: { 8 };
+        case .auto, .decimal: { 10 };
+        case .hexadecimal: { 16 };
     };
 };
 
@@ -201,10 +201,10 @@ const radix_read := fn(bytes: Slice(*u8), at: u64, radix: Radix) -> (Radix, u64)
         return (.decimal, at);
     }
     return switch bytes[at + 1] {
-        case 'x' { (.hexadecimal, at + 2) }
-        case 'o' { (.octal, at + 2) }
-        case 'b' { (.binary, at + 2) }
-        case _ { (.decimal, at) }
+        case 'x': { (.hexadecimal, at + 2) };
+        case 'o': { (.octal, at + 2) };
+        case 'b': { (.binary, at + 2) };
+        case _: { (.decimal, at) };
     };
 };
 
@@ -935,10 +935,10 @@ requires is_float(F)
     }
     let (radix, digits_start) := radix_read(bytes, start, options.radix);
     let (magnitude, end) := switch radix {
-        case .auto, .decimal { decimal_read(F, bytes, digits_start, options)! }
-        case .hexadecimal { bits_read(F, bytes, digits_start, 4, options)! }
-        case .octal { bits_read(F, bytes, digits_start, 3, options)! }
-        case .binary { bits_read(F, bytes, digits_start, 1, options)! }
+        case .auto, .decimal: { decimal_read(F, bytes, digits_start, options)! };
+        case .hexadecimal: { bits_read(F, bytes, digits_start, 4, options)! };
+        case .octal: { bits_read(F, bytes, digits_start, 3, options)! };
+        case .binary: { bits_read(F, bytes, digits_start, 1, options)! };
     };
     return .value((signed(magnitude, is_negative), source[end..]));
 };

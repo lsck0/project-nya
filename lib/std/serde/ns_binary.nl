@@ -202,7 +202,7 @@ limit depth CALLS_MAX
         return reader.left_out_take();
     }
     switch entry.kind {
-        case .scalar {
+        case .scalar: {
             if entry.scalar < NUMBERS {
                 // Every pattern of its bits is a number.
                 _ = input.take(SCALAR_BYTES[entry.scalar], "a number")!;
@@ -211,22 +211,22 @@ limit depth CALLS_MAX
             } else {
                 _ = character_take(input)!;
             }
-        }
-        case .string {
+        };
+        case .string: {
             _ = input.string_take()!;
-        }
-        case .enumeration {
+        };
+        case .enumeration: {
             _ = entry_value_take(input, entry)!;
-        }
-        case .flags {
+        };
+        case .flags: {
             _ = entry_flags_take(reader, entry)!;
-        }
-        case .optional {
+        };
+        case .optional: {
             if boolean_take(input)! {
                 entry_skip(reader, entry.element)!;
             }
-        }
-        case .list, .array {
+        };
+        case .list, .array: {
             input.enter()!;
             let count := if entry.kind == .list { input.count_take()! } else { u64.(entry.count) };
             let element := &reader.entries[entry.element];
@@ -241,22 +241,22 @@ limit depth CALLS_MAX
                 }
             }
             input.leave();
-        }
-        case .structure {
+        };
+        case .structure: {
             input.enter()!;
             for part in entry.parts {
                 entry_skip(reader, part.number, part.is_secret)!;
             }
             input.leave();
-        }
-        case .alternatives {
+        };
+        case .alternatives: {
             input.enter()!;
             let part := entry_variant_take(input, entry)!;
             if part.number != PAYLOAD_NONE {
                 entry_skip(reader, part.number)!;
             }
             input.leave();
-        }
+        };
     }
 };
 
@@ -296,12 +296,12 @@ const is_packed := fn(T: type) -> b8 {
         return false;
     }
     return switch shape_of(T) {
-        case .integer, .float { true }
-        case .array {
+        case .integer, .float: { true };
+        case .array: {
             let E := element_of(T);
             is_packed(E) and meta.type_info(T).size == array_count(T) * meta.type_info(E).size
-        }
-        case .structure, .tuple {
+        };
+        case .structure, .tuple: {
             let mut size: u64 = 0;
             for field in meta.fields(T) {
                 if field.offset != size or not is_packed(field.type) {
@@ -310,8 +310,8 @@ const is_packed := fn(T: type) -> b8 {
                 size += meta.type_info(field.type).size;
             }
             size > 0 and size == meta.type_info(T).size
-        }
-        case _ { false }
+        };
+        case _: { false };
     };
 };
 
@@ -451,13 +451,13 @@ limit depth CALLS_MAX
             let step: Step = .{ above = input.path, index = .some(index), offset = input.position };
             let rewind := input.rewind_mark();
             switch binary_child_read(E, reader, .some(&step), secrecy_of(E), is_equal, number) {
-                case .value(item) {
+                case .value(item): {
                     _ = items.push(item)!;
-                }
-                case .error(stopped) {
+                };
+                case .error(stopped): {
                     let mark := input.mark_from(rewind);
                     unknown_skip(reader, stopped, mark, &step, secrecy_of(E), type_words(E), number)!;
-                }
+                };
             }
         }
     }
@@ -507,10 +507,10 @@ limit depth CALLS_MAX
                     part.is_secret,
                 );
                 switch read {
-                    case .value(value) {
+                    case .value(value): {
                         meta.field_set(parts, PARTS[field_index], value);
-                    }
-                    case .error(stopped) {
+                    };
+                    case .error(stopped): {
                         let .some(value) := default_of(field) else {
                             return .error(stopped);
                         };
@@ -526,7 +526,7 @@ limit depth CALLS_MAX
                             part.is_secret,
                         )!;
                         meta.field_set(parts, PARTS[field_index], value);
-                    }
+                    };
                 }
             }
         }
@@ -746,17 +746,17 @@ const holds_nan := fn(value: *$T) -> b8 {
 /// Whether a value of the type has a float anywhere in it, and so a NaN to write as the canonical one.
 const has_float := fn(T: type) -> b8 {
     return switch shape_of(T) {
-        case .float { true }
-        case .array { has_float(element_of(T)) }
-        case .structure, .tuple {
+        case .float: { true };
+        case .array: { has_float(element_of(T)) };
+        case .structure, .tuple: {
             for field in meta.fields(T) {
                 if has_float(field.type) {
                     return true;
                 }
             }
             false
-        }
-        case _ { false }
+        };
+        case _: { false };
     };
 };
 

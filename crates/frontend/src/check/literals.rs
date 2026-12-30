@@ -267,6 +267,20 @@ impl BodyChecker<'_> {
         self.error_expression()
     }
 
+    /// `name @ pattern` in a value, which names nothing, R-212.
+    pub(super) fn whole_name_refuse(&mut self, whole: NodeIndex) -> u32 {
+        if self.view.is_item_unresolved(whole)
+            && let Some(name) = self.view.slot(whole, 0)
+        {
+            let label = format!("`{}` would name the whole value", self.view.token_text(name));
+            let error = Diagnostic::error(Code::PatternNameInvalid, "a value gives no name with `@`")
+                .with_primary(self.view.span(whole), label)
+                .with_help("write the value alone");
+            self.body.diagnostics.push(error);
+        }
+        self.error_expression()
+    }
+
     /// A literal's items as a struct: every field once, by its name, R-049, `x` for `x = x`, R-102, or left to its
     /// default, each value of its field's type, in written order, R-326. A mistake in the names gives no value.
     fn struct_check(&mut self, node: NodeIndex, written: Type) -> u32 {

@@ -184,14 +184,14 @@ pub const Records.parent := fn(records: *Records, record: *Record) -> ?*Record {
 
 const source_text := fn(source: core.SizeSource) -> String {
     return switch source {
-        case .content { "its content" }
-        case .call { "`size_next` before it" }
-        case .options { "its own options" }
-        case .container { "its container's `children`" }
-        case .column { "the width of its column" }
-        case .row { "the height of its row" }
-        case .cell { "the grid's cells" }
-        case .surface { "the surface" }
+        case .content: { "its content" };
+        case .call: { "`size_next` before it" };
+        case .options: { "its own options" };
+        case .container: { "its container's `children`" };
+        case .column: { "the width of its column" };
+        case .row: { "the height of its row" };
+        case .cell: { "the grid's cells" };
+        case .surface: { "the surface" };
     };
 };
 
@@ -218,15 +218,15 @@ pub const Record.format := fn(record: *Record, out: *mut io.Writer, _: text.Opti
     let source := source_text(placement.source);
     let size := placement.size;
     switch size.kind {
-        case .auto, .fit {
+        case .auto, .fit: {
             out.write(f"  along {along:.0}: its content asks for {natural.x:.0}\n")!;
-        }
-        case .fixed {
+        };
+        case .fixed: {
             out.write(f"  along {along:.0}: {source} says {size.value} units at a scale of {record.scale}\n")!;
-        }
-        case .grow {
+        };
+        case .grow: {
             out.write(f"  along {along:.0}: {source} says a share of {size.value} of what is left\n")!;
-        }
+        };
     }
     if size.minimum > 0.0 or size.maximum > 0.0 {
         out.write(f"  held to at least {size.minimum} units and at most {size.maximum}, 0 for no bound\n")!;

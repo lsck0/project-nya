@@ -239,7 +239,7 @@ pub const Config.levels := fn(config: *Config, switches: Switches, moment: *Mome
     }
     for source in sources {
         switch source.kind {
-            case .shore {
+            case .shore: {
                 let .some(place) := config.shore_place(switches, moment, source) else {
                     continue;
                 };
@@ -249,8 +249,8 @@ pub const Config.levels := fn(config: *Config, switches: Switches, moment: *Mome
                 }
                 levels.shores[levels.shore_count] = place;
                 levels.shore_count += 1;
-            }
-            case .birds { levels.birds += config.bird_rate(switches, moment, source); }
+            };
+            case .birds: { levels.birds += config.bird_rate(switches, moment, source); };
         }
     }
     return levels;
@@ -453,18 +453,18 @@ const Ambience.sound_make := fn(
 ) -> Result(?audio.Sound, Error) {
     let master: synth.Master = .{};
     let pcm := switch patch.render(&master, name, generator, memory) {
-        case .value(rendered) { rendered }
-        case .error(failure) { return .error(.synth(failure)); }
+        case .value(rendered): { rendered };
+        case .error(failure): { return .error(.synth(failure)); };
     };
     return switch context.audio.sound_add(name, &pcm, site) {
-        case .value(sound) {
+        case .value(sound): {
             if ambience.sounds.push(sound) is .error(_) {
                 meta.trap(.unreachable, "there is a place for each");
             }
             .value(.some(sound))
-        }
-        case .error(.is_not_running) { .value(.none) }
-        case .error(failure) { .error(.audio(failure)) }
+        };
+        case .error(.is_not_running): { .value(.none) };
+        case .error(failure): { .error(.audio(failure)) };
     };
 };
 

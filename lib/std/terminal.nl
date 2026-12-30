@@ -175,7 +175,7 @@ pub const Output := struct {
 /// The input of the machine the program runs on, which a program starts with in `context.input`.
 pub const system_input := fn() -> Input {
     return switch build.target.os {
-        case .linux, .android {
+        case .linux, .android: {
             .{
                 read = linux.read,
                 read_waiting = linux.read_waiting,
@@ -183,8 +183,8 @@ pub const system_input := fn() -> Input {
                 raw_begin = linux.raw_begin,
                 raw_end = linux.raw_end,
             }
-        }
-        case .windows {
+        };
+        case .windows: {
             .{
                 read = windows.read,
                 read_waiting = windows.read_waiting,
@@ -192,21 +192,21 @@ pub const system_input := fn() -> Input {
                 raw_begin = windows.raw_begin,
                 raw_end = windows.raw_end,
             }
-        }
-        case .none, .web { unimplemented("this target has no input table") }
+        };
+        case .none, .web: { unimplemented("this target has no input table") };
     };
 };
 
 /// The output of the machine the program runs on, which a program starts with in `context.output`.
 pub const system_output := fn() -> Output {
     return switch build.target.os {
-        case .linux, .android {
+        case .linux, .android: {
             .{ write = linux.write, is_terminal = linux.output_is_terminal, size = linux.size }
-        }
-        case .windows {
+        };
+        case .windows: {
             .{ write = windows.write, is_terminal = windows.output_is_terminal, size = windows.size }
-        }
-        case .none, .web { unimplemented("this target has no output table") }
+        };
+        case .none, .web: { unimplemented("this target has no output table") };
     };
 };
 
@@ -307,10 +307,10 @@ pub const ColorDepth := enum u8 {
 
 pub const ColorDepth.text := fn(depth: ColorDepth) -> String {
     return switch depth {
-        case .none { "no colour" }
-        case .sixteen { "16 colours" }
-        case .palette { "256 colours" }
-        case .full { "24 bit colour" }
+        case .none: { "no colour" };
+        case .sixteen: { "16 colours" };
+        case .palette: { "256 colours" };
+        case .full: { "24 bit colour" };
     };
 };
 
@@ -1081,12 +1081,12 @@ pub const Terminal.open := fn(
     // that a crash from here on finds what to put back.
     if not options.is_detached {
         switch context.input.raw_begin() {
-            case .value(before) { state.saved = .some(before); }
-            case .error(failure) {
+            case .value(before): { state.saved = .some(before); };
+            case .error(failure): {
                 log.error("the terminal takes no raw mode", .{ code = failure.code }, site);
                 context.live.close(state.object);
                 return .error(.failed(failure));
-            }
+            };
         }
         let output := context.output;
         output.locked(fn[output, state]() { output.screen = .some(state); });
@@ -1184,10 +1184,10 @@ const Terminal.signals_answer := fn(screen: *Terminal) {
             return;
         };
         switch arrived {
-            case .suspend { screen.suspend(); }
+            case .suspend: { screen.suspend(); };
             // Somebody else stopped the program, and the shell has used the terminal since.
-            case .resume { state.take_again(); }
-            case .interrupt, .terminate, .hangup {
+            case .resume: { state.take_again(); };
+            case .interrupt, .terminate, .hangup: {
                 state.restore();
                 watch.close();
                 state.signals = .none;
@@ -1195,7 +1195,7 @@ const Terminal.signals_answer := fn(screen: *Terminal) {
                     log.error("the program does not end by a signal", .{ signal = arrived, code = failure.code });
                 }
                 return;
-            }
+            };
         }
     }
 };
@@ -1518,21 +1518,21 @@ const State.color_index := fn(state: *mut State, wanted: Color) -> u32 {
 
 const State.push_color := fn(state: *mut State, wanted: Color, is_ink: b8) {
     switch state.capabilities.color_depth {
-        case .none {}
-        case .sixteen {
+        case .none: {};
+        case .sixteen: {
             let index := state.color_index(wanted);
             // 30 and 40 on for the dim eight, 90 and 100 on for the bright.
             let first: u32 = if index < 8 { 30 } else { 82 };
             state.push("\x1B[");
             state.push(first + index + (if is_ink { 0 } else { 10 }));
             state.push("m");
-        }
-        case .palette {
+        };
+        case .palette: {
             state.push(if is_ink { "\x1B[38;5;" } else { "\x1B[48;5;" });
             state.push(state.color_index(wanted));
             state.push("m");
-        }
-        case .full {
+        };
+        case .full: {
             state.push(if is_ink { "\x1B[38;2;" } else { "\x1B[48;2;" });
             state.push(wanted.red);
             state.push(";");
@@ -1540,7 +1540,7 @@ const State.push_color := fn(state: *mut State, wanted: Color, is_ink: b8) {
             state.push(";");
             state.push(wanted.blue);
             state.push("m");
-        }
+        };
     }
 };
 
@@ -1741,22 +1741,22 @@ pub const Key := union {
 /// "escape", "f10" or the character, for a line of a log or of a help page. In `context.temporary`.
 pub const Key.text := fn(key: Key) -> String {
     return switch key {
-        case .character(character) { if character == ' ' { "space" } else { f"{character}" } }
-        case .escape { "escape" }
-        case .enter { "enter" }
-        case .tab { "tab" }
-        case .backspace { "backspace" }
-        case .delete { "delete" }
-        case .insert { "insert" }
-        case .up { "up" }
-        case .down { "down" }
-        case .left { "left" }
-        case .right { "right" }
-        case .home { "home" }
-        case .end { "end" }
-        case .page_up { "page up" }
-        case .page_down { "page down" }
-        case .function(number) { f"f{number}" }
+        case .character(character): { if character == ' ' { "space" } else { f"{character}" } };
+        case .escape: { "escape" };
+        case .enter: { "enter" };
+        case .tab: { "tab" };
+        case .backspace: { "backspace" };
+        case .delete: { "delete" };
+        case .insert: { "insert" };
+        case .up: { "up" };
+        case .down: { "down" };
+        case .left: { "left" };
+        case .right: { "right" };
+        case .home: { "home" };
+        case .end: { "end" };
+        case .page_up: { "page up" };
+        case .page_down: { "page down" };
+        case .function(number): { f"f{number}" };
     };
 };
 
@@ -1825,30 +1825,30 @@ const modifiers_of := fn(parameter: u32) -> Modifiers {
 /// `ESC [ number ~`. The numbers left out are gaps, and from 25 on function keys with shift that nobody binds.
 const key_of_number := fn(number: u32) -> ?Key {
     return switch number {
-        case 1, 7 { .some(.home) }
-        case 2 { .some(.insert) }
-        case 3 { .some(.delete) }
-        case 4, 8 { .some(.end) }
-        case 5 { .some(.page_up) }
-        case 6 { .some(.page_down) }
-        case 11 ..= 15 { .some(.function(convert.exact(u8, number - 10))) }
-        case 17 ..= 21 { .some(.function(convert.exact(u8, number - 11))) }
-        case 23, 24 { .some(.function(convert.exact(u8, number - 12))) }
-        case _ { .none }
+        case 1, 7: { .some(.home) };
+        case 2: { .some(.insert) };
+        case 3: { .some(.delete) };
+        case 4, 8: { .some(.end) };
+        case 5: { .some(.page_up) };
+        case 6: { .some(.page_down) };
+        case 11 ..= 15: { .some(.function(convert.exact(u8, number - 10))) };
+        case 17 ..= 21: { .some(.function(convert.exact(u8, number - 11))) };
+        case 23, 24: { .some(.function(convert.exact(u8, number - 12))) };
+        case _: { .none };
     };
 };
 
 /// The last byte of `ESC [ … letter` and of `ESC O letter`.
 const key_of_letter := fn(letter: u8) -> ?Key {
     return switch letter {
-        case 'A' { .some(.up) }
-        case 'B' { .some(.down) }
-        case 'C' { .some(.right) }
-        case 'D' { .some(.left) }
-        case 'H' { .some(.home) }
-        case 'F' { .some(.end) }
-        case 'P' ..= 'S' { .some(.function(letter - 'P' + 1)) }
-        case _ { .none }
+        case 'A': { .some(.up) };
+        case 'B': { .some(.down) };
+        case 'C': { .some(.right) };
+        case 'D': { .some(.left) };
+        case 'H': { .some(.home) };
+        case 'F': { .some(.end) };
+        case 'P' ..= 'S': { .some(.function(letter - 'P' + 1)) };
+        case _: { .none };
     };
 };
 
@@ -1869,10 +1869,10 @@ const mouse_step := fn(parameters: u32[PARAMETERS_MAX], parameter_count: u64, la
     }
     if (code & 64) != 0 {
         let turned: Event = switch code & 3 {
-            case 0 { .wheel_up(pointer) }
-            case 1 { .wheel_down(pointer) }
-            case 2 { .wheel_left(pointer) }
-            case _ { .wheel_right(pointer) }
+            case 0: { .wheel_up(pointer) };
+            case 1: { .wheel_down(pointer) };
+            case 2: { .wheel_left(pointer) };
+            case _: { .wheel_right(pointer) };
         };
         return .found((turned, count));
     }
@@ -1880,11 +1880,11 @@ const mouse_step := fn(parameters: u32[PARAMETERS_MAX], parameter_count: u64, la
         return .found((.mouse_moved(pointer), count));
     }
     let button: MouseButton = switch code & 3 {
-        case 0 { .left }
-        case 1 { .middle }
-        case 2 { .right }
+        case 0: { .left };
+        case 1: { .middle };
+        case 2: { .right };
         // Some button came up, which only older reports say.
-        case _ { return .skipped(count); }
+        case _: { return .skipped(count); };
     };
     let event: Event = if last == 'M' {
         .mouse_pressed(.{ button, pointer })
@@ -2003,10 +2003,10 @@ requires bytes.count > 0
         return escape_step(bytes, is_final);
     }
     switch first {
-        case '\r', '\n' { return key_step(.enter, .{}, 1); }
-        case '\t' { return key_step(.tab, .{}, 1); }
-        case 0x08, 0x7F { return key_step(.backspace, .{}, 1); }
-        case _ {}
+        case '\r', '\n': { return key_step(.enter, .{}, 1); };
+        case '\t': { return key_step(.tab, .{}, 1); };
+        case 0x08, 0x7F: { return key_step(.backspace, .{}, 1); };
+        case _: {};
     }
     if first < 0x20 {
         // 0 is Ctrl and the space bar, 1 to 26 are Ctrl and a letter, and past the escape follow \ ] ^ and _.
@@ -2018,9 +2018,9 @@ requires bytes.count > 0
         return key_step(.character(character), .{ has_control = true }, 1);
     }
     return switch text.decode(bytes) {
-        case .character(found) { key_step(.character(found.value), .{}, found.count) }
-        case .malformed(count) { .skipped(count) }
-        case .incomplete { if is_final { .skipped(bytes.count) } else { .incomplete } }
+        case .character(found): { key_step(.character(found.value), .{}, found.count) };
+        case .malformed(count): { .skipped(count) };
+        case .incomplete: { if is_final { .skipped(bytes.count) } else { .incomplete } };
     };
 };
 
@@ -2067,14 +2067,14 @@ const escape_step := fn(bytes: Slice(*u8), is_final: b8) -> Step {
     }
     // Alt: an escape before the key as it comes alone.
     return switch step(bytes[1..], is_final) {
-        case .incomplete { .incomplete }
-        case .skipped(count) { .skipped(count + 1) }
-        case .found((.key(press), count)) {
+        case .incomplete: { .incomplete };
+        case .skipped(count): { .skipped(count + 1) };
+        case .found((.key(press), count)): {
             let mut modifiers := press.modifiers;
             modifiers.has_alt = true;
             key_step(press.key, modifiers, count + 1)
-        }
-        case .found((event, count)) { .found((event, count + 1)) }
+        };
+        case .found((event, count)): { .found((event, count + 1)) };
     };
 };
 
@@ -2093,16 +2093,16 @@ pub const decode := fn(bytes: Slice(*u8), is_final: b8, into: Slice(*mut Event))
     let mut skipped: u64 = 0;
     while position < bytes.count and event_count < into.count limit iterations bytes.count {
         switch step(bytes[position..], is_final) {
-            case .incomplete { break; }
-            case .skipped(count) {
+            case .incomplete: { break; };
+            case .skipped(count): {
                 position += count;
                 skipped += count;
-            }
-            case .found((event, count)) {
+            };
+            case .found((event, count)): {
                 into[event_count] = event;
                 event_count += 1;
                 position += count;
-            }
+            };
         }
     }
     return .{ events = into[..event_count], count = position, skipped };

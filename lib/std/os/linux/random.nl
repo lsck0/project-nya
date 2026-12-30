@@ -13,17 +13,17 @@ pub const fill := fn(bytes: Slice(*mut u8)) -> Result(void, code.Refused) {
     while filled < bytes.count limit none {
         let rest := bytes[filled..];
         switch code.counted(getrandom(rest.start, rest.count, 0)) {
-            case .value(count) {
+            case .value(count): {
                 filled += count;
-            }
-            case .error(.refused(number)) {
+            };
+            case .error(.refused(number)): {
                 if number != code.INTERRUPTED {
                     for index in 0 .. bytes.count {
                         bytes[index] = 0;
                     }
                     return .error(.refused(number));
                 }
-            }
+            };
         }
     }
 };

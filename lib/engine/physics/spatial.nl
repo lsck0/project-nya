@@ -207,10 +207,10 @@ pub const axes := fn(rotation: box3d.b3Quat) -> f32x3x3 {
 
 pub const outline := fn(shape: Shape) -> ?water.Outline {
     return switch shape {
-        case .box(size) { .some(.box(size)) }
-        case .ball(ball) { .some(.ball(.{ radius = ball.radius })) }
-        case .capsule(capsule) { .some(.capsule(.{ radius = capsule.radius, length = capsule.length })) }
-        case .mesh(_), .ground(_) { .none }
+        case .box(size): { .some(.box(size)) };
+        case .ball(ball): { .some(.ball(.{ radius = ball.radius })) };
+        case .capsule(capsule): { .some(.capsule(.{ radius = capsule.radius, length = capsule.length })) };
+        case .mesh(_), .ground(_): { .none };
     };
 };
 
@@ -349,7 +349,7 @@ const shape_create := fn(body: BodyId, plan: *Plan, units: f32) -> Result(Geomet
     // what its shapes had when it began, so `World` makes the contacts of a body anew where it changes that.
     definition.enablePreSolveEvents = plan.is_passable;
     switch plan.shape {
-        case .box(size) {
+        case .box(size): {
             let sides := size / units;
             if not (terms.is_size(sides.x) and terms.is_size(sides.y) and terms.is_size(sides.z)) {
                 return .error(.refused(.size_out_of_bounds));
@@ -358,15 +358,15 @@ const shape_create := fn(body: BodyId, plan: *Plan, units: f32) -> Result(Geomet
             // The shape copies it, with the arrays that hang off `base`.
             let box := box3d.b3MakeBoxHull(half.x, half.y, half.z);
             shape_check(box3d.b3CreateHullShape(body, &definition, &box.base))!;
-        }
-        case .ball(ball) {
+        };
+        case .ball(ball): {
             if not terms.is_size(ball.radius * 2.0 / units) {
                 return .error(.refused(.size_out_of_bounds));
             }
             let sphere: box3d.b3Sphere = .{ center = native(.{}), radius = ball.radius / units };
             shape_check(box3d.b3CreateSphereShape(body, &definition, &sphere))!;
-        }
-        case .capsule(capsule) {
+        };
+        case .capsule(capsule): {
             let thickness := capsule.radius * 2.0 / units;
             let length := capsule.length / units;
             if not (terms.is_size(thickness) and terms.is_size(length) and terms.is_size(length + thickness)) {
@@ -379,8 +379,8 @@ const shape_create := fn(body: BodyId, plan: *Plan, units: f32) -> Result(Geomet
                 radius = capsule.radius / units,
             };
             shape_check(box3d.b3CreateCapsuleShape(body, &definition, &upright))!;
-        }
-        case .mesh(mesh) {
+        };
+        case .mesh(mesh): {
             if plan.kind != .static {
                 return .error(.refused(.needs_static));
             }
@@ -388,8 +388,8 @@ const shape_create := fn(body: BodyId, plan: *Plan, units: f32) -> Result(Geomet
             defer(.error) box3d.b3DestroyMesh(made);
             shape_check(box3d.b3CreateMeshShape(body, &definition, made, native(.{ 1, 1, 1 })))!;
             return .value(.{ mesh = .some(made) });
-        }
-        case .ground(ground) {
+        };
+        case .ground(ground): {
             if plan.kind != .static {
                 return .error(.refused(.needs_static));
             }
@@ -397,7 +397,7 @@ const shape_create := fn(body: BodyId, plan: *Plan, units: f32) -> Result(Geomet
             defer(.error) box3d.b3DestroyHeightField(made);
             shape_check(box3d.b3CreateHeightFieldShape(body, &definition, made))!;
             return .value(.{ ground = .some(made) });
-        }
+        };
     }
     return .value(.{});
 };
@@ -514,9 +514,9 @@ pub const body_destroy := fn(body: BodyId, geometry: Geometry) {
 
 const kind_native := fn(kind: terms.Kind) -> box3d.b3BodyType {
     return switch kind {
-        case .static { box3d.b3_staticBody }
-        case .kinematic { box3d.b3_kinematicBody }
-        case .dynamic { box3d.b3_dynamicBody }
+        case .static: { box3d.b3_staticBody };
+        case .kinematic: { box3d.b3_kinematicBody };
+        case .dynamic: { box3d.b3_dynamicBody };
     };
 };
 
@@ -659,7 +659,7 @@ pub const joint_create := fn(
     let is_sprung := options.spring_hertz > 0.0;
     let is_driven := options.motor_strength > 0.0;
     switch options.kind {
-        case .hinge {
+        case .hinge: {
             let mut definition := box3d.b3DefaultRevoluteJointDef();
             definition.base = base;
             definition.enableSpring = is_sprung;
@@ -672,8 +672,8 @@ pub const joint_create := fn(
             definition.motorSpeed = options.motor_speed;
             definition.maxMotorTorque = options.motor_strength;
             return box3d.b3CreateRevoluteJoint(world, &definition);
-        }
-        case .slider {
+        };
+        case .slider: {
             let mut definition := box3d.b3DefaultPrismaticJointDef();
             definition.base = base;
             definition.enableSpring = is_sprung;
@@ -686,8 +686,8 @@ pub const joint_create := fn(
             definition.motorSpeed = options.motor_speed / units;
             definition.maxMotorForce = options.motor_strength;
             return box3d.b3CreatePrismaticJoint(world, &definition);
-        }
-        case .distance {
+        };
+        case .distance: {
             let mut definition := box3d.b3DefaultDistanceJointDef();
             definition.base = base;
             definition.length = math.distance(options.anchor, options.anchor_other) / units;
@@ -698,8 +698,8 @@ pub const joint_create := fn(
             definition.minLength = options.lower / units;
             definition.maxLength = options.upper / units;
             return box3d.b3CreateDistanceJoint(world, &definition);
-        }
-        case .weld {
+        };
+        case .weld: {
             let mut definition := box3d.b3DefaultWeldJointDef();
             definition.base = base;
             definition.linearHertz = options.spring_hertz;
@@ -707,8 +707,8 @@ pub const joint_create := fn(
             definition.linearDampingRatio = options.spring_damping;
             definition.angularDampingRatio = options.spring_damping;
             return box3d.b3CreateWeldJoint(world, &definition);
-        }
-        case .ball {
+        };
+        case .ball: {
             let mut definition := box3d.b3DefaultSphericalJointDef();
             definition.base = base;
             definition.enableSpring = is_sprung;
@@ -717,7 +717,7 @@ pub const joint_create := fn(
             definition.enableConeLimit = options.is_limited;
             definition.coneAngle = options.upper;
             return box3d.b3CreateSphericalJoint(world, &definition);
-        }
+        };
     }
 };
 

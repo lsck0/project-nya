@@ -687,8 +687,8 @@ pub const Cache.put := fn(
     }
     return .value(
         switch dropped {
-            case .some(entry) { .some(.evicted(entry)) }
-            case .none { .none }
+            case .some(entry): { .some(.evicted(entry)) };
+            case .none: { .none };
         },
     );
 };
@@ -707,9 +707,9 @@ const Cache.replace := fn(cache: *mut Cache($K, $V), node: u32, value: V, tag: u
 /// The value of `key` made from `tag`, which becomes the newest entry. The pointer lives until the entry is dropped.
 pub const Cache.get := fn(cache: *mut Cache($K, $V), key: K, tag: u64 = 0) -> ?*mut V {
     return switch cache.lookup(key, tag) {
-        case .hit(value) { .some(value) }
-        case .stale(_) { .none }
-        case .miss { .none }
+        case .hit(value): { .some(value) };
+        case .stale(_): { .none };
+        case .miss: { .none };
     };
 };
 

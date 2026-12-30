@@ -69,8 +69,8 @@ pub const Level := enum u8 {
 pub const Level.contrast_minimum := fn(level: Level, role: ui.TextRole) -> f32 {
     let is_large := role == .title;
     return switch level {
-        case .double { if is_large { 3.0 } else { 4.5 } }
-        case .triple { if is_large { 4.5 } else { 7.0 } }
+        case .double: { if is_large { 3.0 } else { 4.5 } };
+        case .triple: { if is_large { 4.5 } else { 7.0 } };
     };
 };
 
@@ -374,33 +374,33 @@ const Audit.colors_set := fn(audit: *Audit, index: u64, fact: *mut Fact) {
     // A body the presenter draws in the colours of a button.
     let mut has_body := false;
     switch &widget.content {
-        case .panel(panel) {
+        case .panel(panel): {
             fact.ink = panel.options.fill.or(style.panel);
             fact.ground = .none;
-        }
-        case .label, .meter, .heat, .pair {
+        };
+        case .label, .meter, .heat, .pair: {
             fact.ink = widget.color;
-        }
-        case .tag(marker) {
+        };
+        case .tag(marker): {
             fact.ink = widget.color;
             if marker.shape == .chip {
                 let body := style.button.normal.mixed(marker.tone, readout.TAG_WASH);
                 fact.ground = .some(present.color_with_alpha(body, 1.0));
             }
-        }
-        case .chrome(chrome) {
+        };
+        case .chrome(chrome): {
             has_body = chrome.has_body;
             if not has_body {
                 fact.ink = if widget.state.is_disabled { style.text.disabled } else { style.text.normal };
             }
-        }
-        case .button, .upload, .selectable, .toggle, .slider, .radio, .dropdown, .field, .segment, .section {
+        };
+        case .button, .upload, .selectable, .toggle, .slider, .radio, .dropdown, .field, .segment, .section: {
             has_body = true;
-        }
-        case .scrim, .page, .color_picker, .chart, .icon, .qr, .grip, .scrollbar {
-        }
-        case .rule, .stripe, .underline, .row, .menu_item, .radial, .header {
-        }
+        };
+        case .scrim, .page, .color_picker, .chart, .icon, .qr, .grip, .scrollbar: {
+        };
+        case .rule, .stripe, .underline, .row, .menu_item, .radial, .header: {
+        };
     }
     if has_body {
         let body := style.button.normal.mixed(style.button.focused, widget.state.focus);

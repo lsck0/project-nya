@@ -106,21 +106,21 @@ requires T: Hashable + Equatable
                 changes.clear();
                 let at := &mut moment.at;
                 switch *move {
-                    case .world(own) {
+                    case .world(own): {
                         let taken := at.take(book, options.deeds, &own, &mut changes);
                         return seen.note(book, taken, changes.items);
-                    }
-                    case .talk_begin(index) {
+                    };
+                    case .talk_begin(index): {
                         moment.talk = .some(.{ dialogue = index, node = dialogues[index].enter(&mut at.tale) });
-                    }
-                    case .talk(own) {
+                    };
+                    case .talk(own): {
                         let .some(talk) := &mut moment.talk else {
                             // The moves of a talk come only while one is under way.
                             unreachable;
                         };
                         talk.node = dialogues[talk.dialogue].take(talk.node, &mut at.tale, &own);
-                    }
-                    case .talk_leave { moment.talk = .none; }
+                    };
+                    case .talk_leave: { moment.talk = .none; };
                 }
                 let settled := at.update(book, &mut changes);
                 seen.note(book, settled, changes.items)!;

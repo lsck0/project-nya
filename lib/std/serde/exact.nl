@@ -467,9 +467,9 @@ pub const Rational.add := fn(left: *Rational, right: *Rational) -> ?Rational {
     }
     // Two terms of different signs that cancel give +0, as rounding to nearest does.
     return switch ours.compare(&theirs) {
-        case .equal { Rational.make(form, false, .{}, denominator) }
-        case .greater { Rational.make(form, left.is_negative, ours.subtract(&theirs), denominator) }
-        case .less { Rational.make(form, right.is_negative, theirs.subtract(&ours), denominator) }
+        case .equal: { Rational.make(form, false, .{}, denominator) };
+        case .greater: { Rational.make(form, left.is_negative, ours.subtract(&theirs), denominator) };
+        case .less: { Rational.make(form, right.is_negative, theirs.subtract(&ours), denominator) };
     };
 };
 
@@ -613,8 +613,8 @@ pub const Rational.words := fn(value: *Rational) -> String {
         return f"an integer of {value.numerator.bits()} bits";
     }
     return switch value.nearest(f64) {
-        case .some(rounded) { f"{rounded.0}" }
-        case .none { "a number past f64" }
+        case .some(rounded): { f"{rounded.0}" };
+        case .none: { "a number past f64" };
     };
 };
 
@@ -638,10 +638,10 @@ pub const scan := fn(token: String) -> Result(Scanned, union { invalid: u64; }) 
     let bytes := token.bytes();
     let radix: u32 = if bytes.count > 1 and bytes[0] == '0' {
         switch bytes[1] {
-            case 'x' { 16 }
-            case 'o' { 8 }
-            case 'b' { 2 }
-            case _ { 10 }
+            case 'x': { 16 };
+            case 'o': { 8 };
+            case 'b': { 2 };
+            case _: { 10 };
         }
     } else {
         10
@@ -768,10 +768,10 @@ pub const Scanned.fraction := fn(scanned: *Scanned) -> ?Rational {
 
 const digit_value := fn(byte: u8, radix: u32) -> ?u8 {
     let value: u8 = switch byte {
-        case '0' ..= '9' { byte - '0' }
-        case 'a' ..= 'f' { byte - 'a' + 10 }
-        case 'A' ..= 'F' { byte - 'A' + 10 }
-        case _ { return .none; }
+        case '0' ..= '9': { byte - '0' };
+        case 'a' ..= 'f': { byte - 'a' + 10 };
+        case 'A' ..= 'F': { byte - 'A' + 10 };
+        case _: { return .none; };
     };
     return if value < radix { .some(value) } else { .none };
 };

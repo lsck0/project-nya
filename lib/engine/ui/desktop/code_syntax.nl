@@ -268,13 +268,13 @@ const c_name_token := fn(word: String) -> Token {
 
 const word_token := fn(language: Language, word: String) -> Token {
     return switch language {
-        case .plain { .text }
-        case .c {
+        case .plain: { .text };
+        case .c: {
             let token := table_token(word, C_KEYWORDS, C_TYPES, C_CONSTANTS);
             if token == .text { c_name_token(word) } else { token }
-        }
-        case .lua { table_token(word, LUA_KEYWORDS, .{}, LUA_CONSTANTS) }
-        case .nya { table_token(word, NYA_KEYWORDS, NYA_TYPES, NYA_CONSTANTS) }
+        };
+        case .lua: { table_token(word, LUA_KEYWORDS, .{}, LUA_CONSTANTS) };
+        case .nya: { table_token(word, NYA_KEYWORDS, NYA_TYPES, NYA_CONSTANTS) };
     };
 };
 
@@ -321,9 +321,9 @@ const comment_end := fn(bytes: Slice(*u8), from: u64) -> ?u64 {
 /// Where what is open closes, looking from `from` on: past its closer with nothing open any more, else the line's end.
 const State.close := fn(state: *mut State, bytes: Slice(*u8), from: u64) -> u64 {
     let end := switch *state {
-        case .closed { .some(from) }
-        case .comment { comment_end(bytes, from) }
-        case .long_comment(level), .long_string(level) { long_bracket_end(bytes, from, level) }
+        case .closed: { .some(from) };
+        case .comment: { comment_end(bytes, from) };
+        case .long_comment(level), .long_string(level): { long_bracket_end(bytes, from, level) };
     };
     if end is .some(_) {
         *state = .closed;
@@ -333,9 +333,9 @@ const State.close := fn(state: *mut State, bytes: Slice(*u8), from: u64) -> u64 
 
 const State.token := fn(state: State) -> Token {
     return switch state {
-        case .closed { .text }
-        case .comment, .long_comment(_) { .comment }
-        case .long_string(_) { .string }
+        case .closed: { .text };
+        case .comment, .long_comment(_): { .comment };
+        case .long_string(_): { .string };
     };
 };
 

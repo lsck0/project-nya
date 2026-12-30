@@ -174,12 +174,12 @@ pub const shape_of := fn(T: type) -> Shape {
         return .unsupported;
     }
     return switch meta.kind(T) {
-        case .array, .vector { .array }
-        case .distinct { .distinct_value }
-        case .pointer { if pointer_of(T).is_mutable { .unsupported } else { .pointer } }
-        case .enum { .enumeration }
-        case .tuple { .tuple }
-        case .struct, .union {
+        case .array, .vector: { .array };
+        case .distinct: { .distinct_value };
+        case .pointer: { if pointer_of(T).is_mutable { .unsupported } else { .pointer } };
+        case .enum: { .enumeration };
+        case .tuple: { .tuple };
+        case .struct, .union: {
             // Only `Parts` lets a clause be asked first, and a union and a struct with a `b1` have none.
             if is_asked(T) and not convert.has_parts(T) {
                 .unsupported
@@ -188,8 +188,8 @@ pub const shape_of := fn(T: type) -> Shape {
             } else {
                 .structure
             }
-        }
-        case _ { .unsupported }
+        };
+        case _: { .unsupported };
     };
 };
 
@@ -286,10 +286,10 @@ const holds_tagged := fn(T: type) -> b8 {
         return true;
     }
     return switch shape_of(T) {
-        case .structure { meta.fields(T) |> iter.any(fn(field) is_tagged(*field)) }
-        case .alternatives { meta.variants(T) |> iter.any(fn(variant) is_tagged(*variant)) }
-        case .text, .written { meta.holds_secret(T) }
-        case _ { false }
+        case .structure: { meta.fields(T) |> iter.any(fn(field) is_tagged(*field)) };
+        case .alternatives: { meta.variants(T) |> iter.any(fn(variant) is_tagged(*variant)) };
+        case .text, .written: { meta.holds_secret(T) };
+        case _: { false };
     };
 };
 
@@ -306,15 +306,15 @@ pub const element_of := fn(T: type) -> type {
         return T.written_as();
     }
     return switch meta.kind(T) {
-        case .pointer { pointer_of(T).target }
-        case .distinct, .vector { meta.part_types(T)[0] }
-        case _ {
+        case .pointer: { pointer_of(T).target };
+        case .distinct, .vector: { meta.part_types(T)[0] };
+        case _: {
             if meta.generic(T) == Slice {
                 pointer_of(meta.argument_types(T)[0]).target
             } else {
                 meta.argument_types(T)[0]
             }
-        }
+        };
     };
 };
 
@@ -363,26 +363,26 @@ const types_reach := fn(T: type, has_paths: b8) -> ReachedTypes {
         let Part := found.items[index];
         let path := paths.items[index];
         switch shape_of(Part) {
-            case .optional, .pointer, .distinct_value, .written, .list, .array, .set, .flags {
+            case .optional, .pointer, .distinct_value, .written, .list, .array, .set, .flags: {
                 type_reach(&mut found, &mut paths, element_of(Part), path);
-            }
-            case .map {
+            };
+            case .map: {
                 type_reach(&mut found, &mut paths, meta.argument_types(Part)[0], path);
                 type_reach(&mut found, &mut paths, meta.argument_types(Part)[1], path);
-            }
-            case .structure, .tuple {
+            };
+            case .structure, .tuple: {
                 for field in meta.fields(Part) {
                     type_reach(&mut found, &mut paths, field.type, path_join(path, field.name, has_paths));
                 }
-            }
-            case .alternatives {
+            };
+            case .alternatives: {
                 for variant in meta.variants(Part) {
                     if variant.type != void {
                         type_reach(&mut found, &mut paths, variant.type, path_join(path, variant.name, has_paths));
                     }
                 }
-            }
-            case _ {}
+            };
+            case _: {};
         }
         index += 1;
     }
@@ -526,10 +526,10 @@ pub const scopes_drop := fn(name: String, to: *mut arena.Arena) -> Result(String
 /// `is_ambiguous` has to look at the value. A peer may send the fields of a struct in any order, `some` first.
 pub const can_be_ambiguous := fn(F: type, is_json: b8) -> b8 {
     return switch shape_of(F) {
-        case .optional { true }
-        case .pointer, .distinct_value, .written { can_be_ambiguous(element_of(F), is_json) }
-        case .enumeration { not is_json and name_find(enum_names(F), "none") is .some(_) }
-        case .alternatives {
+        case .optional: { true };
+        case .pointer, .distinct_value, .written: { can_be_ambiguous(element_of(F), is_json) };
+        case .enumeration: { not is_json and name_find(enum_names(F), "none") is .some(_) };
+        case .alternatives: {
             meta.variants(F)
                 |> iter.any(
                     fn[is_json](variant) if variant.type == void {
@@ -538,10 +538,10 @@ pub const can_be_ambiguous := fn(F: type, is_json: b8) -> b8 {
                         variant.name == "some"
                     },
                 )
-        }
-        case .structure { is_json and meta.fields(F) |> iter.any(fn(field) field.name == "some") }
-        case .map, .raw { is_json }
-        case _ { false }
+        };
+        case .structure: { is_json and meta.fields(F) |> iter.any(fn(field) field.name == "some") };
+        case .map, .raw: { is_json };
+        case _: { false };
     };
 };
 
@@ -615,19 +615,19 @@ limit depth CALLS_MAX
         return has_default(meta.argument_types(T)[1]);
     }
     return switch meta.kind(T) {
-        case .integer, .float, .boolean { true }
-        case .struct {
+        case .integer, .float, .boolean: { true };
+        case .struct: {
             let mut is_whole := true;
             unroll for field in meta.fields(T) {
                 is_whole = is_whole and meta.field_default(field) is .some(_);
             }
             is_whole
-        }
-        case .array { array_count(T) == 0 or has_default(element_of(T)) }
-        case .tuple { meta.fields(T) |> iter.all(fn(field) has_default(field.type)) }
+        };
+        case .array: { array_count(T) == 0 or has_default(element_of(T)) };
+        case .tuple: { meta.fields(T) |> iter.all(fn(field) has_default(field.type)) };
         // A predicate or a niche may refuse the base's.
-        case .distinct { not is_asked(T) and has_default(element_of(T)) }
-        case _ { false }
+        case .distinct: { not is_asked(T) and has_default(element_of(T)) };
+        case _: { false };
     };
 };
 

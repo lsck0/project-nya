@@ -116,12 +116,12 @@ const clock_now := fn(table: *mut clocks.Table) -> time.Instant {
     let own := clock_of(table);
     if let .some(world) := own.time.world {
         let set: s64 = switch world.cross(.clock_now, "the wall clock") {
-            case .some(.clock_jumps_back) { -convert.exact(s64, world.jitter.range(1 ..= JUMP_BACK_NANOSECONDS_MAX)) }
-            case .some(.clock_jumps_forward) { convert.exact(
+            case .some(.clock_jumps_back): { -convert.exact(s64, world.jitter.range(1 ..= JUMP_BACK_NANOSECONDS_MAX)) };
+            case .some(.clock_jumps_forward): { convert.exact(
                 s64,
                 world.jitter.range(1 ..= JUMP_FORWARD_NANOSECONDS_MAX),
-            ) }
-            case _ { 0 }
+            ) };
+            case _: { 0 };
         };
         own.set_forward = math.add_saturate(own.set_forward, set);
     }

@@ -6,9 +6,9 @@
 //! let line: dialogue.Line = .{ speaker = "Mara", content = LINES[index], letters_shown, prompt = "next" };
 //! if let .some(answer) := interface.dialogue("talk", &line) {
 //!     switch answer {
-//!         case .finish { letters_shown = dialogue.LETTERS_ALL; }
-//!         case .advance { index += 1; letters_shown = 0; }
-//!         case .pick(reply) { conversation_follow(reply); }
+//!         case .finish: { letters_shown = dialogue.LETTERS_ALL; };
+//!         case .advance: { index += 1; letters_shown = 0; };
+//!         case .pick(reply): { conversation_follow(reply); };
 //!     }
 //! }
 //! ```

@@ -74,11 +74,11 @@ const getpid: fn() -> s32;
 
 const number_of := fn(signal: signals.Signal) -> s32 {
     return switch signal {
-        case .interrupt { INTERRUPT }
-        case .terminate { TERMINATE }
-        case .hangup { HANGUP }
-        case .suspend { STOP_ASKED }
-        case .resume { CONTINUE }
+        case .interrupt: { INTERRUPT };
+        case .terminate: { TERMINATE };
+        case .hangup: { HANGUP };
+        case .suspend: { STOP_ASKED };
+        case .resume: { CONTINUE };
     };
 };
 
@@ -115,23 +115,23 @@ pub const next := fn(_: *mut platform.Table, handle: u64, timeout: ?time.Duratio
         let mut record: Record = .{};
         if let .value(count) := file.read(descriptor, meta.bytes_mut(&mut record)) and count > 0 {
             return switch convert.exact(s32, record.number) {
-                case INTERRUPT { .some(.interrupt) }
-                case TERMINATE { .some(.terminate) }
-                case HANGUP { .some(.hangup) }
-                case STOP_ASKED { .some(.suspend) }
-                case CONTINUE { .some(.resume) }
-                case _ { unreachable("the descriptor holds only the watched signals") }
+                case INTERRUPT: { .some(.interrupt) };
+                case TERMINATE: { .some(.terminate) };
+                case HANGUP: { .some(.hangup) };
+                case STOP_ASKED: { .some(.suspend) };
+                case CONTINUE: { .some(.resume) };
+                case _: { unreachable("the descriptor holds only the watched signals") };
             };
         }
         let milliseconds := switch timeout {
-            case .none { -1 }
-            case .some(duration) {
+            case .none: { -1 };
+            case .some(duration): {
                 let left := duration.nanoseconds() - (clock.monotonic() - started);
                 if left <= 0 {
                     return .none;
                 }
                 convert.saturate(s32, math.div_ceil(left, NANOSECONDS_PER_MILLISECOND))
-            }
+            };
         };
         let mut entry: PollEntry = .{ descriptor };
         // Whatever it answers, the read and the clock decide.

@@ -750,10 +750,10 @@ const Agent.event_add := fn(agent: *mut Agent, happened: Event) -> Event {
     context.live.state_set(
         object,
         switch event.kind {
-            case .pending { IS_PENDING }
-            case .applied { IS_CURRENT }
-            case .held { IS_HELD }
-            case .rerun { WANTS_RERUN }
+            case .pending: { IS_PENDING };
+            case .applied: { IS_CURRENT };
+            case .held: { IS_HELD };
+            case .rerun: { WANTS_RERUN };
         },
     );
     if event.kind == .rerun {
@@ -766,12 +766,12 @@ const Agent.event_add := fn(agent: *mut Agent, happened: Event) -> Event {
 const Agent.tell := fn(agent: *Agent, event: Event) {
     let (number, running) := (event.revision, event.running);
     switch event.kind {
-        case .pending { log.debug("hot.pending", .{ revision = number, running, patches = event.patches }); }
-        case .applied {
+        case .pending: { log.debug("hot.pending", .{ revision = number, running, patches = event.patches }); };
+        case .applied: {
             log.info("hot.applied", .{ revision = number, patches = event.patches, waited = event.waited });
             log.histogram("hot.waited_ns", convert.exact(u64, event.waited.nanoseconds()));
-        }
-        case .held {
+        };
+        case .held: {
             log.warn("hot.held", .{ revision = number, running, waited = event.waited, thread = event.thread });
             for state in agent.threads() {
                 if not state.is_still {
@@ -781,11 +781,11 @@ const Agent.tell := fn(agent: *Agent, event: Event) {
                     );
                 }
             }
-        }
-        case .rerun { log.warn(
+        };
+        case .rerun: { log.warn(
             "hot.rerun",
             .{ revision = number, running, caller = event.caller, thread = event.thread },
-        ); }
+        ); };
     }
     crash.note("revision", f"running {running}, source {event.source}");
 };

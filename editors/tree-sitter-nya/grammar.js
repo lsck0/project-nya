@@ -150,7 +150,7 @@ module.exports = grammar({
         repeat($._annotation),
         optional("pub"),
         "const",
-        field("name", choice($.identifier, $.dollar_identifier, $._name_shared)),
+        field("name", choice($.identifier, $.dollar_identifier, $._name_shared, $.whole_pattern)),
         $._binding,
         optional($.requires_clause),
         ";",
@@ -161,7 +161,7 @@ module.exports = grammar({
         repeat($._annotation),
         "let",
         optional("mut"),
-        field("pattern", $._name),
+        field("pattern", choice($._name, $.whole_pattern)),
         $._binding,
         optional($.requires_clause),
         optional(seq("else", field("else", $.block))),
@@ -447,12 +447,12 @@ module.exports = grammar({
 
     continue_statement: ($) => seq("continue", optional(field("label", $.identifier)), ";"),
 
-    defer_statement: ($) =>
-      seq(
-        "defer",
-        optional(field("condition", alias($._arguments_immediate, $.arguments))),
-        field("statement", choice($.assignment, $.expression_statement, $._block_ended)),
-      ),
+    defer_statement: ($) => choice($._defer_open, $._defer_closed),
+
+    _defer_open: ($) => seq($._defer_head, field("statement", choice($.assignment, $.expression_statement))),
+    /** A deferred block, which needs no `;` of its own, R-027. */
+    _defer_closed: ($) => seq($._defer_head, field("statement", $._block_ended)),
+    _defer_head: ($) => seq("defer", optional(field("condition", alias($._arguments_immediate, $.arguments)))),
 
     marked_block: ($) => seq(repeat1($.mark), field("body", $.block)),
 
@@ -464,10 +464,50 @@ module.exports = grammar({
     case_arm: ($) =>
       seq(
         "case",
-        field("pattern", $._head),
-        repeat(seq(",", field("pattern", $._head))),
+        field("pattern", $._case_pattern),
+        repeat(seq(",", field("pattern", $._case_pattern))),
         optional(seq("if", field("guard", $._guard))),
-        field("body", $.block),
+        ":",
+        $._arm_body,
+      ),
+
+    _case_pattern: ($) => choice($._head, $.whole_pattern),
+
+    /** The one `;` that ends an arm, R-046: after a value or a block, or a statement's own. */
+    _arm_body: ($) =>
+      choice(
+        seq(field("body", choice($._value, alias($._defer_closed, $.defer_statement))), ";"),
+        field(
+          "body",
+          choice(
+            $.const_declaration,
+            $.let_declaration,
+            $.return_statement,
+            $.break_statement,
+            $.continue_statement,
+            alias($._defer_open, $.defer_statement),
+            $.assignment,
+          ),
+        ),
+      ),
+
+    /** `name @ pattern`, which names the whole value, R-212; the `@` of a mark touches its name. */
+    whole_pattern: ($) =>
+      seq(
+        field("name", $.identifier),
+        "@",
+        field("pattern", choice($._chain_or_operand, $.whole_pattern)),
+      ),
+
+    /** The same as a form's operand, whose chain ends at a word of the form, as `for whole @ (a, b) in pairs`. */
+    _form_whole_pattern: ($) =>
+      seq(
+        field("name", $.identifier),
+        "@",
+        field(
+          "pattern",
+          choice($._operand, alias($._form_chain, $.operator_chain), alias($._form_whole_pattern, $.whole_pattern)),
+        ),
       ),
 
     /** A scrutinee or a pattern: a `{` ends it, and only a reserved word opens a form in it, R-270. */
@@ -613,7 +653,12 @@ module.exports = grammar({
      * A form's operand: an expression whose `{` at depth zero ends it. Only a reserved leading word nests a form, which
      * then takes the rest of the outer one, so `else if` nests.
      */
-    _form_operand: ($) => choice($._form_value, alias($._form_assignment, $.assignment)),
+    _form_operand: ($) =>
+      choice(
+        $._form_value,
+        alias($._form_assignment, $.assignment),
+        alias($._form_whole_pattern, $.whole_pattern),
+      ),
 
     /** A form's operand that starts with no name standing alone. */
     _form_operand_unnamed: ($) =>
@@ -652,7 +697,7 @@ module.exports = grammar({
       prec.right(
         seq(
           "let",
-          field("pattern", $._chain_or_operand),
+          field("pattern", choice($._chain_or_operand, $.whole_pattern)),
           ":=",
           field("value", choice($._operand, alias($._let_chain, $.operator_chain))),
         ),
@@ -794,9 +839,12 @@ module.exports = grammar({
         seq(field("function", $._operand), field("arguments", alias($._arguments_immediate, $.arguments))),
       ),
 
-    arguments: ($) => seq("(", optional(commaSeparated($._value)), ")"),
+    arguments: ($) => seq("(", optional(commaSeparated($._argument)), ")"),
 
-    _arguments_immediate: ($) => seq(token.immediate("("), optional(commaSeparated($._value)), ")"),
+    _arguments_immediate: ($) => seq(token.immediate("("), optional(commaSeparated($._argument)), ")"),
+
+    /** An argument, a pattern where the callee is a variant, R-212. */
+    _argument: ($) => choice($._value, $.whole_pattern),
 
     index_expression: ($) =>
       prec(2, seq(field("target", $._operand), token.immediate("["), optional(field("index", $._value)), "]")),
@@ -827,13 +875,13 @@ module.exports = grammar({
     // Where a name before a `.`, a `(` or a `"` could be a word, what touches it is its own suffix, `f a b.c`.
     struct_literal: ($) => prec.dynamic(-3, seq(".", "{", optional(commaSeparated($._literal_item)), "}")),
 
-    _literal_item: ($) => choice($.field_initializer, $.field_rename, $._value),
+    _literal_item: ($) => choice($.field_initializer, $.field_rename, $._argument),
 
     /** A pattern's `println as say`, R-212; in a literal, which this grammar reads the same, the checker refuses it. */
     field_rename: ($) => seq(field("name", $.identifier), "as", field("new_name", $.identifier)),
 
     field_initializer: ($) =>
-      seq(field("name", choice($.identifier, $.implicit_member)), "=", field("value", $._value)),
+      seq(field("name", choice($.identifier, $.implicit_member)), "=", field("value", $._argument)),
 
     implicit_member: ($) => prec.dynamic(-3, seq(".", field("name", $._member_name))),
 
@@ -847,7 +895,7 @@ module.exports = grammar({
         seq(
           "(",
           choice(
-            $._value,
+            $._argument,
             alias($._inline_assignment, $.assignment),
             $.let_else_pattern,
             $.type_requirement,
@@ -866,7 +914,7 @@ module.exports = grammar({
     tuple_expression: ($) =>
       prec.dynamic(-3, seq("(", $._tuple_item, ",", optional(commaSeparated($._tuple_item)), ")")),
 
-    _tuple_item: ($) => choice($._value, $.tuple_field),
+    _tuple_item: ($) => choice($._argument, $.tuple_field),
 
     tuple_field: ($) => seq(field("name", $.identifier), ":", field("type", $._type)),
 

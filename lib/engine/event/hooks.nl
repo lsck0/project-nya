@@ -171,20 +171,20 @@ const file_load := fn(application: String) {
         return;
     };
     let bytes := switch file.read_all(place, context.temporary) {
-        case .value(bytes) { bytes }
+        case .value(bytes): { bytes };
         // Most people have none.
-        case .error(.not_found(_)) { return; }
-        case .error(refusal) {
+        case .error(.not_found(_)): { return; };
+        case .error(refusal): {
             log.warn("the user's hooks are not read", .{ path = place, reason = refusal.reason() });
             return;
-        }
+        };
     };
     let document := switch serde.nc_parse(Document, bytes, memory, .{ source = place }) {
-        case .value(document) { document }
-        case .error(refusal) {
+        case .value(document): { document };
+        case .error(refusal): {
             log.warn("the user's hooks are left out: the file is wrong", .{ path = place, refusal });
             return;
-        }
+        };
     };
     for hook in document.hooks {
         if let .some(reason) := refusal_of(hook) {
@@ -220,8 +220,8 @@ const refusal_of := fn(hook: *Hook) -> ?String {
 
 const is_frequent := fn(kind: event.Name) -> b8 {
     return switch kind {
-        case .mouse_moved, .mouse_wheel, .finger_moved, .text_composed, .drop_moved, .gamepad_axis { true }
-        case _ { event.is_frame_point(kind) }
+        case .mouse_moved, .mouse_wheel, .finger_moved, .text_composed, .drop_moved, .gamepad_axis: { true };
+        case _: { event.is_frame_point(kind) };
     };
 };
 
@@ -258,13 +258,13 @@ const hook_start := fn(index: u64) {
         .{ name = "NYA_HOOK_APP", value = context.app.app_id },
     };
     let mut started := switch process.start(row.hook.run, .{ streams = .discarded, environment = variables[..] }) {
-        case .value(started) { started }
-        case .error(refusal) {
+        case .value(started): { started };
+        case .error(refusal): {
             hook_failed(.some(row));
             // The program alone, here and below, for a word after it may be a token.
             log.warn("a user hook does not start", .{ program = row.hook.run[0], refusal });
             return;
-        }
+        };
     };
     let taken: Running = .{ process = started, hook = row.id, program = row.hook.run[0], started = now };
     if state.running.push(taken) is .error(_) {
@@ -314,19 +314,19 @@ const hooks_reap := fn() {
     while index < state.running.items.count {
         let one := &mut state.running.items[index];
         let has_ended := switch one.process.wait_for(.{}) {
-            case .value(.none) { false }
-            case .value(.some(end)) {
+            case .value(.none): { false };
+            case .value(.some(end)): {
                 if end.exit_code != 0 {
                     hook_failed(hook_find(one.hook));
                     log.warn("a user hook failed", .{ program = one.program, exit_code = end.exit_code });
                 }
                 true
-            }
-            case .error(refusal) {
+            };
+            case .error(refusal): {
                 hook_failed(hook_find(one.hook));
                 log.warn("a user hook is lost sight of", .{ program = one.program, refusal });
                 true
-            }
+            };
         };
         if has_ended {
             _ = state.running.remove_swap(index);

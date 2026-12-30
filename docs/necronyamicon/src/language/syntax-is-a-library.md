@@ -91,11 +91,11 @@ The dump covers the whole program, the standard library too, and this is the par
 $ nya check familiar.nl -compiler_dump expand
 familiar.Familiar.greet(*familiar.Familiar) -> void {
     switch cat.hunger == 0 {
-        case true {}
-        case false {
+        case true: {};
+        case false: {
             io.println("feed me first");
             return;
-        }
+        };
     }
     io.println("purr");
 }

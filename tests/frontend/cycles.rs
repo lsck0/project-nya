@@ -60,17 +60,17 @@ const PROGRAMS: &[(&str, &str)] = &[
         "variant_order of a union",
         "const Choice := union { one: u64[COUNT]; two: u64[1]; three: u64; four: u64; };\n\
          const COUNT: u64 = count_of();\nconst count_of := fn() -> u64 {\n    let choice: Choice = .{ three = 1 };\n    \
-         switch choice { case .three(value) { return value; } case _ { return 3; } }\n};\n\
+         switch choice { case .three(value): { return value; }; case _: { return 3; }; }\n};\n\
          const other := fn(choice: Choice) -> u64 {\n    \
-         switch choice { case .four(value) { return value; } case _ { return 0; } }\n};\n",
+         switch choice { case .four(value): { return value; }; case _: { return 0; }; }\n};\n",
     ),
     (
         "variant_order of an enum",
         "const Level := enum u64 { low; middle = MIDDLE; high; };\nconst MIDDLE: u64 = middle_of(.high);\n\
          const middle_of := fn(level: Level) -> u64 {\n    \
-         switch level { case .high { return 4; } case _ { return 3; } }\n};\n\
+         switch level { case .high: { return 4; }; case _: { return 3; }; }\n};\n\
          const other := fn(level: Level) -> u64 {\n    \
-         switch level { case .low { return 1; } case _ { return 0; } }\n};\n",
+         switch level { case .low: { return 1; }; case _: { return 0; }; }\n};\n",
     ),
 ];
 

@@ -385,12 +385,12 @@ const (when _ {_} otherwise _) := fn(condition: b8, $first: meta.Code, $second: 
 
 const attempts := fn(retry: u32) -> u32 {
     switch retry {
-        case 0 {
+        case 0: {
             return 1;
-        }
-        case _ {
+        };
+        case _: {
             return retry;
-        }
+        };
     }
 };
 

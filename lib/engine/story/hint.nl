@@ -44,12 +44,12 @@ pub const HintsProblem.format := fn(
     _: text.Options,
 ) -> Result(void, error.Error) {
     switch *problem {
-        case .missing(id) { out.write(f"there is no hint `{id}`")!; }
-        case .twice(id) { out.write(f"there are two hints `{id}`")!; }
-        case .circular(id) { out.write(f"the hint `{id}` comes after itself")!; }
-        case .too_deep(id) {
+        case .missing(id): { out.write(f"there is no hint `{id}`")!; };
+        case .twice(id): { out.write(f"there are two hints `{id}`")!; };
+        case .circular(id): { out.write(f"the hint `{id}` comes after itself")!; };
+        case .too_deep(id): {
             out.write(f"a condition of the hint `{id}` nests more than {condition.DEPTH_MAX} deep")!;
-        }
+        };
     }
 };
 
@@ -145,11 +145,11 @@ pub const HintProgress.show := fn(progress: *HintProgress($Id), object: live.Obj
     let mut is_showing := false;
     for (_, state) in progress.states.walk() {
         switch *state {
-            case .waiting { counts[WAITING] += 1; }
-            case .done { counts[DONE] += 1; }
-            case .dismissed { counts[DISMISSED] += 1; }
-            case .missed { counts[MISSED] += 1; }
-            case .shown { is_showing = true; }
+            case .waiting: { counts[WAITING] += 1; };
+            case .done: { counts[DONE] += 1; };
+            case .dismissed: { counts[DISMISSED] += 1; };
+            case .missed: { counts[MISSED] += 1; };
+            case .shown: { is_showing = true; };
         }
     }
     for number in 0 .. counts.count {

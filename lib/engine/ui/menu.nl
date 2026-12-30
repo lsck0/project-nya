@@ -129,8 +129,8 @@ pub const Interface.shortcut_take := fn(interface: *mut Interface($State, $prese
 
 const is_field_key := fn(key: input.Key) -> b8 {
     return switch key {
-        case .a, .c, .v, .x, .y, .z, .left, .right, .home, .end, .backspace, .delete { true }
-        case _ { false }
+        case .a, .c, .v, .x, .y, .z, .left, .right, .home, .end, .backspace, .delete: { true };
+        case _: { false };
     };
 };
 

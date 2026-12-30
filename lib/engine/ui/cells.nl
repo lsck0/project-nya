@@ -104,27 +104,27 @@ const BLOCKS: Glyph[8] = .{
 
 const mark_glyph := fn(mark: ui.Mark) -> Glyph {
     return switch mark {
-        case .close { .{ character = '\u{2715}', ascii = 'x' } }
-        case .collapsed, .play { RIGHT }
-        case .expanded { DOWN }
-        case .menu { .{ character = '\u{2261}', ascii = '=' } }
-        case .grip { .{ character = '\u{25E2}', ascii = '/' } }
-        case .add { .{ character = '+', ascii = '+' } }
-        case .split_row { .{ character = '\u{25EB}', ascii = '|' } }
-        case .split_column { .{ character = '\u{229F}', ascii = '=' } }
-        case .maximize { .{ character = '\u{25A1}', ascii = 'O' } }
-        case .restore { .{ character = '\u{25AB}', ascii = 'o' } }
-        case .pause { .{ character = '\u{2016}', ascii = '"' } }
-        case .step_back { .{ character = '\u{23EE}', ascii = '{' } }
-        case .step_forward { .{ character = '\u{23ED}', ascii = '}' } }
-        case .stop { .{ character = '\u{25A0}', ascii = '#' } }
-        case .step_many { .{ character = '\u{23E9}', ascii = '>' } }
-        case .new { .{ character = '\u{25A1}', ascii = 'n' } }
-        case .open { .{ character = '\u{2197}', ascii = 'o' } }
-        case .save { .{ character = '\u{2193}', ascii = 's' } }
-        case .save_as { .{ character = '\u{21A7}', ascii = 'S' } }
-        case .undo { .{ character = '\u{21B6}', ascii = '<' } }
-        case .redo { .{ character = '\u{21B7}', ascii = '>' } }
+        case .close: { .{ character = '\u{2715}', ascii = 'x' } };
+        case .collapsed, .play: { RIGHT };
+        case .expanded: { DOWN };
+        case .menu: { .{ character = '\u{2261}', ascii = '=' } };
+        case .grip: { .{ character = '\u{25E2}', ascii = '/' } };
+        case .add: { .{ character = '+', ascii = '+' } };
+        case .split_row: { .{ character = '\u{25EB}', ascii = '|' } };
+        case .split_column: { .{ character = '\u{229F}', ascii = '=' } };
+        case .maximize: { .{ character = '\u{25A1}', ascii = 'O' } };
+        case .restore: { .{ character = '\u{25AB}', ascii = 'o' } };
+        case .pause: { .{ character = '\u{2016}', ascii = '"' } };
+        case .step_back: { .{ character = '\u{23EE}', ascii = '{' } };
+        case .step_forward: { .{ character = '\u{23ED}', ascii = '}' } };
+        case .stop: { .{ character = '\u{25A0}', ascii = '#' } };
+        case .step_many: { .{ character = '\u{23E9}', ascii = '>' } };
+        case .new: { .{ character = '\u{25A1}', ascii = 'n' } };
+        case .open: { .{ character = '\u{2197}', ascii = 'o' } };
+        case .save: { .{ character = '\u{2193}', ascii = 's' } };
+        case .save_as: { .{ character = '\u{21A7}', ascii = 'S' } };
+        case .undo: { .{ character = '\u{21B6}', ascii = '<' } };
+        case .redo: { .{ character = '\u{21B7}', ascii = '>' } };
     };
 };
 
@@ -631,9 +631,9 @@ const Cells.paragraph := fn(cells: *mut Cells, area: Area, content: String, alig
         let line := rest[..line_cut(rest, area.columns)];
         let spare := area.columns - width_of(line);
         let shift := switch align {
-            case .start { 0 }
-            case .center { whole(real(spare) * 0.5) }
-            case .end { spare }
+            case .start: { 0 };
+            case .center: { whole(real(spare) * 0.5) };
+            case .end: { spare };
         };
         cells.line(area.column + shift, row, line, area.columns - shift, pen);
         rest = rest[line.count..];
@@ -689,7 +689,7 @@ const draw := fn(cells: *mut Cells, widget: *present.WidgetDraw) {
     let padding := cells.padding();
 
     switch &widget.content {
-        case .scrim {
+        case .scrim: {
             cells.fill(area, style.scrim, pen);
             for row in visible.row .. visible.bottom() {
                 for column in visible.column .. visible.right() {
@@ -698,111 +698,111 @@ const draw := fn(cells: *mut Cells, widget: *present.WidgetDraw) {
                     }
                 }
             }
-        }
+        };
         // A pattern would be one letter repeated under everything, so the terminal shows its own ground.
-        case .page {
-        }
-        case .panel(panel) {
+        case .page: {
+        };
+        case .panel(panel): {
             cells.panel_draw(widget, panel, area, pen);
-        }
-        case .label(label) {
+        };
+        case .label(label): {
             let colored := pen.colored(widget.color);
             if label.overflow == .wrap and label.room > 0.0 {
                 cells.paragraph(area, widget.label, label.align, colored);
             } else {
                 cells.line(area.column, area.row, widget.label, area.columns, colored);
             }
-        }
+        };
         // The browser alone can send a file, so here an upload is a button that opens a picker.
-        case .button, .upload(_) {
+        case .button, .upload(_): {
             cells.fill(area, paper, pen);
             // Brackets around the word and not at both ends of the row, where they would read as a rule.
             let columns := math.min(width_of(widget.label) + 4, area.columns);
             let start := area.column + math.div_truncate(area.columns - columns, 2);
             cells.brackets(.{ column = start, row = area.row, columns, rows = 1 }, state.is_focused, false, pen);
             cells.line(start + 2, area.row, widget.label, math.max(columns - 4, 1), pen);
-        }
-        case .selectable(choice) {
+        };
+        case .selectable(choice): {
             cells.fill(area, paper, pen);
             // Rows of a list are marked and not boxed: a box before each is three columns of noise.
             let mark := area.column + padding;
             cells.glyph(mark, area.row, if choice.is_on { CHOSEN } else { OFF }, pen);
             cells.line(mark + 2, area.row, widget.label, area.columns - padding - 2, pen);
-        }
-        case .toggle(choice) {
+        };
+        case .toggle(choice): {
             cells.fill(area, paper, pen);
             cells.choice_draw(widget, area, if choice.is_on { ON } else { OFF }, false, pen);
-        }
-        case .radio(choice) {
+        };
+        case .radio(choice): {
             cells.fill(area, paper, pen);
             cells.choice_draw(widget, area, if choice.is_on { DOT } else { OFF }, true, pen);
-        }
-        case .slider(slider) {
+        };
+        case .slider(slider): {
             cells.fill(area, paper, pen);
             cells.line(area.column + padding, area.row, widget.label, area.columns - padding, pen);
             cells.slider_draw(widget, slider, area, pen);
-        }
-        case .dropdown(dropdown) {
+        };
+        case .dropdown(dropdown): {
             cells.fill(area, paper, pen);
             cells.line(area.column + padding, area.row, widget.label, area.columns - padding, pen);
             let arrow := area.right() - padding - 1;
             let value := math.max(arrow - 1 - width_of(dropdown.chosen), area.column + padding);
             cells.line(value, area.row, dropdown.chosen, arrow - 1 - value, pen);
             cells.glyph(arrow, area.row, if dropdown.is_open { UP } else { DOWN }, pen);
-        }
-        case .field(field) {
+        };
+        case .field(field): {
             cells.fill(area, paper, pen);
             cells.line(area.column + padding, area.row, widget.label, area.columns - padding, pen);
             cells.field_draw(field, state.is_focused, pen);
-        }
-        case .color_picker(picker) {
+        };
+        case .color_picker(picker): {
             cells.line(area.column + padding, area.row, widget.label, area.columns - padding, pen);
             cells.picker_draw(picker, pen);
             cells.field_draw(&picker.field, state.is_focused, pen);
-        }
-        case .chart(plot) {
+        };
+        case .chart(plot): {
             cells.chart_draw(widget, plot, area, pen);
-        }
-        case .icon(_) {
+        };
+        case .icon(_): {
             let column := area.column + math.div_truncate(area.columns, 2);
             let row := area.row + math.div_truncate(area.rows, 2);
             cells.glyph(column, row, PICTURE, pen.colored(style.text_dim));
-        }
-        case .qr(code) {
+        };
+        case .qr(code): {
             cells.qr_draw(*code, widget.label, area, pen);
-        }
-        case .section(section) {
+        };
+        case .section(section): {
             cells.fill(area, paper, pen);
             cells.glyph(area.column + padding, area.row, mark_glyph(section.mark), pen);
             cells.line(area.column + padding + 2, area.row, widget.label, area.columns - padding - 2, pen);
-        }
-        case .chrome(chrome) {
+        };
+        case .chrome(chrome): {
             if chrome.has_body {
                 cells.fill(area, paper, pen);
             }
             let column := area.column + math.div_truncate(area.columns, 2);
             let row := area.row + math.div_truncate(area.rows, 2);
             cells.glyph(column, row, mark_glyph(chrome.mark), pen);
-        }
-        case .grip(grip) {
+        };
+        case .grip(grip): {
             let dim := pen.colored(style.text_dim);
             cells.glyph(area.right() - 1, area.bottom() - 1, mark_glyph(grip.mark), dim);
-        }
-        case .scrollbar(_) {
+        };
+        case .scrollbar(_): {
             cells.tile(area, FULL, pen.colored(style.text_dim));
-        }
-        case .rule {
+        };
+        case .rule: {
             let is_across := widget.bounds.width >= widget.bounds.height;
             let line := pen.colored(hairline(widget.color));
             cells.tile(area, if is_across { FRAME_ACROSS } else { FRAME_DOWN }, line);
-        }
-        case .stripe {
+        };
+        case .stripe: {
             cells.fill(area, widget.color, pen);
-        }
-        case .underline(_) {
+        };
+        case .underline(_): {
             cells.underline_draw(area, pen.colored(hairline(widget.color)));
-        }
-        case .row(row) {
+        };
+        case .row(row): {
             let plain := pen.unreversed();
             if row.is_on {
                 cells.fill(area, present.color_with_alpha(style.accent, style.accent.alpha * CHOSEN_WASH), plain);
@@ -812,14 +812,14 @@ const draw := fn(cells: *mut Cells, widget: *present.WidgetDraw) {
             if state.is_focused {
                 cells.glyph(area.column, area.row, RIGHT, plain);
             }
-        }
-        case .menu_item(item) {
+        };
+        case .menu_item(item): {
             cells.menu_item_draw(widget, item, area, pen.unreversed());
-        }
-        case .radial(radial) {
+        };
+        case .radial(radial): {
             cells.radial_draw(widget, radial, area, pen);
-        }
-        case .header(header) {
+        };
+        case .header(header): {
             let plain := pen.unreversed();
             if header.is_bare {
                 cells.line(area.column, area.row, widget.label, area.columns, plain.colored(widget.color));
@@ -830,22 +830,22 @@ const draw := fn(cells: *mut Cells, widget: *present.WidgetDraw) {
                 let rule: Area = .{ column = area.column, row = area.bottom() - 1, columns = area.columns, rows = 1 };
                 cells.tile(rule, FRAME_ACROSS, plain.colored(hairline(widget.color)));
             }
-        }
-        case .meter(meter) {
+        };
+        case .meter(meter): {
             cells.meter_draw(widget, meter, area, pen.unreversed());
-        }
-        case .heat(heat) {
+        };
+        case .heat(heat): {
             cells.heat_draw(widget, heat, area, pen.unreversed());
-        }
-        case .pair(pair) {
+        };
+        case .pair(pair): {
             let plain := pen.unreversed();
             cells.line(area.column, area.row, widget.label, area.columns, plain.colored(widget.color));
             let row := area.bottom() - 1;
             let written := cells.line(area.column, row, pair.value, area.columns, plain.colored(style.text.normal));
             let unit := plain.colored(style.text_dim);
             cells.line(area.column + written + 1, row, pair.unit, area.columns - written - 1, unit);
-        }
-        case .segment(segment) {
+        };
+        case .segment(segment): {
             // Brackets around the chosen one alone, so the row reads as one switch with one setting.
             let is_chosen := segment.is_on and not state.is_disabled;
             let fill := if is_chosen { paper.mixed(style.accent, ui.CHOSEN_SHARE) } else { paper };
@@ -855,10 +855,10 @@ const draw := fn(cells: *mut Cells, widget: *present.WidgetDraw) {
             }
             let shift := math.max(math.div_truncate(area.columns - width_of(widget.label), 2), 0);
             cells.line(area.column + shift, area.row, widget.label, math.max(area.columns - 2, 1), pen);
-        }
-        case .tag(marker) {
+        };
+        case .tag(marker): {
             cells.tag_draw(widget, marker, area, pen.unreversed());
-        }
+        };
     }
 };
 
@@ -1308,13 +1308,13 @@ const Cells.chart_draw := fn(
         let points := series.recent();
         let color := pen.colored(frame.colors[index]);
         switch series.kind {
-            case .line {
+            case .line: {
                 cells.chart_line(frame, series, points, area, color);
-            }
-            case .bar {
+            };
+            case .bar: {
                 cells.chart_bars(frame, index, points, area, columns, color);
-            }
-            case .scatter {
+            };
+            case .scatter: {
                 for point in 0 .. points.values.count {
                     let x := points.x(point);
                     if math.is_finite(points.values[point]) and frame.holds(x) {
@@ -1322,7 +1322,7 @@ const Cells.chart_draw := fn(
                         cells.chart_mark(area, column, eighths_of(frame, area, points.values[point]), color);
                     }
                 }
-            }
+            };
         }
     }
 };

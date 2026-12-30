@@ -508,10 +508,10 @@ pub const Schedule.leave := fn(schedule: *mut Schedule) -> noreturn {
         }
     }
     let message := switch schedule.stopped {
-        case .some(.power_lost) { "the simulated power was lost" }
-        case .some(.exited(_)) { "the simulated program left" }
-        case .some(.failed(trap)) { trap.message }
-        case .none { "the host or the program of this thread is gone" }
+        case .some(.power_lost): { "the simulated power was lost" };
+        case .some(.exited(_)): { "the simulated program left" };
+        case .some(.failed(trap)): { trap.message };
+        case .none: { "the host or the program of this thread is gone" };
     };
     // What the trap does on its way is nothing the run may feel.
     with context.simulated.is_inside = true {
@@ -545,9 +545,9 @@ pub const Schedule.settle := fn(schedule: *mut Schedule) -> ?Stop {
     first.state = .ready;
     schedule.pick_forget();
     switch stopped {
-        case .some(.power_lost) { schedule.threads_end(.{ host = .some(0) }); }
-        case .some(_) { schedule.threads_end(.{}); }
-        case .none {}
+        case .some(.power_lost): { schedule.threads_end(.{ host = .some(0) }); };
+        case .some(_): { schedule.threads_end(.{}); };
+        case .none: {};
     }
     schedule.stopped = .none;
     return stopped;
@@ -961,21 +961,21 @@ const Schedule.start := fn(schedule: *mut Schedule, begun: *mut thread.Start) ->
     let around := &context.simulated;
     outer.context.simulated = .{ host = around.host, program = around.program, directory = around.directory };
     switch schedule.inner.start(outer) {
-        case .value(handle) {
+        case .value(handle): {
             entry.handle = .some(handle);
             schedule.world.happened(
                 .thread,
                 fn[entry](memory) arena.print(memory, f"{entry.name} {entry.index} starts on host {entry.host}"),
             );
             return entry.index;
-        }
-        case .error(.refused(number)) {
+        };
+        case .error(.refused(number)): {
             _ = schedule.threads.pop();
             _ = schedule.living.pop();
             schedule.pick_forget();
             worlds.kept(schedule.slots_free.push(entry.slot));
             return .error(.refused(number));
-        }
+        };
     }
 };
 

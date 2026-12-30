@@ -631,7 +631,7 @@
 "crates/frontend/src/precedence.rs" = 7
 "crates/frontend/src/query.rs" = 4
 "crates/frontend/src/summary.rs" = 10
-"crates/frontend/src/syntax.rs" = 11
+"crates/frontend/src/syntax.rs" = 10
 "crates/fuzz/src/differential.rs" = 5
 "crates/fuzz/src/evaluate.rs" = 3
 "crates/fuzz/src/executors.rs" = 2

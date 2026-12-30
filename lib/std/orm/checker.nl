@@ -115,10 +115,10 @@ pub const check := fn(
         push(&mut checker.wanted, .{ type = noreturn, is_secret = false });
     }
     let shape := switch statement {
-        case .select(query) { checker.select(query, .none, true)! }
-        case .insert(insert) { checker.insert(insert)! }
-        case .update(update) { checker.update(update)! }
-        case .delete(delete) { checker.delete(delete)! }
+        case .select(query): { checker.select(query, .none, true)! };
+        case .insert(insert): { checker.insert(insert)! };
+        case .update(update): { checker.update(update)! };
+        case .delete(delete): { checker.delete(delete)! };
     };
     for index in 0 .. holes.count {
         if checker.wanted.items[index].type == noreturn {
@@ -618,11 +618,11 @@ limit depth parser.DEPTH_MAX
 {
     for source in sources {
         let mut relation: Relation = switch source.what {
-            case .table(name) { checker.relation(*name, source.start, here)! }
-            case .query(query) {
+            case .table(name): { checker.relation(*name, source.start, here)! };
+            case .query(query): {
                 let shape := checker.select(*query, here.outer, true)!;
                 .{ alias = source.alias, fields = shape.fields }
-            }
+            };
         };
         relation.alias = source.alias;
         for other in here.relations.items {
@@ -722,20 +722,20 @@ limit depth parser.DEPTH_MAX
     for item in items {
         let before := outputs.items.count;
         switch item.what {
-            case .value(value) {
+            case .value(value): {
                 let aggregate := here.aggregate;
                 here.aggregate = .none;
                 let meaning := checker.expression(*value, here)!;
                 let field := output_field(item, *value, meaning, here.is_named)!;
                 push(&mut outputs, .{ field, value = .some(*value), has_aggregate = here.aggregate is .some(_) });
                 here.aggregate = either(aggregate, here.aggregate);
-            }
-            case .everything {
+            };
+            case .everything: {
                 whole = checker.star(item, "", here, &mut outputs)!;
-            }
-            case .all_of(alias) {
+            };
+            case .all_of(alias): {
                 whole = checker.star(item, *alias, here, &mut outputs)!;
-            }
+            };
         }
         for index in before .. outputs.items.count {
             let name := outputs.items[index].field.name;
@@ -1238,10 +1238,10 @@ const number_kept := fn(field: *Field, meaning: Meaning, start: u64) -> Result(v
 const literal_fits := fn(meaning: Meaning, T: type, start: u64, what: String, is_stored: b8) -> Result(void, Failure) {
     let class := model.class_of(T).or(.blob);
     let fits := switch meaning.literal {
-        case .null, .none { true }
-        case .number { class == .integer or class == .real }
-        case .real { class == .real }
-        case .text { class == .text }
+        case .null, .none: { true };
+        case .number: { class == .integer or class == .real };
+        case .real: { class == .real };
+        case .text: { class == .text };
     };
     if not fits {
         return .error(fault(start, f"{what} is {named(T)}, which this never is"));
@@ -1299,36 +1299,36 @@ const Checker.meaning := fn(checker: *mut Checker, node: *Expression, here: *mut
 limit depth parser.DEPTH_MAX * 4
 {
     return switch node.form {
-        case .null { .value(.{ type = noreturn, is_nullable = true, literal = .null }) }
-        case .boolean(_) { answer(b8, false) }
-        case .integer(digits) {
+        case .null: { .value(.{ type = noreturn, is_nullable = true, literal = .null }) };
+        case .boolean(_): { answer(b8, false) };
+        case .integer(digits): {
             let .some(number) := integer_value(*digits) else {
                 return .error(fault(node.start, "SQLite holds no integer of this size and would read a real"));
             };
             .value(
                 .{ type = s64, literal = .number, number = .some(number), is_nonzero = number != 0, is_finite = true },
             )
-        }
-        case .real(digits) {
+        };
+        case .real(digits): {
             let is_plain := is_plain_real(*digits);
             .value(.{ type = f64, literal = .real, is_nonzero = is_plain and has_digit(*digits), is_finite = is_plain })
-        }
-        case .text(content) { .value(.{ type = String, literal = .text, text = *content }) }
-        case .blob { answer(Slice(*u8), false) }
-        case .column(name) { checker.column(name, here) }
-        case .hole(index) {
+        };
+        case .text(content): { .value(.{ type = String, literal = .text, text = *content }) };
+        case .blob: { answer(Slice(*u8), false) };
+        case .column(name): { checker.column(name, here) };
+        case .hole(index): {
             .value(.{ type = noreturn, hole = .some(*index), flows = model.written(meta.arena().copy(.{ *index })) })
-        }
-        case .unary(unary) { checker.unary(unary.operator, unary.operand, here) }
-        case .binary(binary) { checker.binary(binary.operator, binary.left, binary.right, here) }
-        case .null_test(tested) {
+        };
+        case .unary(unary): { checker.unary(unary.operator, unary.operand, here) };
+        case .binary(binary): { checker.binary(binary.operator, binary.left, binary.right, here) };
+        case .null_test(tested): {
             let operand := checker.expression(tested.operand, here)!;
             if operand.hole is .some(_) {
                 return .error(fault(node.start, "whether a value is null is for the program to ask, before the query"));
             }
             answer(b8, false)
-        }
-        case .between(between) {
+        };
+        case .between(between): {
             let operand := checker.expression(between.operand, here)!;
             let low := checker.expression(between.low, here)!;
             let high := checker.expression(between.high, here)!;
@@ -1337,8 +1337,8 @@ limit depth parser.DEPTH_MAX * 4
             _ = checker.paired(operand, low, between.low.start)!;
             _ = checker.paired(operand, high, between.high.start)!;
             answer(b8, operand.is_nullable or low.is_nullable or high.is_nullable)
-        }
-        case .listed(listed) {
+        };
+        case .listed(listed): {
             let operand := checker.expression(listed.operand, here)!;
             for value in listed.values {
                 let meaning := checker.expression(*value, here)!;
@@ -1348,8 +1348,8 @@ limit depth parser.DEPTH_MAX * 4
                 _ = checker.paired(operand, meaning, value.start)!;
             }
             answer(b8, operand.is_nullable)
-        }
-        case .selected(selected) {
+        };
+        case .selected(selected): {
             let operand := checker.expression(selected.operand, here)!;
             let field := checker.one_column(selected.query, here)!;
             if field.is_nullable {
@@ -1357,19 +1357,19 @@ limit depth parser.DEPTH_MAX * 4
             }
             _ = checker.paired(operand, field_meaning(&field, false), selected.query.start)!;
             answer(b8, operand.is_nullable)
-        }
-        case .exists(query) {
+        };
+        case .exists(query): {
             _ = checker.select(*query, .some(here), false)!;
             answer(b8, false)
-        }
-        case .subquery(query) {
+        };
+        case .subquery(query): {
             // It may find no row, and then it is null.
             let field := checker.one_column(*query, here)!;
             .value(field_meaning(&field, true))
-        }
-        case .cast(cast) { checker.cast(cast.operand, cast.class_name, node.start, here) }
-        case .choice(choice) { checker.choice(choice, node.start, here) }
-        case .call(call) { checker.call(call, node.start, here) }
+        };
+        case .cast(cast): { checker.cast(cast.operand, cast.class_name, node.start, here) };
+        case .choice(choice): { checker.choice(choice, node.start, here) };
+        case .call(call): { checker.call(call, node.start, here) };
     };
 };
 
@@ -1409,41 +1409,41 @@ const same_expression := fn(left: *Expression, right: *Expression, here: *Scope)
 limit depth parser.DEPTH_MAX * 4
 {
     return switch left.form {
-        case .column(name) {
+        case .column(name): {
             if let .column(other) := right.form and let .value(.some(place)) := place_find(here, name) and
                 let .value(.some(other_place)) := place_find(here, other) { place == other_place } else { false }
-        }
-        case .null { right.form is .null }
-        case .boolean(value) { if let .boolean(other) := right.form { *value == *other } else { false } }
-        case .integer(digits) { if let .integer(other) := right.form { *digits == *other } else { false } }
-        case .real(digits) { if let .real(other) := right.form { *digits == *other } else { false } }
-        case .text(content) { if let .text(other) := right.form { *content == *other } else { false } }
-        case .unary(unary) {
+        };
+        case .null: { right.form is .null };
+        case .boolean(value): { if let .boolean(other) := right.form { *value == *other } else { false } };
+        case .integer(digits): { if let .integer(other) := right.form { *digits == *other } else { false } };
+        case .real(digits): { if let .real(other) := right.form { *digits == *other } else { false } };
+        case .text(content): { if let .text(other) := right.form { *content == *other } else { false } };
+        case .unary(unary): {
             if let .unary(other) := right.form {
                 unary.operator == other.operator and same_expression(unary.operand, other.operand, here)
             } else {
                 false
             }
-        }
-        case .binary(binary) {
+        };
+        case .binary(binary): {
             if let .binary(other) := right.form {
                 binary.operator == other.operator and same_expression(binary.left, other.left, here) and
                     same_expression(binary.right, other.right, here)
             } else {
                 false
             }
-        }
-        case .cast(cast) {
+        };
+        case .cast(cast): {
             if let .cast(other) := right.form {
                 text.equal_ignore_ascii_case(cast.class_name, other.class_name) and
                     same_expression(cast.operand, other.operand, here)
             } else {
                 false
             }
-        }
-        case .call(call) { if let .call(other) := right.form { same_call(call, other, here) } else { false } }
+        };
+        case .call(call): { if let .call(other) := right.form { same_call(call, other, here) } else { false } };
         // Two holes are two values. The rest is named by an alias.
-        case _ { false }
+        case _: { false };
     };
 };
 
@@ -1855,8 +1855,8 @@ limit depth parser.DEPTH_MAX * 4
     let flows := flows_joined(one.flows, other.flows);
     checker.met(is_secret, flows);
     return switch operator {
-        case .logical_or, .logical_and { unreachable("read above") }
-        case .equal, .not_equal, .less, .less_equal, .greater, .greater_equal {
+        case .logical_or, .logical_and: { unreachable("read above") };
+        case .equal, .not_equal, .less, .less_equal, .greater, .greater_equal: {
             if one.literal == .null or other.literal == .null {
                 let message := "nothing equals null, not even null; write `is null` or `is not null`";
                 return .error(fault(left.start, message));
@@ -1866,8 +1866,8 @@ limit depth parser.DEPTH_MAX * 4
             }
             _ = checker.paired(one, other, right.start)!;
             answer(b8, is_nullable)
-        }
-        case .same, .not_same {
+        };
+        case .same, .not_same: {
             let T := checker.paired(one, other, right.start)!;
             // Here null equals null, so a hole may be `.none`.
             for meaning in (one, other) {
@@ -1876,18 +1876,18 @@ limit depth parser.DEPTH_MAX * 4
                 }
             }
             answer(b8, false)
-        }
-        case .like, .glob {
+        };
+        case .like, .glob: {
             checker.text_check(one, left.start)!;
             checker.text_check(other, right.start)!;
             answer(b8, is_nullable)
-        }
-        case .join_text {
+        };
+        case .join_text: {
             checker.text_check(one, left.start)!;
             checker.text_check(other, right.start)!;
             .value(.{ type = String, is_nullable, is_secret, flows })
-        }
-        case .add, .subtract, .multiply, .divide, .remainder, .bit_and, .bit_or, .shift_left, .shift_right {
+        };
+        case .add, .subtract, .multiply, .divide, .remainder, .bit_and, .bit_or, .shift_left, .shift_right: {
             let mut result := if is_time(one.type) or is_time(other.type) {
                 checker.time_calculated(operator, one, other, right.start)!
             } else {
@@ -1901,7 +1901,7 @@ limit depth parser.DEPTH_MAX * 4
             result.is_secret = is_secret;
             result.flows = flows;
             .value(result)
-        }
+        };
     };
 };
 
@@ -1973,12 +1973,12 @@ const Checker.calculated := fn(
     let is_one_infinite := may_be_infinite(one, T);
     let is_other_infinite := may_be_infinite(other, T);
     let is_nullable := switch operator {
-        case .add, .subtract { is_one_infinite and is_other_infinite }
-        case .multiply { (is_one_infinite and not other.is_nonzero) or (is_other_infinite and not one.is_nonzero) }
-        case .divide { not other.is_nonzero or (is_one_infinite and is_other_infinite) }
+        case .add, .subtract: { is_one_infinite and is_other_infinite };
+        case .multiply: { (is_one_infinite and not other.is_nonzero) or (is_other_infinite and not one.is_nonzero) };
+        case .divide: { not other.is_nonzero or (is_one_infinite and is_other_infinite) };
         // It takes the whole part of both, and that of `0.5` is zero.
-        case .remainder { other.number.or(0) == 0 }
-        case _ { false }
+        case .remainder: { other.number.or(0) == 0 };
+        case _: { false };
     };
     return .value(.{ type = T, is_nullable });
 };
@@ -1997,13 +1997,13 @@ const Checker.cast := fn(
 limit depth parser.DEPTH_MAX
 {
     let T: type = switch model.written(text.to_ascii_lower(meta.arena(), class_name)) {
-        case "integer" { s64 }
-        case "real" { f64 }
-        case "text" { String }
-        case "blob" { Slice(*u8) }
-        case _ {
+        case "integer": { s64 };
+        case "real": { f64 };
+        case "text": { String };
+        case "blob": { Slice(*u8) };
+        case _: {
             return .error(fault(start, "a cast makes an `integer`, a `real`, a `text` or a `blob`"));
-        }
+        };
     };
     // Around a function the program registered itself, the cast is what tells its type.
     if let .call(called) := operand.form and function_find(called.name) is .none {
@@ -2383,20 +2383,20 @@ limit depth parser.DEPTH_MAX
 
     let is_of_reals := count > 0 and is_real(values.items[0].meaning.type);
     let T: type = switch function.gives {
-        case .own(given) { *given }
-        case .argument {
+        case .own(given): { *given };
+        case .argument: {
             let first := if count > 0 { values.items[0].meaning.type } else { noreturn };
             if function.takes == .alike { result.type } else if first == time.Duration { first } else { number_wide(
                 first,
             ) }
-        }
+        };
     };
     // The least of no rows is null, and a group has a row unless a filter keeps it out.
     let may_be_empty := is_extreme and (here.groups.count == 0 or call.filter is .some(_));
     let is_nullable := switch function.nulls {
-        case .never { false }
-        case .always { true }
-        case .passes {
+        case .never: { false };
+        case .always: { true };
+        case .passes: {
             if picks_first {
                 nulls == count
             } else if function.name == "total" {
@@ -2405,7 +2405,7 @@ limit depth parser.DEPTH_MAX
             } else {
                 nulls > 0 or may_be_empty
             }
-        }
+        };
     };
     return .value(.{ type = T, is_nullable, is_secret = is_secret and not is_count, flows });
 };

@@ -268,7 +268,7 @@ pub const Saving := union {
 /// What an arena says before it is put back, in the words of a world.
 pub const not_ready := fn(failure: union { other_arena; out_of_memory; }) -> Saving {
     return switch failure {
-        case .other_arena { .other_world }
-        case .out_of_memory { .out_of_memory }
+        case .other_arena: { .other_world };
+        case .out_of_memory: { .out_of_memory };
     };
 };

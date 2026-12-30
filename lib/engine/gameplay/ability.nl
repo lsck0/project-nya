@@ -65,15 +65,15 @@ const is_within := fn(value: f32, maximum: f32) -> b8 {
 
 const Targeting.is_valid := fn(targeting: Targeting) -> b8 {
     return switch targeting {
-        case .self { true }
-        case .point(shape) { is_within(shape.range, RANGE_MAX) }
-        case .cone(shape) { is_within(shape.range, RANGE_MAX) and is_within(shape.angle_degrees, 360.0) }
-        case .area(shape) {
+        case .self: { true };
+        case .point(shape): { is_within(shape.range, RANGE_MAX) };
+        case .cone(shape): { is_within(shape.range, RANGE_MAX) and is_within(shape.angle_degrees, 360.0) };
+        case .area(shape): {
             is_within(shape.radius, RANGE_MAX) and (shape.range == 0.0 or is_within(shape.range, RANGE_MAX))
-        }
-        case .projectile(shape) {
+        };
+        case .projectile(shape): {
             is_within(shape.range, RANGE_MAX) and (shape.radius == 0.0 or is_within(shape.radius, RANGE_MAX))
-        }
+        };
     };
 };
 
@@ -349,19 +349,19 @@ const aim_place := fn(targeting: Targeting, aim: Aim) -> ?Aim {
     }
     let nowhere: f32x3 = .{ 0.0, 0.0, 0.0 };
     switch targeting {
-        case .self { return .some(.{ origin = aim.origin, direction = nowhere, point = aim.origin }); }
-        case .cone(_), .projectile(_) {
+        case .self: { return .some(.{ origin = aim.origin, direction = nowhere, point = aim.origin }); };
+        case .cone(_), .projectile(_): {
             if math.length(aim.direction) <= DIRECTION_MIN {
                 return .none;
             }
             return .some(.{ origin = aim.origin, direction = math.normalize(aim.direction), point = aim.origin });
-        }
-        case .point(shape) {
+        };
+        case .point(shape): {
             return .some(.{ origin = aim.origin, direction = nowhere, point = point_within(aim, shape.range) });
-        }
-        case .area(shape) {
+        };
+        case .area(shape): {
             return .some(.{ origin = aim.origin, direction = nowhere, point = point_within(aim, shape.range) });
-        }
+        };
     }
 };
 
@@ -378,19 +378,19 @@ const point_within := fn(aim: Aim, range: f32) -> f32x3 {
 /// The sphere that holds everything the cast can reach, to ask the world for.
 pub const Cast.reach := fn(cast: *Cast($Ability, $Resource, $Status, $Damage)) -> (f32x3, f32) {
     return switch cast.definition.targeting {
-        case .self { (cast.aim.origin, 0.0) }
-        case .point(_) { (cast.aim.point, 0.0) }
-        case .cone(shape) { (cast.aim.origin, shape.range) }
-        case .area(shape) { (cast.aim.point, shape.radius) }
-        case .projectile(shape) { (cast.aim.origin, shape.range + shape.radius) }
+        case .self: { (cast.aim.origin, 0.0) };
+        case .point(_): { (cast.aim.point, 0.0) };
+        case .cone(shape): { (cast.aim.origin, shape.range) };
+        case .area(shape): { (cast.aim.point, shape.radius) };
+        case .projectile(shape): { (cast.aim.origin, shape.range + shape.radius) };
     };
 };
 
 /// Whether a cone or an area covers `position`. The other shapes cover none.
 pub const Cast.contains := fn(cast: *Cast($Ability, $Resource, $Status, $Damage), position: f32x3) -> b8 {
     switch cast.definition.targeting {
-        case .area(shape) { return math.length(position - cast.aim.point) <= shape.radius; }
-        case .cone(shape) {
+        case .area(shape): { return math.length(position - cast.aim.point) <= shape.radius; };
+        case .cone(shape): {
             let offset := position - cast.aim.origin;
             let distance := math.length(offset);
             if distance > shape.range {
@@ -401,8 +401,8 @@ pub const Cast.contains := fn(cast: *Cast($Ability, $Resource, $Status, $Damage)
             }
             let along := math.dot(offset / distance, cast.aim.direction);
             return along >= math.cos(math.radians(shape.angle_degrees * 0.5)) - DIRECTION_MIN;
-        }
-        case .self, .point(_), .projectile(_) { return false; }
+        };
+        case .self, .point(_), .projectile(_): { return false; };
     }
 };
 

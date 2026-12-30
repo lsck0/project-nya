@@ -129,8 +129,8 @@ pub const Environment.secret := fn(
 /// Where the system keeps temporary files, which any user may write to.
 pub const Environment.temporary_directory := fn(environment: *Environment) -> String {
     let (name, fallback) := switch environment.platform.os {
-        case .windows { ("TEMP", ".") }
-        case _ { ("TMPDIR", "/tmp") }
+        case .windows: { ("TEMP", ".") };
+        case _: { ("TMPDIR", "/tmp") };
     };
     let directory := environment.variable(name).or("");
     return if directory.count > 0 { directory } else { fallback };
@@ -171,8 +171,8 @@ pub const Environment.user_directory := fn(
 
     if environment.platform.os == .windows {
         let name := switch purpose {
-            case .configuration, .data { "APPDATA" }
-            case .state, .cache { "LOCALAPPDATA" }
+            case .configuration, .data: { "APPDATA" };
+            case .state, .cache: { "LOCALAPPDATA" };
         };
         let base := environment.variable(name).or("");
         if base.count == 0 {
@@ -182,10 +182,10 @@ pub const Environment.user_directory := fn(
     }
 
     let (name, below_home) := switch purpose {
-        case .configuration { ("XDG_CONFIG_HOME", ".config") }
-        case .data { ("XDG_DATA_HOME", ".local/share") }
-        case .state { ("XDG_STATE_HOME", ".local/state") }
-        case .cache { ("XDG_CACHE_HOME", ".cache") }
+        case .configuration: { ("XDG_CONFIG_HOME", ".config") };
+        case .data: { ("XDG_DATA_HOME", ".local/share") };
+        case .state: { ("XDG_STATE_HOME", ".local/state") };
+        case .cache: { ("XDG_CACHE_HOME", ".cache") };
     };
     let base := environment.variable(name).or("");
     // The rules say to ignore a relative one.

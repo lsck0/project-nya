@@ -150,8 +150,8 @@ pub const RigData.Facts := struct {
 
 const data_read := fn(content: Slice(*u8), memory: *mut arena.Arena) -> Result(RigData, String) {
     let data := switch serde.nc_parse(RigData, content, memory) {
-        case .value(data) { data }
-        case .error(reason) { return .error(f"{reason}"); }
+        case .value(data): { data };
+        case .error(reason): { return .error(f"{reason}"); };
     };
     return if let .some(reason) := data.fault() { .error(reason) } else { .value(data) };
 };
@@ -169,8 +169,8 @@ pub const RigData.decode := fn(
         return .value(known.data);
     }
     return switch data_read(loading.bytes, loading.memory) {
-        case .value(data) { .value(data) }
-        case .error(reason) { .error(loading.malformed(reason)) }
+        case .value(data): { .value(data) };
+        case .error(reason): { .error(loading.malformed(reason)) };
     };
 };
 
@@ -383,9 +383,9 @@ requires math.is_finite(point.or(.{ 0, 0, 0 }))
 /// Where the goal is, read from `pose` by the bones above it alone, which is cheaper than a matrix for every bone.
 const goal_point := fn(goal: Goal, skeleton: *Skeleton, pose: *Pose) -> ?f32x3 {
     return switch goal {
-        case .bone(bone) { .some(skeleton.position(pose, bone)) }
-        case .point(point) { .some(point) }
-        case .none { .none }
+        case .bone(bone): { .some(skeleton.position(pose, bone)) };
+        case .point(point): { .some(point) };
+        case .none: { .none };
     };
 };
 

@@ -192,11 +192,11 @@ requires options.batch_max > 0 and options.batch_max <= BATCH_MAX
 {
     let mut memory := arena.Arena.create(.{ name = "database writer", capacity_bytes = MEMORY_BYTES_MAX }, site)!;
     let state := switch memory.push_uninitialized(State, 1) {
-        case .value(room) { room.start }
-        case .error(problem) {
+        case .value(room): { room.start };
+        case .error(problem): {
             memory.destroy();
             return .error(problem);
-        }
+        };
     };
     // Moved into its own memory, from where alone it is used.
     state.memory = memory;

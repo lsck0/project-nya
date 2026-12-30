@@ -69,8 +69,8 @@ const Inventory.slots_room := fn(bag: *Inventory($Item, $slot_count), catalog: *
     let mut room: u64 = 0;
     for slot in bag.slots {
         room += switch *slot {
-            case .none { stack_max }
-            case .some(stack) { if stack.item == item { math.subtract_saturate(stack_max, stack.count) } else { 0 } }
+            case .none: { stack_max };
+            case .some(stack): { if stack.item == item { math.subtract_saturate(stack_max, stack.count) } else { 0 } };
         };
     }
     return room;

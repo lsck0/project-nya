@@ -212,12 +212,12 @@ requires options.pages_per_step > 0
 const copied_log := fn(source: *connections.State, path: String, copied: Result(u64, BackupError)) {
     let from := source.database.path;
     switch copied {
-        case .value(pages) { log.info("database copied", .{ from, path, pages }); }
-        case .error(.failed(problem)) {
+        case .value(pages): { log.info("database copied", .{ from, path, pages }); };
+        case .error(.failed(problem)): {
             log.error("a database copy failed", .{ from, path, reason = problem.reason() });
-        }
-        case .error(.exists) { log.error("a database copy failed", .{ from, path, reason = "the file is there" }); }
-        case .error(.key_required), .error(.key_unexpected) {}
+        };
+        case .error(.exists): { log.error("a database copy failed", .{ from, path, reason = "the file is there" }); };
+        case .error(.key_required), .error(.key_unexpected): {};
     }
 };
 
@@ -445,16 +445,16 @@ pub const restore := fn(
 ) -> Result(void, RestoreError) {
     let restored := @trace("db.restore") { restore_run(copy_path, path, options, site) };
     switch restored {
-        case .value(_) { log.info("database restored", .{ from = copy_path, path }); }
-        case .error(.failed(problem)) {
+        case .value(_): { log.info("database restored", .{ from = copy_path, path }); };
+        case .error(.failed(problem)): {
             log.error("a database could not be restored", .{ from = copy_path, path, reason = problem.reason() });
-        }
-        case .error(.pending(problem)) {
+        };
+        case .error(.pending(problem)): {
             log.error(
                 "a restore did not end, and the next open of the database decides it",
                 .{ from = copy_path, path, reason = problem.reason() },
             );
-        }
+        };
     }
     return restored;
 };
@@ -528,11 +528,11 @@ const restore_prepare := fn(
     }
     for ending in .{ "-wal", "-journal" } {
         let log_size := switch file.information(f"{copy_path}{ending}") {
-            case .value(status) { status.size_bytes }
-            case .error(.not_found(_)) { 0 }
-            case .error(.failed(_)) {
+            case .value(status): { status.size_bytes };
+            case .error(.not_found(_)): { 0 };
+            case .error(.failed(_)): {
                 return .error(failure.create(sqlite.SQLITE_IOERR, "what is beside the copy cannot be read"));
-            }
+            };
         };
         if log_size > 0 {
             return .error(
@@ -664,10 +664,10 @@ pub const checkpoint := fn(
 ) -> Result(Checkpointed, failure.Error) {
     let state := connection.state;
     let code := switch mode {
-        case .passive { sqlite.SQLITE_CHECKPOINT_PASSIVE }
-        case .full { sqlite.SQLITE_CHECKPOINT_FULL }
-        case .restart { sqlite.SQLITE_CHECKPOINT_RESTART }
-        case .truncate { sqlite.SQLITE_CHECKPOINT_TRUNCATE }
+        case .passive: { sqlite.SQLITE_CHECKPOINT_PASSIVE };
+        case .full: { sqlite.SQLITE_CHECKPOINT_FULL };
+        case .restart: { sqlite.SQLITE_CHECKPOINT_RESTART };
+        case .truncate: { sqlite.SQLITE_CHECKPOINT_TRUNCATE };
     };
     let answer := state.checkpoint(code, site);
     let is_busy := failure.is_code(convert.exact(s32, answer.code), sqlite.SQLITE_BUSY);

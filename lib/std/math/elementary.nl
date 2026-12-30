@@ -156,10 +156,10 @@ const STIRLING: f64[_] = .{
 
 /// Whether the build may assume the instruction for a fused multiply-add, which `x86_64` alone keeps optional.
 pub const HAS_FUSED := switch build.target.arch {
-    case .x86_64 { cpu.Feature.fma in build.target.features }
-    case .aarch64 { true }
-    case .riscv64 { true }
-    case .wasm64 { false }
+    case .x86_64: { cpu.Feature.fma in build.target.features };
+    case .aarch64: { true };
+    case .riscv64: { true };
+    case .wasm64: { false };
 };
 
 @intrinsic("f32.float_multiply_add")
@@ -997,10 +997,10 @@ requires is_finite(angle)
     let reduced := angle_reduce(magnitude(angle));
     // The quarter turns nearest to it, as few as lead there from zero.
     let quarters: f64 = switch reduced.quadrant {
-        case 0 { 0.0 }
-        case 1 { 1.0 }
-        case 2 { if reduced.rest.high < 0.0 { 2.0 } else { -2.0 } }
-        case _ { -1.0 }
+        case 0: { 0.0 };
+        case 1: { 1.0 };
+        case 2: { if reduced.rest.high < 0.0 { 2.0 } else { -2.0 } };
+        case _: { -1.0 };
     };
     let size := (HALF_PI * .{ high = quarters } + reduced.rest).high;
     let wrapped := if angle < 0.0 { -size } else { size };

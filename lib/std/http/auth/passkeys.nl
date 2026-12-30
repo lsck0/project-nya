@@ -65,10 +65,10 @@ const ceremony_give := fn(
     name: String,
 ) -> Result(http.Status, error.Error) {
     let asked := switch begun {
-        case .asked(asked) { asked }
-        case .refused(why) {
+        case .asked(asked): { asked };
+        case .refused(why): {
             return begin_refused(exchange, *why);
-        }
+        };
     };
     let options := &accounts().shared.options;
     let .some(party) := &options.party else {
@@ -97,13 +97,13 @@ const ALGORITHMS: s32[2] = .{ -7, -8 };
 
 const begin_refused := fn(exchange: *mut Exchange, why: keys.BeginRefusal) -> http.Status {
     return switch why {
-        case .unsupported { exchange.problem(.not_found, "this service has no passkeys") }
-        case .full { exchange.problem(.too_many_requests, "too many passkeys, or too many asked for one just now") }
-        case .closed { exchange.problem(.forbidden, "no accounts are made here") }
-        case .name_reserved { exchange.invalid("name", "this name is kept for the service") }
-        case .name_malformed {
+        case .unsupported: { exchange.problem(.not_found, "this service has no passkeys") };
+        case .full: { exchange.problem(.too_many_requests, "too many passkeys, or too many asked for one just now") };
+        case .closed: { exchange.problem(.forbidden, "no accounts are made here") };
+        case .name_reserved: { exchange.invalid("name", "this name is kept for the service") };
+        case .name_malformed: {
             exchange.invalid("name", "1 to 63 letters, digits, dots, dashes and underscores")
-        }
+        };
     };
 };
 
@@ -119,9 +119,9 @@ pub const Registration := struct {
 /// `.none` for what is no base64url, and the answer is then a refusal like any other.
 const bytes_of := fn(exchange: *mut Exchange, field: String) -> Result(?Slice(*u8), error.Error) {
     return switch encoding.base64url_decode(field, exchange.memory) {
-        case .value(bytes) { .value(.some(bytes)) }
-        case .error(.malformed(_)) { .value(.none) }
-        case .error(.out_of_memory) { .error(.out_of_memory) }
+        case .value(bytes): { .value(.some(bytes)) };
+        case .error(.malformed(_)): { .value(.none) };
+        case .error(.out_of_memory): { .error(.out_of_memory) };
     };
 };
 
@@ -186,10 +186,10 @@ const enrol_finish := fn(
         return answers.signed_out(exchange);
     };
     return switch enrolled {
-        case .done(_) { .created }
-        case .known { exchange.problem(.conflict, "this passkey opens an account already") }
-        case .full { begin_refused(exchange, .full) }
-        case .refused { refused(exchange)! }
+        case .done(_): { .created };
+        case .known: { exchange.problem(.conflict, "this passkey opens an account already") };
+        case .full: { begin_refused(exchange, .full) };
+        case .refused: { refused(exchange)! };
     };
 };
 
@@ -234,12 +234,12 @@ const register_finish := fn(exchange: *mut Exchange, sent: Registration) -> Resu
     let from := answers.from_of(exchange)!;
     let step := answers.Step.{ name = "register", landing = "", otherwise = "/" };
     return switch keys.register(accounts(), draft.reveal(), response, invite, from, exchange.memory)! {
-        case .account_refused(why) { answers.account_refused(exchange, step, why)! }
-        case .refused { refused(exchange)! }
-        case .opened(opened) {
+        case .account_refused(why): { answers.account_refused(exchange, step, why)! };
+        case .refused: { refused(exchange)! };
+        case .opened(opened): {
             answers.session_swap(exchange, accounts(), &opened)!;
             .created
-        }
+        };
     };
 };
 
@@ -368,9 +368,9 @@ const passkey_remove := fn(exchange: *mut Exchange, caller: auth.Caller, id: s64
         return answers.signed_out(exchange);
     };
     return switch removed {
-        case .done { .no_content }
-        case .missing { exchange.problem(.not_found, "you have no such passkey") }
-        case .last { exchange.problem(.conflict, "it is the only way into your account") }
+        case .done: { .no_content };
+        case .missing: { exchange.problem(.not_found, "you have no such passkey") };
+        case .last: { exchange.problem(.conflict, "it is the only way into your account") };
     };
 };
 

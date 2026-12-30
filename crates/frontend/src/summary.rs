@@ -634,38 +634,54 @@ pub(crate) struct PatternBinding {
 
 const _: () = assert!(size_of::<PatternBinding>() == 32);
 
-/// The names `.{ area, volume as size, solid = .{ cube } }` binds, in source order; `None` for any other pattern.
-pub(crate) fn pattern_bindings(tree: &SyntaxTree, source: &[u8], pattern: NodeIndex) -> Option<Vec<PatternBinding>> {
-    let mut bindings = Vec::new();
-    // The items not yet read, the next one last, each with the names above it.
-    let mut open: Vec<(NodeIndex, Vec<NodeIndex>)> = Vec::new();
-    let items_open = |open: &mut Vec<(NodeIndex, Vec<NodeIndex>)>, literal: NodeIndex, above: &[NodeIndex]| {
-        if tree.kind(literal) != NodeKind::Literal || tree.slot(literal, 0).is_some() {
-            return None;
-        }
-        let items: Vec<NodeIndex> = tree.children(tree.slot(literal, 1)?).collect();
-        open.extend(items.into_iter().rev().map(|item| (item, above.to_vec())));
-        Some(())
+/// An item of a pattern's `.{ }`: the field, and what matches or names it.
+struct ItemPattern {
+    field: NodeIndex,
+    pattern: NodeIndex,
+}
+
+/// `field`, `field as name` or `field = pattern`, `None` for any other item.
+fn item_pattern(tree: &SyntaxTree, source: &[u8], item: NodeIndex) -> Option<ItemPattern> {
+    let parts: Vec<NodeIndex> = match tree.kind(item) {
+        NodeKind::Identifier => vec![item, item],
+        NodeKind::Rename | NodeKind::Chain => tree.children(item).collect(),
+        _ => return None,
     };
-    items_open(&mut open, pattern, &[])?;
-    while let Some((item, mut path)) = open.pop() {
-        let parts: Vec<NodeIndex> = match tree.kind(item) {
-            NodeKind::Identifier => vec![item, item],
-            NodeKind::Rename | NodeKind::Chain => tree.children(item).collect(),
+    let (field, pattern) = match *parts.as_slice() {
+        [field, pattern] => (field, pattern),
+        [field, assign, pattern] if tree.tokens.text(tree.main_token(assign), source) == b"=" => (field, pattern),
+        _ => return None,
+    };
+    (tree.kind(field) == NodeKind::Identifier).then_some(ItemPattern { field, pattern })
+}
+
+/// The names `.{ area, volume as size, solid = whole @ .{ cube } }` binds, in source order; `None` for a plain name
+/// and any other pattern.
+pub(crate) fn pattern_bindings(tree: &SyntaxTree, source: &[u8], pattern: NodeIndex) -> Option<Vec<PatternBinding>> {
+    if tree.kind(pattern) == NodeKind::Identifier {
+        return None;
+    }
+    let mut bindings = Vec::new();
+    // The patterns not yet read, the next one last, each with the names above it.
+    let mut open: Vec<(NodeIndex, Vec<NodeIndex>)> = vec![(pattern, Vec::new())];
+    while let Some((pattern, path)) = open.pop() {
+        match tree.kind(pattern) {
+            NodeKind::Identifier => bindings.push(PatternBinding { name: pattern, path }),
+            NodeKind::WholePattern => {
+                bindings.push(PatternBinding { name: tree.slot(pattern, 0)?, path: path.clone() });
+                open.push((tree.slot(pattern, 1)?, path));
+            }
+            NodeKind::Literal if tree.slot(pattern, 0).is_none() => {
+                let first = open.len();
+                for item in tree.children(tree.slot(pattern, 1)?) {
+                    let ItemPattern { field, pattern } = item_pattern(tree, source, item)?;
+                    let mut path = path.clone();
+                    path.push(field);
+                    open.push((pattern, path));
+                }
+                open[first..].reverse();
+            }
             _ => return None,
-        };
-        let (key, bound) = match *parts.as_slice() {
-            [key, bound] => (key, bound),
-            [key, assign, bound] if tree.tokens.text(tree.main_token(assign), source) == b"=" => (key, bound),
-            _ => return None,
-        };
-        if tree.kind(key) != NodeKind::Identifier {
-            return None;
-        }
-        path.push(key);
-        match tree.kind(bound) {
-            NodeKind::Identifier => bindings.push(PatternBinding { name: bound, path }),
-            _ => items_open(&mut open, bound, &path)?,
         }
     }
     (!bindings.is_empty()).then_some(bindings)
@@ -1326,18 +1342,19 @@ fn body_locals(tree: &SyntaxTree, function: NodeIndex) -> Vec<BodyLocal> {
     locals
 }
 
-/// The names a pattern may bind: its own, or that of a variant's payload, `.some(value)`.
+/// The names a pattern may bind: its own, that of the whole value, and those of a variant's payload, `.some(value)`.
 fn pattern_locals(tree: &SyntaxTree, pattern: NodeIndex) -> Vec<TokenIndex> {
-    let names: Vec<NodeIndex> = match tree.kind(pattern) {
-        NodeKind::Identifier => vec![pattern],
-        NodeKind::Call => tree.slot(pattern, 1).into_iter().flat_map(|payload| tree.children(payload)).collect(),
-        _ => Vec::new(),
-    };
-    names
-        .into_iter()
-        .filter(|&name| tree.kind(name) == NodeKind::Identifier)
-        .map(|name| tree.main_token(name))
-        .collect()
+    let mut locals = Vec::new();
+    let mut open = vec![pattern];
+    while let Some(node) = open.pop() {
+        match tree.kind(node) {
+            NodeKind::Identifier => locals.push(tree.main_token(node)),
+            NodeKind::WholePattern => open.extend(tree.children(node)),
+            NodeKind::Call => open.extend(tree.slot(node, 1).into_iter().flat_map(|payload| tree.children(payload))),
+            _ => {}
+        }
+    }
+    locals
 }
 
 /// The paths a constant writes in source order, each with whether it stands where a value does rather than a type: the
@@ -1480,7 +1497,8 @@ fn names_lost_build(tree: &SyntaxTree, source: &[u8], faults: &[u32]) -> NamesLo
         let (first, last) = (tree.main_token(statement).0, tree.last_token(statement).0);
         let declaration = declaration_node(tree, statement);
         let name = declaration.and_then(|declaration| tree.slot(declaration, 0));
-        let pattern = name.filter(|&name| matches!(tree.kind(name), NodeKind::Literal | NodeKind::Tuple));
+        let pattern = name
+            .filter(|&name| matches!(tree.kind(name), NodeKind::Literal | NodeKind::Tuple | NodeKind::WholePattern));
         let unbound = |declaration: NodeIndex| aliases_of(tree, source, declaration).is_empty();
         if let Some(pattern) = pattern.filter(|_| declaration.is_some_and(unbound)) {
             names_bound(tree, source, &mut vec![pattern], |name| {
@@ -1503,7 +1521,7 @@ fn names_lost_build(tree: &SyntaxTree, source: &[u8], faults: &[u32]) -> NamesLo
         if whole && declaration.is_some() {
             match name.map(|name| tree.kind(name)) {
                 // A pattern's names are the ones it spells.
-                Some(NodeKind::Identifier | NodeKind::Literal) => {}
+                Some(NodeKind::Identifier | NodeKind::Literal | NodeKind::WholePattern) => {}
                 Some(NodeKind::Tuple) if name.is_some_and(|name| tree.children(name).next().is_some()) => {}
                 Some(
                     NodeKind::OperatorName

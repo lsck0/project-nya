@@ -379,15 +379,15 @@ pub const Pool.verify := fn(pool: *Pool($T)) -> Result(void, union { broken: lis
             return .error(.broken(.{ rule = "a slot's generation is below the first", position }));
         }
         switch state.use {
-            case .live {
+            case .live: {
                 if position >= pool.live_end {
                     return .error(.broken(.{ rule = "a pool's live end is below a value", position }));
                 }
                 live_count += 1;
-            }
-            case .held { held_count += 1; }
-            case .retired { retired_count += 1; }
-            case .free {}
+            };
+            case .held: { held_count += 1; };
+            case .retired: { retired_count += 1; };
+            case .free: {};
         }
     }
     if live_count != pool.count or retired_count != pool.retired_count {
@@ -574,17 +574,17 @@ const Pool.handle_check := fn(pool: *Pool($T), handle: Handle(T)) {
     }
     let state := pool.slot_read(u64.(handle.slot));
     let now := switch state.use {
-        case .live { f"now in generation {state.generation}, inserted at {site_text(state.inserted)}" }
-        case .held, .free { "now free" }
-        case .retired { "now retired" }
+        case .live: { f"now in generation {state.generation}, inserted at {site_text(state.inserted)}" };
+        case .held, .free: { "now free" };
+        case .retired: { "now retired" };
     };
     meta.trap(.handle, f"stale handle, {handle}: the slot is {now}, and was last freed at {site_text(state.freed)}");
 };
 
 const site_text := fn(site: ?meta.Location) -> String {
     return switch site {
-        case .some(known) { f"{known.file}:{known.line}:{known.column}" }
-        case .none { "a place this build did not record" }
+        case .some(known): { f"{known.file}:{known.line}:{known.column}" };
+        case .none: { "a place this build did not record" };
     };
 };
 

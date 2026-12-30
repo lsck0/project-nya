@@ -100,9 +100,9 @@ pub const Test := union {
 
 const Test.holds := fn(asked: *Test, value: f32) -> b8 {
     return switch *asked {
-        case .above(bound) { value > bound }
-        case .below(bound) { value < bound }
-        case .set { value != 0.0 }
+        case .above(bound): { value > bound };
+        case .below(bound): { value < bound };
+        case .set: { value != 0.0 };
     };
 };
 
@@ -223,8 +223,8 @@ const MachineTable.transition_read := fn(
             return .error(f"transitions[{index}] tests parameter {condition.parameter}, which is none");
         };
         let is_finite := switch condition.test {
-            case .above(bound), .below(bound) { math.is_finite(bound) }
-            case .set { true }
+            case .above(bound), .below(bound): { math.is_finite(bound) };
+            case .set: { true };
         };
         if not is_finite {
             return .error(f"transitions[{index}] compares {condition.parameter} with no finite number");
@@ -276,8 +276,8 @@ pub const MachineTable.Facts := struct {
 
 const table_read := fn(content: Slice(*u8), memory: *mut arena.Arena) -> Result(MachineTable, String) {
     return switch serde.nc_parse(MachineData, content, memory) {
-        case .value(data) { MachineTable.create(&data) }
-        case .error(reason) { .error(f"{reason}") }
+        case .value(data): { MachineTable.create(&data) };
+        case .error(reason): { .error(f"{reason}") };
     };
 };
 
@@ -297,8 +297,8 @@ pub const MachineTable.decode := fn(
         return .value(known.table);
     }
     return switch table_read(loading.bytes, loading.memory) {
-        case .value(table) { .value(table) }
-        case .error(reason) { .error(loading.malformed(reason)) }
+        case .value(table): { .value(table) };
+        case .error(reason): { .error(loading.malformed(reason)) };
     };
 };
 

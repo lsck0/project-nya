@@ -335,8 +335,8 @@ const Sha := enum {
 const state_begin := fn(sha: Sha, state: *mut tomcrypt.hash_state) {
     library.done(
         switch sha {
-            case .sha1 { tomcrypt.sha1_init(state) }
-            case .sha256 { tomcrypt.sha256_init(state) }
+            case .sha1: { tomcrypt.sha1_init(state) };
+            case .sha256: { tomcrypt.sha256_init(state) };
         },
     );
 };
@@ -348,8 +348,8 @@ const state_write := fn(sha: Sha, state: *mut tomcrypt.hash_state, message: Slic
         let count := convert.exact(c_ulong, piece.count);
         library.done(
             switch sha {
-                case .sha1 { tomcrypt.sha1_process(state, piece.start, count) }
-                case .sha256 { tomcrypt.sha256_process(state, piece.start, count) }
+                case .sha1: { tomcrypt.sha1_process(state, piece.start, count) };
+                case .sha256: { tomcrypt.sha256_process(state, piece.start, count) };
             },
         );
         rest = rest[piece.count..];
@@ -365,8 +365,8 @@ const state_finish := fn(sha: Sha, state: *mut tomcrypt.hash_state, digest: Slic
     );
     library.done(
         switch sha {
-            case .sha1 { tomcrypt.sha1_done(state, digest.start) }
-            case .sha256 { tomcrypt.sha256_done(state, digest.start) }
+            case .sha1: { tomcrypt.sha1_done(state, digest.start) };
+            case .sha256: { tomcrypt.sha256_done(state, digest.start) };
         },
     );
     secrets.wipe_value(state);

@@ -202,9 +202,9 @@ const peak_before := fn(left: *Ceiling, right: *Ceiling) -> b8 {
 
 const bound_rank := fn(bound: live.Bound) -> u8 {
     return switch bound {
-        case .refuses { 0 }
-        case .evicts { 1 }
-        case .overwrites { 2 }
+        case .refuses: { 0 };
+        case .evicts: { 1 };
+        case .overwrites: { 2 };
     };
 };
 

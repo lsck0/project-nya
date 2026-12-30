@@ -44,12 +44,12 @@ pub const Item.format := fn(item: *Item, out: *mut io.Writer, _: text.Options) -
     }
     out.write(
         switch item.became {
-            case .kept { ": kept" }
-            case .fresh { ": new since the save" }
-            case .gone { ": dropped, the data has none any more" }
-            case .restarted { ": started over, what was saved no longer fits" }
-            case .clamped { ": held to the range the data allows" }
-            case .repaired { ": put right, what was saved contradicts itself or the data" }
+            case .kept: { ": kept" };
+            case .fresh: { ": new since the save" };
+            case .gone: { ": dropped, the data has none any more" };
+            case .restarted: { ": started over, what was saved no longer fits" };
+            case .clamped: { ": held to the range the data allows" };
+            case .repaired: { ": put right, what was saved contradicts itself or the data" };
         },
     )!;
 };

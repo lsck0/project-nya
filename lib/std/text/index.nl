@@ -76,8 +76,8 @@ pub const is_control := fn(character: u32) -> b8 {
 /// them, the marks and isolates of direction, and the two separators. The one class that looks past 0x7F.
 pub const is_unprintable := fn(character: u32) -> b8 {
     return switch character {
-        case 0x80 ..= 0x9F, 0x061C, 0x200E, 0x200F, 0x2028 ..= 0x202E, 0x2066 ..= 0x2069 { true }
-        case _ { is_control(character) }
+        case 0x80 ..= 0x9F, 0x061C, 0x200E, 0x200F, 0x2028 ..= 0x202E, 0x2066 ..= 0x2069: { true };
+        case _: { is_control(character) };
     };
 };
 
@@ -115,14 +115,14 @@ pub const plain_write := fn(
             out.write(words[run_start .. at])!;
         }
         switch character {
-            case '\n' { out.write(if has_lines { "\n" } else { "\\n" })!; }
-            case '\t' { out.write(if has_lines { "\t" } else { "\\t" })!; }
-            case '\r' { out.write("\\r")!; }
-            case '"', '\\' if is_quoted {
+            case '\n': { out.write(if has_lines { "\n" } else { "\\n" })!; };
+            case '\t': { out.write(if has_lines { "\t" } else { "\\t" })!; };
+            case '\r': { out.write("\\r")!; };
+            case '"', '\\' if is_quoted: {
                 out.write("\\")!;
                 out.write(character)!;
-            }
-            case _ { message_write(out, f"\\u{{{scalar:x}}}")!; }
+            };
+            case _: { message_write(out, f"\\u{{{scalar:x}}}")!; };
         }
         at += size;
         run_start = at;
@@ -251,11 +251,11 @@ const LATER_EXPECTED := "a character's next byte, 0x80 to 0xBF";
 
 const second_expected := fn(lead: u8) -> String {
     return switch lead {
-        case 0xE0 { "a character's second byte, 0xA0 to 0xBF after 0xE0" }
-        case 0xED { "a character's second byte, 0x80 to 0x9F after 0xED" }
-        case 0xF0 { "a character's second byte, 0x90 to 0xBF after 0xF0" }
-        case 0xF4 { "a character's second byte, 0x80 to 0x8F after 0xF4" }
-        case _ { LATER_EXPECTED }
+        case 0xE0: { "a character's second byte, 0xA0 to 0xBF after 0xE0" };
+        case 0xED: { "a character's second byte, 0x80 to 0x9F after 0xED" };
+        case 0xF0: { "a character's second byte, 0x90 to 0xBF after 0xF0" };
+        case 0xF4: { "a character's second byte, 0x80 to 0x8F after 0xF4" };
+        case _: { LATER_EXPECTED };
     };
 };
 
@@ -384,14 +384,14 @@ pub const decode := fn(bytes: Slice(*u8)) -> Decoded {
     }
     let sequence := sequence_read(bytes);
     return switch sequence.state {
-        case .malformed { .malformed(sequence.count) }
-        case .incomplete { .incomplete }
-        case .valid {
+        case .malformed: { .malformed(sequence.count) };
+        case .incomplete: { .incomplete };
+        case .valid: {
             let .some(value) := string_of(bytes[..sequence.count]).first() else {
                 unreachable("a valid sequence holds a character");
             };
             .character(.{ value, count = sequence.count })
-        }
+        };
     };
 };
 
@@ -681,15 +681,15 @@ const Separator := union {
 
 const separator_find := fn(source: String, separator: Separator, from: u64) -> ?Range(u64) {
     switch separator {
-        case .character(character) {
+        case .character(character): {
             let encoded := encode(character);
             let start := find_with(source.bytes(), encoded.bytes[..encoded.count], .{ from })?;
             return .{ start, end = start + encoded.count };
-        }
-        case .text(needle) {
+        };
+        case .text(needle): {
             let start := find_with(source, needle, .{ from })?;
             return .{ start, end = start + needle.count };
-        }
+        };
     }
 };
 
@@ -722,18 +722,18 @@ requires separator.count > 0
 
 const cut_last_at := fn(value: String, separator: Separator) -> ?(String, String) {
     switch separator {
-        case .character(character) {
+        case .character(character): {
             let encoded := encode(character);
             let start := find_last(value.bytes(), encoded.bytes[..encoded.count])?;
             return (value[..start], value[start + encoded.count..]);
-        }
-        case .text(needle) {
+        };
+        case .text(needle): {
             let mut last := separator_find(value, separator, 0)?;
             while let .some(found) := separator_find(value, separator, last.end) limit none {
                 last = found;
             }
             return (value[..last.start], value[last.end..]);
-        }
+        };
     }
 };
 

@@ -73,13 +73,13 @@ pub const begin := fn(
     shared.draw()!;
     defer shared.destroy();
     let link := switch second_factor.link(&shared, accounts.shared.options.issuer, name, memory) {
-        case .value(made) { made }
-        case .error(.label_malformed) {
+        case .value(made): { made };
+        case .error(.label_malformed): {
             return .value(.none);
-        }
-        case .error(.out_of_memory) {
+        };
+        case .error(.out_of_memory): {
             return .error(error.create(.out_of_memory, "no memory is left"));
-        }
+        };
     };
     let account := base.key_of(id);
     let sealed := base.row_seal(accounts, PURPOSE, account, shared.view(), memory)!;
@@ -176,9 +176,9 @@ pub const check := fn(
                     second_factor.FAILURES_MAX
                 };
                 checked = switch code_check(accounts, &mut row, sealed, typed, failures_max, memory)! {
-                    case .accepted { .accepted }
-                    case .refused { .refused }
-                    case .limited { .limited }
+                    case .accepted: { .accepted };
+                    case .refused: { .refused };
+                    case .limited: { .limited };
                 };
             } else {
                 // Its 80 bits need no limit on guesses, so it stays out of the count of the six digits.

@@ -168,8 +168,8 @@ pub const World.wall := fn(world: *World) -> time.Instant {
 /// The value, or the end of the run: a simulation without memory cannot go on, and that is no fault of the program.
 pub const kept := fn(result: Result($T, arena.OutOfMemory)) -> T {
     return switch result {
-        case .value(value) { value }
-        case .error(.out_of_memory) { meta.trap(.out_of_memory, "no memory is left for the simulation") }
+        case .value(value): { value };
+        case .error(.out_of_memory): { meta.trap(.out_of_memory, "no memory is left for the simulation") };
     };
 };
 
@@ -311,8 +311,8 @@ pub const World.cross := fn(world: *mut World, operation: faults.Operation, subj
 /// Whether a call hands memory from thread to thread, as the locks of a real kernel do on the way.
 const passes_memory := fn(operation: faults.Operation) -> b8 {
     return switch operation {
-        case .clock_now, .clock_sleep, .entropy_fill, .thread_start, .thread_wait, .allocation { false }
-        case _ { true }
+        case .clock_now, .clock_sleep, .entropy_fill, .thread_start, .thread_wait, .allocation: { false };
+        case _: { true };
     };
 };
 

@@ -290,8 +290,8 @@ const foreign_read := fn(bytes: *u8) -> u8 {
 
 const probe := fn() -> u8 {
     return switch calloc(16, 1) {
-        case .some(bytes) { foreign_read(bytes) }
-        case .none { 1 }
+        case .some(bytes): { foreign_read(bytes) };
+        case .none: { 1 };
     };
 };
 ";

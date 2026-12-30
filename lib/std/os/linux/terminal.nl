@@ -93,8 +93,8 @@ const write_some: fn(descriptor: s32, from: *u8, count: u64) -> s64;
 
 const descriptor_of := fn(stream: screens.Stream) -> s32 {
     return switch stream {
-        case .output { OUTPUT }
-        case .error_output { ERROR }
+        case .output: { OUTPUT };
+        case .error_output: { ERROR };
     };
 };
 

@@ -206,8 +206,8 @@ const Parser.tag_read := fn(parser: *mut Parser, range: Range(u64)) -> Result(vo
 
 const number_read := fn(value: String, offset: u64) -> Result(f32, ParseError) {
     return switch f32.parse(value) {
-        case .value(number) { .value(number) }
-        case .error { malformed(offset, "a number") }
+        case .value(number): { .value(number) };
+        case .error: { malformed(offset, "a number") };
     };
 };
 
@@ -226,8 +226,8 @@ const ink_read := fn(value: String, offset: u64) -> Result(Ink, ParseError) {
         return malformed(offset, "text, dim, accent, danger or #rrggbb");
     }
     let color := switch Color.from_hex(value) {
-        case .value(read) { read }
-        case .error(unexpected) { return malformed(offset + unexpected.offset, unexpected.expected); }
+        case .value(read): { read };
+        case .error(unexpected): { return malformed(offset + unexpected.offset, unexpected.expected); };
     };
     return .value(.custom(color));
 };
@@ -263,11 +263,11 @@ requires seconds >= 0.0
         reveal.bank_seconds = math.max(reveal.bank_seconds - reveal.wait_seconds, 0.0);
         reveal.wait_seconds = 0.0;
         switch reveal.runs[reveal.run] {
-            case .pause(pause) {
+            case .pause(pause): {
                 reveal.wait_seconds = pause;
                 reveal.run += 1;
-            }
-            case .letters(stretch) {
+            };
+            case .letters(stretch): {
                 if reveal.run_letters == stretch.letters {
                     reveal.run += 1;
                     reveal.run_letters = 0;
@@ -281,7 +281,7 @@ requires seconds >= 0.0
                 if reveal.letter_show(voice) {
                     blips += 1;
                 }
-            }
+            };
         }
     }
     return blips;
@@ -300,18 +300,18 @@ const Reveal.letter_show := fn(reveal: *mut Reveal, voice: *speaker.Reveal) -> b
         reveal.skip();
     } else if reveal.is_space_at(reveal.shown_bytes) {
         reveal.wait_seconds = switch letter {
-            case '.', '!', '?' { voice.stop_seconds }
-            case ',', ';', ':' { voice.comma_seconds }
-            case _ { 0.0 }
+            case '.', '!', '?': { voice.stop_seconds };
+            case ',', ';', ':': { voice.comma_seconds };
+            case _: { 0.0 };
         };
     }
     if text.is_space(letter.value()) {
         return false;
     }
     return switch voice.blip {
-        case .none { false }
-        case .letter { true }
-        case .word { at == 0 or reveal.is_space_at(at - 1) }
+        case .none: { false };
+        case .letter: { true };
+        case .word: { at == 0 or reveal.is_space_at(at - 1) };
     };
 };
 
@@ -433,11 +433,11 @@ const Reveal.piece_show := fn(
     let is_shaking := stretch.is_shaking and not interface.state.given.preferences.has_reduced_motion;
     let style := &look.style;
     let ink := switch stretch.ink {
-        case .text { style.text.normal }
-        case .dim { style.text_dim }
-        case .accent { style.accent }
-        case .danger { style.danger }
-        case .custom(color) { color }
+        case .text: { style.text.normal };
+        case .dim: { style.text_dim };
+        case .accent: { style.accent };
+        case .danger: { style.danger };
+        case .custom(color): { color };
     };
     interface.draw(
         .{

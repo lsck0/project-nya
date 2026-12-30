@@ -263,29 +263,29 @@ const vertex_type_of := fn($vertex: $V) -> type {
 /// `std/gpu` names a format as SDL does, in nya's spelling.
 const attribute_format := fn(format: $E) -> sdl.SDL_GPUVertexElementFormat {
     return switch format {
-        case .int { sdl.SDL_GPU_VERTEXELEMENTFORMAT_INT }
-        case .int2 { sdl.SDL_GPU_VERTEXELEMENTFORMAT_INT2 }
-        case .int3 { sdl.SDL_GPU_VERTEXELEMENTFORMAT_INT3 }
-        case .int4 { sdl.SDL_GPU_VERTEXELEMENTFORMAT_INT4 }
-        case .uint { sdl.SDL_GPU_VERTEXELEMENTFORMAT_UINT }
-        case .uint2 { sdl.SDL_GPU_VERTEXELEMENTFORMAT_UINT2 }
-        case .uint3 { sdl.SDL_GPU_VERTEXELEMENTFORMAT_UINT3 }
-        case .uint4 { sdl.SDL_GPU_VERTEXELEMENTFORMAT_UINT4 }
-        case .float { sdl.SDL_GPU_VERTEXELEMENTFORMAT_FLOAT }
-        case .float2 { sdl.SDL_GPU_VERTEXELEMENTFORMAT_FLOAT2 }
-        case .float3 { sdl.SDL_GPU_VERTEXELEMENTFORMAT_FLOAT3 }
-        case .float4 { sdl.SDL_GPU_VERTEXELEMENTFORMAT_FLOAT4 }
-        case .byte2 { sdl.SDL_GPU_VERTEXELEMENTFORMAT_BYTE2 }
-        case .byte4 { sdl.SDL_GPU_VERTEXELEMENTFORMAT_BYTE4 }
-        case .ubyte2 { sdl.SDL_GPU_VERTEXELEMENTFORMAT_UBYTE2 }
-        case .ubyte4 { sdl.SDL_GPU_VERTEXELEMENTFORMAT_UBYTE4 }
-        case .short2 { sdl.SDL_GPU_VERTEXELEMENTFORMAT_SHORT2 }
-        case .short4 { sdl.SDL_GPU_VERTEXELEMENTFORMAT_SHORT4 }
-        case .ushort2 { sdl.SDL_GPU_VERTEXELEMENTFORMAT_USHORT2 }
-        case .ushort4 { sdl.SDL_GPU_VERTEXELEMENTFORMAT_USHORT4 }
-        case .half2 { sdl.SDL_GPU_VERTEXELEMENTFORMAT_HALF2 }
-        case .half4 { sdl.SDL_GPU_VERTEXELEMENTFORMAT_HALF4 }
-        case _ { meta.trap(.unimplemented, f"a vertex field of format {format}") }
+        case .int: { sdl.SDL_GPU_VERTEXELEMENTFORMAT_INT };
+        case .int2: { sdl.SDL_GPU_VERTEXELEMENTFORMAT_INT2 };
+        case .int3: { sdl.SDL_GPU_VERTEXELEMENTFORMAT_INT3 };
+        case .int4: { sdl.SDL_GPU_VERTEXELEMENTFORMAT_INT4 };
+        case .uint: { sdl.SDL_GPU_VERTEXELEMENTFORMAT_UINT };
+        case .uint2: { sdl.SDL_GPU_VERTEXELEMENTFORMAT_UINT2 };
+        case .uint3: { sdl.SDL_GPU_VERTEXELEMENTFORMAT_UINT3 };
+        case .uint4: { sdl.SDL_GPU_VERTEXELEMENTFORMAT_UINT4 };
+        case .float: { sdl.SDL_GPU_VERTEXELEMENTFORMAT_FLOAT };
+        case .float2: { sdl.SDL_GPU_VERTEXELEMENTFORMAT_FLOAT2 };
+        case .float3: { sdl.SDL_GPU_VERTEXELEMENTFORMAT_FLOAT3 };
+        case .float4: { sdl.SDL_GPU_VERTEXELEMENTFORMAT_FLOAT4 };
+        case .byte2: { sdl.SDL_GPU_VERTEXELEMENTFORMAT_BYTE2 };
+        case .byte4: { sdl.SDL_GPU_VERTEXELEMENTFORMAT_BYTE4 };
+        case .ubyte2: { sdl.SDL_GPU_VERTEXELEMENTFORMAT_UBYTE2 };
+        case .ubyte4: { sdl.SDL_GPU_VERTEXELEMENTFORMAT_UBYTE4 };
+        case .short2: { sdl.SDL_GPU_VERTEXELEMENTFORMAT_SHORT2 };
+        case .short4: { sdl.SDL_GPU_VERTEXELEMENTFORMAT_SHORT4 };
+        case .ushort2: { sdl.SDL_GPU_VERTEXELEMENTFORMAT_USHORT2 };
+        case .ushort4: { sdl.SDL_GPU_VERTEXELEMENTFORMAT_USHORT4 };
+        case .half2: { sdl.SDL_GPU_VERTEXELEMENTFORMAT_HALF2 };
+        case .half4: { sdl.SDL_GPU_VERTEXELEMENTFORMAT_HALF4 };
+        case _: { meta.trap(.unimplemented, f"a vertex field of format {format}") };
     };
 };
 
@@ -299,9 +299,9 @@ pub const Uniform := struct {
 
 pub const Shaders.takes := fn($joined: Shaders, $stage: StageKind, $slot: u32, T: type) -> b8 {
     let taken := switch stage {
-        case .vertex { joined.vertex.uniforms }
-        case .fragment { joined.fragment.uniforms }
-        case .compute { return false; }
+        case .vertex: { joined.vertex.uniforms };
+        case .fragment: { joined.fragment.uniforms };
+        case .compute: { return false; };
     };
     return slot < UNIFORM_SLOTS and taken[slot] == meta.type_info(T).name;
 };
@@ -340,34 +340,34 @@ const blend_state := fn(blend: *Blend) -> sdl.SDL_GPUColorTargetBlendState {
     state.color_blend_op = sdl.SDL_GPU_BLENDOP_ADD;
     state.alpha_blend_op = sdl.SDL_GPU_BLENDOP_ADD;
     switch *blend {
-        case .none { return meta.zero(sdl.SDL_GPUColorTargetBlendState); }
-        case .alpha {
+        case .none: { return meta.zero(sdl.SDL_GPUColorTargetBlendState); };
+        case .alpha: {
             state.src_color_blendfactor = sdl.SDL_GPU_BLENDFACTOR_ONE;
             state.dst_color_blendfactor = sdl.SDL_GPU_BLENDFACTOR_ONE_MINUS_SRC_ALPHA;
             state.src_alpha_blendfactor = sdl.SDL_GPU_BLENDFACTOR_ONE;
             state.dst_alpha_blendfactor = sdl.SDL_GPU_BLENDFACTOR_ONE_MINUS_SRC_ALPHA;
-        }
-        case .additive {
+        };
+        case .additive: {
             state.src_color_blendfactor = sdl.SDL_GPU_BLENDFACTOR_ONE;
             state.dst_color_blendfactor = sdl.SDL_GPU_BLENDFACTOR_ONE;
             state.src_alpha_blendfactor = sdl.SDL_GPU_BLENDFACTOR_ONE;
             state.dst_alpha_blendfactor = sdl.SDL_GPU_BLENDFACTOR_ONE;
-        }
-        case .multiply {
+        };
+        case .multiply: {
             // A premultiplied color is black where it covers nothing, which leaves what is there. The C engine's factor
             // for the destination is 0, so its picture has black there instead.
             state.src_color_blendfactor = sdl.SDL_GPU_BLENDFACTOR_DST_COLOR;
             state.dst_color_blendfactor = sdl.SDL_GPU_BLENDFACTOR_ONE_MINUS_SRC_ALPHA;
             state.src_alpha_blendfactor = sdl.SDL_GPU_BLENDFACTOR_ZERO;
             state.dst_alpha_blendfactor = sdl.SDL_GPU_BLENDFACTOR_ONE;
-        }
-        case .alpha_replace {
+        };
+        case .alpha_replace: {
             state.src_color_blendfactor = sdl.SDL_GPU_BLENDFACTOR_ZERO;
             state.dst_color_blendfactor = sdl.SDL_GPU_BLENDFACTOR_ONE;
             state.src_alpha_blendfactor = sdl.SDL_GPU_BLENDFACTOR_ONE;
             state.dst_alpha_blendfactor = sdl.SDL_GPU_BLENDFACTOR_ZERO;
-        }
-        case .custom(stated) { return stated; }
+        };
+        case .custom(stated): { return stated; };
     }
     return state;
 };
@@ -418,8 +418,8 @@ pub const TargetShape.(_ == _) := fn(left: *TargetShape, right: *TargetShape) ->
         }
     }
     return switch left.depth {
-        case .some(format) { if let .some(other) := right.depth { format == other } else { false } }
-        case .none { right.depth is .none }
+        case .some(format): { if let .some(other) := right.depth { format == other } else { false } };
+        case .none: { right.depth is .none };
     };
 };
 
@@ -466,10 +466,10 @@ pub const ComputePipelineEntry := struct {
 /// SDL's enumeration counts in powers of two.
 pub const sample_count_raw := fn(samples: u32) -> sdl.SDL_GPUSampleCount {
     return switch samples {
-        case 8 { sdl.SDL_GPU_SAMPLECOUNT_8 }
-        case 4 { sdl.SDL_GPU_SAMPLECOUNT_4 }
-        case 2 { sdl.SDL_GPU_SAMPLECOUNT_2 }
-        case _ { sdl.SDL_GPU_SAMPLECOUNT_1 }
+        case 8: { sdl.SDL_GPU_SAMPLECOUNT_8 };
+        case 4: { sdl.SDL_GPU_SAMPLECOUNT_4 };
+        case 2: { sdl.SDL_GPU_SAMPLECOUNT_2 };
+        case _: { sdl.SDL_GPU_SAMPLECOUNT_1 };
     };
 };
 
@@ -544,8 +544,8 @@ pub const PipelineEntry.variant := fn(
     }
     let mut made: Variant = .{ shape = *shape, asked_at = frame };
     switch entry.variant_make(device, shape) {
-        case .value(raw) { made.raw = raw; }
-        case .error(refusal) {
+        case .value(raw): { made.raw = raw; };
+        case .error(refusal): {
             made.is_refused = true;
             made.failure = Label.of(refusal.reason);
             context.live.failed(entry.object, refusal.reason);
@@ -553,7 +553,7 @@ pub const PipelineEntry.variant := fn(
                 "a pipeline was refused",
                 .{ pipeline = entry.name.text(), reason = refusal.reason, samples = shape.samples },
             );
-        }
+        };
     }
     let place := if entry.variants.push(made) is .value(_) {
         entry.variants.count - 1
@@ -674,11 +674,11 @@ pub const PipelineEntry.shaders_make := fn(
 ) -> Result(void, Refused) {
     let vertex := shader_make(device, &entry.shaders.vertex, .vertex)!;
     let fragment := switch shader_make(device, &entry.shaders.fragment, .fragment) {
-        case .value(made) { made }
-        case .error(refusal) {
+        case .value(made): { made };
+        case .error(refusal): {
             shader_release(device, vertex);
             return .error(refusal);
-        }
+        };
     };
     let mut before := *entry;
     entry.vertex = vertex;
@@ -690,8 +690,8 @@ pub const PipelineEntry.shaders_make := fn(
         let old := &before.variants[index];
         let mut variant: Variant = .{ shape = old.shape, asked_at = old.asked_at };
         switch entry.variant_make(device, &old.shape) {
-            case .value(raw) { variant.raw = raw; }
-            case .error(refusal) {
+            case .value(raw): { variant.raw = raw; };
+            case .error(refusal): {
                 if not old.is_refused {
                     entry.raw_release(device);
                     *entry = before;
@@ -699,7 +699,7 @@ pub const PipelineEntry.shaders_make := fn(
                 }
                 variant.is_refused = true;
                 variant.failure = Label.of(refusal.reason);
-            }
+            };
         }
         // As many as there were.
         _ = entry.variants.push(variant);

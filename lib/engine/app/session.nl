@@ -520,11 +520,11 @@ const entries_read := fn(path: String, bytes: Slice(*u8), memory: *mut arena.Are
         // The magic line and the header stand above.
         let number := entries.items.count + 3;
         let entry := switch serde.json_parse(Entry, line, memory, .{ source = path }) {
-            case .value(read) { read }
-            case .error(refusal) {
+            case .value(read): { read };
+            case .error(refusal): {
                 log.error("the session cannot be played", .{ path, line = number, refusal });
                 return .error(.content(refusal));
-            }
+            };
         };
         if let .some(reason) := refusal_of(&entry, &mut lasted) {
             log.error("the session cannot be played", .{ path, line = number, reason });
@@ -541,18 +541,18 @@ const entries_read := fn(path: String, bytes: Slice(*u8), memory: *mut arena.Are
 
 const refusal_of := fn(entry: *Entry, lasted: *mut time.Duration) -> ?String {
     switch entry {
-        case .paced(pace) { return pace.refusal(); }
-        case .scaled(scale) {
+        case .paced(pace): { return pace.refusal(); };
+        case .scaled(scale): {
             if *scale < 0.0 or *scale > app.GAME_SCALE_MAX {
                 return .some("the game's speed is out of bounds");
             }
-        }
-        case .bound(bound) {
+        };
+        case .bound(bound): {
             if bound.bindings.count > input.BINDINGS_MAX {
                 return .some("an action has too many bindings");
             }
-        }
-        case .frame(began) {
+        };
+        case .frame(began): {
             if began.elapsed < time.Duration.{} or began.elapsed > app.ELAPSED_MAX {
                 return .some("a frame takes less than nothing or more than a day");
             }
@@ -560,13 +560,13 @@ const refusal_of := fn(entry: *Entry, lasted: *mut time.Duration) -> ?String {
             if *lasted > SESSION_MAX {
                 return .some("it lasts longer than a year");
             }
-        }
-        case .heard(told) {
+        };
+        case .heard(told): {
             if not is_said_by_display(meta.variant(told.kind)) {
                 return .some("an event is none that a display says");
             }
-        }
-        case _ {}
+        };
+        case _: {};
     }
     return .none;
 };
@@ -574,8 +574,8 @@ const refusal_of := fn(entry: *Entry, lasted: *mut time.Duration) -> ?String {
 const is_said_by_display := fn(kind: event.Name) -> b8 {
     return switch kind {
         // Those the loop, the program and `engine/save` send themselves.
-        case .started, .suspending, .resumed, .save_written, .custom { false }
-        case _ { not event.is_frame_point(kind) }
+        case .started, .suspending, .resumed, .save_written, .custom: { false };
+        case _: { not event.is_frame_point(kind) };
     };
 };
 
@@ -612,22 +612,22 @@ pub const frame_next := fn() -> ?time.Duration {
         let entry := &playing.entries[playing.position];
         playing.position += 1;
         switch entry {
-            case .paced(pace) { pace_play(*pace); }
-            case .scaled(scale) {
+            case .paced(pace): { pace_play(*pace); };
+            case .scaled(scale): {
                 if app.game_scale() != *scale {
                     app.game_scale_set(*scale);
                 }
-            }
-            case .bound(bound) { bindings_play(bound.action, bound.bindings, bound.access); }
-            case .suspended { app.suspend_now(); }
-            case .resumed { app.resume_now(); }
-            case .frame(began) {
+            };
+            case .bound(bound): { bindings_play(bound.action, bound.bindings, bound.access); };
+            case .suspended: { app.suspend_now(); };
+            case .resumed: { app.resume_now(); };
+            case .frame(began): {
                 if began.draws != context.random.draws {
                     stray("context.random", began.draws, context.random.draws);
                 }
                 return .some(began.elapsed);
-            }
-            case .heard(_), .read(_), .state(_) {}
+            };
+            case .heard(_), .read(_), .state(_): {};
         }
     }
     if not playing.has_strayed {
@@ -656,21 +656,21 @@ pub const said_next := fn() -> ?Said {
     let playing := &mut held().playing?;
     while playing.position < playing.entries.count {
         switch &playing.entries[playing.position] {
-            case .heard(told) {
+            case .heard(told): {
                 playing.position += 1;
                 return .some(.happened(event_made(told.kind, told.window, told.source)));
-            }
-            case .suspended {
+            };
+            case .suspended: {
                 playing.position += 1;
                 return .some(.suspended);
-            }
-            case .resumed {
+            };
+            case .resumed: {
                 playing.position += 1;
                 return .some(.resumed);
-            }
+            };
             // A handler read it, and `text_played` finds it from its own place.
-            case .read(_) { playing.position += 1; }
-            case _ { return .none; }
+            case .read(_): { playing.position += 1; };
+            case _: { return .none; };
         }
     }
     return .none;

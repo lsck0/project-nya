@@ -386,7 +386,6 @@ const destructured_mutable := fn(size: Extent, pair: (u32, u32)) -> u32 {
     return changed + first + second;
 };
 
-// not yet: P0
 // not checked yet: P6
 const destructured_whole := fn(line: Line) -> u32 {
     let whole @ .{ start = inner @ .{ width, .. }, .. } := line;
@@ -1450,7 +1449,6 @@ const range_typed := fn() -> u32 {
 };
 
 // A last arm that is a bare name, over an integer: R-046.
-// not yet: P0
 const arm_name_last := fn(value: u32) -> u32 {
     return switch value {
         case 0: 1;
@@ -1565,7 +1563,6 @@ const statements_of_the_prelude := fn(memory: *mut arena.Arena, count: u32) -> u
 };
 
 // The bodies of an arm: an expression, a statement, a block, nothing, and a `switch` as a statement: R-046.
-// not yet: P0
 const arm_bodies := fn(value: u32) {
     switch value {
         case 0: say("an expression");
@@ -1580,7 +1577,6 @@ const arm_bodies := fn(value: u32) {
 };
 
 // A `switch` as a value, an arm's value, a block's value, one inside another: R-046, R-061.
-// not yet: P0
 const arm_values := fn(value: u32, ready: b8) -> String {
     let named := switch value {
         case 0: "none";
@@ -1601,7 +1597,6 @@ const arm_values := fn(value: u32, ready: b8) -> String {
 };
 
 // Literal patterns: integers, characters, strings, booleans, a negative one: R-212, R-111.
-// not yet: P0
 const pattern_integers := fn(value: s32) -> String {
     return switch value {
         case -1: "negative";
@@ -1611,7 +1606,6 @@ const pattern_integers := fn(value: s32) -> String {
     };
 };
 
-// not yet: P0
 // not checked yet: P3
 const pattern_characters := fn(value: char) -> String {
     return switch value {
@@ -1621,7 +1615,6 @@ const pattern_characters := fn(value: char) -> String {
     };
 };
 
-// not yet: P0
 // not checked yet: P3
 const pattern_strings := fn(value: String) -> String {
     return switch value {
@@ -1631,7 +1624,6 @@ const pattern_strings := fn(value: String) -> String {
 };
 
 // Constants and ranges, each with an end left out or in: R-212, R-278.
-// not yet: P0
 // not checked yet: P3
 const pattern_ranges := fn(value: u32, character: char) -> String {
     let letter := switch character {
@@ -1648,7 +1640,6 @@ const pattern_ranges := fn(value: u32, character: char) -> String {
 const CONSTANT_LAST := 20;
 
 // A name, and a name for the whole beside a pattern: R-212.
-// not yet: P0
 const pattern_names := fn(value: u32) -> u32 {
     return switch value {
         case 0: 1;
@@ -1657,7 +1648,6 @@ const pattern_names := fn(value: u32) -> u32 {
     };
 };
 
-// not yet: P0
 const pattern_whole := fn(shape: Shape) -> Shape {
     return switch shape {
         case whole @ .circle(radius): if radius > 1 { whole } else { .point };
@@ -1666,7 +1656,6 @@ const pattern_whole := fn(shape: Shape) -> Shape {
     };
 };
 
-// not yet: P0
 const pattern_whole_inside := fn(found: ?Shape) -> ?Shape {
     return switch found {
         case .some(whole @ .circle(_)): whole;
@@ -1675,7 +1664,6 @@ const pattern_whole_inside := fn(found: ?Shape) -> ?Shape {
     };
 };
 
-// not yet: P0
 const pattern_whole_range := fn(value: u32) -> u32 {
     return switch value {
         case small @ 0 .. 10: small;
@@ -1685,7 +1673,6 @@ const pattern_whole_range := fn(value: u32) -> u32 {
 };
 
 // Enum values, variants, with and without a payload, several patterns in one arm: R-212, R-046.
-// not yet: P0
 const pattern_variants := fn(shape: Shape, season: Season) -> String {
     let half := switch season {
         case .spring, .summer: "first";
@@ -1699,7 +1686,6 @@ const pattern_variants := fn(shape: Shape, season: Season) -> String {
     };
 };
 
-// not yet: P0
 const pattern_alternatives := fn(found: Either(u32, u32)) -> u32 {
     return switch found {
         case .left(value), .right(value): value;
@@ -1707,7 +1693,6 @@ const pattern_alternatives := fn(found: Either(u32, u32)) -> u32 {
 };
 
 // Struct patterns: each field, a new name, a pattern inside, the rest: R-212.
-// not yet: P0
 // not checked yet: P6
 const pattern_structs := fn(line: Line, size: Extent) -> u32 {
     let area: u32 = switch size {
@@ -1725,7 +1710,6 @@ const pattern_structs := fn(line: Line, size: Extent) -> u32 {
 };
 
 // Tuple patterns: R-213.
-// not yet: P0
 const pattern_tuples := fn(pair: (u32, ?u32)) -> u32 {
     return switch pair {
         case (0, _): 0;
@@ -1735,7 +1719,6 @@ const pattern_tuples := fn(pair: (u32, ?u32)) -> u32 {
 };
 
 // Guards: a condition, a pattern, both, behind several patterns: R-276.
-// not yet: P0
 const pattern_guards := fn(value: u32, found: ?u32, ready: b8) -> u32 {
     return switch value {
         case 0 if ready: 1;
@@ -1748,7 +1731,6 @@ const pattern_guards := fn(value: u32, found: ?u32, ready: b8) -> u32 {
 };
 
 // A `switch` through a pointer, on a value read through one, on a tuple built in place: R-212.
-// not yet: P0
 // not checked yet: P6
 const pattern_pointers := fn(shape: *mut Shape, expression: *Expression) -> f64 {
     switch shape {
@@ -1774,7 +1756,6 @@ const pattern_pointers := fn(shape: *mut Shape, expression: *Expression) -> f64 
 };
 
 // An arm that leaves the loop around the `switch`: R-046, R-059.
-// not yet: P0
 const pattern_in_loops := fn(items: Slice(*u32)) {
     for item in items {
         switch *item {
@@ -1801,7 +1782,6 @@ const (either _ {_} otherwise {_}) := fn(condition: b8, $then: meta.Code, $other
     return quote { if $condition { $then } else { $other } };
 };
 
-// not yet: P0
 const (given _ into _ {_}) := fn(value: $T, $binding: meta.Pattern, $body: meta.Code) -> meta.Code {
     return quote {
         switch $value {

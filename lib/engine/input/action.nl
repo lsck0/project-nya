@@ -198,40 +198,40 @@ pub const Binding.label := fn(
     memory: *mut arena.Arena,
 ) -> Result(String, arena.OutOfMemory) {
     return switch *binding {
-        case .key(key), .place(key) { arena.print(memory, key.label()) }
-        case .chord(chord) {
+        case .key(key), .place(key): { arena.print(memory, key.label()) };
+        case .chord(chord): {
             let control := if chord.control { "Ctrl+" } else { "" };
             let shift := if chord.shift { "Shift+" } else { "" };
             let alt := if chord.alt { "Alt+" } else { "" };
             let super := if chord.super { "Super+" } else { "" };
             arena.print(memory, f"{control}{shift}{alt}{super}{chord.key.label()}")
-        }
-        case .mouse(button) {
+        };
+        case .mouse(button): {
             .value(
                 switch button {
-                    case .left { "Left mouse button" }
-                    case .middle { "Middle mouse button" }
-                    case .right { "Right mouse button" }
-                    case .back { "Mouse back" }
-                    case .forward { "Mouse forward" }
+                    case .left: { "Left mouse button" };
+                    case .middle: { "Middle mouse button" };
+                    case .right: { "Right mouse button" };
+                    case .back: { "Mouse back" };
+                    case .forward: { "Mouse forward" };
                 },
             )
-        }
-        case .button(button) { .value(pads.button_label(kind, button)) }
-        case .axis(bound) {
+        };
+        case .button(button): { .value(pads.button_label(kind, button)) };
+        case .axis(bound): {
             let names := &AXIS_NAMES[meta.enum_value(bound.axis)];
             arena.print(memory, f"{names.name}{if bound.threshold > 0.0 { names.higher } else { names.lower }}")
-        }
-        case .touch(_) { .value("Touch") }
+        };
+        case .touch(_): { .value("Touch") };
     };
 };
 
 /// Whether a label of it says something to a person with `device` in hand.
 pub const Binding.is_for := fn(binding: *Binding, device: pads.Device) -> b8 {
     return switch *binding {
-        case .key(_), .place(_), .chord(_) { device == .keyboard or device == .mouse }
-        case .mouse(_) { device == .mouse or device == .keyboard }
-        case .button(_), .axis(_) { device == .gamepad }
-        case .touch(_) { device == .touch }
+        case .key(_), .place(_), .chord(_): { device == .keyboard or device == .mouse };
+        case .mouse(_): { device == .mouse or device == .keyboard };
+        case .button(_), .axis(_): { device == .gamepad };
+        case .touch(_): { device == .touch };
     };
 };

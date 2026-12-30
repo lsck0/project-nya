@@ -8,10 +8,10 @@
 //!     let monsters := &mut context.state.monsters;
 //!     for happened in host.receive(tick.number) {
 //!         switch *happened {
-//!             case .joined(player) { host.entity_set(player, .some(knight_spawn(monsters, player))); }
-//!             case .left(gone) { if let .some(entity) := gone.entity { monsters.despawn(entity); } }
-//!             case .said(word) { host.tell(.everyone, .{ line = word.event }); }
-//!             case .dropped(_) {}
+//!             case .joined(player): { host.entity_set(player, .some(knight_spawn(monsters, player))); };
+//!             case .left(gone): { if let .some(entity) := gone.entity { monsters.despawn(entity); } };
+//!             case .said(word): { host.tell(.everyone, .{ line = word.event }); };
+//!             case .dropped(_): {};
 //!         }
 //!     }
 //!     host.commands_run(monsters, tick.seconds, knight_move);
@@ -463,20 +463,20 @@ pub const Server.receive := fn(server: *mut Server($E, $Input, $Event, $C), tick
     @trace("replicate.host.receive") {
         while let .some(event) := server.carrier.poll() limit none {
             switch event {
-                case .connected(peer) {
+                case .connected(peer): {
                     // The carrier may have had no room to tell that the last one here left.
                     server.seat_leave(u64.(peer.index), .timeout);
                     let seat := &mut server.seats[peer.index];
                     seat.is_used = true;
                     seat.peer = .some(peer);
                     seat.since = context.clock.elapsed();
-                }
-                case .message(arrived) { server.message_take(arrived.0, arrived.1); }
-                case .disconnected(gone) {
+                };
+                case .message(arrived): { server.message_take(arrived.0, arrived.1); };
+                case .disconnected(gone): {
                     if let .some(peer) := gone.0 and server.seats[peer.index].peer == .some(peer) {
                         server.seat_leave(u64.(peer.index), gone.1);
                     }
-                }
+                };
             }
         }
         for index in 0 .. LOCAL {
@@ -566,11 +566,11 @@ const Server.message_take := fn(server: *mut Server($E, $Input, $Event, $C), pee
         return;
     }
     switch kind {
-        case .some(.commands) { server.commands_take(index, &mut reader); }
-        case .some(.said) {
+        case .some(.commands): { server.commands_take(index, &mut reader); };
+        case .some(.said): {
             server.said_take(index, &mut reader);
-        }
-        case _ { server.violate(index, .malformed); }
+        };
+        case _: { server.violate(index, .malformed); };
     }
 };
 
@@ -596,7 +596,7 @@ const Server.said_take := fn(server: *mut Server($E, $Input, $Event, $C), index:
         plain.plain_read(Event, reader, decoded)
     };
     switch read {
-        case .value(event) {
+        case .value(event): {
             if not reader.finish() {
                 server.violate(index, .malformed);
                 return;
@@ -608,9 +608,9 @@ const Server.said_take := fn(server: *mut Server($E, $Input, $Event, $C), index:
                 server.event_dropped(index);
                 server.happened_push(.dropped(.{ player, event }));
             }
-        }
-        case .error(.out_of_memory) { server.event_unread(index); }
-        case .error(_) { server.violate(index, .malformed); }
+        };
+        case .error(.out_of_memory): { server.event_unread(index); };
+        case .error(_): { server.violate(index, .malformed); };
     }
 };
 
@@ -1283,19 +1283,19 @@ const Server.is_of_interest := fn(
     row: u64,
 ) -> b8 {
     return switch server.options.interest {
-        case .everything { true }
-        case .near(near) {
+        case .everything: { true };
+        case .near(near): {
             if let .some(from) := looker.centre {
                 near_reaches(near, server.positions[row] - from, server.row_was_sent(index, number, row))
             } else {
                 false
             }
-        }
-        case .custom(rule) {
+        };
+        case .custom(rule): {
             let now := &server.frames[number % FRAMES];
             let entity: handle.Handle(E) = .{ slot = now.slots[row], generation = now.generations[row] };
             rule(kept, &looker.viewer, entity, server.row_was_sent(index, number, row))
-        }
+        };
     };
 };
 
@@ -1414,9 +1414,9 @@ pub const Server.tell := fn(server: *mut Server($E, $Input, $Event, $C), to: Aud
             continue;
         };
         let is_meant := switch to {
-            case .everyone { true }
-            case .player(one) { one == player }
-            case .everyone_but(one) { one != player }
+            case .everyone: { true };
+            case .player(one): { one == player };
+            case .everyone_but(one): { one != player };
         };
         if is_meant {
             server.seat_send(index, .told, &event);

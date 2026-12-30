@@ -276,8 +276,8 @@ pub const Channel.create_from_fresh_key := fn(
     hash.blake2b_fill(derived.bytes[..], key, CHANNEL_DOMAIN.bytes());
     // The first half is for what the first side sends.
     let (of_first, of_second) := switch side {
-        case .first { (&mut state.sending, &mut state.receiving) }
-        case .second { (&mut state.receiving, &mut state.sending) }
+        case .first: { (&mut state.sending, &mut state.receiving) };
+        case .second: { (&mut state.receiving, &mut state.sending) };
     };
     of_first.set(derived.bytes[0 .. KEY_BYTES], site);
     of_second.set(derived.bytes[KEY_BYTES..], site);

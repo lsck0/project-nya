@@ -108,8 +108,8 @@ const converts_within := fn(T: type, U: type, assumed: ?*Chain) -> b8 {
     }
     let next: Chain = .{ pair = .{ from = T, to = U }, previous = assumed };
     return switch route(T, U, .some(&next)) {
-        case .none { false }
-        case _ { true }
+        case .none: { false };
+        case _: { true };
     };
 };
 
@@ -271,14 +271,14 @@ requires converts(T, U)
     } else {
         const ROUTE := route(T, U, .none);
         return switch ROUTE {
-            case .number { U.(value) }
-            case .error_top { error.Error.from_union(value, site) }
-            case .error_union { error_widened(U, &value, site) }
-            case .wrap(index) {
+            case .number: { U.(value) };
+            case .error_top: { error.Error.from_union(value, site) };
+            case .error_union: { error_widened(U, &value, site) };
+            case .wrap(index): {
                 const VARIANT := meta.variants(U)[index];
                 meta.variant_make(U, VARIANT, convert(VARIANT.type, value, site))
-            }
-            case .fields {
+            };
+            case .fields: {
                 built(
                     U,
                     fn[value, site]($index) convert(
@@ -287,12 +287,12 @@ requires converts(T, U)
                         site,
                     ),
                 )
-            }
-            case .elements {
+            };
+            case .elements: {
                 built(U, fn[value, site](index) convert(meta.argument_types(U)[0], value[index], site))
-            }
-            case .variants { variants_converted(U, &value, site) }
-            case .none, .ambiguous { unreachable }
+            };
+            case .variants: { variants_converted(U, &value, site) };
+            case .none, .ambiguous: { unreachable };
         };
     }
 };
@@ -440,34 +440,34 @@ pub const cardinality := fn(T: type) -> Count {
         return product;
     }
     return switch meta.kind(T) {
-        case .integer, .float { .finite(power(2, meta.size_of(T) * 8)) }
-        case .enum {
+        case .integer, .float: { .finite(power(2, meta.size_of(T) * 8)) };
+        case .enum: {
             // An open one takes every value of its integer.
             if meta.is_open(T) {
                 cardinality(meta.part_types(T)[0])
             } else {
                 .finite(meta.Integer.from(meta.values(T).count))
             }
-        }
-        case .struct, .tuple {
+        };
+        case .struct, .tuple: {
             let mut product: Count = .finite(1);
             for field in meta.fields(T) {
                 product = product * cardinality(field.type);
             }
             product
-        }
-        case .union {
+        };
+        case .union: {
             let mut sum: Count = .finite(0);
             for variant in meta.variants(T) {
                 sum = sum + cardinality(variant.type);
             }
             sum
-        }
-        case .distinct { cardinality(meta.part_types(T)[0]) }
-        case .vector {
+        };
+        case .distinct: { cardinality(meta.part_types(T)[0]) };
+        case .vector: {
             if let .finite(values) := cardinality(T.Lane) { .finite(power(values, lanes_count(T))) } else { .unbounded }
-        }
-        case _ { .unbounded }
+        };
+        case _: { .unbounded };
     };
 };
 
@@ -766,10 +766,10 @@ const layer_made := fn(T: type, R: type, Part: type) -> type {
         return ?layer_part(T, R, meta.argument_types(Part)[0]);
     }
     return switch meta.kind(Part) {
-        case .array { Array(layer_part(T, R, meta.part_types(Part)[0]), Part.count) }
-        case .tuple { meta.tuple_make(layer_fields(T, R, meta.fields(Part))) }
-        case .union { meta.union_make(layer_fields(T, R, meta.variants(Part))) }
-        case _ { meta.struct_make(layer_fields(T, R, meta.fields(Part))) }
+        case .array: { Array(layer_part(T, R, meta.part_types(Part)[0]), Part.count) };
+        case .tuple: { meta.tuple_make(layer_fields(T, R, meta.fields(Part))) };
+        case .union: { meta.union_make(layer_fields(T, R, meta.variants(Part))) };
+        case _: { meta.struct_make(layer_fields(T, R, meta.fields(Part))) };
     };
 };
 
@@ -805,14 +805,14 @@ const holds_node := fn(T: type, Part: type) -> b8 {
 /// What a type holds by value, an array its element once.
 const parts_of := fn(Part: type) -> Slice(*meta.FieldInfo) {
     return switch meta.kind(Part) {
-        case .struct, .tuple { meta.fields(Part) }
-        case .union { meta.variants(Part) }
-        case .array {
+        case .struct, .tuple: { meta.fields(Part) };
+        case .union: { meta.variants(Part) };
+        case .array: {
             let mut element: meta.FieldInfo[] = .create(meta.arena());
             pushed(&mut element, meta.field_make("element", meta.part_types(Part)[0]));
             element.items
-        }
-        case _ { .{} }
+        };
+        case _: { .{} };
     };
 };
 
@@ -894,23 +894,23 @@ const nodes_visit := fn(T: type, value: $V, $visit: fn(node: *T)) {
         }
     } else if holds_node(T, V) {
         switch meta.kind(V) {
-            case .union {
+            case .union: {
                 unroll for variant in meta.variants(V) {
                     if let .some(payload) := meta.variant_get(&value, variant) {
                         nodes_visit(T, *payload, visit);
                     }
                 }
-            }
-            case .array {
+            };
+            case .array: {
                 for index in 0 .. V.count {
                     nodes_visit(T, value[index], visit);
                 }
-            }
-            case _ {
+            };
+            case _: {
                 unroll for field in meta.fields(V) {
                     nodes_visit(T, meta.field_get(value, field), visit);
                 }
-            }
+            };
         }
     }
 };
@@ -934,7 +934,7 @@ const layered := fn(T: type, To: type, value: $V, results: *mut Slice(*$R)) -> T
         return value;
     }
     switch meta.kind(V) {
-        case .union {
+        case .union: {
             unroll for index in 0 .. meta.variants(V).count {
                 if let .some(payload) := meta.variant_get(&value, meta.variants(V)[index]) {
                     const TARGET := meta.variants(To)[index];
@@ -942,11 +942,11 @@ const layered := fn(T: type, To: type, value: $V, results: *mut Slice(*$R)) -> T
                 }
             }
             unreachable("a union holds one of its variants");
-        }
-        case .array {
+        };
+        case .array: {
             return built(To, fn[value, results](index) layered(T, meta.part_types(To)[0], value[index], results));
-        }
-        case _ {
+        };
+        case _: {
             return built(
                 To,
                 fn[value, results]($index) layered(
@@ -956,7 +956,7 @@ const layered := fn(T: type, To: type, value: $V, results: *mut Slice(*$R)) -> T
                     results,
                 ),
             );
-        }
+        };
     }
 };
 
@@ -1031,7 +1031,7 @@ const part_mapped := fn(P: type, Q: type, To: type, value: $V, $transform: fn(it
         return value;
     }
     switch meta.kind(P) {
-        case .union {
+        case .union: {
             unroll for index in 0 .. meta.variants(P).count {
                 if let .some(payload) := meta.variant_get(&value, meta.variants(V)[index]) {
                     const PART := meta.variants(P)[index].type;
@@ -1041,14 +1041,14 @@ const part_mapped := fn(P: type, Q: type, To: type, value: $V, $transform: fn(it
                 }
             }
             unreachable("a union holds one of its variants");
-        }
-        case .array {
+        };
+        case .array: {
             const PART := meta.part_types(P)[0];
             const OTHER := meta.part_types(Q)[0];
             const TARGET := meta.part_types(To)[0];
             return built(To, fn[value](index) part_mapped(PART, OTHER, TARGET, value[index], transform));
-        }
-        case _ {
+        };
+        case _: {
             return built(
                 To,
                 fn[value]($index) part_mapped(
@@ -1059,7 +1059,7 @@ const part_mapped := fn(P: type, Q: type, To: type, value: $V, $transform: fn(it
                     transform,
                 ),
             );
-        }
+        };
     }
 };
 
@@ -1324,8 +1324,8 @@ pub const Option.pure := fn(item: $A) -> Option(A) {
 };
 pub const Option.bind := fn(value: Option($A), $next: fn(item: A) -> Option($B)) -> Option(B) {
     return switch value {
-        case .some(item) { next(item) }
-        case .none { .none }
+        case .some(item): { next(item) };
+        case .none: { .none };
     };
 };
 pub const Option.fail := fn(A: type) -> Option(A) {
@@ -1343,8 +1343,8 @@ requires F: Applicative
 {
     _ = memory;
     return switch items {
-        case .some(item) { transform(&item).map(fn(mapped) Option.pure(mapped)) }
-        case .none { F.pure(Option(B).none) }
+        case .some(item): { transform(&item).map(fn(mapped) Option.pure(mapped)) };
+        case .none: { F.pure(Option(B).none) };
     };
 };
 
@@ -1353,8 +1353,8 @@ pub const Result.pure := fn(item: $A) -> Result(A, $E) {
 };
 pub const Result.bind := fn(value: Result($A, $E), $next: fn(item: A) -> Result($B, E)) -> Result(B, E) {
     return switch value {
-        case .value(item) { next(item) }
-        case .error(failure) { .error(failure) }
+        case .value(item): { next(item) };
+        case .error(failure): { .error(failure) };
     };
 };
 pub const Result.map_both := fn(
@@ -1373,8 +1373,8 @@ requires F: Applicative
 {
     _ = memory;
     return switch items {
-        case .value(item) { transform(&item).map(fn(mapped) -> Result(B, E) { return .value(mapped); }) }
-        case .error(failure) { F.pure(Result(B, E).error(failure)) }
+        case .value(item): { transform(&item).map(fn(mapped) -> Result(B, E) { return .value(mapped); }) };
+        case .error(failure): { F.pure(Result(B, E).error(failure)) };
     };
 };
 
@@ -1410,8 +1410,8 @@ pub const Either := union(L: type, R: type) {
 
 pub const Either.fold := fn(either: Either($L, $R), $on_left: fn(item: L) -> $T, $on_right: fn(item: R) -> T) -> T {
     return switch either {
-        case .left(item) { on_left(item) }
-        case .right(item) { on_right(item) }
+        case .left(item): { on_left(item) };
+        case .right(item): { on_right(item) };
     };
 };
 
@@ -1421,8 +1421,8 @@ pub const Either.map_both := fn(
     $second: fn(item: R) -> $B,
 ) -> Either(A, B) {
     return switch either {
-        case .left(item) { .left(first(item)) }
-        case .right(item) { .right(second(item)) }
+        case .left(item): { .left(first(item)) };
+        case .right(item): { .right(second(item)) };
     };
 };
 
@@ -1440,8 +1440,8 @@ pub const Either.pure := fn(item: $L) -> Either(L, $R) {
 };
 pub const Either.bind := fn(either: Either($L, $R), $next: fn(item: L) -> Either($A, R)) -> Either(A, R) {
     return switch either {
-        case .left(item) { next(item) }
-        case .right(item) { .right(item) }
+        case .left(item): { next(item) };
+        case .right(item): { .right(item) };
     };
 };
 
@@ -1454,8 +1454,8 @@ requires F: Applicative
 {
     _ = memory;
     return switch either {
-        case .left(item) { transform(&item).map(fn(mapped) -> Either(A, R) { return .left(mapped); }) }
-        case .right(item) { F.pure(Either(A, R).right(item)) }
+        case .left(item): { transform(&item).map(fn(mapped) -> Either(A, R) { return .left(mapped); }) };
+        case .right(item): { F.pure(Either(A, R).right(item)) };
     };
 };
 
@@ -1672,14 +1672,14 @@ pub const distribute := fn(A: type, B: type, C: type) -> Iso((A, Either(B, C)), 
     return .{
         forward = fn(item: (A, Either(B, C))) -> Either((A, B), (A, C)) {
             return switch item.1 {
-                case .left(value) { .left((item.0, value)) }
-                case .right(value) { .right((item.0, value)) }
+                case .left(value): { .left((item.0, value)) };
+                case .right(value): { .right((item.0, value)) };
             };
         },
         backward = fn(item: Either((A, B), (A, C))) -> (A, Either(B, C)) {
             return switch item {
-                case .left(pair) { (pair.0, .left(pair.1)) }
-                case .right(pair) { (pair.0, .right(pair.1)) }
+                case .left(pair): { (pair.0, .left(pair.1)) };
+                case .right(pair): { (pair.0, .right(pair.1)) };
             };
         },
     };

@@ -246,15 +246,15 @@ const is_walkable := fn($target: meta.Declaration) -> b8 {
     let mut values: u64 = 1;
     unroll for parameter in meta.parameters(target) {
         switch types.cardinality(parameter.type) {
-            case .finite(count) {
+            case .finite(count): {
                 if count > WALKED_MAX or values * convert.exact(u64, count) > WALKED_MAX {
                     return false;
                 }
                 values = values * convert.exact(u64, count);
-            }
-            case .unbounded {
+            };
+            case .unbounded: {
                 return false;
-            }
+            };
         }
     }
     return true;
@@ -706,16 +706,16 @@ const failure_tell := fn(
     if last.choices.count > 0 and not is_wanted {
         // The finding is what matters, so a disk that is full or read-only takes nothing from it.
         switch artifact_write(target, &last, told, memory) {
-            case .value(path) { told.artifact = .some(path); }
-            case .error(failure) {
+            case .value(path): { told.artifact = .some(path); };
+            case .error(failure): {
                 let reason := f"out/test: {failure.name}: {failure.message}";
                 told.artifact_failure = .some(reason.copy(memory).or("out/test: no memory is left"));
-            }
+            };
         }
     }
 };
 
-/// The shrunk case as a `#test` without parameters, ready to paste. Its inputs are the literals `{x:?}` prints; the
+/// The shrunk case as a `#test` without parameters, ready to paste. Its inputs are the literals: `{x:?}` prints; the
 /// choices stand above them, for a type whose debug form is no literal.
 const artifact_write := fn(
     $target: meta.Declaration,

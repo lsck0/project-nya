@@ -398,10 +398,10 @@ limit depth CALLS_MAX
     let expression := &reader.expressions[index];
     reader.charge(expression.start, 1, meta.type_info(T).size)!;
     switch expression.kind {
-        case .record, .items, .tuple, .variant {
+        case .record, .items, .tuple, .variant: {
             return .value(.literal);
-        }
-        case .name, .member, .index {
+        };
+        case .name, .member, .index: {
             let reached := reader.path_reach(index)!;
             if (reached.secrecy == .secret) != is_secret {
                 let expected := if is_secret { "a literal or another #secret field" } else { type_words(T) };
@@ -416,14 +416,14 @@ limit depth CALLS_MAX
                 return .value(.value(if let .some(found) := value { .some(*found) } else { .none }));
             }
             return .value(.value(reader.held_store(T, &reached.held, expression.start)!));
-        }
-        case .number {
+        };
+        case .number: {
             return .value(.value(reader.held_store(T, &reader.number_evaluate(expression)!, expression.start)!));
-        }
-        case .text, .character, .boolean {
+        };
+        case .text, .character, .boolean: {
             return .value(.value(reader.held_store(T, &reader.evaluate(index)!, expression.start)!));
-        }
-        case _ {
+        };
+        case _: {
             // A sign before a number is part of how a literal is written.
             let is_literal := expression.kind == .negate and reader.expressions[expression.left].kind == .number;
             if is_secret and not is_literal {
@@ -439,7 +439,7 @@ limit depth CALLS_MAX
             reader.input.is_quiet = true;
             reader.quiet_end(mark, reader.branch_read(T, other))!;
             return .value(.value(reader.branch_read(T, taken)!));
-        }
+        };
     }
 };
 
@@ -632,14 +632,14 @@ limit depth CALLS_MAX
     }
     let start := reader.value_offset();
     return switch reader.expressions[declaration.value].kind {
-        case .record {
+        case .record: {
             reader.literal_check(declaration.value)!;
             .value(.record(declaration.value))
-        }
-        case .items, .tuple, .variant {
+        };
+        case .items, .tuple, .variant: {
             .error(reader.stop_type(start, "a value of its own type, or a stated one", "a literal without"))
-        }
-        case _ { reader.evaluate(declaration.value) }
+        };
+        case _: { reader.evaluate(declaration.value) };
     };
 };
 
@@ -652,7 +652,7 @@ limit depth CALLS_MAX
     let expression := &reader.expressions[index];
     let above := reader.input.path;
     switch expression.kind {
-        case .record, .items, .tuple {
+        case .record, .items, .tuple: {
             for (position, member) in expression.members |> iter.enumerate() {
                 let start := reader.expressions[member.value].start;
                 let step: Step = if expression.kind == .record {
@@ -668,15 +668,15 @@ limit depth CALLS_MAX
                 }
                 checked!;
             }
-        }
-        case .variant {
+        };
+        case .variant: {
             if expression.left != NOTHING {
                 reader.literal_check(expression.left)!;
             }
-        }
-        case _ {
+        };
+        case _: {
             _ = reader.member_evaluate(index)!;
-        }
+        };
     }
 };
 
@@ -752,29 +752,29 @@ limit depth CALLS_MAX
     defer reader.input.frame_end();
     reader.charge(expression.start, 1, 0)!;
     let held: Held = switch expression.kind {
-        case .number { reader.number_evaluate(expression)! }
-        case .text { .text(.{ value = expression.name, is_literal = true }) }
-        case .character { .character(expression.character) }
-        case .boolean { .boolean(expression.is_true) }
-        case .interpolation { reader.interpolate(expression)! }
-        case .name, .member, .index {
+        case .number: { reader.number_evaluate(expression)! };
+        case .text: { .text(.{ value = expression.name, is_literal = true }) };
+        case .character: { .character(expression.character) };
+        case .boolean: { .boolean(expression.is_true) };
+        case .interpolation: { reader.interpolate(expression)! };
+        case .name, .member, .index: {
             let reached := reader.path_reach(index)!;
             if reached.secrecy != .open {
                 return .error(reader.stop_type(expression.start, "a value without #secret", REDACTED));
             }
             reached.held
-        }
-        case .negate { reader.negate(expression)! }
-        case .inverse {
+        };
+        case .negate: { reader.negate(expression)! };
+        case .inverse: {
             let value := reader.condition(expression.left)!;
             reader.truth_make(if let .some(truth) := value { .some(not truth) } else { .none }, expression.offset)!
-        }
-        case .chain { reader.chain(expression)! }
-        case .choose { reader.choose(expression)! }
-        case .convert { reader.convert(expression)! }
-        case .record, .items, .tuple, .variant {
+        };
+        case .chain: { reader.chain(expression)! };
+        case .choose: { reader.choose(expression)! };
+        case .convert: { reader.convert(expression)! };
+        case .record, .items, .tuple, .variant: {
             return .error(reader.stop_type(expression.start, "a value with a type", "a literal without one"));
-        }
+        };
     };
     return .value(held);
 };
@@ -839,7 +839,7 @@ limit depth CALLS_MAX
         let hole := reader.evaluate(member.value)!;
         is_whole = is_whole and is_known(&hole);
         switch hole {
-            case .number(number) {
+            case .number(number): {
                 // Without a type a hole takes the default one, R-261.
                 let held: Held = .number(number);
                 if number.form == .integer {
@@ -849,27 +849,27 @@ limit depth CALLS_MAX
                 } else if let .some(value) := reader.held_store(f64, &held, member.offset)! {
                     out.write(f"{value}")!;
                 }
-            }
-            case .text(held) {
+            };
+            case .text(held): {
                 out.write(held.value)!;
-            }
-            case .character(character) {
+            };
+            case .character(character): {
                 out.write(character)!;
-            }
-            case .boolean(value) {
+            };
+            case .boolean(value): {
                 out.write(if value { "true" } else { "false" })!;
-            }
-            case .place(any) {
+            };
+            case .place(any): {
                 unroll for Named in held_types(Root) {
                     if let .some(value) := meta.cast(*Named, any) {
                         out.write(f"{*value}")!;
                     }
                 }
-            }
-            case .record(_) {
+            };
+            case .record(_): {
                 return .error(reader.stop_type(member.offset, "a value with a type", "a literal without one"));
-            }
-            case .unknown(_) {}
+            };
+            case .unknown(_): {};
         }
         // Before the next one doubles it.
         reader.charge(member.offset, 0, 0)!;
@@ -906,8 +906,8 @@ limit depth CALLS_MAX
     reader.charge(expression.start, 1, 0)!;
     reader.input.enter()!;
     let whole := switch left.kind {
-        case .name, .member, .index { reader.path_reach(expression.left)! }
-        case _ { Reached.{ held = reader.evaluate(expression.left)! } }
+        case .name, .member, .index: { reader.path_reach(expression.left)! };
+        case _: { Reached.{ held = reader.evaluate(expression.left)! } };
     };
     if whole.secrecy == .secret {
         return .error(reader.stop_type(expression.offset, "a path through no #secret value", REDACTED));
@@ -1027,10 +1027,10 @@ const NcReader.member_reach := fn(
 limit depth CALLS_MAX
 {
     switch *whole {
-        case .unknown(.none) {
+        case .unknown(.none): {
             return .value(.{ held = .unknown(.none) });
-        }
-        case .record(index) {
+        };
+        case .record(index): {
             let members := reader.expressions[index].members;
             reader.bytes_charge(expression.offset, members.count + expression.name.count)!;
             for member in members {
@@ -1051,21 +1051,21 @@ limit depth CALLS_MAX
                 }
             }
             return .error(reader.stop_member(expression, "the literal"));
-        }
-        case .place(_), .unknown(.some(_)) {
+        };
+        case .place(_), .unknown(.some(_)): {
             unroll for Named in held_types(Root) {
                 if is_held(*Named, whole) {
                     return reader.field_reach(expression, *Named, value_in(*Named, whole));
                 }
             }
-        }
-        case .text(held) {
+        };
+        case .text(held): {
             if expression.name == "count" {
                 let count := reader.place_make(held.value.count, expression.start)!;
                 return .value(.{ held = if held.is_known { count } else { unknown_of(u64) } });
             }
-        }
-        case _ {}
+        };
+        case _: {};
     }
     return .error(reader.stop_member(expression, held_words(whole)));
 };
@@ -1435,8 +1435,8 @@ const NcReader.equality_make := fn(
     compared: Operand(b8),
 ) -> Result(Held, Stopped) {
     let truth: ?b8 = switch compared {
-        case .value(is_equal) { .some(is_equal == (link.operator == .equal)) }
-        case .unknown { .none }
+        case .value(is_equal): { .some(is_equal == (link.operator == .equal)) };
+        case .unknown: { .none };
     };
     return reader.truth_make(truth, link.offset);
 };
@@ -1485,21 +1485,21 @@ const NcReader.fold := fn(
         return .error(reader.stop_value(offset, .division, "a divisor other than 0", "0"));
     }
     let made := switch link.operator {
-        case .add { left.add(&right) }
-        case .subtract {
+        case .add: { left.add(&right) };
+        case .subtract: {
             // `-0.0 - 0` is `-0.0`, so the sign of a float's zero counts from either side.
             let mut term := right;
             term.form = if left.form == .integer { right.form } else { .decimal };
             left.add(&term.negate())
-        }
-        case .multiply { left.multiply(&right) }
-        case .divide { left.divide(&right) }
-        case _ {
+        };
+        case .multiply: { left.multiply(&right) };
+        case .divide: { left.divide(&right) };
+        case _: {
             if left.form != .integer or right.form != .integer {
                 return .error(reader.stop_value(offset, .division, "two integers for `%`", "a float"));
             }
             left.remainder(&right)
-        }
+        };
     };
     return reader.number_make(offset, made);
 };
@@ -1635,16 +1635,16 @@ const NcReader.floats_apply := fn(
 ) -> Result(Held, Stopped) {
     let offset := link.offset;
     return switch link.operator {
-        case .equal { reader.truth_make(.some(ours == theirs), offset) }
-        case .not_equal { reader.truth_make(.some(ours != theirs), offset) }
-        case .less { reader.truth_make(.some(ours < theirs), offset) }
-        case .less_equal { reader.truth_make(.some(ours <= theirs), offset) }
-        case .greater { reader.truth_make(.some(ours > theirs), offset) }
-        case .greater_equal { reader.truth_make(.some(ours >= theirs), offset) }
-        case .add { reader.result_make(offset, T, ours + theirs) }
-        case .subtract { reader.result_make(offset, T, ours - theirs) }
-        case .multiply { reader.result_make(offset, T, ours * theirs) }
-        case _ { reader.result_make(offset, T, ours / theirs) }
+        case .equal: { reader.truth_make(.some(ours == theirs), offset) };
+        case .not_equal: { reader.truth_make(.some(ours != theirs), offset) };
+        case .less: { reader.truth_make(.some(ours < theirs), offset) };
+        case .less_equal: { reader.truth_make(.some(ours <= theirs), offset) };
+        case .greater: { reader.truth_make(.some(ours > theirs), offset) };
+        case .greater_equal: { reader.truth_make(.some(ours >= theirs), offset) };
+        case .add: { reader.result_make(offset, T, ours + theirs) };
+        case .subtract: { reader.result_make(offset, T, ours - theirs) };
+        case .multiply: { reader.result_make(offset, T, ours * theirs) };
+        case _: { reader.result_make(offset, T, ours / theirs) };
     };
 };
 
@@ -1670,9 +1670,9 @@ const NcReader.integers_apply := fn(
         }
     }
     let made := switch link.operator {
-        case .add { math.add_checked(ours, theirs) }
-        case .subtract { math.subtract_checked(ours, theirs) }
-        case _ { math.multiply_checked(ours, theirs) }
+        case .add: { math.add_checked(ours, theirs) };
+        case .subtract: { math.subtract_checked(ours, theirs) };
+        case _: { math.multiply_checked(ours, theirs) };
     };
     if let .value(number) := made {
         return reader.result_make(offset, T, number);
@@ -1680,9 +1680,9 @@ const NcReader.integers_apply := fn(
     let whole := exact_of(ours);
     let operand := exact_of(theirs);
     let past := switch link.operator {
-        case .add { whole.add(&operand) }
-        case .subtract { whole.add(&operand.negate()) }
-        case _ { whole.multiply(&operand) }
+        case .add: { whole.add(&operand) };
+        case .subtract: { whole.add(&operand.negate()) };
+        case _: { whole.multiply(&operand) };
     };
     let found := if let .some(number) := past { number.words() } else { "a longer number" };
     reader.trap_refuse(offset, .overflow, type_words(T), found)!;
@@ -1741,11 +1741,11 @@ pub const NcReader.current := fn(reader: *NcReader($Root)) -> *Expression {
 pub const NcReader.stop_other := fn(reader: *mut NcReader($Root), expected: String) -> Stopped {
     let expression := reader.current();
     let found: String = switch expression.kind {
-        case .record { "a literal of fields" }
-        case .items { if expression.members.count > 0 { "a literal of elements" } else { "an empty literal" } }
-        case .tuple { "a tuple" }
-        case .variant { expression.name }
-        case _ { "an expression" }
+        case .record: { "a literal of fields" };
+        case .items: { if expression.members.count > 0 { "a literal of elements" } else { "an empty literal" } };
+        case .tuple: { "a tuple" };
+        case .variant: { expression.name };
+        case _: { "an expression" };
     };
     return reader.stop_type(expression.start, expected, found);
 };

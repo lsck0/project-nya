@@ -816,6 +816,13 @@ impl<'checker> BodyChecker<'checker> {
                     left.into_iter().chain(right).for_each(|operand| self.operand_alone(operand));
                     Operand::Checked(self.error_expression())
                 }
+                // The expansion reported the `let` of `a and let b := c = d`, which is no whole condition, R-276.
+                (Some(Operand::Node(place)), Some(value))
+                    if self.assigns(node.operator) && self.view.kind(place) == NodeKind::LetOperand =>
+                {
+                    self.operand_alone(value);
+                    Operand::Checked(self.error_expression())
+                }
                 (Some(place), Some(value)) if self.assigns(node.operator) => {
                     self.operand_alone(place);
                     self.assigned_value_alone(value, node.operator, reported);

@@ -35,7 +35,7 @@ const enum_values := fn(n: u32) -> u32 {
     let mut sum := n;
     for way in meta.values(Way) {
         let value: Way = way;
-        let digit: u32 = switch value { case .back { 1 } case .still { 2 } case .onward { 3 } };
+        let digit: u32 = switch value { case .back: { 1 }; case .still: { 2 }; case .onward: { 3 }; };
         sum = sum * 10 + digit;
     }
     return sum;
@@ -43,8 +43,8 @@ const enum_values := fn(n: u32) -> u32 {
 
 const enum_from_integers := fn(n: s16) -> u32 {
     return switch Way.from_value(n) {
-        case .some(way) { if way == .back { 1 } else { 2 } }
-        case .none { 3 }
+        case .some(way): { if way == .back { 1 } else { 2 } };
+        case .none: { 3 };
     };
 };
 
@@ -497,4 +497,22 @@ fn a_function_value_calls_its_code_with_its_environment() {
         let evaluation = run(&database, name, u32::to_le_bytes(n));
         assert_eq!(number(&evaluation), expected, "{name}({n})");
     }
+}
+
+/// An arm without braces gives its value, and a name for the whole is the matched value, R-046, R-212.
+#[test]
+fn r212_short_arms_and_names_for_the_whole_evaluate() {
+    let database = database_of(
+        "scope main;\n\nconst Found := union {\n    one: u32;\n    other: u32;\n    missing;\n};\n\n\
+         const total := fn(found: Found) -> u32 {\n    return switch found {\n        case .one(value): value;\n        \
+         case .other(value): { value * 10 };\n        case .missing: 7;\n    };\n};\n\n\
+         const kept := fn(found: Found) -> Found {\n    return switch found {\n        \
+         case whole @ .one(value) if value > 3: whole;\n        case .one(value): .other(value);\n        \
+         case whole @ .other(_), whole @ .missing: whole;\n    };\n};\n\n\
+         const answer := fn(value: u32) -> u32 {\n    let small: u32 = switch value {\n        case few @ 3: few + 1;\n        \
+         case _: 0;\n    };\n    \
+         return total(kept(.one(value))) * 1000 + total(kept(.other(1))) * 10 + total(kept(.missing)) + small;\n};\n",
+    );
+    assert_eq!(number(&run(&database, "answer", 3u32.to_le_bytes())), 30_000 + 100 + 7 + 4);
+    assert_eq!(number(&run(&database, "answer", 5u32.to_le_bytes())), 5_000 + 100 + 7);
 }

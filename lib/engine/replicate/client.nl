@@ -263,16 +263,16 @@ pub const Client.receive := fn(
     @trace("replicate.client.receive") {
         while let .some(event) := client.carrier.poll() limit none {
             switch event {
-                case .connected(peer) {
+                case .connected(peer): {
                     client.peer = .some(peer);
                     client.hello_send(peer);
-                }
-                case .message(arrived) {
+                };
+                case .message(arrived): {
                     if client.peer == .some(arrived.0) {
                         client.message_take(kept, arrived.1, move);
                     }
-                }
-                case .disconnected(gone) { client.end(kept, gone.1); }
+                };
+                case .disconnected(gone): { client.end(kept, gone.1); };
             }
         }
         client.view_step(kept);
@@ -326,24 +326,24 @@ const Client.message_take := fn(
     let mut reader: wire.Reader = .{ bytes = arrived.bytes };
     let kind := message.Kind.from_value(reader.byte());
     let is_known := switch kind {
-        case .some(.snapshot) {
+        case .some(.snapshot): {
             // One may overtake the welcome, and without that nothing is known of its slots.
             if client.state == .playing {
                 client.snapshot_take(kept, &mut reader, move);
             }
             true
-        }
-        case .some(.welcome) { client.welcome_take(&mut reader) }
-        case .some(.refused) {
+        };
+        case .some(.welcome): { client.welcome_take(&mut reader) };
+        case .some(.refused): {
             client.kept_refusal.reset();
             let refusal := whole(message.Refusal, &mut reader, &mut client.kept_refusal);
             if let .some(why) := refusal {
                 log.warn("the host does not let this player in", .{ why = f"{why}" });
                 client.refused = refusal;
                 let reason: transport.Reason = switch why {
-                    case .version, .schema { .version }
-                    case .contents { .content }
-                    case .full { .full }
+                    case .version, .schema: { .version };
+                    case .contents: { .content };
+                    case .full: { .full };
                 };
                 if let .some(peer) := client.peer {
                     client.carrier.disconnect(peer, .requested);
@@ -351,8 +351,8 @@ const Client.message_take := fn(
                 client.end(kept, reason);
             }
             refusal is .some(_)
-        }
-        case .some(.joined) {
+        };
+        case .some(.joined): {
             if let .some(who) := whole((Player, String), &mut reader, &mut client.round) {
                 let name := chat.cleaned(chat.NAME_BYTES_MAX, who.1);
                 if client.players.push(.{ player = who.0, name }) is .error(_) {
@@ -363,8 +363,8 @@ const Client.message_take := fn(
             } else {
                 false
             }
-        }
-        case .some(.left) {
+        };
+        case .some(.left): {
             if let .some(player) := whole(Player, &mut reader, &mut client.round) {
                 client.players.retain(fn[player](listed) listed.player != player);
                 _ = client.happened.push(.left(player));
@@ -372,16 +372,16 @@ const Client.message_take := fn(
             } else {
                 false
             }
-        }
-        case .some(.told) {
+        };
+        case .some(.told): {
             if let .some(event) := whole(Event, &mut reader, &mut client.round) {
                 _ = client.happened.push(.told(event));
                 true
             } else {
                 false
             }
-        }
-        case _ { false }
+        };
+        case _: { false };
     };
     if not is_known {
         log.warn("the host sent what this game does not know", .{ kind, bytes = arrived.bytes.count });
@@ -547,15 +547,15 @@ const Client.row_take := fn(
             return;
         };
         switch kept.spawn(fresh) {
-            case .value(entity) {
+            case .value(entity): {
                 *local = .{ entity = .some(entity), generation = now.frame.generations[row] };
                 client.host_slots[u64.(entity.slot)] = slot + 1;
                 frame.row_apply(now, row, kept[entity], .all);
-            }
-            case .error(failure) {
+            };
+            case .error(failure): {
                 log.error("the host's entity has no room here", .{ slot, why = f"{failure:?}" });
                 return;
-            }
+            };
         }
     }
     let .some(entity) := local.entity else {

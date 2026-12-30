@@ -58,8 +58,8 @@ const Opcode.is_control := fn(opcode: Opcode) -> b8 {
 
 const Opcode.is_known := fn(opcode: Opcode) -> b8 {
     return switch opcode {
-        case .continuation, .text, .binary, .close, .ping, .pong { true }
-        case _ { false }
+        case .continuation, .text, .binary, .close, .ping, .pong: { true };
+        case _: { false };
     };
 };
 
@@ -196,13 +196,13 @@ pub const Protocol.receive := fn(protocol: *mut Protocol, bytes: Slice(*u8)) -> 
         }
         let rest := bytes[consumed..];
         let frame := switch protocol.frame_read(rest) {
-            case .value(.some(frame)) { frame }
-            case .value(.none) {
+            case .value(.some(frame)): { frame };
+            case .value(.none): {
                 return .{ consumed, event = .none };
-            }
-            case .error(refusal) {
+            };
+            case .error(refusal): {
                 return .{ consumed = bytes.count, event = .some(protocol.fail(refusal.code, refusal.reason)) };
-            }
+            };
         };
         let payload := rest[frame.header_bytes .. frame.header_bytes + frame.payload_bytes];
         consumed += frame.header_bytes + frame.payload_bytes;
@@ -242,9 +242,9 @@ const Protocol.frame_read := fn(protocol: *Protocol, bytes: Slice(*u8)) -> Resul
     }
 
     let length_bytes: u64 = switch short {
-        case 126 { 2 }
-        case 127 { 8 }
-        case _ { 0 }
+        case 126: { 2 };
+        case 127: { 8 };
+        case _: { 0 };
     };
     if bytes.count < 2 + length_bytes {
         return .value(.none);
@@ -330,8 +330,8 @@ const Protocol.data_take := fn(protocol: *mut Protocol, frame: *Frame, payload: 
         return .some(.message(.bytes(whole)));
     }
     return switch text.from_utf8(whole) {
-        case .value(words) { .some(.message(.text(words))) }
-        case .error(_) { .some(protocol.fail(.invalid_text, "the text is no UTF-8")) }
+        case .value(words): { .some(.message(.text(words))) };
+        case .error(_): { .some(protocol.fail(.invalid_text, "the text is no UTF-8")) };
     };
 };
 
@@ -405,8 +405,8 @@ requires count <= protocol.queue_end - protocol.queue_start
 /// Queues one message whole or not at all.
 pub const Protocol.send := fn(protocol: *mut Protocol, message: Message) -> Result(void, SendError) {
     return switch message {
-        case .text(words) { protocol.data_write(.text, words.bytes()) }
-        case .bytes(bytes) { protocol.data_write(.binary, bytes) }
+        case .text(words): { protocol.data_write(.text, words.bytes()) };
+        case .bytes(bytes): { protocol.data_write(.binary, bytes) };
     };
 };
 
@@ -505,9 +505,9 @@ const Protocol.frame_parts_write := fn(
     let mask_bit: u8 = if is_masked { 0x80 } else { 0 };
     let length_bytes: u64 = if bytes < 126 { 0 } else if bytes < 65536 { 2 } else { 8 };
     let short: u8 = switch length_bytes {
-        case 0 { convert.exact(u8, bytes) }
-        case 2 { 126 }
-        case _ { 127 }
+        case 0: { convert.exact(u8, bytes) };
+        case 2: { 126 };
+        case _: { 127 };
     };
     protocol.byte_write(0x80 | meta.enum_value(opcode));
     protocol.byte_write(mask_bit | short);

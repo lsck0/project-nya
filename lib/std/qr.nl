@@ -94,20 +94,20 @@ const table_read := fn(table: *u8[4][2][20], version: u32, correction: Correctio
 
 const Correction.index := fn(correction: Correction) -> u64 {
     return switch correction {
-        case .low { 0 }
-        case .medium { 1 }
-        case .quartile { 2 }
-        case .high { 3 }
+        case .low: { 0 };
+        case .medium: { 1 };
+        case .quartile: { 2 };
+        case .high: { 3 };
     };
 };
 
 /// The two bits the format code names a correction with, which are not in its order.
 const Correction.format_bits := fn(correction: Correction) -> u32 {
     return switch correction {
-        case .low { 1 }
-        case .medium { 0 }
-        case .quartile { 3 }
-        case .high { 2 }
+        case .low: { 1 };
+        case .medium: { 0 };
+        case .quartile: { 3 };
+        case .high: { 2 };
     };
 };
 
@@ -454,15 +454,15 @@ const mask_is_dark := fn(mask: u32, x: u32, y: u32) -> b8
 requires mask < 8
 {
     return switch mask {
-        case 0 { (x + y) % 2 == 0 }
-        case 1 { y % 2 == 0 }
-        case 2 { x % 3 == 0 }
-        case 3 { (x + y) % 3 == 0 }
-        case 4 { (x / 3 + y / 2) % 2 == 0 }
-        case 5 { x * y % 2 + x * y % 3 == 0 }
-        case 6 { (x * y % 2 + x * y % 3) % 2 == 0 }
-        case 7 { ((x + y) % 2 + x * y % 3) % 2 == 0 }
-        case _ { unreachable("a mask is below 8") }
+        case 0: { (x + y) % 2 == 0 };
+        case 1: { y % 2 == 0 };
+        case 2: { x % 3 == 0 };
+        case 3: { (x + y) % 3 == 0 };
+        case 4: { (x / 3 + y / 2) % 2 == 0 };
+        case 5: { x * y % 2 + x * y % 3 == 0 };
+        case 6: { (x * y % 2 + x * y % 3) % 2 == 0 };
+        case 7: { ((x + y) % 2 + x * y % 3) % 2 == 0 };
+        case _: { unreachable("a mask is below 8") };
     };
 };
 

@@ -217,8 +217,8 @@ pub const Event.name := fn(happened: *Event) -> Name {
 /// Whether it marks a point of the frame, which is delivered at once and never queued.
 pub const is_frame_point := fn(kind: Name) -> b8 {
     return switch kind {
-        case .frame_began, .tick_began, .tick_ended, .draw_began, .draw_ended, .frame_ended { true }
-        case _ { false }
+        case .frame_began, .tick_began, .tick_ended, .draw_began, .draw_ended, .frame_ended: { true };
+        case _: { false };
     };
 };
 
@@ -226,9 +226,9 @@ pub const is_frame_point := fn(kind: Name) -> b8 {
 /// down for ever.
 const is_release := fn(kind: Name) -> b8 {
     return switch kind {
-        case .key_up, .mouse_up, .finger_up, .finger_cancelled, .gamepad_up, .gamepad_axis, .gamepad_removed { true }
-        case .window_focus_lost, .window_closed { true }
-        case _ { false }
+        case .key_up, .mouse_up, .finger_up, .finger_cancelled, .gamepad_up, .gamepad_axis, .gamepad_removed: { true };
+        case .window_focus_lost, .window_closed: { true };
+        case _: { false };
     };
 };
 
@@ -699,13 +699,13 @@ const value_copy := fn(T: type, value: meta.Any, memory: *mut arena.Arena) -> Re
 pub const Event.copy := fn(happened: *Event, memory: *mut arena.Arena) -> Result(Event, arena.OutOfMemory) {
     let mut kept := *happened;
     switch &mut kept.kind {
-        case .text_typed(typed) { *typed = arena.print(memory, *typed)!; }
-        case .save_written(place) { *place = arena.print(memory, *place)!; }
-        case .text_composed(composed) { composed.text = arena.print(memory, composed.text)!; }
-        case .drop_file(dropped), .drop_text(dropped) { dropped.value = arena.print(memory, dropped.value)!; }
-        case .gamepad_added(pad) { pad.name = arena.print(memory, pad.name)!; }
-        case .custom(own) { own.value = own.copy(own.value, memory)!; }
-        case _ {}
+        case .text_typed(typed): { *typed = arena.print(memory, *typed)!; };
+        case .save_written(place): { *place = arena.print(memory, *place)!; };
+        case .text_composed(composed): { composed.text = arena.print(memory, composed.text)!; };
+        case .drop_file(dropped), .drop_text(dropped): { dropped.value = arena.print(memory, dropped.value)!; };
+        case .gamepad_added(pad): { pad.name = arena.print(memory, pad.name)!; };
+        case .custom(own): { own.value = own.copy(own.value, memory)!; };
+        case _: {};
     }
     return kept;
 };

@@ -233,7 +233,7 @@ pub const Themes.apply := fn(themes: *mut Themes, interface: *mut ui.Interface($
 const own_read := fn(own: Slice(*u8), base: *Theme, memory: *mut arena.Arena) -> ?Theme {
     // The file names what it changes, and the rest is the theme's.
     switch serde.nc_parse(Theme, own, memory, .{ source = OWN_NAME, base = .some(base) }) {
-        case .value(changed) {
+        case .value(changed): {
             let .some(problem) := changed.style.problem() else {
                 return .some(changed);
             };
@@ -241,8 +241,8 @@ const own_read := fn(own: Slice(*u8), base: *Theme, memory: *mut arena.Arena) ->
                 "the person's theme is left out, no interface can be drawn with it",
                 .{ field = problem.field, kind = problem.kind },
             );
-        }
-        case .error(reason) { log.warn("the person's theme is left out", .{ reason }); }
+        };
+        case .error(reason): { log.warn("the person's theme is left out", .{ reason }); };
     }
     return .none;
 };

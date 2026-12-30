@@ -56,7 +56,7 @@ fn constants_of_every_type_check() {
         "const f := fn() -> ?u8 {\n    let half: ?f32 = 1 / 2.0;\n    return 255 - 1;\n};",
         "const LINE := Line.{ from = .{ x = 1 }, to = .{ x = 2 } };\nconst FROM := LINE.from;\nconst X: u32 = LINE.from.x;",
         "const POINTER: *Point = &ORIGIN;\nconst ORIGIN := Point.{ x = 0 };",
-        "const CHOSEN: u32 = switch true { case true { 1 } case false { 2 } };",
+        "const CHOSEN: u32 = switch true { case true: { 1 }; case false: { 2 }; };",
         "const COUNTED := {\n    const STEP: u32 = 3;\n    const NEXT := STEP + 1;\n    NEXT\n};",
         "const DOUBLED := Step.{ run = fn(n: u32) -> u32 { return n * 2; } };\n\
          const Step := struct { run: fn(n: u32) -> u32; };\n\
@@ -127,7 +127,7 @@ fn constants_without_a_type_that_need_each_others_are_one_cycle() {
         ("const A := B.x;\nconst B := Point.{ x = A };", "`A` needs `B`, `B` needs `A`"),
         // A pattern matches a number constant of its name, and whether `B` is one its value decides.
         (
-            "const A := switch Point.{ x = 1 } { case B { B.x } };\nconst B := Point.{ x = A };",
+            "const A := switch Point.{ x = 1 } { case B: { B.x }; };\nconst B := Point.{ x = A };",
             "`A` needs `B`, `B` needs `A`",
         ),
     ] {

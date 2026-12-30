@@ -70,8 +70,8 @@ const absolute_long: fn(value: s64) -> s64;
 
 const flag_put := fn(passed: b8) {{
     switch passed {{
-        case true {{ byte_put(49); }}
-        case false {{ byte_put(48); }}
+        case true: {{ byte_put(49); }};
+        case false: {{ byte_put(48); }};
     }}
 }};
 

@@ -245,13 +245,13 @@ fn a_frame_does_not_grow_with_the_calls_and_arms_that_follow_each_other() {
     assert_eq!(frame_bytes_of(&calls_source(100), "work"), frame_bytes_of(&calls_source(10), "work"));
     let arms_source = |count: u32| {
         let arms: String = (0..count)
-            .map(|index| format!("        case {index} {{ let copy := big; read(&copy) + copy.cells[{index}] }}\n"))
+            .map(|index| format!("        case {index}: {{ let copy := big; read(&copy) + copy.cells[{index}] }};\n"))
             .collect();
         format!(
             "scope main;\n\nconst Big := struct {{\n    cells: s32[1024];\n}};\n\n\
              const read := fn(big: *Big) -> s32 {{\n    return big.cells[0];\n}};\n\n\
              const pick := fn(arm: s32) -> s32 {{\n    let mut big: Big = .{{ cells = .{{}} }};\n    big.cells[0] = arm;\n    \
-             return switch arm {{\n{arms}        case _ {{ 0 }}\n    }};\n}};\n\nconst main := fn() {{}};\n"
+             return switch arm {{\n{arms}        case _: {{ 0 }};\n    }};\n}};\n\nconst main := fn() {{}};\n"
         )
     };
     assert_eq!(frame_bytes_of(&arms_source(60), "pick"), frame_bytes_of(&arms_source(3), "pick"));

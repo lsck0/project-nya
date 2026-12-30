@@ -341,7 +341,7 @@ fn parallel_project_write(platform: &Platform, name: &str, module_count: usize) 
         main.push_str(&format!("    total = total + module_{module:02}.step_{last:02}(0);\n"));
     }
     main.push_str(&format!(
-        "    switch total == {} {{\n        case true {{\n            let written := write(1, \"parallel\\n\", 9);\n        }}\n        case false {{\n            let written := write(1, \"wrong\\n\", 6);\n        }}\n    }}\n}};\n",
+        "    switch total == {} {{\n        case true: {{\n            let written := write(1, \"parallel\\n\", 9);\n        }};\n        case false: {{\n            let written := write(1, \"wrong\\n\", 6);\n        }};\n    }}\n}};\n",
         chain_sum * module_count
     ));
     let source_path = format!("{directory}/main.nl");

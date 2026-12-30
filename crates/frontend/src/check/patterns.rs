@@ -108,6 +108,13 @@ pub(super) struct BoundName {
     local: u32,
 }
 
+/// The type of a value as written and the mutability of the pointer a pattern around it looked through.
+#[derive(Clone, Copy)]
+struct MatchedValue {
+    written: Type,
+    pointed: Option<bool>,
+}
+
 /// The names the patterns of one `case` bind: those of the first with a row that binds any, whose locals the others
 /// give their values too, and those of the pattern being read.
 #[derive(Default)]
@@ -418,13 +425,13 @@ impl BodyChecker<'_> {
         let mut error = Diagnostic::error(Code::SwitchUncovered, message)
             .with_primary(self.view.token_span(node), "leaves a value out");
         if is_open && has_value {
-            error = error.with_note("a `switch` over a number or an open enum ends in `case _ { ... }`");
+            error = error.with_note("a `switch` over a number or an open enum ends in `case _: { ... };`");
         }
         if self.view.mark(node) == 0 {
             let (at, text) = self.case_inserted(node, &case);
             // What the new block does is the author's to say, so nothing applies the edit by itself.
-            error =
-                error.with_help(format!("add `case {case} {{ ... }}`")).with_edit(Applicability::Suggested, at, text);
+            let help = format!("add `case {case}: {{ ... }};`");
+            error = error.with_help(help).with_edit(Applicability::Suggested, at, text);
         }
         self.body.diagnostics.push(error);
     }
@@ -440,14 +447,14 @@ impl BodyChecker<'_> {
         let text = match before.iter().rposition(|&byte| byte == b'\n') {
             Some(line_end) if before.iter().all(u8::is_ascii_whitespace) => {
                 let indentation = String::from_utf8_lossy(&before[line_end + 1..]);
-                format!("    case {pattern} {{}}\n{indentation}")
+                format!("    case {pattern}: {{}};\n{indentation}")
             }
-            _ => format!("case {pattern} {{}} "),
+            _ => format!("case {pattern}: {{}}; "),
         };
         (at, text)
     }
 
-    /// `case pattern, pattern if guard { ... }`, its bindings the names of its own block; `None` once a pattern of it
+    /// `case pattern, pattern if guard: body;`, its bindings the names of its own body; `None` once a pattern of it
     /// or of its guard has no row. `is_entered` says whether a path reaches the arms.
     fn case_check(&mut self, case: NodeIndex, scrutinee: Type, is_entered: bool, join: usize) -> Option<Arm> {
         let children = self.view.children(case);
@@ -630,7 +637,7 @@ impl BodyChecker<'_> {
                     self.name_read(node, Type::ERROR, names, Pattern::Bind);
                 }
             }
-            NodeKind::Tuple => self.refused_names_bind_all(&self.view.children(node), names),
+            NodeKind::Tuple | NodeKind::WholePattern => self.refused_names_bind_all(&self.view.children(node), names),
             NodeKind::Call => {
                 let callee = self.view.slot(node, 0).map(|callee| self.view.kind(callee));
                 if let (Some(NodeKind::EnumLiteral), Some(arguments)) = (callee, self.view.slot(node, 1)) {
@@ -713,6 +720,9 @@ impl BodyChecker<'_> {
         if kind == NodeKind::Identifier && !self.names_matched_constant(node) {
             return self.name_pattern(node, written, pointed, names);
         }
+        if kind == NodeKind::WholePattern {
+            return self.whole_pattern(node, MatchedValue { written, pointed }, names);
+        }
         // A type in error reports itself, and a body that matches its variants does not lower.
         if matches!(self.matched(written), Matched::Unknown) {
             self.error_expression();
@@ -736,6 +746,21 @@ impl BodyChecker<'_> {
                 None
             }
         }
+    }
+
+    /// `name @ pattern`: the name binds the value as one alone in its place would, and the pattern matches it.
+    fn whole_pattern(&mut self, node: NodeIndex, value: MatchedValue, names: &mut Names) -> Option<Pattern> {
+        let MatchedValue { written, pointed } = value;
+        let (Some(name), Some(pattern)) = (self.view.slot(node, 0), self.view.slot(node, 1)) else {
+            self.error_expression();
+            return None;
+        };
+        // Both are read, so that a refused one leaves the names of the other.
+        let name_row = self.name_pattern(name, written, pointed, names);
+        let pattern_row = self.pattern_read(pattern, written, pointed, names);
+        let (name_row, pattern_row) = (name_row?, pattern_row?);
+        let name = self.nested_pattern_push(name_row, written);
+        Some(Pattern::Whole { name, pattern: self.nested_pattern_push(pattern_row, written) })
     }
 
     fn name_pattern(

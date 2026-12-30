@@ -76,9 +76,9 @@ const Look.is_same := fn(left: *Look, right: *Look) -> b8 {
     let a := &left.material;
     let b := &right.material;
     let is_program := switch (left.program, right.program) {
-        case (.some(one), .some(other)) { meta.same(one, other) }
-        case (.none, .none) { true }
-        case _ { false }
+        case (.some(one), .some(other)): { meta.same(one, other) };
+        case (.none, .none): { true };
+        case _: { false };
     };
     return is_program
         and left.blend == right.blend
@@ -565,9 +565,9 @@ const Scene.item_add := fn(
 
 const lets_through := fn(color: f32x4, look: *Look) -> b8 {
     return switch look.blend {
-        case .alpha { color.w < 1.0 or look.material.refraction > 0.0 }
-        case .additive { true }
-        case .cutout { false }
+        case .alpha: { color.w < 1.0 or look.material.refraction > 0.0 };
+        case .additive: { true };
+        case .cutout: { false };
     };
 };
 
@@ -1525,13 +1525,13 @@ pub const Scene.mesh_lamps := fn(
 const Scene.record_begin := fn(scene: *mut Scene) {
     let camera := scene.view.camera;
     switch camera.lens {
-        case .perspective(field_of_view) {
+        case .perspective(field_of_view): {
             scene.call("3d_begin", (camera.position, camera.target, camera.up, field_of_view, camera.near, camera.far));
-        }
-        case .orthographic(height) {
+        };
+        case .orthographic(height): {
             let seen := (camera.position, camera.target, camera.up, height, camera.near, camera.far);
             scene.call("3d_begin_orthographic", seen);
-        }
+        };
     }
     let sun := &scene.around.sun;
     let zero: f32x3 = .{ 0, 0, 0 };

@@ -226,10 +226,10 @@ pub const Interface.sheet := fn(
     let state := &interface.state;
     // Anchored and not docked: a docked panel takes room from the others, and this one covers them.
     let anchor: ui.Anchor = switch options.side {
-        case .left { .left }
-        case .right { .right }
-        case .top { .top }
-        case .bottom { .bottom }
+        case .left: { .left };
+        case .right: { .right };
+        case .top: { .top };
+        case .bottom: { .bottom };
     };
     let is_upright := options.side == .left or options.side == .right;
     let width := if is_upright { options.size } else { state.safe.width / state.scale };

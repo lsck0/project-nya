@@ -154,8 +154,8 @@ pub const Starts.record := fn(
     }
     let start := place.find(entity).or_error(.gone)!.read();
     switch starts.position_of(entity) {
-        case .value(position) { starts.records[position].start = start; }
-        case .error(position) { starts.records.insert(position, .{ entity, start })!; }
+        case .value(position): { starts.records[position].start = start; };
+        case .error(position): { starts.records.insert(position, .{ entity, start })!; };
     }
     starts.generation = place.generation();
     starts.revision += 1;
@@ -180,8 +180,8 @@ pub const Starts.record_many := fn(
     for entity in entities {
         let start := place.find(*entity).or_error(.gone)!.read();
         switch records_position_of(starts.records.items[0 .. ordered_count], *entity) {
-            case .value(position) { starts.records[position].start = start; }
-            case .error(_) { _ = starts.records.push(.{ entity = *entity, start })!; }
+            case .value(position): { starts.records[position].start = start; };
+            case .error(_): { _ = starts.records.push(.{ entity = *entity, start })!; };
         }
     }
     starts.generation = place.generation();
@@ -407,25 +407,25 @@ pub const Starts.respawn := fn(
     for row in place.query(.{}) {
         let entity := row.handle();
         switch policies[row.slot] {
-            case .remove, .reset, .stay {}
-            case .move_here {
+            case .remove, .reset, .stay: {};
+            case .move_here: {
                 // Off whatever carried it, which may come to the checkpoint too and would take it on from there.
                 _ = place.parent_set(entity, .none);
                 place.move_stop(entity);
                 let mut transform := row.transform();
                 transform.position = last.position;
                 switch place.place(entity, transform, .jump) {
-                    case .value(_) {
+                    case .value(_): {
                         velocities_clear(row);
                         back.moved += 1;
-                    }
-                    case .error(.driven) { _ = driven.push(entity)!; }
-                    case .error(failure) {
+                    };
+                    case .error(.driven): { _ = driven.push(entity)!; };
+                    case .error(failure): {
                         log.warn("an entity could not come to the checkpoint and stays", .{ failure, transform });
                         back.stayed += 1;
-                    }
+                    };
                 }
-            }
+            };
         }
     }
     for row in place.query(.{}) {
@@ -449,17 +449,17 @@ pub const Starts.respawn := fn(
         // Its body went with the old one, and whoever makes it another takes it over anew, as after `scene_load`.
         start.status = start.status.without(.driven);
         switch place.spawn(start) {
-            case .value(entity) {
+            case .value(entity): {
                 made[position] = .some(entity);
                 _ = reset.push(entity)!;
                 if had_body {
                     _ = without_body.push(entity)!;
                 }
-            }
-            case .error(failure) {
+            };
+            case .error(failure): {
                 log.warn("a respawn could not bring an entity back", .{ failure });
                 back.left_out += 1;
-            }
+            };
         }
     }
     // Once all stand, so a handle may name one further on. The records keep the handles in step, for the next respawn.
@@ -501,8 +501,8 @@ const Renewal := struct(E: type) {
 /// The new handle of an entity that was made again. Every other handle stays what it is, one that is stale too.
 const renewed := fn(renewal: *Renewal($E), old: handle.Handle(E)) -> ?handle.Handle(E) {
     return switch renewal.starts.position_of(old) {
-        case .value(position) { .some(renewal.made[position].or(old)) }
-        case .error(_) { .some(old) }
+        case .value(position): { .some(renewal.made[position].or(old)) };
+        case .error(_): { .some(old) };
     };
 };
 
@@ -520,9 +520,9 @@ const goes_along := fn(place: *world.World($E), entity: handle.Handle(E), polici
             return false;
         }
         switch policies[parent.slot] {
-            case .remove, .reset { return true; }
-            case .move_here { return false; }
-            case .stay {}
+            case .remove, .reset: { return true; };
+            case .move_here: { return false; };
+            case .stay: {};
         }
         at = parent;
     }

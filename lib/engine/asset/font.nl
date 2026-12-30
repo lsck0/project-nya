@@ -32,11 +32,11 @@ const font_kind := fn(content: Slice(*u8)) -> ?FontKind {
     let signature := (u32.(content[0]) << 24) | (u32.(content[1]) << 16) | (u32.(content[2]) << 8) | content[3];
     return switch signature {
         // Version 1.0, and "true" as Apple writes it.
-        case 0x00010000, 0x74727565 { .some(.true_type) }
+        case 0x00010000, 0x74727565: { .some(.true_type) };
         // "OTTO" and "ttcf".
-        case 0x4F54544F { .some(.open_type) }
-        case 0x74746366 { .some(.collection) }
-        case _ { .none }
+        case 0x4F54544F: { .some(.open_type) };
+        case 0x74746366: { .some(.collection) };
+        case _: { .none };
     };
 };
 

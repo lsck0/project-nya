@@ -920,12 +920,12 @@ const main := fn(builder: *mut build.Builder) {
     let every: build.Subscription = .{ kinds = .{ .declaration, .checked } };
     for message in build.messages(builder, corpus, every) {
         switch message {
-            case .declaration(declaration) {
+            case .declaration(declaration): {
                 if meta.tags(declaration).count > TAGS_MAX {
                     build.report(builder, meta.Diagnostic.error(declaration.span, "more than 8 tags"));
                 }
-            }
-            case _ {}
+            };
+            case _: {};
         }
     }
 };
@@ -1650,7 +1650,7 @@ const NAMES_ROOT: &[u8] = b"scope scopes;\n\nconst ring := scope \"ring\";\n\
     const same := fn(side: ?u32) -> ?u32 {\n    return side;\n};\n\n\
     const Shade := union { light; dark; };\n\n\
     const is_dark := fn(shade: Shade) -> b8 {\n    \
-    return switch shade { case .dark { true } case .light { false } };\n};\n\n\
+    return switch shade { case .dark: { true }; case .light: { false }; };\n};\n\n\
     const Square := struct { side: u32; };\n\n\
     const square_area := fn(side: u32) -> u32 {\n    \
     let square := Square.{ side = side };\n    return area(square.side);\n};\n";

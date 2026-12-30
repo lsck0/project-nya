@@ -639,9 +639,9 @@ const NameShape := enum u8 {
 
 const shape_of := fn(declared: meta.Declaration) -> NameShape {
     return switch declared {
-        case .struct(_), .union(_), .enum(_) { .type }
-        case .function(function) { if function.signature.result == type { .type_maker } else { .other } }
-        case .constant(constant) {
+        case .struct(_), .union(_), .enum(_): { .type };
+        case .function(function): { if function.signature.result == type { .type_maker } else { .other } };
+        case .constant(constant): {
             if constant.type == type {
                 .type
             } else if meta.kind(constant.type) is .function or constant.type == meta.Scope {
@@ -649,16 +649,16 @@ const shape_of := fn(declared: meta.Declaration) -> NameShape {
             } else {
                 .value
             }
-        }
-        case _ { .other }
+        };
+        case _: { .other };
     };
 };
 
 const words_of := fn(shape: NameShape) -> String {
     return switch shape {
-        case .type { "a type" }
-        case .value { "a value" }
-        case _ { "a function or a scope" }
+        case .type: { "a type" };
+        case .value: { "a value" };
+        case _: { "a function or a scope" };
     };
 };
 
@@ -673,10 +673,10 @@ const is_shaped := fn(name: String, shape: NameShape) -> b8 {
     }
     let is_pascal := text.is_upper(name.bytes()[0]) and not has_bar;
     return switch shape {
-        case .type { is_pascal }
-        case .type_maker { is_pascal or not has_upper }
-        case .value { not has_upper or not has_lower }
-        case .other { not has_upper }
+        case .type: { is_pascal };
+        case .type_maker: { is_pascal or not has_upper };
+        case .value: { not has_upper or not has_lower };
+        case .other: { not has_upper };
     };
 };
 
@@ -1213,10 +1213,10 @@ const shader_overflows := fn(checked: *meta.Program) -> Slice(*meta.Diagnostic) 
         }
         for written in meta.written(function) {
             let sign := switch written.form {
-                case "_ + _", "_ += _;" { "+" }
-                case "_ - _", "_ -= _;" { "-" }
-                case "_ * _", "_ *= _;" { "*" }
-                case _ { continue; }
+                case "_ + _", "_ += _;": { "+" };
+                case "_ - _", "_ -= _;": { "-" };
+                case "_ * _", "_ *= _;": { "*" };
+                case _: { continue; };
             };
             let left := written.operands[0];
             let right := written.operands[1];
@@ -2116,10 +2116,10 @@ const is_writing := fn(T: type) -> b8 {
         return is_writing(meta.argument_types(T)[0]);
     }
     return switch meta.kind(T) {
-        case .struct, .tuple { meta.fields(T) |> iter.any(fn(field) is_writing(field.type)) }
-        case .union { meta.variants(T) |> iter.any(fn(variant) is_writing(variant.type)) }
-        case .array, .distinct { is_writing(meta.part_types(T)[0]) }
-        case _ { false }
+        case .struct, .tuple: { meta.fields(T) |> iter.any(fn(field) is_writing(field.type)) };
+        case .union: { meta.variants(T) |> iter.any(fn(variant) is_writing(variant.type)) };
+        case .array, .distinct: { is_writing(meta.part_types(T)[0]) };
+        case _: { false };
     };
 };
 

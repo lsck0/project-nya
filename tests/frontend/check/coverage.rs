@@ -11,35 +11,35 @@ use super::control::{body_checks, body_error};
 fn a_switch_covers_every_value_and_each_arm_is_reached() {
     let one = |arms: &str, scrutinee: &str| format!("    switch {scrutinee} {{\n{arms}    }}\n    return 1;\n");
     let uncovered = [
-        ("        case true {}\n", "flag"),
-        ("        case .counted {}\n        case .marked {}\n        case .missing {}\n", "sample"),
+        ("        case true: {};\n", "flag"),
+        ("        case .counted: {};\n        case .marked: {};\n        case .missing: {};\n", "sample"),
         (
-            "        case .counted(n) if n > 3 {}\n        case .marked {}\n        case .flagged {}\n        \
-          case .missing {}\n",
+            "        case .counted(n) if n > 3: {};\n        case .marked: {};\n        case .flagged: {};\n        \
+          case .missing: {};\n",
             "sample",
         ),
-        ("        case 0 {}\n", "count"),
-        ("        case _ if flag {}\n", "count"),
+        ("        case 0: {};\n", "count"),
+        ("        case _ if flag: {};\n", "count"),
         ("", "flag"),
     ];
     for (arms, scrutinee) in uncovered {
         body_error(&one(arms, scrutinee), "N0035", 1);
     }
     let unreachable = [
-        ("        case true {}\n        case true {}\n        case false {}\n", "flag", 3),
-        ("        case true {}\n        case false {}\n        case _ {}\n", "flag", 4),
-        ("        case 1 {}\n        case 2 {}\n        case 1, 2 if flag {}\n        case _ {}\n", "count", 4),
-        ("        case _ {}\n        case 1 {}\n", "count", 3),
-        ("        case .missing {}\n        case .missing {}\n        case _ {}\n", "sample", 3),
+        ("        case true: {};\n        case true: {};\n        case false: {};\n", "flag", 3),
+        ("        case true: {};\n        case false: {};\n        case _: {};\n", "flag", 4),
+        ("        case 1: {};\n        case 2: {};\n        case 1, 2 if flag: {};\n        case _: {};\n", "count", 4),
+        ("        case _: {};\n        case 1: {};\n", "count", 3),
+        ("        case .missing: {};\n        case .missing: {};\n        case _: {};\n", "sample", 3),
     ];
     for (arms, scrutinee, line) in unreachable {
         body_error(&one(arms, scrutinee), "N0036", line);
     }
-    body_checks(&one("        case n if n > 3 {}\n        case n {}\n        case _ {}\n", "count"));
-    body_error(&one("        case n {}\n", "count"), "N0035", 1);
-    let every: String = (0..256).map(|value| format!("        case {value} {{}}\n")).collect();
+    body_checks(&one("        case n if n > 3: {};\n        case n: {};\n        case _: {};\n", "count"));
+    body_error(&one("        case n: {};\n", "count"), "N0035", 1);
+    let every: String = (0..256).map(|value| format!("        case {value}: {{}};\n")).collect();
     body_error(&one(&every, "small"), "N0035", 1);
-    body_checks(&one(&format!("{every}        case _ {{}}\n"), "small"));
+    body_checks(&one(&format!("{every}        case _: {{}};\n"), "small"));
 }
 
 #[test]
@@ -49,12 +49,12 @@ fn a_variant_whose_payload_has_no_value_needs_no_arm() {
         format!(
             "scope main;\n\nconst Reason := struct {{ cause: noreturn; }};\n\nconst Outcome := union {{\n    done: u32;\n    \
              never: noreturn;\n    blocked: Reason;\n}};\n\nconst finish := fn(outcome: Outcome) -> u32 {{\n    \
-             return switch outcome {{\n        case .done(count) {{ count }}\n{arm}    }};\n}};\n"
+             return switch outcome {{\n        case .done(count): {{ count }};\n{arm}    }};\n}};\n"
         )
     };
     let (_, code, diagnostics) = check_run(&platform, program("").as_bytes());
     assert_eq!((code, diagnostics.len()), (0, 0), "R-060, R-215: {diagnostics:?}");
-    let (_, code, diagnostics) = check_run(&platform, program("        case .never(_) { 0 }\n").as_bytes());
+    let (_, code, diagnostics) = check_run(&platform, program("        case .never(_): { 0 };\n").as_bytes());
     assert_eq!((code, codes_and_lines(&diagnostics)), (1, vec![("N0036".to_owned(), 14)]));
 }
 
@@ -70,9 +70,9 @@ fn an_instance_reports_no_unreachable_arm() {
              const f := fn(answer: *?Result(u32, {error})) {{\n    taken(answer);\n}};\n"
         )
     };
-    let nested = "case .some(.value(value)) {} case .some(_) {} case .none {}";
-    let named = "case .some(.value(value)) {} case .some(.error(_)) {} case .none {}";
-    let open = "case .some(.value(value)) {} case .none {}";
+    let nested = "case .some(.value(value)): {}; case .some(_): {}; case .none: {};";
+    let named = "case .some(.value(value)): {}; case .some(.error(_)): {}; case .none: {};";
+    let open = "case .some(.value(value)): {}; case .none: {};";
     for (arms, error, expected) in [
         (nested, "Failure", (0, vec![])),
         (nested, "noreturn", (0, vec![])),
@@ -99,27 +99,27 @@ fn behind_a_pointer_the_arm_of_an_empty_payload_may_stand_and_is_never_asked_for
         )
     };
     for (scrutinee, arms, code) in [
-        ("Outcome", "case .done(_) {}", None),
-        ("Outcome", "case .done(_) {} case .never(_) {}", Some("N0036")),
-        ("Outcome", "case .done(_) {} case _ {}", Some("N0036")),
-        ("*Outcome", "case .done(_) {}", None),
-        ("*Outcome", "case .done(_) {} case .never(_) {}", None),
-        ("*Outcome", "case .never(at) {} case .done(_) {}", None),
-        ("*Outcome", "case .done(_) {} case _ {}", None),
-        ("*Outcome", "case .never(_) {}", Some("N0035")),
-        ("*Outcome", "case .done(_) {} case .never(_) {} case .never(_) {}", Some("N0036")),
-        ("*Outcome", "case _ {} case .never(_) {}", Some("N0036")),
-        ("*Holder", "case .outcome(.done(_)), .at(.done(_)) {} case .free {}", None),
-        ("*Holder", "case .outcome(_), .at(_) {} case .free {}", None),
-        ("*Holder", "case .outcome(.never(_)), .at(.never(_)) {} case .outcome(_), .at(_), .free {}", None),
-        ("*Holder", "case .outcome(.never(_)), .at(_), .free {}", Some("N0035")),
-        ("Holder", "case .outcome(.done(_)), .at(.done(_)) {} case .free {}", None),
-        ("Holder", "case .outcome(_), .at(.done(_)) {} case .at(.never(_)) {} case .free {}", None),
-        ("Holder", "case .outcome(.done(_)), .at(_), .free {} case .outcome(.never(_)) {}", Some("N0036")),
-        ("*(Outcome, b8)", "case (.done(_), _) {}", None),
-        ("*(Outcome, b8)", "case (.done(_), _) {} case (.never(_), true) {}", None),
-        ("*(Outcome, b8)", "case (.done(_), true) {} case (.never(_), _) {}", Some("N0035")),
-        ("*Nothing", "case .absent(_) {}", None),
+        ("Outcome", "case .done(_): {};", None),
+        ("Outcome", "case .done(_): {}; case .never(_): {};", Some("N0036")),
+        ("Outcome", "case .done(_): {}; case _: {};", Some("N0036")),
+        ("*Outcome", "case .done(_): {};", None),
+        ("*Outcome", "case .done(_): {}; case .never(_): {};", None),
+        ("*Outcome", "case .never(at): {}; case .done(_): {};", None),
+        ("*Outcome", "case .done(_): {}; case _: {};", None),
+        ("*Outcome", "case .never(_): {};", Some("N0035")),
+        ("*Outcome", "case .done(_): {}; case .never(_): {}; case .never(_): {};", Some("N0036")),
+        ("*Outcome", "case _: {}; case .never(_): {};", Some("N0036")),
+        ("*Holder", "case .outcome(.done(_)), .at(.done(_)): {}; case .free: {};", None),
+        ("*Holder", "case .outcome(_), .at(_): {}; case .free: {};", None),
+        ("*Holder", "case .outcome(.never(_)), .at(.never(_)): {}; case .outcome(_), .at(_), .free: {};", None),
+        ("*Holder", "case .outcome(.never(_)), .at(_), .free: {};", Some("N0035")),
+        ("Holder", "case .outcome(.done(_)), .at(.done(_)): {}; case .free: {};", None),
+        ("Holder", "case .outcome(_), .at(.done(_)): {}; case .at(.never(_)): {}; case .free: {};", None),
+        ("Holder", "case .outcome(.done(_)), .at(_), .free: {}; case .outcome(.never(_)): {};", Some("N0036")),
+        ("*(Outcome, b8)", "case (.done(_), _): {};", None),
+        ("*(Outcome, b8)", "case (.done(_), _): {}; case (.never(_), true): {};", None),
+        ("*(Outcome, b8)", "case (.done(_), true): {}; case (.never(_), _): {};", Some("N0035")),
+        ("*Nothing", "case .absent(_): {};", None),
         ("*Nothing", "", None),
     ] {
         let source = source(scrutinee, arms);
@@ -133,18 +133,22 @@ fn behind_a_pointer_the_arm_of_an_empty_payload_may_stand_and_is_never_asked_for
 #[test]
 fn the_first_value_no_arm_takes_is_named() {
     for (scrutinee, arms, missing) in [
-        ("Sample", "case .counted(_) {} case .missing {}", ".marked(0)"),
-        ("Sample", "case .counted(_), .marked(_) {} case .missing {}", ".flagged(false)"),
-        ("Sample", "case .counted(_), .marked(_), .flagged(_) {}", ".missing"),
-        ("Sample", "case .counted(n) if n > 3 {} case .marked {} case .flagged {} case .missing {}", ".counted(0)"),
+        ("Sample", "case .counted(_): {}; case .missing: {};", ".marked(0)"),
+        ("Sample", "case .counted(_), .marked(_): {}; case .missing: {};", ".flagged(false)"),
+        ("Sample", "case .counted(_), .marked(_), .flagged(_): {};", ".missing"),
+        (
+            "Sample",
+            "case .counted(n) if n > 3: {}; case .marked: {}; case .flagged: {}; case .missing: {};",
+            ".counted(0)",
+        ),
         ("Holder", "", ".held(.{ left = 0, right = 0 })"),
         ("Tree", "", ".node(_)"),
-        ("*Tree", "case .node(.node) {}", ".node(.leaf(.{ text = _, size = 0 }))"),
+        ("*Tree", "case .node(.node): {};", ".node(.leaf(.{ text = _, size = 0 }))"),
         ("*Sample", "", ".counted(0)"),
         ("Nested", "", ".sample(.counted(0))"),
-        ("b8", "case false {}", "true"),
-        ("s8", "case -128, -127, 0 {}", "-126"),
-        ("u8", "case 0, 1, 3 {}", "2"),
+        ("b8", "case false: {};", "true"),
+        ("s8", "case -128, -127, 0: {};", "-126"),
+        ("u8", "case 0, 1, 3: {};", "2"),
     ] {
         let source = format!(
             "scope main;\n\nconst Pair := struct {{ left: u32; right: u32; }};\n\n\
@@ -172,25 +176,28 @@ fn an_uncovered_switch_offers_the_missing_case() {
     };
     for (arms, expected) in [
         (
-            "    switch step {\n        case .count(_) {}\n    }\n",
-            "    switch step {\n        case .count(_) {}\n        case .failed(_) {}\n    }\n",
+            "    switch step {\n        case .count(_): {};\n    }\n",
+            "    switch step {\n        case .count(_): {};\n        case .failed(_): {};\n    }\n",
         ),
         (
-            "    switch step {\n        case .count(_), .failed(.empty) {}\n    }\n",
-            "    switch step {\n        case .count(_), .failed(.empty) {}\n        case .failed(.long(_)) {}\n    }\n",
+            "    switch step {\n        case .count(_), .failed(.empty): {};\n    }\n",
+            "    switch step {\n        case .count(_), .failed(.empty): {};\n        case .failed(.long(_)): {};\n    }\n",
         ),
         (
-            "    switch step { case .failed(_), .count(0) {} }\n",
-            "    switch step { case .failed(_), .count(0) {} case .count(_) {} }\n",
-        ),
-        ("    switch count { case 0 if count > 3 {} }\n", "    switch count { case 0 if count > 3 {} case _ {} }\n"),
-        (
-            "    switch step { case .failed(_) {} case .count(0) if count > 3 {} }\n",
-            "    switch step { case .failed(_) {} case .count(0) if count > 3 {} case .count(_) {} }\n",
+            "    switch step { case .failed(_), .count(0): {}; }\n",
+            "    switch step { case .failed(_), .count(0): {}; case .count(_): {}; }\n",
         ),
         (
-            "    switch count {\n        case 1 {}\n    }\n",
-            "    switch count {\n        case 1 {}\n        case _ {}\n    }\n",
+            "    switch count { case 0 if count > 3: {}; }\n",
+            "    switch count { case 0 if count > 3: {}; case _: {}; }\n",
+        ),
+        (
+            "    switch step { case .failed(_): {}; case .count(0) if count > 3: {}; }\n",
+            "    switch step { case .failed(_): {}; case .count(0) if count > 3: {}; case .count(_): {}; }\n",
+        ),
+        (
+            "    switch count {\n        case 1: {};\n    }\n",
+            "    switch count {\n        case 1: {};\n        case _: {};\n    }\n",
         ),
     ] {
         let platform = platform_with_std(Seed(0));
@@ -214,7 +221,7 @@ fn an_arm_a_template_writes_is_never_unreachable() {
     body_checks("    let kept := count else { return 1; };\n    return kept;\n");
     body_checks("    if let kept := count { return kept; } else { return 1; }\n");
     body_error(
-        "    if flag {\n        switch flag {\n            case _ {}\n            case true {}\n        }\n    }\n    return 1;\n",
+        "    if flag {\n        switch flag {\n            case _: {};\n            case true: {};\n        }\n    }\n    return 1;\n",
         "N0036",
         4,
     );
@@ -267,4 +274,14 @@ fn a_verdict_equals_the_enumerator_s() {
         judged > SEEDS / 5 && uncovered > judged / 10,
         "{judged} switches judged, {uncovered} with a value missing"
     );
+}
+
+/// `name @ pattern` covers what its pattern covers, R-212.
+#[test]
+fn r212_a_name_for_the_whole_covers_what_its_pattern_does() {
+    let one = |arms: &str, scrutinee: &str| format!("    switch {scrutinee} {{\n{arms}    }}\n    return 1;\n");
+    body_checks(&one("        case yes @ true: {};\n        case no @ false: {};\n", "flag"));
+    body_checks(&one("        case low @ 0: {};\n        case _: {};\n", "count"));
+    body_error(&one("        case yes @ true: {};\n", "flag"), "N0035", 1);
+    body_error(&one("        case a @ 1: {};\n        case b @ 1: {};\n        case _: {};\n", "count"), "N0036", 3);
 }

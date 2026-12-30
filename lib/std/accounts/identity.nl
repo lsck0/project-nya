@@ -3,9 +3,9 @@
 //!
 //! ```nya
 //! switch identity.sign_in(&accounts, .{ provider = "steam", subject = "76561197960287930" }, .none, from, memory)! {
-//!     case .answer(answer) { }
-//!     case .unknown { }          // nobody has it, and strangers may not register
-//!     case .account_refused(why) { }
+//!     case .answer(answer): { };
+//!     case .unknown: { };          // nobody has it, and strangers may not register
+//!     case .account_refused(why): { };
 //! }
 //! ```
 //!
@@ -104,20 +104,20 @@ pub const sign_in := fn(
             }
             let name := name_draw(&claim, memory)!;
             return switch account.register(accounts, .{ name, invite }, .none, memory)! {
-                case .refused(why) { .value(.account_refused(why)) }
-                case .account(owner) {
+                case .refused(why): { .value(.account_refused(why)) };
+                case .account(owner): {
                     store(accounts, owner.id, &claim)!;
                     .value(.owner(owner))
-                }
+                };
             };
         },
     )!;
     return switch joined {
-        case .unknown { .value(.unknown) }
-        case .account_refused(why) { .value(.account_refused(why)) }
-        case .owner(owner) {
+        case .unknown: { .value(.unknown) };
+        case .account_refused(why): { .value(.account_refused(why)) };
+        case .owner(owner): {
             .value(.answer(logins.with_proof(accounts, &owner, .{ proof = .provider }, from, memory)!))
-        }
+        };
     };
 };
 

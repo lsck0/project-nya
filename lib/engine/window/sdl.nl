@@ -124,9 +124,9 @@ const display_stop := fn(_: *mut window.Display) {
 
 const theme_read := fn() -> ?b8 {
     return switch sdl.SDL_GetSystemTheme() {
-        case .SDL_SYSTEM_THEME_LIGHT { .some(true) }
-        case .SDL_SYSTEM_THEME_DARK { .some(false) }
-        case _ { .none }
+        case .SDL_SYSTEM_THEME_LIGHT: { .some(true) };
+        case .SDL_SYSTEM_THEME_DARK: { .some(false) };
+        case _: { .none };
     };
 };
 
@@ -143,10 +143,10 @@ const window_open := fn(
     if options.is_on_top { wanted |= sdl.SDL_WINDOW_ALWAYS_ON_TOP; }
     if not options.has_border { wanted |= sdl.SDL_WINDOW_BORDERLESS; }
     switch options.mode {
-        case .maximized { wanted |= sdl.SDL_WINDOW_MAXIMIZED; }
-        case .minimized { wanted |= sdl.SDL_WINDOW_MINIMIZED; }
-        case .fullscreen { wanted |= sdl.SDL_WINDOW_FULLSCREEN; }
-        case .windowed {}
+        case .maximized: { wanted |= sdl.SDL_WINDOW_MAXIMIZED; };
+        case .minimized: { wanted |= sdl.SDL_WINDOW_MINIMIZED; };
+        case .fullscreen: { wanted |= sdl.SDL_WINDOW_FULLSCREEN; };
+        case .windowed: {};
     }
     let title := c_words(options.title, "window.open")!;
     let width := signed(options.size_points.x);
@@ -267,62 +267,62 @@ const window_change := fn(
 ) -> Result(void, Error) {
     let raw := view.raw.or_error(.unsupported(.{ operation = "window.change", reason = "it has no window of SDL's" }))!;
     let is_done := switch change {
-        case .title(title) { sdl.SDL_SetWindowTitle(raw, c_words(title, "window.title")!) }
-        case .size_points(size) {
+        case .title(title): { sdl.SDL_SetWindowTitle(raw, c_words(title, "window.title")!) };
+        case .size_points(size): {
             let is_sized := sdl.SDL_SetWindowSize(raw, signed(size.x), signed(size.y));
             geometry_told(table, "window.size")!;
             is_sized
-        }
-        case .position_points(position) {
+        };
+        case .position_points(position): {
             let is_moved := sdl.SDL_SetWindowPosition(raw, position.x, position.y);
             geometry_told(table, "window.position")!;
             is_moved
-        }
-        case .size_minimum_points(size) { sdl.SDL_SetWindowMinimumSize(raw, signed(size.x), signed(size.y)) }
-        case .size_maximum_points(size) { sdl.SDL_SetWindowMaximumSize(raw, signed(size.x), signed(size.y)) }
-        case .aspect(range) { sdl.SDL_SetWindowAspectRatio(raw, range.x, range.y) }
-        case .mode(mode) { mode_set(raw, mode) }
-        case .shown(is_shown) { if is_shown { sdl.SDL_ShowWindow(raw) } else { sdl.SDL_HideWindow(raw) } }
-        case .raised { sdl.SDL_RaiseWindow(raw) }
-        case .resizable(is_on) { sdl.SDL_SetWindowResizable(raw, is_on) }
-        case .border(is_on) { sdl.SDL_SetWindowBordered(raw, is_on) }
-        case .on_top(is_on) { sdl.SDL_SetWindowAlwaysOnTop(raw, is_on) }
-        case .focusable(is_on) { sdl.SDL_SetWindowFocusable(raw, is_on) }
-        case .opacity(opacity) { sdl.SDL_SetWindowOpacity(raw, opacity) }
+        };
+        case .size_minimum_points(size): { sdl.SDL_SetWindowMinimumSize(raw, signed(size.x), signed(size.y)) };
+        case .size_maximum_points(size): { sdl.SDL_SetWindowMaximumSize(raw, signed(size.x), signed(size.y)) };
+        case .aspect(range): { sdl.SDL_SetWindowAspectRatio(raw, range.x, range.y) };
+        case .mode(mode): { mode_set(raw, mode) };
+        case .shown(is_shown): { if is_shown { sdl.SDL_ShowWindow(raw) } else { sdl.SDL_HideWindow(raw) } };
+        case .raised: { sdl.SDL_RaiseWindow(raw) };
+        case .resizable(is_on): { sdl.SDL_SetWindowResizable(raw, is_on) };
+        case .border(is_on): { sdl.SDL_SetWindowBordered(raw, is_on) };
+        case .on_top(is_on): { sdl.SDL_SetWindowAlwaysOnTop(raw, is_on) };
+        case .focusable(is_on): { sdl.SDL_SetWindowFocusable(raw, is_on) };
+        case .opacity(opacity): { sdl.SDL_SetWindowOpacity(raw, opacity) };
         // The GPU module reads the window's field with the next frame.
-        case .vertical_sync(_) { true }
-        case .icon(bytes) {
+        case .vertical_sync(_): { true };
+        case .icon(bytes): {
             let picture := present(
                 sdl.SDL_LoadSurface_IO(sdl.SDL_IOFromConstMem(bytes.start, bytes.count), true),
                 "window.icon",
             )!;
             defer sdl.SDL_DestroySurface(picture);
             sdl.SDL_SetWindowIcon(raw, picture)
-        }
-        case .mouse_grabbed(is_on) { sdl.SDL_SetWindowMouseGrab(raw, is_on) }
-        case .mouse_relative(is_on) { sdl.SDL_SetWindowRelativeMouseMode(raw, is_on) }
-        case .flash(flash) {
+        };
+        case .mouse_grabbed(is_on): { sdl.SDL_SetWindowMouseGrab(raw, is_on) };
+        case .mouse_relative(is_on): { sdl.SDL_SetWindowRelativeMouseMode(raw, is_on) };
+        case .flash(flash): {
             sdl.SDL_FlashWindow(
                 raw,
                 switch flash {
-                    case .stop { .SDL_FLASH_CANCEL }
-                    case .briefly { .SDL_FLASH_BRIEFLY }
-                    case .until_focused { .SDL_FLASH_UNTIL_FOCUSED }
+                    case .stop: { .SDL_FLASH_CANCEL };
+                    case .briefly: { .SDL_FLASH_BRIEFLY };
+                    case .until_focused: { .SDL_FLASH_UNTIL_FOCUSED };
                 },
             )
-        }
-        case .region(region) {
+        };
+        case .region(region): {
             if region is .some(_) {
                 sdl.SDL_SetWindowHitTest(raw, .some(c.callback(region_answer, context)), .some(view))
             } else {
                 sdl.SDL_SetWindowHitTest(raw, .none, .none)
             }
-        }
-        case .settled { sdl.SDL_SyncWindow(raw) }
-        case .typing(kind) {
+        };
+        case .settled: { sdl.SDL_SyncWindow(raw) };
+        case .typing(kind): {
             if let .some(wanted) := kind { typing_start(raw, wanted)! } else { sdl.SDL_StopTextInput(raw) }
-        }
-        case .typing_area(pixels) {
+        };
+        case .typing_area(pixels): {
             let points := pixels / view.density;
             let area: sdl.SDL_Rect = .{
                 x = convert.saturate(s32, points.x),
@@ -331,7 +331,7 @@ const window_change := fn(
                 h = convert.saturate(s32, points.w),
             };
             sdl.SDL_SetTextInputArea(raw, &area, 0)
-        }
+        };
     };
     return succeeded(is_done, "window.change");
 };
@@ -351,9 +351,9 @@ const mode_set := fn(raw: *mut sdl.SDL_Window, mode: window.Mode) -> b8 {
         return false;
     }
     return switch mode {
-        case .maximized { sdl.SDL_MaximizeWindow(raw) }
-        case .minimized { sdl.SDL_MinimizeWindow(raw) }
-        case _ { sdl.SDL_RestoreWindow(raw) }
+        case .maximized: { sdl.SDL_MaximizeWindow(raw) };
+        case .minimized: { sdl.SDL_MinimizeWindow(raw) };
+        case _: { sdl.SDL_RestoreWindow(raw) };
     };
 };
 
@@ -401,16 +401,16 @@ const region_answer := fn(
         return .SDL_HITTEST_NORMAL;
     };
     return switch region(view, .{ at.x, at.y }) {
-        case .normal { .SDL_HITTEST_NORMAL }
-        case .draggable { .SDL_HITTEST_DRAGGABLE }
-        case .resize_top_left { .SDL_HITTEST_RESIZE_TOPLEFT }
-        case .resize_top { .SDL_HITTEST_RESIZE_TOP }
-        case .resize_top_right { .SDL_HITTEST_RESIZE_TOPRIGHT }
-        case .resize_right { .SDL_HITTEST_RESIZE_RIGHT }
-        case .resize_bottom_right { .SDL_HITTEST_RESIZE_BOTTOMRIGHT }
-        case .resize_bottom { .SDL_HITTEST_RESIZE_BOTTOM }
-        case .resize_bottom_left { .SDL_HITTEST_RESIZE_BOTTOMLEFT }
-        case .resize_left { .SDL_HITTEST_RESIZE_LEFT }
+        case .normal: { .SDL_HITTEST_NORMAL };
+        case .draggable: { .SDL_HITTEST_DRAGGABLE };
+        case .resize_top_left: { .SDL_HITTEST_RESIZE_TOPLEFT };
+        case .resize_top: { .SDL_HITTEST_RESIZE_TOP };
+        case .resize_top_right: { .SDL_HITTEST_RESIZE_TOPRIGHT };
+        case .resize_right: { .SDL_HITTEST_RESIZE_RIGHT };
+        case .resize_bottom_right: { .SDL_HITTEST_RESIZE_BOTTOMRIGHT };
+        case .resize_bottom: { .SDL_HITTEST_RESIZE_BOTTOM };
+        case .resize_bottom_left: { .SDL_HITTEST_RESIZE_BOTTOMLEFT };
+        case .resize_left: { .SDL_HITTEST_RESIZE_LEFT };
     };
 };
 
@@ -496,17 +496,17 @@ const cursor_show := fn(_: *mut window.Display, cursor: window.Cursor) -> Result
 
 const shape_of := fn(cursor: window.Cursor) -> sdl.SDL_SystemCursor {
     return switch cursor {
-        case .text { .SDL_SYSTEM_CURSOR_TEXT }
-        case .pointer { .SDL_SYSTEM_CURSOR_POINTER }
-        case .crosshair { .SDL_SYSTEM_CURSOR_CROSSHAIR }
-        case .move { .SDL_SYSTEM_CURSOR_MOVE }
-        case .resize_horizontal { .SDL_SYSTEM_CURSOR_EW_RESIZE }
-        case .resize_vertical { .SDL_SYSTEM_CURSOR_NS_RESIZE }
-        case .resize_falling { .SDL_SYSTEM_CURSOR_NWSE_RESIZE }
-        case .resize_rising { .SDL_SYSTEM_CURSOR_NESW_RESIZE }
-        case .refused { .SDL_SYSTEM_CURSOR_NOT_ALLOWED }
-        case .busy { .SDL_SYSTEM_CURSOR_WAIT }
-        case .arrow, .hidden, .image(_) { .SDL_SYSTEM_CURSOR_DEFAULT }
+        case .text: { .SDL_SYSTEM_CURSOR_TEXT };
+        case .pointer: { .SDL_SYSTEM_CURSOR_POINTER };
+        case .crosshair: { .SDL_SYSTEM_CURSOR_CROSSHAIR };
+        case .move: { .SDL_SYSTEM_CURSOR_MOVE };
+        case .resize_horizontal: { .SDL_SYSTEM_CURSOR_EW_RESIZE };
+        case .resize_vertical: { .SDL_SYSTEM_CURSOR_NS_RESIZE };
+        case .resize_falling: { .SDL_SYSTEM_CURSOR_NWSE_RESIZE };
+        case .resize_rising: { .SDL_SYSTEM_CURSOR_NESW_RESIZE };
+        case .refused: { .SDL_SYSTEM_CURSOR_NOT_ALLOWED };
+        case .busy: { .SDL_SYSTEM_CURSOR_WAIT };
+        case .arrow, .hidden, .image(_): { .SDL_SYSTEM_CURSOR_DEFAULT };
     };
 };
 
@@ -672,13 +672,13 @@ const kind_of := fn(raw: *mut sdl.SDL_Gamepad, name: String) -> input.GamepadKin
         return .steam_deck;
     }
     return switch sdl.SDL_GetGamepadType(raw) {
-        case .SDL_GAMEPAD_TYPE_XBOX360, .SDL_GAMEPAD_TYPE_XBOXONE { .xbox }
-        case .SDL_GAMEPAD_TYPE_PS3, .SDL_GAMEPAD_TYPE_PS4, .SDL_GAMEPAD_TYPE_PS5 { .playstation }
+        case .SDL_GAMEPAD_TYPE_XBOX360, .SDL_GAMEPAD_TYPE_XBOXONE: { .xbox };
+        case .SDL_GAMEPAD_TYPE_PS3, .SDL_GAMEPAD_TYPE_PS4, .SDL_GAMEPAD_TYPE_PS5: { .playstation };
         case .SDL_GAMEPAD_TYPE_NINTENDO_SWITCH_PRO,
             .SDL_GAMEPAD_TYPE_NINTENDO_SWITCH_JOYCON_LEFT,
             .SDL_GAMEPAD_TYPE_NINTENDO_SWITCH_JOYCON_RIGHT,
-            .SDL_GAMEPAD_TYPE_NINTENDO_SWITCH_JOYCON_PAIR { .nintendo }
-        case _ { .unknown }
+            .SDL_GAMEPAD_TYPE_NINTENDO_SWITCH_JOYCON_PAIR: { .nintendo };
+        case _: { .unknown };
     };
 };
 
@@ -719,34 +719,34 @@ const strength := fn(share: f32) -> u16 {
 
 const button_of := fn(button: sdl.SDL_GamepadButton) -> ?input.Button {
     return switch button {
-        case .SDL_GAMEPAD_BUTTON_SOUTH { .some(.south) }
-        case .SDL_GAMEPAD_BUTTON_EAST { .some(.east) }
-        case .SDL_GAMEPAD_BUTTON_WEST { .some(.west) }
-        case .SDL_GAMEPAD_BUTTON_NORTH { .some(.north) }
-        case .SDL_GAMEPAD_BUTTON_BACK { .some(.back) }
-        case .SDL_GAMEPAD_BUTTON_GUIDE { .some(.guide) }
-        case .SDL_GAMEPAD_BUTTON_START { .some(.start) }
-        case .SDL_GAMEPAD_BUTTON_LEFT_STICK { .some(.left_stick) }
-        case .SDL_GAMEPAD_BUTTON_RIGHT_STICK { .some(.right_stick) }
-        case .SDL_GAMEPAD_BUTTON_LEFT_SHOULDER { .some(.left_shoulder) }
-        case .SDL_GAMEPAD_BUTTON_RIGHT_SHOULDER { .some(.right_shoulder) }
-        case .SDL_GAMEPAD_BUTTON_DPAD_UP { .some(.pad_up) }
-        case .SDL_GAMEPAD_BUTTON_DPAD_DOWN { .some(.pad_down) }
-        case .SDL_GAMEPAD_BUTTON_DPAD_LEFT { .some(.pad_left) }
-        case .SDL_GAMEPAD_BUTTON_DPAD_RIGHT { .some(.pad_right) }
-        case _ { .none }
+        case .SDL_GAMEPAD_BUTTON_SOUTH: { .some(.south) };
+        case .SDL_GAMEPAD_BUTTON_EAST: { .some(.east) };
+        case .SDL_GAMEPAD_BUTTON_WEST: { .some(.west) };
+        case .SDL_GAMEPAD_BUTTON_NORTH: { .some(.north) };
+        case .SDL_GAMEPAD_BUTTON_BACK: { .some(.back) };
+        case .SDL_GAMEPAD_BUTTON_GUIDE: { .some(.guide) };
+        case .SDL_GAMEPAD_BUTTON_START: { .some(.start) };
+        case .SDL_GAMEPAD_BUTTON_LEFT_STICK: { .some(.left_stick) };
+        case .SDL_GAMEPAD_BUTTON_RIGHT_STICK: { .some(.right_stick) };
+        case .SDL_GAMEPAD_BUTTON_LEFT_SHOULDER: { .some(.left_shoulder) };
+        case .SDL_GAMEPAD_BUTTON_RIGHT_SHOULDER: { .some(.right_shoulder) };
+        case .SDL_GAMEPAD_BUTTON_DPAD_UP: { .some(.pad_up) };
+        case .SDL_GAMEPAD_BUTTON_DPAD_DOWN: { .some(.pad_down) };
+        case .SDL_GAMEPAD_BUTTON_DPAD_LEFT: { .some(.pad_left) };
+        case .SDL_GAMEPAD_BUTTON_DPAD_RIGHT: { .some(.pad_right) };
+        case _: { .none };
     };
 };
 
 const axis_of := fn(axis: sdl.SDL_GamepadAxis) -> ?input.Axis {
     return switch axis {
-        case .SDL_GAMEPAD_AXIS_LEFTX { .some(.left_x) }
-        case .SDL_GAMEPAD_AXIS_LEFTY { .some(.left_y) }
-        case .SDL_GAMEPAD_AXIS_RIGHTX { .some(.right_x) }
-        case .SDL_GAMEPAD_AXIS_RIGHTY { .some(.right_y) }
-        case .SDL_GAMEPAD_AXIS_LEFT_TRIGGER { .some(.left_trigger) }
-        case .SDL_GAMEPAD_AXIS_RIGHT_TRIGGER { .some(.right_trigger) }
-        case _ { .none }
+        case .SDL_GAMEPAD_AXIS_LEFTX: { .some(.left_x) };
+        case .SDL_GAMEPAD_AXIS_LEFTY: { .some(.left_y) };
+        case .SDL_GAMEPAD_AXIS_RIGHTX: { .some(.right_x) };
+        case .SDL_GAMEPAD_AXIS_RIGHTY: { .some(.right_y) };
+        case .SDL_GAMEPAD_AXIS_LEFT_TRIGGER: { .some(.left_trigger) };
+        case .SDL_GAMEPAD_AXIS_RIGHT_TRIGGER: { .some(.right_trigger) };
+        case _: { .none };
     };
 };
 
@@ -763,15 +763,15 @@ const event_type_of := fn(happened: *sdl.SDL_Event) -> ?sdl.SDL_EventType {
 const event_watch := fn(_: ?*mut u8, happened: *mut sdl.SDL_Event) -> b8 {
     let .some(kind) := event_type_of(happened) else { return true; };
     switch kind {
-        case .SDL_EVENT_WINDOW_EXPOSED {
+        case .SDL_EVENT_WINDOW_EXPOSED: {
             // 1 is SDL's own word for one sent while the window is dragged.
             if meta.c_union_read(sdl.SDL_WindowEvent, *happened).data1 == 1 {
                 app.frame_nested();
             }
-        }
-        case .SDL_EVENT_WILL_ENTER_BACKGROUND, .SDL_EVENT_TERMINATING { app.suspending(); }
-        case .SDL_EVENT_DID_ENTER_FOREGROUND { app.resumed(); }
-        case _ {}
+        };
+        case .SDL_EVENT_WILL_ENTER_BACKGROUND, .SDL_EVENT_TERMINATING: { app.suspending(); };
+        case .SDL_EVENT_DID_ENTER_FOREGROUND: { app.resumed(); };
+        case _: {};
     }
     return true;
 };
@@ -914,33 +914,33 @@ const modifiers_of := fn(held: sdl.SDL_Keymod) -> input.Modifiers {
 const event_translate := fn(table: *mut window.Display, happened: *sdl.SDL_Event) -> ?event.Event {
     let .some(kind) := event_type_of(happened) else { return .none; };
     return switch kind {
-        case .SDL_EVENT_QUIT { .some(.{ kind = .quit_requested }) }
-        case .SDL_EVENT_LOW_MEMORY { .some(.{ kind = .memory_low }) }
-        case .SDL_EVENT_CLIPBOARD_UPDATE { .some(.{ kind = .clipboard_changed }) }
-        case .SDL_EVENT_KEYMAP_CHANGED { .some(.{ kind = .keymap_changed }) }
-        case .SDL_EVENT_SYSTEM_THEME_CHANGED {
+        case .SDL_EVENT_QUIT: { .some(.{ kind = .quit_requested }) };
+        case .SDL_EVENT_LOW_MEMORY: { .some(.{ kind = .memory_low }) };
+        case .SDL_EVENT_CLIPBOARD_UPDATE: { .some(.{ kind = .clipboard_changed }) };
+        case .SDL_EVENT_KEYMAP_CHANGED: { .some(.{ kind = .keymap_changed }) };
+        case .SDL_EVENT_SYSTEM_THEME_CHANGED: {
             table.capabilities.is_theme_light = theme_read();
             .some(.{ kind = .theme_changed })
-        }
+        };
         case .SDL_EVENT_DISPLAY_ADDED,
             .SDL_EVENT_DISPLAY_REMOVED,
             .SDL_EVENT_DISPLAY_MOVED,
             .SDL_EVENT_DISPLAY_ORIENTATION,
             .SDL_EVENT_DISPLAY_CONTENT_SCALE_CHANGED,
             .SDL_EVENT_DISPLAY_CURRENT_MODE_CHANGED,
-            .SDL_EVENT_DISPLAY_DESKTOP_MODE_CHANGED {
+            .SDL_EVENT_DISPLAY_DESKTOP_MODE_CHANGED: {
                 let id := window.display_id(meta.c_union_read(sdl.SDL_DisplayEvent, *happened).displayID);
                 .some(
                     .{
                         kind = switch kind {
-                            case .SDL_EVENT_DISPLAY_ADDED { .display_added(id) }
-                            case .SDL_EVENT_DISPLAY_REMOVED { .display_removed(id) }
-                            case _ { .display_changed(id) }
+                            case .SDL_EVENT_DISPLAY_ADDED: { .display_added(id) };
+                            case .SDL_EVENT_DISPLAY_REMOVED: { .display_removed(id) };
+                            case _: { .display_changed(id) };
                         },
                     },
                 )
-            }
-        case .SDL_EVENT_KEY_DOWN, .SDL_EVENT_KEY_UP {
+            };
+        case .SDL_EVENT_KEY_DOWN, .SDL_EVENT_KEY_UP: {
             let key := meta.c_union_read(sdl.SDL_KeyboardEvent, *happened);
             let place := input.key_of_place(meta.enum_value(key.scancode));
             let stroke: event.Key = .{
@@ -957,12 +957,12 @@ const event_translate := fn(table: *mut window.Display, happened: *sdl.SDL_Event
                     source = .some(.{ device = .keyboard, id = key.which }),
                 },
             )
-        }
-        case .SDL_EVENT_TEXT_INPUT {
+        };
+        case .SDL_EVENT_TEXT_INPUT: {
             let typed := meta.c_union_read(sdl.SDL_TextInputEvent, *happened);
             .some(.{ kind = .text_typed(words_copy(typed.text)), window = handle_of(view_find(typed.windowID)) })
-        }
-        case .SDL_EVENT_TEXT_EDITING {
+        };
+        case .SDL_EVENT_TEXT_EDITING: {
             let edited := meta.c_union_read(sdl.SDL_TextEditingEvent, *happened);
             let words := words_copy(edited.text);
             let start := bytes_of_characters(words, edited.start);
@@ -974,8 +974,8 @@ const event_translate := fn(table: *mut window.Display, happened: *sdl.SDL_Event
                     window = handle_of(view_find(edited.windowID)),
                 },
             )
-        }
-        case .SDL_EVENT_MOUSE_MOTION {
+        };
+        case .SDL_EVENT_MOUSE_MOTION: {
             let moved := meta.c_union_read(sdl.SDL_MouseMotionEvent, *happened);
             let view := view_find(moved.windowID);
             .some(
@@ -990,17 +990,17 @@ const event_translate := fn(table: *mut window.Display, happened: *sdl.SDL_Event
                     source = mouse_source(moved.which),
                 },
             )
-        }
-        case .SDL_EVENT_MOUSE_BUTTON_DOWN, .SDL_EVENT_MOUSE_BUTTON_UP {
+        };
+        case .SDL_EVENT_MOUSE_BUTTON_DOWN, .SDL_EVENT_MOUSE_BUTTON_UP: {
             let button := meta.c_union_read(sdl.SDL_MouseButtonEvent, *happened);
             let view := view_find(button.windowID);
             let named: ?input.MouseButton = switch button.button {
-                case sdl.SDL_BUTTON_LEFT { .some(.left) }
-                case sdl.SDL_BUTTON_MIDDLE { .some(.middle) }
-                case sdl.SDL_BUTTON_RIGHT { .some(.right) }
-                case sdl.SDL_BUTTON_X1 { .some(.back) }
-                case sdl.SDL_BUTTON_X2 { .some(.forward) }
-                case _ { .none }
+                case sdl.SDL_BUTTON_LEFT: { .some(.left) };
+                case sdl.SDL_BUTTON_MIDDLE: { .some(.middle) };
+                case sdl.SDL_BUTTON_RIGHT: { .some(.right) };
+                case sdl.SDL_BUTTON_X1: { .some(.back) };
+                case sdl.SDL_BUTTON_X2: { .some(.forward) };
+                case _: { .none };
             };
             let press: event.Press = .{
                 button = named?,
@@ -1014,8 +1014,8 @@ const event_translate := fn(table: *mut window.Display, happened: *sdl.SDL_Event
                     source = mouse_source(button.which),
                 },
             )
-        }
-        case .SDL_EVENT_MOUSE_WHEEL {
+        };
+        case .SDL_EVENT_MOUSE_WHEEL: {
             let wheel := meta.c_union_read(sdl.SDL_MouseWheelEvent, *happened);
             let view := view_find(wheel.windowID);
             let is_flipped := wheel.direction == .SDL_MOUSEWHEEL_FLIPPED;
@@ -1034,8 +1034,8 @@ const event_translate := fn(table: *mut window.Display, happened: *sdl.SDL_Event
                     source = mouse_source(wheel.which),
                 },
             )
-        }
-        case .SDL_EVENT_FINGER_DOWN, .SDL_EVENT_FINGER_MOTION, .SDL_EVENT_FINGER_UP, .SDL_EVENT_FINGER_CANCELED {
+        };
+        case .SDL_EVENT_FINGER_DOWN, .SDL_EVENT_FINGER_MOTION, .SDL_EVENT_FINGER_UP, .SDL_EVENT_FINGER_CANCELED: {
             let touch := meta.c_union_read(sdl.SDL_TouchFingerEvent, *happened);
             let view := view_find(touch.windowID)?;
             let size: f32x2 = .{ convert.round_nearest(f32, view.pixels.x), convert.round_nearest(f32, view.pixels.y) };
@@ -1050,29 +1050,29 @@ const event_translate := fn(table: *mut window.Display, happened: *sdl.SDL_Event
             .some(
                 .{
                     kind = switch kind {
-                        case .SDL_EVENT_FINGER_DOWN { .finger_down(finger) }
-                        case .SDL_EVENT_FINGER_MOTION { .finger_moved(finger) }
-                        case .SDL_EVENT_FINGER_UP { .finger_up(finger) }
-                        case _ { .finger_cancelled(finger) }
+                        case .SDL_EVENT_FINGER_DOWN: { .finger_down(finger) };
+                        case .SDL_EVENT_FINGER_MOTION: { .finger_moved(finger) };
+                        case .SDL_EVENT_FINGER_UP: { .finger_up(finger) };
+                        case _: { .finger_cancelled(finger) };
                     },
                     window = .some(view.handle),
                     source = .some(.{ device = .touch, id = convert.truncate(u32, touch.touchID) }),
                 },
             )
-        }
-        case .SDL_EVENT_GAMEPAD_ADDED {
+        };
+        case .SDL_EVENT_GAMEPAD_ADDED: {
             let id := meta.c_union_read(sdl.SDL_GamepadDeviceEvent, *happened).which;
             .some(.{ kind = .gamepad_added(pad_open(id)?), source = .some(.{ device = .gamepad, id }) })
-        }
-        case .SDL_EVENT_GAMEPAD_REMOVED {
+        };
+        case .SDL_EVENT_GAMEPAD_REMOVED: {
             let id := meta.c_union_read(sdl.SDL_GamepadDeviceEvent, *happened).which;
             let slot := pad_find(id)?;
             pad_close((*slot)?.raw);
             *slot = .none;
             log.info("gamepad gone", .{ id });
             .some(.{ kind = .gamepad_removed, source = .some(.{ device = .gamepad, id }) })
-        }
-        case .SDL_EVENT_GAMEPAD_BUTTON_DOWN, .SDL_EVENT_GAMEPAD_BUTTON_UP {
+        };
+        case .SDL_EVENT_GAMEPAD_BUTTON_DOWN, .SDL_EVENT_GAMEPAD_BUTTON_UP: {
             let pressed := meta.c_union_read(sdl.SDL_GamepadButtonEvent, *happened);
             let button := button_of(sdl.SDL_GamepadButton.from_value(pressed.button)?)?;
             .some(
@@ -1081,8 +1081,8 @@ const event_translate := fn(table: *mut window.Display, happened: *sdl.SDL_Event
                     source = .some(.{ device = .gamepad, id = pressed.which }),
                 },
             )
-        }
-        case .SDL_EVENT_GAMEPAD_AXIS_MOTION {
+        };
+        case .SDL_EVENT_GAMEPAD_AXIS_MOTION: {
             let moved := meta.c_union_read(sdl.SDL_GamepadAxisEvent, *happened);
             let axis := axis_of(sdl.SDL_GamepadAxis.from_value(moved.axis)?)?;
             // The two ends lie -32768 and 32767 from the middle.
@@ -1093,59 +1093,59 @@ const event_translate := fn(table: *mut window.Display, happened: *sdl.SDL_Event
                     source = .some(.{ device = .gamepad, id = moved.which }),
                 },
             )
-        }
+        };
         case .SDL_EVENT_DROP_BEGIN,
             .SDL_EVENT_DROP_POSITION,
             .SDL_EVENT_DROP_FILE,
             .SDL_EVENT_DROP_TEXT,
-            .SDL_EVENT_DROP_COMPLETE {
+            .SDL_EVENT_DROP_COMPLETE: {
                 let dropped := meta.c_union_read(sdl.SDL_DropEvent, *happened);
                 let view := view_find(dropped.windowID);
                 let position := place_in(view, dropped.x, dropped.y);
                 .some(
                     .{
                         kind = switch kind {
-                            case .SDL_EVENT_DROP_BEGIN { .drop_began }
-                            case .SDL_EVENT_DROP_POSITION { .drop_moved(position) }
-                            case .SDL_EVENT_DROP_FILE { .drop_file(.{ value = words_copy(dropped.data), position }) }
-                            case .SDL_EVENT_DROP_TEXT { .drop_text(.{ value = words_copy(dropped.data), position }) }
-                            case _ { .drop_ended }
+                            case .SDL_EVENT_DROP_BEGIN: { .drop_began };
+                            case .SDL_EVENT_DROP_POSITION: { .drop_moved(position) };
+                            case .SDL_EVENT_DROP_FILE: { .drop_file(.{ value = words_copy(dropped.data), position }) };
+                            case .SDL_EVENT_DROP_TEXT: { .drop_text(.{ value = words_copy(dropped.data), position }) };
+                            case _: { .drop_ended };
                         },
                         window = handle_of(view),
                     },
                 )
-            }
-        case _ { window_event_translate(kind, happened) }
+            };
+        case _: { window_event_translate(kind, happened) };
     };
 };
 
 const window_event_translate := fn(kind: sdl.SDL_EventType, happened: *sdl.SDL_Event) -> ?event.Event {
     let told := meta.c_union_read(sdl.SDL_WindowEvent, *happened);
     let named: ?event.Kind = switch kind {
-        case .SDL_EVENT_WINDOW_CLOSE_REQUESTED { .some(.window_close_requested) }
-        case .SDL_EVENT_WINDOW_SHOWN { .some(.window_shown) }
-        case .SDL_EVENT_WINDOW_HIDDEN { .some(.window_hidden) }
-        case .SDL_EVENT_WINDOW_EXPOSED { .some(.window_exposed) }
-        case .SDL_EVENT_WINDOW_OCCLUDED { .some(.window_occluded) }
-        case .SDL_EVENT_WINDOW_MOVED { .some(.window_moved(.{ told.data1, told.data2 })) }
-        case .SDL_EVENT_WINDOW_RESIZED { .some(.window_resized(.{ unsigned(told.data1), unsigned(told.data2) })) }
-        case .SDL_EVENT_WINDOW_PIXEL_SIZE_CHANGED {
+        case .SDL_EVENT_WINDOW_CLOSE_REQUESTED: { .some(.window_close_requested) };
+        case .SDL_EVENT_WINDOW_SHOWN: { .some(.window_shown) };
+        case .SDL_EVENT_WINDOW_HIDDEN: { .some(.window_hidden) };
+        case .SDL_EVENT_WINDOW_EXPOSED: { .some(.window_exposed) };
+        case .SDL_EVENT_WINDOW_OCCLUDED: { .some(.window_occluded) };
+        case .SDL_EVENT_WINDOW_MOVED: { .some(.window_moved(.{ told.data1, told.data2 })) };
+        case .SDL_EVENT_WINDOW_RESIZED: { .some(.window_resized(.{ unsigned(told.data1), unsigned(told.data2) })) };
+        case .SDL_EVENT_WINDOW_PIXEL_SIZE_CHANGED: {
             .some(.window_pixels_resized(.{ unsigned(told.data1), unsigned(told.data2) }))
-        }
-        case .SDL_EVENT_WINDOW_DISPLAY_CHANGED { .some(.window_display_changed) }
-        case .SDL_EVENT_WINDOW_SAFE_AREA_CHANGED { .some(.window_safe_area_changed) }
-        case .SDL_EVENT_WINDOW_HDR_STATE_CHANGED { .some(.window_hdr_changed) }
-        case .SDL_EVENT_WINDOW_FOCUS_GAINED { .some(.window_focus_gained) }
-        case .SDL_EVENT_WINDOW_FOCUS_LOST { .some(.window_focus_lost) }
-        case .SDL_EVENT_WINDOW_MOUSE_ENTER { .some(.window_mouse_entered) }
-        case .SDL_EVENT_WINDOW_MOUSE_LEAVE { .some(.window_mouse_left) }
+        };
+        case .SDL_EVENT_WINDOW_DISPLAY_CHANGED: { .some(.window_display_changed) };
+        case .SDL_EVENT_WINDOW_SAFE_AREA_CHANGED: { .some(.window_safe_area_changed) };
+        case .SDL_EVENT_WINDOW_HDR_STATE_CHANGED: { .some(.window_hdr_changed) };
+        case .SDL_EVENT_WINDOW_FOCUS_GAINED: { .some(.window_focus_gained) };
+        case .SDL_EVENT_WINDOW_FOCUS_LOST: { .some(.window_focus_lost) };
+        case .SDL_EVENT_WINDOW_MOUSE_ENTER: { .some(.window_mouse_entered) };
+        case .SDL_EVENT_WINDOW_MOUSE_LEAVE: { .some(.window_mouse_left) };
         case .SDL_EVENT_WINDOW_DISPLAY_SCALE_CHANGED,
             .SDL_EVENT_WINDOW_ENTER_FULLSCREEN,
             .SDL_EVENT_WINDOW_LEAVE_FULLSCREEN,
             .SDL_EVENT_WINDOW_MAXIMIZED,
             .SDL_EVENT_WINDOW_MINIMIZED,
-            .SDL_EVENT_WINDOW_RESTORED { .some(.window_mode_changed(.windowed)) }
-        case _ { .none }
+            .SDL_EVENT_WINDOW_RESTORED: { .some(.window_mode_changed(.windowed)) };
+        case _: { .none };
     };
     let read := named?;
     let view := view_find(told.windowID)?;

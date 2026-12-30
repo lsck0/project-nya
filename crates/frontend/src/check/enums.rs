@@ -531,7 +531,7 @@ impl BodyChecker<'_> {
         self.rows_unwritten(|checker| checker.closed_enum_from_integer_push(integer, enumeration, option))
     }
 
-    /// `{ let number := integer; switch number { case <every integer named> { .some(...) } case _ { .none } } }`.
+    /// `{ let number := integer; switch number { case <every integer named>: { .some(...) }; case _: { .none }; } }`.
     fn closed_enum_from_integer_push(&mut self, integer: u32, enumeration: &EnumType, option: Type) -> u32 {
         let backing = Type::scalar(enumeration.signature.backing);
         let number = self.local_push(backing, false);
@@ -579,7 +579,7 @@ impl BodyChecker<'_> {
         [start, self.body.patterns.len() as u32]
     }
 
-    /// `case <patterns> { value }`.
+    /// `case <patterns>: { value };`.
     fn arm_of_patterns(&mut self, patterns: [u32; 2], value: u32) -> Arm {
         let statements_end = self.body.statements.len() as u32;
         let block = self.block_push(Block { statements: [statements_end, statements_end], value: Some(value) });

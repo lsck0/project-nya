@@ -409,8 +409,8 @@ pub const World.add := fn(
         name = name.start(),
     };
     let made := switch solver.body_create(world.id, &plan, world.units_per_meter) {
-        case .value(made) { made }
-        case .error(.refused(reason)) { return .error(world.body_refused(options.name, reason, site)); }
+        case .value(made): { made };
+        case .error(.refused(reason)): { return .error(world.body_refused(options.name, reason, site)); };
     };
     defer(.error) solver.body_destroy(made.id, made.geometry);
 
@@ -1192,8 +1192,8 @@ requires body != other
         return .error(world.joint_refused(options.name, .number_out_of_bounds, site));
     }
     let id := switch solver.joint_create(world.id, first, second, &options, world.units_per_meter) {
-        case .value(id) { id }
-        case .error(.refused(reason)) { return .error(world.joint_refused(options.name, reason, site)); }
+        case .value(id): { id };
+        case .error(.refused(reason)): { return .error(world.joint_refused(options.name, reason, site)); };
     };
     if not solver.joint_is_valid(id) {
         return .error(world.joint_refused(options.name, .solver_refused, site));
@@ -1408,9 +1408,9 @@ pub const World.trigger_update := fn(
         for hit in world.hits()[sensors_first..] {
             if hit.body == trigger.sensor {
                 switch hit.kind {
-                    case .enter { trigger.come(hit.other, admits) }
-                    case .leave { trigger.go(hit.other) }
-                    case .impact {}
+                    case .enter: { trigger.come(hit.other, admits) };
+                    case .leave: { trigger.go(hit.other) };
+                    case .impact: {};
                 }
             }
         }
@@ -1606,9 +1606,9 @@ const World.volumes_push := fn(
 const body_reach := fn(body: *Body) -> ?f32 {
     let outline := body.outline?;
     return switch outline {
-        case .box(size) { .some(math.length(size) * 0.5) }
-        case .ball(ball) { .some(ball.radius) }
-        case .capsule(capsule) { .some(capsule.length * 0.5 + capsule.radius) }
+        case .box(size): { .some(math.length(size) * 0.5) };
+        case .ball(ball): { .some(ball.radius) };
+        case .capsule(capsule): { .some(capsule.length * 0.5 + capsule.radius) };
     };
 };
 
@@ -1990,9 +1990,9 @@ const FAR: f32x3 = .{ 1e6, 1e6, 1e6 };
 
 const frame_drawn := fn(frame: *water.Frame, color: u32) -> terms.Drawn {
     return switch frame.outline {
-        case .box(size) { .box(.{ centre = frame.position, axes = frame.axes, size, color }) }
-        case .ball(ball) { .ball(.{ centre = frame.position, radius = ball.radius, color }) }
-        case .capsule(capsule) {
+        case .box(size): { .box(.{ centre = frame.position, axes = frame.axes, size, color }) };
+        case .ball(ball): { .ball(.{ centre = frame.position, radius = ball.radius, color }) };
+        case .capsule(capsule): {
             .capsule(
                 .{
                     from = frame.position - frame.axes[1] * (capsule.length * 0.5),
@@ -2001,7 +2001,7 @@ const frame_drawn := fn(frame: *water.Frame, color: u32) -> terms.Drawn {
                     color,
                 },
             )
-        }
+        };
     };
 };
 
@@ -2011,9 +2011,9 @@ const body_color := fn(body: *Body) -> u32 {
         return 0xF5DEB3;
     }
     return switch body.kind {
-        case .static { 0x98FB98 }
-        case .kinematic { 0x4169E1 }
-        case .dynamic { if solver.body_is_awake(body.id) { 0xFFC0CB } else { 0x808080 } }
+        case .static: { 0x98FB98 };
+        case .kinematic: { 0x4169E1 };
+        case .dynamic: { if solver.body_is_awake(body.id) { 0xFFC0CB } else { 0x808080 } };
     };
 };
 

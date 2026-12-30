@@ -325,17 +325,17 @@ const box_decode := fn(
     memory: *mut arena.Arena,
 ) -> Result(Slice(*mut u8), union { refused; out_of_memory; }) {
     switch encoding.base64url_decode(sealed, memory) {
-        case .value(box) {
+        case .value(box): {
             return box;
-        }
-        case .error(.malformed(at)) {
+        };
+        case .error(.malformed(at)): {
             log.count("crypto.seal.refused", 1);
             log.debug("a sealed text is no base64url", .{ at });
             return .error(.refused);
-        }
-        case .error(.out_of_memory) {
+        };
+        case .error(.out_of_memory): {
             return .error(.out_of_memory);
-        }
+        };
     }
 };
 

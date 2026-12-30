@@ -303,8 +303,8 @@ const digit := fn(value: s32) {
 
 const early := fn(value: s32) -> Pair {
     switch value < 3 {
-        case true { return Pair.{ low = value, high = 1 }; }
-        case false {}
+        case true: { return Pair.{ low = value, high = 1 }; };
+        case false: {};
     }
     return Pair.{ low = 3, high = 2 };
 };
@@ -316,8 +316,8 @@ const kept := fn(cell: *mut s32) -> s32 {
 
 const cleared := fn(cell: *mut s32) {
     switch *cell < 5 {
-        case true { return; }
-        case false {}
+        case true: { return; };
+        case false: {};
     }
     *cell = 0;
 };

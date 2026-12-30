@@ -49,8 +49,8 @@ const entries_of := fn($fingerprint: u64) -> Slice(*router.Entry) {
             return .some(script_answer(exchange));
         }
         let status := switch sockets.upgrade(exchange, Page.{ fingerprint }) {
-            case .value(status) { status }
-            case .error(failure) { exchange.failed(failure) }
+            case .value(status): { status };
+            case .error(failure): { exchange.failed(failure) };
         };
         return .some(status);
     };

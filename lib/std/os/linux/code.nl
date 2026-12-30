@@ -84,35 +84,35 @@ pub const descriptor := fn(result: s32) -> Result(s32, Refused) {
 /// What `number` says, for a log line.
 pub const reason := fn(number: s32) -> String {
     return switch number {
-        case NOT_PERMITTED { "not permitted" }
-        case NO_ENTRY { "no such file" }
-        case NO_PROCESS { "no such process" }
-        case INTERRUPTED { "interrupted by a signal" }
-        case INPUT_OUTPUT { "input or output failed" }
-        case NO_CHILD { "no such child" }
-        case WOULD_BLOCK { "not ready, or no more processes allowed" }
-        case NO_MEMORY { "out of memory" }
-        case DENIED { "permission denied" }
-        case BUSY { "in use" }
-        case EXISTS { "already there" }
-        case OTHER_DEVICE { "on another file system" }
-        case NO_DEVICE { "no such device" }
-        case NOT_DIRECTORY { "not a directory" }
-        case IS_DIRECTORY { "a directory" }
-        case INVALID { "invalid argument" }
-        case FILES_SYSTEM { "the system has too many files open" }
-        case FILES_PROCESS { "this process has too many files open" }
-        case FILE_TOO_LARGE { "file too large" }
-        case NO_SPACE { "no space left" }
-        case READ_ONLY { "read-only file system" }
-        case BROKEN_PIPE { "nobody reads the pipe" }
-        case NAME_TOO_LONG { "name too long" }
-        case NO_SUCH_CALL { "not offered by this kernel" }
-        case NOT_EMPTY { "directory not empty" }
-        case LINK_LOOP { "too many links or levels" }
-        case ILLEGAL_SEQUENCE { "a name that is not UTF-8" }
-        case NOT_SUPPORTED { "not supported here" }
-        case QUOTA { "quota used up" }
-        case _ { "refused by the system" }
+        case NOT_PERMITTED: { "not permitted" };
+        case NO_ENTRY: { "no such file" };
+        case NO_PROCESS: { "no such process" };
+        case INTERRUPTED: { "interrupted by a signal" };
+        case INPUT_OUTPUT: { "input or output failed" };
+        case NO_CHILD: { "no such child" };
+        case WOULD_BLOCK: { "not ready, or no more processes allowed" };
+        case NO_MEMORY: { "out of memory" };
+        case DENIED: { "permission denied" };
+        case BUSY: { "in use" };
+        case EXISTS: { "already there" };
+        case OTHER_DEVICE: { "on another file system" };
+        case NO_DEVICE: { "no such device" };
+        case NOT_DIRECTORY: { "not a directory" };
+        case IS_DIRECTORY: { "a directory" };
+        case INVALID: { "invalid argument" };
+        case FILES_SYSTEM: { "the system has too many files open" };
+        case FILES_PROCESS: { "this process has too many files open" };
+        case FILE_TOO_LARGE: { "file too large" };
+        case NO_SPACE: { "no space left" };
+        case READ_ONLY: { "read-only file system" };
+        case BROKEN_PIPE: { "nobody reads the pipe" };
+        case NAME_TOO_LONG: { "name too long" };
+        case NO_SUCH_CALL: { "not offered by this kernel" };
+        case NOT_EMPTY: { "directory not empty" };
+        case LINK_LOOP: { "too many links or levels" };
+        case ILLEGAL_SEQUENCE: { "a name that is not UTF-8" };
+        case NOT_SUPPORTED: { "not supported here" };
+        case QUOTA: { "quota used up" };
+        case _: { "refused by the system" };
     };
 };

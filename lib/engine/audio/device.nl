@@ -162,11 +162,11 @@ const sdl_start := fn(device: *mut Device, mixing: *mut mixer.Mixer) -> Result(v
     };
     // Sound plays without its spans as well.
     own.playing.track = switch profile.ReservedTrack.create("audio") {
-        case .value(track) { .some(track) }
-        case .error(failure) {
+        case .value(track): { .some(track) };
+        case .error(failure): {
             log.warn("the device's thread has no track for its spans", .{ reason = failure });
             .none
-        }
+        };
     };
     let quiet := arenas.context_make();
     let spec: sdl.SDL_AudioSpec = .{

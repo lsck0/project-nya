@@ -8,9 +8,9 @@
 //! // at the tick's end, after `flush`
 //! for stamped in happened.deliver() {
 //!     switch stamped.event {
-//!         case .hit(hit) { sparks_start(hit); }
-//!         case .died(actor) { quest_advance(actor); }
-//!         case .stage_done(stage) { stage_next(stage); }
+//!         case .hit(hit): { sparks_start(hit); };
+//!         case .died(actor): { quest_advance(actor); };
+//!         case .stage_done(stage): { stage_next(stage); };
 //!     }
 //! }
 //! ```

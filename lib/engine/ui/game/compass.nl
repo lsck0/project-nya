@@ -311,15 +311,15 @@ const cell_show := fn(interface: *mut Interface($State, $presenter), options: *S
     }
     let style := &interface.look().style;
     switch mark.content {
-        case .cardinal(index) {
+        case .cardinal(index): {
             interface.label(options.cardinals[index], style.text_dim);
-        }
-        case .marker(index) {
+        };
+        case .marker(index): {
             let marker := &options.markers[index];
             let label := marker.color.or(style.text.normal);
             let colors: DetailColors = .{ label, distance = style.text_dim };
             details_show(interface, marker.icon, marker.label, marker.distance, colors);
-        }
+        };
     }
     interface.panel_end();
 };

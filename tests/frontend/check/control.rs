@@ -148,9 +148,9 @@ fn a_loop_and_a_labelled_block_give_what_leaves_them() {
         "    loop limit none { return 1; }\n",
         "    loop:outer limit iterations small { loop { continue outer; } }\n",
         "    return block:found { loop { break found count; } };\n",
-        "    return block:found { switch flag { case true { break found 1; } case false {} } 2 };\n",
+        "    return block:found { switch flag { case true: { break found 1; }; case false: {}; } 2 };\n",
         "    block:early { break early; }\n    return 1;\n",
-        "    block:early { switch flag { case true { break early 4; } case false {} } }\n    return 1;\n",
+        "    block:early { switch flag { case true: { break early 4; }; case false: {}; } }\n    return 1;\n",
         "    let nothing: void = block:early { break early; };\n    return 1;\n",
         "    let found := block:found { break found leave(); };\n",
     ] {
@@ -171,7 +171,7 @@ fn a_loop_and_a_labelled_block_give_what_leaves_them() {
         ("    loop limit iterations flag {}\n", "N0009", 1),
         ("    count\n", "N0040", 1),
         ("    leeave();\n", "N0008", 1),
-        ("    switch flag { case true { leeave(); } case false { return 1; } }\n", "N0008", 1),
+        ("    switch flag { case true: { leeave(); }; case false: { return 1; }; }\n", "N0008", 1),
         ("    return { leeave(); };\n", "N0008", 1),
         ("    let found := { leeave(); };\n    return found;\n", "N0008", 1),
     ] {
@@ -198,14 +198,15 @@ fn a_break_whose_value_ends_the_path_below_its_top_reaches_nothing() {
     };
     assert_eq!(codes("    let found: u32 = block:a { break a same(leave()); };\n"), []);
     assert_eq!(codes("    let found := block:a { break a same(same(leave())); };\n"), []);
-    let arrives = "    let found: u32 = block:a {\n        switch flag {\n            case true { break a same(leave()); }\n            \
-                   case false { break a 1; }\n        }\n    };\n";
+    let arrives = "    let found: u32 = block:a {\n        switch flag {\n            case true: { break a same(leave()); };\n            \
+                   case false: { break a 1; };\n        }\n    };\n";
     assert_eq!(codes(arrives), [("N0016".to_owned(), 16)]);
 }
 
 #[test]
 fn a_limit_gives_its_type_to_each_value_of_a_block() {
-    for bound in ["({ 3 })", "(switch flag { case true { 3 } case false { 4 } })", "(block:a { break a 3; })", "small"]
+    for bound in
+        ["({ 3 })", "(switch flag { case true: { 3 }; case false: { 4 }; })", "(block:a { break a 3; })", "small"]
     {
         body_checks(&format!("    loop limit iterations {bound} {{ break; }}\n    return 1;\n"));
     }
@@ -429,5 +430,18 @@ fn an_assignment_to_a_condition_is_one_error() {
         );
         let (_, code, diagnostics) = check_run(&platform, source.as_bytes());
         assert_eq!((code, codes_and_lines(&diagnostics)), (1, vec![("N0034".to_owned(), 6)]), "{diagnostics:?}");
+    }
+}
+
+/// An `=` in a condition is one error at the `=`, a `let` before it included, R-269, R-276.
+#[test]
+fn r276_an_assignment_behind_a_let_in_a_condition_is_one_error() {
+    for condition in [
+        "let .counted(n) := sample and flag = true",
+        "let .counted(n) := sample and n <= 1 = true",
+        "flag and let .counted(n) := sample = sample",
+        "let .counted(n) := sample and let .marked(m) := sample = sample",
+    ] {
+        body_error(&format!("    if {condition} {{}}\n    return 1;\n"), "N0003", 1);
     }
 }

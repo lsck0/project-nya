@@ -162,7 +162,7 @@ pub const Diagnostics := struct {
 /// and exits 64.
 pub const parse := fn(T: type) -> T {
     switch line_parse(T, context.environment.arguments) {
-        case .value((options, reading)) {
+        case .value((options, reading)): {
             // Before anything can fail, so a report always has it.
             crash.note("command line", command_line());
             if let .some(diagnostics) := reading.diagnostics {
@@ -174,11 +174,11 @@ pub const parse := fn(T: type) -> T {
                 random_seed(diagnostics.seed);
             }
             return options;
-        }
-        case .error(.usage(usage)) {
+        };
+        case .error(.usage(usage)): {
             log.debug("usage error", .{ kind = usage.kind, flag = usage.flag });
             exit(usage);
-        }
+        };
     }
 };
 
@@ -248,9 +248,9 @@ pub const Value := struct {
 /// `-count 3 (argument 2)`, `-scale 5 (environment SCALE)`, `-name "nya" (default)`.
 pub const Value.format := fn(value: *Value, out: *mut io.Writer, _: text.Options) -> Result(void, error.Error) {
     let origin := switch value.source {
-        case .default { "default" }
-        case .environment(variable) { f"environment {variable}" }
-        case .line(argument) { f"argument {argument}" }
+        case .default: { "default" };
+        case .environment(variable): { f"environment {variable}" };
+        case .line(argument): { f"argument {argument}" };
     };
     out.write(value.flag)!;
     if value.written.count > 0 {
@@ -836,8 +836,8 @@ const enum_name := fn(value: $E) -> String {
 
 const default_describe := fn(value: *?$F) -> String {
     return switch *value {
-        case .some(inner) { default_describe(&inner) }
-        case .none { "" }
+        case .some(inner): { default_describe(&inner) };
+        case .none: { "" };
     };
 };
 
@@ -1042,8 +1042,8 @@ const is_name := fn(name: String) -> b8 {
     let is_plain_word := name.bytes()
         |> iter.all(
             fn(byte) switch *byte {
-                case 'a' ..= 'z', 'A' ..= 'Z', '0' ..= '9', '_', '-', '.' { true }
-                case _ { false }
+                case 'a' ..= 'z', 'A' ..= 'Z', '0' ..= '9', '_', '-', '.': { true };
+                case _: { false };
             },
         );
     return is_plain_word and name.count > 0 and not text.starts_with(name, "-");
@@ -1150,8 +1150,8 @@ const is_flag_name := fn(name: String) -> b8 {
         return false;
     }
     return switch name.bytes()[0] {
-        case 'a' ..= 'z', 'A' ..= 'Z', '_', '-', 0x80 ..= 0xFF { true }
-        case _ { false }
+        case 'a' ..= 'z', 'A' ..= 'Z', '_', '-', 0x80 ..= 0xFF: { true };
+        case _: { false };
     };
 };
 
@@ -1175,7 +1175,7 @@ const line_scan := fn(reading: *mut Reading) -> Result(void, union { usage: Usag
             continue;
         }
         switch if flags_ended { .plain } else { word_read(word) } {
-            case .plain {
+            case .plain: {
                 let node := reading.line.node();
                 if flags_ended and let .some(parameter) := trailing_find(node) {
                     index = positional_take(reading, parameter, at)!;
@@ -1209,8 +1209,8 @@ const line_scan := fn(reading: *mut Reading) -> Result(void, union { usage: Usag
                 if not parameter.repeated {
                     position += 1;
                 }
-            }
-            case .plus(name) {
+            };
+            case .plus(name): {
                 let parameter := flag_find(reading, at, name)!;
                 let implied: ?String = if parameter.kind == .boolean { .some("true") } else { parameter.plus };
                 if parameter.kind == .counter {
@@ -1220,8 +1220,8 @@ const line_scan := fn(reading: *mut Reading) -> Result(void, union { usage: Usag
                 } else {
                     return .error(.usage(value_missing(reading, parameter, at)));
                 }
-            }
-            case .flag(flag) {
+            };
+            case .flag(flag): {
                 let parameter := flag_find(reading, at, flag.name)!;
                 if parameter.kind == .bare {
                     if not flag.ignored {
@@ -1248,7 +1248,7 @@ const line_scan := fn(reading: *mut Reading) -> Result(void, union { usage: Usag
                     continue;
                 }
                 use_push(reading, use);
-            }
+            };
         }
     }
 };
@@ -1384,8 +1384,8 @@ const environment_read := fn(reading: *mut Reading) {
 
 const is_on_line := fn(reading: *Reading, used: *Given) -> b8 {
     return switch used.active {
-        case .some(index) { reading.assignments[index].argument is .some(_) }
-        case .none { false }
+        case .some(index): { reading.assignments[index].argument is .some(_) };
+        case .none: { false };
     };
 };
 
@@ -1528,8 +1528,8 @@ const flag_find := fn(reading: *Reading, at: u64, name: String) -> Result(*Param
         bare = before;
     }
     let suggestion: ?String = switch closest(bare, names.items) {
-        case .some(found) { .some(f"-{found}") }
-        case .none { .none }
+        case .some(found): { .some(f"-{found}") };
+        case .none: { .none };
     };
     let told := argument_told(reading, at);
     let message := f"{reading.line.path} has no flag `{told}`";
@@ -1628,11 +1628,11 @@ requires T: Structure and T != Slice(*String)
 const clause_broken := fn(T: type, reading: *Reading, parts: *convert.Parts(T)) -> Usage {
     let path := reading.line.path;
     let message := switch convert.broken(T, parts) {
-        case .some(entry) {
+        case .some(entry): {
             let rule := meta.source(entry);
             f"{path} needs `{rule}`"
-        }
-        case .none { f"{path} does not take these values together" }
+        };
+        case .none: { f"{path} does not take these values together" };
     };
     return usage_make(reading, .invalid, "", .none, message, .none);
 };
@@ -1712,9 +1712,9 @@ const value_describe := fn(reading: *Reading, depth: u64, name: String, role: Ro
     let mut cursors: u64[] = .{};
     for used in reading.given.items {
         let is_part := switch role {
-            case .flatten { contains(used.parameter.bundles, name) }
-            case .one_of { used.parameter.alternative_of == name }
-            case _ { used.parameter.name == name }
+            case .flatten: { contains(used.parameter.bundles, name) };
+            case .one_of: { used.parameter.alternative_of == name };
+            case _: { used.parameter.name == name };
         };
         if is_part {
             push(&mut cursors, used.first);
@@ -1736,8 +1736,8 @@ const value_describe := fn(reading: *Reading, depth: u64, name: String, role: Ro
             push(&mut words, if parameter.secret { REDACTED } else { word_shown(*word) });
         }
         value.source = switch use.argument {
-            case .some(argument) { .line(argument) }
-            case .none { .environment(parameter.environment) }
+            case .some(argument): { .line(argument) };
+            case .none: { .environment(parameter.environment) };
         };
     }
     if words.items.count > 0 {
@@ -1924,9 +1924,9 @@ const word_value := fn(F: type, reading: *Reading, use: *Assignment, word: Strin
 requires F == b8
 {
     return switch word {
-        case "true" { .value(true) }
-        case "false" { .value(false) }
-        case _ { .error(.usage(value_wrong(reading, use, word, ""))) }
+        case "true": { .value(true) };
+        case "false": { .value(false) };
+        case _: { .error(.usage(value_wrong(reading, use, word, ""))) };
     };
 };
 
@@ -1951,8 +1951,8 @@ const word_value := fn(F: type, reading: *Reading, use: *Assignment, word: Strin
 requires F: Parseable and F != String and is_plain(F)
 {
     return switch F.parse(word) {
-        case .value(value) { .value(value) }
-        case .error(reason) { .error(.usage(value_wrong(reading, use, word, f", {reason:?}"))) }
+        case .value(value): { .value(value) };
+        case .error(reason): { .error(.usage(value_wrong(reading, use, word, f", {reason:?}"))) };
     };
 };
 
@@ -2005,8 +2005,8 @@ const word_shown := fn(word: String) -> String {
         and word.bytes()
         |> iter.all(
             fn(byte) switch *byte {
-                case 'a' ..= 'z', 'A' ..= 'Z', '0' ..= '9', '_', '-', '+', '.', '/', ':', '=', ',', '@', '%' { true }
-                case _ { false }
+                case 'a' ..= 'z', 'A' ..= 'Z', '0' ..= '9', '_', '-', '+', '.', '/', ':', '=', ',', '@', '%': { true };
+                case _: { false };
             },
         );
     return if is_plain_word { word } else { quoted(word, .shell) };
@@ -2054,12 +2054,12 @@ const usage_make := fn(
     suggestion: ?String,
 ) -> Usage {
     let pointed := switch argument {
-        case .some(at) { line_pointed(reading, at) }
-        case .none { "" }
+        case .some(at): { line_pointed(reading, at) };
+        case .none: { "" };
     };
     let offered := switch suggestion {
-        case .some(name) { f"closest: {name}\n" }
-        case .none { "" }
+        case .some(name): { f"closest: {name}\n" };
+        case .none: { "" };
     };
     let whole := f"{message}\n{pointed}{offered}{usage_line(&reading.line)}";
     return .{ kind, flag = long_kept(flag), argument, message = long_kept(whole) };
@@ -2169,26 +2169,26 @@ const parameter_text := fn(parameter: *Parameter) -> String {
         return joined(names.items, " ");
     }
     switch parameter.kind {
-        case .bare {
+        case .bare: {
             return f"-{parameter.name}";
-        }
-        case .counter {
+        };
+        case .counter: {
             return f"+{parameter.name}";
-        }
-        case .boolean {
+        };
+        case .boolean: {
             if parameter.required {
                 return f"-{parameter.name} <true|false>";
             }
             return if parameter.default_text == "true" { f"-{parameter.name} false" } else { f"+{parameter.name}" };
-        }
-        case .value {
+        };
+        case .value: {
             let mut out := text.Buffer.create(context.temporary);
             append(&mut out, f"-{parameter.name}");
             for _ in 0 .. parameter.count {
                 append(&mut out, f" <{parameter.expected}>");
             }
             return out.view();
-        }
+        };
     }
 };
 
@@ -2221,9 +2221,9 @@ const styled := fn(part: String, style: Style, color: b8) -> String {
         return part;
     }
     let code := switch style {
-        case .heading { "1;4" }
-        case .name { "1" }
-        case .wrong { "1;31" }
+        case .heading: { "1;4" };
+        case .name: { "1" };
+        case .wrong: { "1;31" };
     };
     return f"\u{1b}[{code}m{part}\u{1b}[0m";
 };
@@ -2417,10 +2417,10 @@ const roff_escaped := fn(part: String) -> String {
         append(&mut out, if text.starts_with(written, ".") or text.starts_with(written, "'") { "\\&" } else { "" });
         for character in written {
             switch character {
-                case '\\' { append(&mut out, "\\e"); }
-                case '-' { append(&mut out, "\\-"); }
-                case '"' { append(&mut out, "\\(dq"); }
-                case _ { append_character(&mut out, character); }
+                case '\\': { append(&mut out, "\\e"); };
+                case '-': { append(&mut out, "\\-"); };
+                case '"': { append(&mut out, "\\(dq"); };
+                case _: { append_character(&mut out, character); };
             }
         }
     }
@@ -2543,13 +2543,13 @@ const completions_text := fn(line: *Line, shell: Shell) -> String {
     let name := identifier_make(line.program);
     let program := quoted(line.program, .shell);
     switch shell {
-        case .bash {
+        case .bash: {
             shell_table(&mut out, name, places.items);
             template_append(&mut out, WALK_LINES[..], name);
             template_append(&mut out, BASH_LINES[..], name);
             append(&mut out, f"complete -F _{name} {program}\n");
-        }
-        case .zsh {
+        };
+        case .zsh: {
             // The line takes no quotes. A name that needs some, which only the file's own name can be, is completed
             // where the script is sourced.
             if is_name(line.program) {
@@ -2561,8 +2561,8 @@ const completions_text := fn(line: *Line, shell: Shell) -> String {
             // The script is a file of `fpath`, run as the function, or sourced.
             let define := f"compdef _{name} {program}";
             append(&mut out, f"if [[ $funcstack[1] == _{name} ]]; then _{name} \"$@\"; else {define}; fi\n");
-        }
-        case .nushell {
+        };
+        case .nushell: {
             let completer := quoted(f"nu-complete {line.program}", .nushell);
             append(&mut out, f"def {completer} [context: string] {{\n    let table = {{\n");
             for place in places.items {
@@ -2578,7 +2578,7 @@ const completions_text := fn(line: *Line, shell: Shell) -> String {
                 let command := quoted(f"{prefix}{line.program}", .nushell);
                 append(&mut out, f"export extern {command} [...words: string@{completer}]\n");
             }
-        }
+        };
     }
     return out.view();
 };
@@ -2651,13 +2651,13 @@ const shell_table := fn(out: *mut text.Buffer, name: String, places: Slice(*Comp
 /// A hint as the scripts name it, and its pattern in quotes.
 const hint_text := fn(hint: Hint, quoting: Quoting) -> (String, String) {
     return switch hint {
-        case .automatic, .nothing { ("", "''") }
-        case .files { ("files", "''") }
-        case .directories { ("directories", "''") }
-        case .pattern(glob) { ("pattern", quoted(glob, quoting)) }
-        case .programs { ("programs", "''") }
-        case .users { ("users", "''") }
-        case .hosts { ("hosts", "''") }
+        case .automatic, .nothing: { ("", "''") };
+        case .files: { ("files", "''") };
+        case .directories: { ("directories", "''") };
+        case .pattern(glob): { ("pattern", quoted(glob, quoting)) };
+        case .programs: { ("programs", "''") };
+        case .users: { ("users", "''") };
+        case .hosts: { ("hosts", "''") };
     };
 };
 
@@ -2721,8 +2721,8 @@ const identifier_make := fn(word: String) -> String {
     }
     for character in word {
         let part: char = switch character {
-            case 'a' ..= 'z', 'A' ..= 'Z', '0' ..= '9' { character }
-            case _ { '_' }
+            case 'a' ..= 'z', 'A' ..= 'Z', '0' ..= '9': { character };
+            case _: { '_' };
         };
         append_character(&mut out, part);
     }

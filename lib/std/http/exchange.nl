@@ -116,8 +116,8 @@ pub const Exchange.create := fn(options: ExchangeOptions) -> Exchange {
             tracing.Parent.create()
         };
     let id := switch options.id {
-        case .some(given) { given }
-        case .none { message.RequestId.create() }
+        case .some(given): { given };
+        case .none: { message.RequestId.create() };
     };
     return .{
         request = options.request,
@@ -208,30 +208,30 @@ pub const Exchange.body := fn(
 ) -> Result(T, union { refused: Refused; out_of_memory; }) {
     @trace("http.decode") {
         return switch exchange.request.read(exchange.memory, T) {
-            case .value(value) { .value(value) }
-            case .error(.out_of_memory) { .error(.out_of_memory) }
-            case .error(.missing) { .error(exchange.refusal_note(.bad_request, "this route needs a body")) }
-            case .error(.coded) {
+            case .value(value): { .value(value) };
+            case .error(.out_of_memory): { .error(.out_of_memory) };
+            case .error(.missing): { .error(exchange.refusal_note(.bad_request, "this route needs a body")) };
+            case .error(.coded): {
                 .error(
                     exchange.refusal_note(.unsupported_media_type, "the body has to come without a Content-Encoding"),
                 )
-            }
-            case .error(.unsupported(_)) {
+            };
+            case .error(.unsupported(_)): {
                 .error(
                     exchange.refusal_note(
                         .unsupported_media_type,
                         "the body has to be application/json, application/nya or a form",
                     ),
                 )
-            }
-            case .error(.malformed(wrong)) {
+            };
+            case .error(.malformed(wrong)): {
                 if wrong.field.count == 0 {
                     .error(exchange.refusal_note(.bad_request, wrong.message))
                 } else {
                     exchange.field_note(wrong.field, wrong.message);
                     .error(exchange.refusal_note(.bad_request, f"'{wrong.field}' {wrong.message}"))
                 }
-            }
+            };
         };
     }
 };
@@ -376,8 +376,8 @@ pub const Exchange.ranged := fn(
     etag: String,
 ) -> message.Status {
     return switch exchange.ranged_write(content, media_type, etag) {
-        case .value(status) { status }
-        case .error(failure) { exchange.failed(failure) }
+        case .value(status): { status };
+        case .error(failure): { exchange.failed(failure) };
     };
 };
 
@@ -388,19 +388,19 @@ const Exchange.ranged_write := fn(
     etag: String,
 ) -> Result(message.Status, error.Error) {
     let status: message.Status = switch exchange.request.range(content.count, etag) {
-        case .whole {
+        case .whole: {
             exchange.response.view(content, media_type)!;
             .ok
-        }
-        case .partial(range) {
+        };
+        case .partial(range): {
             exchange.partial_write(
                 content[range.offset .. range.offset + range.size],
                 range,
                 content.count,
                 media_type,
             )!
-        }
-        case .unsatisfiable { exchange.range_refuse(content.count)! }
+        };
+        case .unsatisfiable: { exchange.range_refuse(content.count)! };
     };
     exchange.response.header_set("Accept-Ranges", "bytes")!;
     return .value(status);
@@ -418,8 +418,8 @@ pub const Exchange.partial := fn(
 requires window.count == range.size and range.offset + range.size <= size
 {
     let status := switch exchange.partial_write(window, range, size, media_type) {
-        case .value(status) { status }
-        case .error(failure) { return exchange.failed(failure); }
+        case .value(status): { status };
+        case .error(failure): { return exchange.failed(failure); };
     };
     if let .error(failure) := exchange.response.header_set("Accept-Ranges", "bytes") {
         return exchange.failed(failure);

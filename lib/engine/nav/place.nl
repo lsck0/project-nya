@@ -331,10 +331,10 @@ pub const Errand.tick := fn(
 ) -> Result(f32x3, ErrandError) {
     let still: f32x3 = .{ 0.0, 0.0, 0.0 };
     switch errand.goal {
-        case .stand {
+        case .stand: {
             return still;
-        }
-        case .go_to(name) {
+        };
+        case .go_to(name): {
             if errand.state == .arrived {
                 return still;
             }
@@ -342,8 +342,8 @@ pub const Errand.tick := fn(
                 return if errand.stop() { .error(.unknown_place(name)) } else { .value(still) };
             };
             return errand.go_to(route, place, ground, position);
-        }
-        case .follow(name) {
+        };
+        case .follow(name): {
             if errand.state == .arrived {
                 return still;
             }
@@ -352,13 +352,13 @@ pub const Errand.tick := fn(
             };
             errand.state = .moving;
             return errand.follow(lane, position);
-        }
-        case .stay_in(name) {
+        };
+        case .stay_in(name): {
             let .some(place) := places.place_hinted(name, &mut route.name_index) else {
                 return if errand.stop() { .error(.unknown_place(name)) } else { .value(still) };
             };
             return errand.stay_in(place, position);
-        }
+        };
     }
 };
 
@@ -422,9 +422,9 @@ const ErrandRoute.holds_for := fn(route: *ErrandRoute, ground: ?*mut Ground, goa
         return true;
     };
     return switch refusal {
-        case .start_off_ground(_), .out_of_memory { false }
-        case .refused(why) { not (why is .out_of_memory) }
-        case .goal_off_ground(_), .islands_apart(_) { true }
+        case .start_off_ground(_), .out_of_memory: { false };
+        case .refused(why): { not (why is .out_of_memory) };
+        case .goal_off_ground(_), .islands_apart(_): { true };
     };
 };
 
@@ -441,12 +441,12 @@ const ErrandRoute.plan := fn(route: *mut ErrandRoute, ground: ?*mut Ground, from
     let mark := scratch.scope_begin();
     defer scratch.scope_end(mark);
     switch land.path_toward(scratch, from, to) {
-        case .value(found) {
+        case .value(found): {
             corners_keep(route, found.corners);
             let end := found.corners[found.corners.count - 1];
             route.is_partial = math.length(across(end - to)) > near;
-        }
-        case .error(refusal) { route.refusal = .some(refusal); }
+        };
+        case .error(refusal): { route.refusal = .some(refusal); };
     }
 };
 

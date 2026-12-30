@@ -164,8 +164,8 @@ const Pair := struct(T: type) {
 
 const weight_of := fn(value: $T) -> s8 {
     return switch meta.tag_find(T, Label) {
-        case .some(label) { label.weight }
-        case .none { 0 }
+        case .some(label): { label.weight };
+        case .none: { 0 };
     };
 };
 
@@ -199,8 +199,8 @@ const Bounds := struct { maximum: u32; };
 
 const maximum_or := fn(bounds: ?Bounds) -> u32 {
     return switch bounds {
-        case .some(found) { found.maximum }
-        case .none { 0 }
+        case .some(found): { found.maximum };
+        case .none: { 0 };
     };
 };
 

@@ -104,10 +104,10 @@ pub const sql := fn(source_literal: meta.Literal) -> meta.Code {
         meta.fail_at(written, offset, message);
     }
     let answer := switch checked(&template) {
-        case .value(answer) { answer }
-        case .error(.fault(wrong)) {
+        case .value(answer): { answer };
+        case .error(.fault(wrong)): {
             meta.fail_at(written, template.literal_offset(wrong.offset, written), wrong.message)
-        }
+        };
     };
     // SQLite gets the edited text, so that is what must be SQL. It is also the one constant the literal expands to,
     // and each hole fills one slot of a fixed array on the stack.
@@ -208,8 +208,8 @@ const text_edited := fn(source: String, start: u64, end: u64, edits: Slice(*chec
 /// `value: T` is where the compiler holds the hole to its column's type, so a mismatch stands at the hole.
 const hole_bound := fn(T: type, value: T, $is_secret: b8) -> queries.Parameter {
     let stored := switch model.value_write(&value) {
-        case .value(written) { written }
-        case .error(.mismatch) { meta.trap(.unreachable, "an enum's number without a name in a query") }
+        case .value(written): { written };
+        case .error(.mismatch): { meta.trap(.unreachable, "an enum's number without a name in a query") };
     };
     return .{ value = stored, is_secret = is_secret or queries.is_secret(T) };
 };

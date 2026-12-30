@@ -135,9 +135,9 @@ pub const class_of := fn(character: u32) -> Class {
 /// Rule X9.
 pub const Class.is_removed := fn(class: Class) -> b8 {
     return switch class {
-        case .right_embedding, .left_embedding, .right_override, .left_override { true }
-        case .pop_embedding, .boundary_neutral { true }
-        case _ { false }
+        case .right_embedding, .left_embedding, .right_override, .left_override: { true };
+        case .pop_embedding, .boundary_neutral: { true };
+        case _: { false };
     };
 };
 
@@ -147,17 +147,17 @@ const Class.is_isolate := fn(class: Class) -> b8 {
 
 const Class.is_neutral := fn(class: Class) -> b8 {
     return switch class {
-        case .paragraph_separator, .segment_separator, .white_space, .other_neutral, .pop_isolate { true }
-        case _ { class.is_isolate() }
+        case .paragraph_separator, .segment_separator, .white_space, .other_neutral, .pop_isolate: { true };
+        case _: { class.is_isolate() };
     };
 };
 
 /// `other_neutral` for one that says nothing.
 const Class.strong := fn(class: Class) -> Class {
     return switch class {
-        case .left { .left }
-        case .right, .arabic_letter, .european_number, .arabic_number { .right }
-        case _ { .other_neutral }
+        case .left: { .left };
+        case .right, .arabic_letter, .european_number, .arabic_number: { .right };
+        case _: { .other_neutral };
     };
 };
 
@@ -185,9 +185,9 @@ const bracket_of := fn(character: u32) -> ?Bracket {
 /// The two angle brackets that are canonically the CJK ones, which rule BD16 pairs them with.
 const bracket_canonical := fn(character: u32) -> u32 {
     return switch character {
-        case 0x2329 { 0x3008 }
-        case 0x232A { 0x3009 }
-        case _ { character }
+        case 0x2329: { 0x3008 };
+        case 0x232A: { 0x3009 };
+        case _: { character };
     };
 };
 
@@ -221,9 +221,9 @@ requires characters.count <= CHARACTERS_MAX
     }
     line.isolates_match();
     line.paragraph = switch direction {
-        case .left_to_right { 0 }
-        case .right_to_left { 1 }
-        case .automatic { line.paragraph_level(0 .. count) }
+        case .left_to_right: { 0 };
+        case .right_to_left: { 1 };
+        case .automatic: { line.paragraph_level(0 .. count) };
     };
     line.explicit_resolve();
     line.sequences_resolve();
@@ -314,7 +314,7 @@ const Line.explicit_resolve := fn(line: *mut Line) {
         let has_room := isolates_over == 0 and embeddings_over == 0;
         line.explicit[index] = last.level;
         switch class {
-            case .right_embedding, .left_embedding, .right_override, .left_override {
+            case .right_embedding, .left_embedding, .right_override, .left_override: {
                 let is_leftward := class == .right_embedding or class == .right_override;
                 let level := level_next(last.level, is_leftward);
                 if level <= DEPTH_MAX and has_room {
@@ -335,8 +335,8 @@ const Line.explicit_resolve := fn(line: *mut Line) {
                 } else if isolates_over == 0 {
                     embeddings_over += 1;
                 }
-            }
-            case .right_isolate, .left_isolate, .first_strong_isolate {
+            };
+            case .right_isolate, .left_isolate, .first_strong_isolate: {
                 if last.override != .other_neutral {
                     line.classes[index] = last.override;
                 }
@@ -354,8 +354,8 @@ const Line.explicit_resolve := fn(line: *mut Line) {
                 } else {
                     isolates_over += 1;
                 }
-            }
-            case .pop_isolate {
+            };
+            case .pop_isolate: {
                 if isolates_over > 0 {
                     isolates_over -= 1;
                 } else if isolates_open > 0 {
@@ -371,23 +371,23 @@ const Line.explicit_resolve := fn(line: *mut Line) {
                 if around.override != .other_neutral {
                     line.classes[index] = around.override;
                 }
-            }
-            case .pop_embedding {
+            };
+            case .pop_embedding: {
                 if isolates_over == 0 and embeddings_over > 0 {
                     embeddings_over -= 1;
                 } else if isolates_over == 0 and not last.is_isolate and stack.count >= 2 {
                     stack.truncate(stack.count - 1);
                 }
-            }
-            case .paragraph_separator {
+            };
+            case .paragraph_separator: {
                 line.explicit[index] = line.paragraph;
-            }
-            case .boundary_neutral {}
-            case _ {
+            };
+            case .boundary_neutral: {};
+            case _: {
                 if last.override != .other_neutral {
                     line.classes[index] = last.override;
                 }
-            }
+            };
         }
     }
 };
@@ -528,16 +528,16 @@ const Line.sequence_resolve := fn(line: *mut Line, sequence: Slice(*u16)) {
     strong = edge_start;
     for index in 0 .. count {
         switch classes[index] {
-            case .european_separator, .european_terminator, .common_separator {
+            case .european_separator, .european_terminator, .common_separator: {
                 classes[index] = .other_neutral;
-            }
-            case .left, .right {
+            };
+            case .left, .right: {
                 strong = classes[index];
-            }
-            case .european_number if strong == .left {
+            };
+            case .european_number if strong == .left: {
                 classes[index] = .left;
-            }
-            case _ {}
+            };
+            case _: {};
         }
     }
 
@@ -707,9 +707,9 @@ pub const has_right_to_left := fn(value: String, direction: Direction = .automat
         };
         at += found.count;
         switch class_of(found.value.value()) {
-            case .right, .arabic_letter, .arabic_number, .right_embedding { return true; }
-            case .right_override, .right_isolate, .first_strong_isolate { return true; }
-            case _ {}
+            case .right, .arabic_letter, .arabic_number, .right_embedding: { return true; };
+            case .right_override, .right_isolate, .first_strong_isolate: { return true; };
+            case _: {};
         }
     }
     return false;

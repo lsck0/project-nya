@@ -96,7 +96,7 @@ pub const Heap.create := fn(options: Options, site: meta.Location = meta.caller(
         created = create_early(options);
     }
     switch &mut created {
-        case .value(heap) {
+        case .value(heap): {
             let made: allocation.Made = .{
                 owner = .heap,
                 name = options.name,
@@ -108,12 +108,12 @@ pub const Heap.create := fn(options: Options, site: meta.Location = meta.caller(
             if allocation.IS_TRACKED {
                 allocation.opened(&mut heap.record, &made, heap.listing);
             }
-        }
-        case .error(_) {
+        };
+        case .error(_): {
             if allocation.IS_TRACKED {
                 allocation.creation_refused(.heap, options.name, options.capacity_bytes, site);
             }
-        }
+        };
     }
     return created;
 };

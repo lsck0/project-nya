@@ -137,8 +137,8 @@ pub const Wanted.of := fn(kind: *kinds.Kind, argument: Slice(*u8)) -> Wanted {
 /// By name, where the program may not have the kind.
 const Wanted.named := fn(name: String, argument: Slice(*u8)) -> Wanted {
     return switch kinds.find(name) {
-        case .some(kind) { Wanted.of(kind, argument) }
-        case .none { .{ kind = name, argument } }
+        case .some(kind): { Wanted.of(kind, argument) };
+        case .none: { .{ kind = name, argument } };
     };
 };
 
@@ -227,8 +227,8 @@ const met_again := fn(
     // Once it began, its argument is what the attempts work on.
     let is_untouched := there.state == .pending and there.claim == 0;
     let takes_over := switch unique {
-        case .replace(_), .debounce(_) { is_untouched }
-        case .no, .keep(_) { false }
+        case .replace(_), .debounce(_): { is_untouched };
+        case .no, .keep(_): { false };
     };
     if takes_over {
         // All of the second push but the end of its `longest`, which counts from the first.
@@ -276,9 +276,9 @@ const key_held := fn(kind: String, key: String) -> String {
 
 const match_key := fn(unique: *Unique) -> String {
     return switch unique {
-        case .no { "" }
-        case .keep(key), .replace(key) { *key }
-        case .debounce(debounce) { debounce.key }
+        case .no: { "" };
+        case .keep(key), .replace(key): { *key };
+        case .debounce(debounce): { debounce.key };
     };
 };
 
@@ -361,11 +361,11 @@ pub const kind_count := fn(store: *Store, name: String, counted: Counted) -> Res
 
 const ended_count := fn(state: State) -> Counted {
     return switch state {
-        case .done { .{ done = 1 } }
-        case .dead { .{ dead = 1 } }
-        case .expired { .{ expired = 1 } }
-        case .cancelled { .{ cancelled = 1 } }
-        case .pending, .running, .changed, .undoing { .{} }
+        case .done: { .{ done = 1 } };
+        case .dead: { .{ dead = 1 } };
+        case .expired: { .{ expired = 1 } };
+        case .cancelled: { .{ cancelled = 1 } };
+        case .pending, .running, .changed, .undoing: { .{} };
     };
 };
 
@@ -495,18 +495,18 @@ const look_soon := fn(store: *Store, run: JobId) -> Result(void, error.Error) {
 const ended_log := fn(row: *JobRow) {
     let id := s64.(row.id);
     switch row.state {
-        case .done {
+        case .done: {
             log.count("workflow.done", 1);
             log.debug("a job is done", .{ kind = row.kind, id, attempts = row.attempts });
-        }
-        case .dead {
+        };
+        case .dead: {
             log.count("workflow.dead", 1);
             log.error("a job is dead", .{ kind = row.kind, id, attempts = row.attempts, reason = row.last_error });
-        }
-        case _ {
+        };
+        case _: {
             log.count("workflow.dropped", 1);
             log.info("a job ended unfinished", .{ kind = row.kind, id, state = row.state, reason = row.last_error });
-        }
+        };
     }
 };
 
@@ -540,13 +540,13 @@ const children_open := fn(store: *Store, parent: JobId) -> Result(b8, error.Erro
 
 const cancel_row := fn(store: *Store, row: *mut JobRow, reason: String, now: time.Instant) -> Result(b8, error.Error) {
     switch row.state {
-        case .pending, .changed { end(store, row, .cancelled, reason, now)!; }
-        case .running {
+        case .pending, .changed: { end(store, row, .cancelled, reason, now)!; };
+        case .running: {
             row.is_cancel_asked = true;
             row.last_error = text.truncate(reason, model.ERROR_BYTES_MAX);
             store.workflow_jobs.update(row, .{ .is_cancel_asked, .last_error })!;
-        }
-        case .undoing, .done, .dead, .expired, .cancelled { return .value(false); }
+        };
+        case .undoing, .done, .dead, .expired, .cancelled: { return .value(false); };
     }
     return .value(true);
 };
@@ -579,10 +579,10 @@ pub const time_right := fn(store: *Store, row: *mut JobRow, now: time.Instant) -
     }
     row.wait_from = if row.state == .pending { .some(now) } else { .none };
     row.run_at = switch row.waits_for {
-        case .delay, .retry {
+        case .delay, .retry: {
             if row.is_dated { row.run_at } else { row.run_at.subtract_checked(ahead).or(now) }
-        }
-        case _ { now }
+        };
+        case _: { now };
     };
     if row.debounce_end != model.FAR {
         row.debounce_end = row.debounce_end.subtract_checked(ahead).or(now);
@@ -745,8 +745,8 @@ pub const Queue.retry := fn(
         fn[id, from](store, row, now) -> Result(void, error.Error) {
             let shown := s64.(id);
             switch row.state {
-                case .dead, .expired, .cancelled, .changed {}
-                case .undoing {
+                case .dead, .expired, .cancelled, .changed: {};
+                case .undoing: {
                     if from is .some(_) {
                         return refused(
                             .undone,
@@ -754,8 +754,8 @@ pub const Queue.retry := fn(
                         );
                     }
                     return undo_retry(store, id, now);
-                }
-                case _ { return refused(.not_ended, f"job {shown} is {row.state}, and only an ended one runs again"); }
+                };
+                case _: return refused(.not_ended, f"job {shown} is {row.state}, and only an ended one runs again");
             }
             let undone := orm.where(UndoRow, .job, .equal, id).where(.is_begun, .equal, true);
             if store.workflow_undos.count(undone)! > 0 {
@@ -837,12 +837,12 @@ pub const Queue.forget := fn(
         fn[queue, id]() -> Result(void, error.Error) {
             let store := &queue.store;
             switch model.job_get(store, context.temporary, id) {
-                case .value(row) { forget_check(store, &row)!; }
-                case .error(failure) {
+                case .value(row): { forget_check(store, &row)!; };
+                case .error(failure): {
                     if failure.name != "unreadable" {
                         return .error(failure);
                     }
-                }
+                };
             }
             // Of these no version of the program makes something another one cannot read.
             let found := store.first(
@@ -962,9 +962,9 @@ const schedule_put := fn(
     };
     let mut row := ScheduleRow.{ name, kind, argument, is_declared, next };
     switch when {
-        case .never {}
-        case .every(gap) { row.every = *gap; }
-        case .cron(source) { row.cron = *source; }
+        case .never: {};
+        case .every(gap): { row.every = *gap; };
+        case .cron(source): { row.cron = *source; };
     }
     let .some(there) := store.workflow_schedules.find(context.temporary, name)! else {
         store.workflow_schedules.insert(&mut row)!;
@@ -1014,9 +1014,9 @@ const schedule_tend := fn(store: *Store, name: String, now: time.Instant) -> Res
     };
     let mut row := found;
     let is_tagged := switch kinds.find(row.kind) {
-        case .some(kind) { not (kind.policy.schedule is .never) }
+        case .some(kind): { not (kind.policy.schedule is .never) };
         // An older version of the program ran before a newer one, which has it.
-        case .none { true }
+        case .none: { true };
     };
     if row.is_declared and not is_tagged {
         store.workflow_schedules.delete(name)!;
@@ -1093,11 +1093,11 @@ pub const Hindrance := enum u8 {
 
 pub const Hindrance.words := fn(hindrance: Hindrance) -> String {
     return switch hindrance {
-        case .none { "nothing holds it up" }
-        case .unknown { "no kind of this program" }
-        case .newer { "a higher version of the program had it" }
-        case .paused { "its kind is paused" }
-        case .full { "as many of its kind run as may" }
+        case .none: { "nothing holds it up" };
+        case .unknown: { "no kind of this program" };
+        case .newer: { "a higher version of the program had it" };
+        case .paused: { "its kind is paused" };
+        case .full: { "as many of its kind run as may" };
     };
 };
 

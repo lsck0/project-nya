@@ -319,8 +319,8 @@ const Reading := union {
 
 const degrees := fn(reading: Reading) -> s32 {
     return switch reading {
-        case .celsius(amount), .kelvin(amount) { amount }
-        case .label(_) { 0 }
+        case .celsius(amount), .kelvin(amount): { amount };
+        case .label(_): { 0 };
     };
 };
 
@@ -647,8 +647,8 @@ const flipped := fn(side: Side) -> Side {
         return .right;
     }
     return switch side {
-        case .left { Side.right }
-        case .right { .left }
+        case .left: { Side.right };
+        case .right: { .left };
     };
 };
 ";

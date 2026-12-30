@@ -170,8 +170,8 @@ pub const Information.takes_secret := fn(information: *Information, given: *Give
         return false;
     };
     return switch *given {
-        case .words(words) { words_secret(information, words, is_secret) }
-        case .json(written) { members_secret(written, is_secret) }
+        case .words(words): { words_secret(information, words, is_secret) };
+        case .json(written): { members_secret(written, is_secret) };
     };
 };
 
@@ -228,16 +228,16 @@ const members_secret := fn(written: String, is_secret: fn(parameter: String, val
 /// The arguments for a log or for another's eyes, `<redacted>` where they may hold a secret.
 pub const Information.shown := fn(information: *Information, given: *Given) -> String {
     return switch *given {
-        case .words(words) {
+        case .words(words): {
             if information.is_secret is .some(_) and information.takes_secret(given) {
                 f"{information.name} {serde.REDACTED}"
             } else {
                 information.form.shown(words)
             }
-        }
-        case .json(written) {
+        };
+        case .json(written): {
             if information.takes_secret(given) { serde.REDACTED } else { text.truncate(written, 1024) }
-        }
+        };
     };
 };
 
@@ -526,13 +526,13 @@ const arguments_read := fn(
 ) -> Result(Arguments(target), Stopped) {
     let form := &INFORMATION[position].form;
     switch given {
-        case .words(words) {
+        case .words(words): {
             return switch form.read(Arguments(target), words) {
-                case .value(arguments) { .value(arguments) }
-                case .error(.usage(usage)) { .error(.usage(usage.message)) }
+                case .value(arguments): { .value(arguments) };
+                case .error(.usage(usage)): { .error(.usage(usage.message)) };
             };
-        }
-        case .json(written) {
+        };
+        case .json(written): {
             let source := if text.trim(written).count > 0 { written } else { "{}" };
             let read := serde.json_parse(
                 Arguments(target),
@@ -541,10 +541,10 @@ const arguments_read := fn(
                 .{ source = "arguments", absent = .fill },
             );
             return switch read {
-                case .value(arguments) { .value(arguments) }
-                case .error(failure) { .error(.usage(f"{failure}\n{form.usage()}")) }
+                case .value(arguments): { .value(arguments) };
+                case .error(failure): { .error(.usage(f"{failure}\n{form.usage()}")) };
             };
-        }
+        };
     }
 };
 

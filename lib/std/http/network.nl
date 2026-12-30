@@ -28,16 +28,16 @@ const v4_mapped := fn(octets: u8[4]) -> u8[16] {
 
 const bytes_of := fn(host: net.Host) -> u8[16] {
     return switch host {
-        case .v4(octets) { v4_mapped(octets) }
-        case .v6(address) { address.bytes }
+        case .v4(octets): { v4_mapped(octets) };
+        case .v6(address): { address.bytes };
     };
 };
 
 /// Reads `10.0.0.0/8` and `2001:db8::/32`. A host alone is the range of itself.
 pub const Network.parse := fn(source: String) -> Result(Network, NetworkError) {
     let (host_source, prefix_source) := switch text.cut(source, '/') {
-        case .some((before, after)) { (before, .some(after)) }
-        case .none { (source, .none) }
+        case .some((before, after)): { (before, .some(after)) };
+        case .none: { (source, .none) };
     };
     let .value(host) := net.Host.parse(host_source) else {
         return .error(.host_malformed);

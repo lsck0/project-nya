@@ -512,9 +512,9 @@ const Direction := enum {
 
 const classify := fn(direction: Direction) -> u32 {
     return switch direction {
-        case .north { 0 }
-        case .east { 1 }
-        case .south { 2 }
+        case .north: { 0 };
+        case .east: { 1 };
+        case .south: { 2 };
     };
 };
 "
@@ -536,9 +536,9 @@ const classify := fn(direction: Direction) -> u32 {
 
 const classify := fn(flag: b8) -> u32 {
     return switch flag {
-        case true { 0 }
-        case false { 1 }
-        case _ { 2 }
+        case true: { 0 };
+        case false: { 1 };
+        case _: { 2 };
     };
 };
 "
@@ -563,9 +563,9 @@ const classify := fn(flag: b8) -> u32 {
 {SIGNAL}
 const classify := fn(signal: Signal, strict: b8) -> u32 {{
     return switch signal {{
-        case .on(true) if strict {{ 0 }}
-        case .on(false) {{ 1 }}
-        case .off {{ 2 }}
+        case .on(true) if strict: {{ 0 }};
+        case .on(false): {{ 1 }};
+        case .off: {{ 2 }};
     }};
 }};
 "
@@ -598,9 +598,9 @@ const Pair := union {
 
 const classify := fn(pair: Pair) -> u32 {
     return switch pair {
-        case .both((true, _)) { 0 }
-        case .both((_, true)) { 1 }
-        case .neither { 2 }
+        case .both((true, _)): { 0 };
+        case .both((_, true)): { 1 };
+        case .neither: { 2 };
     };
 };
 "
@@ -624,8 +624,8 @@ const classify := fn(pair: Pair) -> u32 {
 {SIGNAL}
 const classify := fn(signal: Signal) -> u32 {{
     return switch signal {{
-        case .off, .on(_) {{ 0 }}
-        case _ {{ 1 }}
+        case .off, .on(_): {{ 0 }};
+        case _: {{ 1 }};
     }};
 }};
 "
@@ -657,11 +657,11 @@ const Event := union {
 
 const classify := fn(event: Event) -> u32 {
     return switch event {
-        case .key(.{ down = true, .. }) { 0 }
-        case .key(.{ down = false, repeat = true }) { 1 }
-        case .key(.{ down = false, repeat = false }) { 2 }
-        case .quit { 3 }
-        case .key(.{ repeat = true, .. }) { 4 }
+        case .key(.{ down = true, .. }): { 0 };
+        case .key(.{ down = false, repeat = true }): { 1 };
+        case .key(.{ down = false, repeat = false }): { 2 };
+        case .quit: { 3 };
+        case .key(.{ repeat = true, .. }): { 4 };
     };
 };
 "
@@ -687,8 +687,8 @@ const Outcome := union {
 
 const classify := fn(outcome: Outcome) -> u32 {
     return switch outcome {
-        case .done(true) { 0 }
-        case .done(false) { 1 }
+        case .done(true): { 0 };
+        case .done(false): { 1 };
     };
 };
 "
@@ -720,9 +720,9 @@ const Wrapper := union {{
 
 const classify := fn(wrapper: Wrapper) -> u32 {{
     return switch wrapper {{
-        case .inner(.on(_)) {{ 0 }}
-        case .inner(.off) {{ 1 }}
-        case .empty {{ 2 }}
+        case .inner(.on(_)): {{ 0 }};
+        case .inner(.off): {{ 1 }};
+        case .empty: {{ 2 }};
     }};
 }};
 "
@@ -737,7 +737,7 @@ const classify := fn(wrapper: Wrapper) -> u32 {{
     let arms = vec![(vec![model.variant("just", any)], false), (vec![model.name("nothing")], false)];
     cases.push(HandSwitch {
         name: "a generic switch whose `just` arm is dead at its `noreturn` instance",
-        source: maybe_program("        case .just(_) { 0 }\n        case .nothing { 1 }\n", MAYBE_BOTH_INSTANCES),
+        source: maybe_program("        case .just(_): { 0 };\n        case .nothing: { 1 };\n", MAYBE_BOTH_INSTANCES),
         switch: model.switch(scrutinee, arms),
         coverage: covered(),
     });
@@ -753,7 +753,7 @@ const classify := fn(wrapper: Wrapper) -> u32 {{
     cases.push(HandSwitch {
         name: "a generic switch repeating an arm at its definition",
         source: maybe_program(
-            "        case .just(_) { 0 }\n        case .nothing { 1 }\n        case .just(_) { 2 }\n",
+            "        case .just(_): { 0 };\n        case .nothing: { 1 };\n        case .just(_): { 2 };\n",
             MAYBE_BOTH_INSTANCES,
         ),
         switch: model.switch(scrutinee, arms),
@@ -766,7 +766,7 @@ const classify := fn(wrapper: Wrapper) -> u32 {{
     cases.push(HandSwitch {
         name: "a generic switch missing `just`, judged at its definition though its one instance is `noreturn`",
         source: maybe_program(
-            "        case .nothing { 0 }\n",
+            "        case .nothing: { 0 };\n",
             "    let never: Maybe(noreturn) = .nothing;\n    let only := classify(never);\n",
         ),
         switch: model.switch(scrutinee, arms),
@@ -789,10 +789,10 @@ const Level := enum open u8 {
 
 const classify := fn(level: Level) -> u32 {
     return switch level {
-        case .low { 0 }
-        case .high { 1 }
-        case .low { 2 }
-        case _ { 3 }
+        case .low: { 0 };
+        case .high: { 1 };
+        case .low: { 2 };
+        case _: { 3 };
     };
 };
 "
@@ -814,9 +814,9 @@ const classify := fn(level: Level) -> u32 {
 
 const classify := fn(byte: u8) -> u32 {
     return switch byte {
-        case 0..=127 { 0 }
-        case 128..=255 { 1 }
-        case _ { 2 }
+        case 0..=127: { 0 };
+        case 128..=255: { 1 };
+        case _: { 2 };
     };
 };
 "
@@ -839,10 +839,10 @@ const classify := fn(byte: u8) -> u32 {
 
 const classify := fn(byte: u8) -> u32 {
     return switch byte {
-        case 0..10 { 0 }
-        case 9 { 1 }
-        case 10 { 2 }
-        case _ { 3 }
+        case 0..10: { 0 };
+        case 9: { 1 };
+        case 10: { 2 };
+        case _: { 3 };
     };
 };
 "
@@ -865,10 +865,10 @@ const classify := fn(byte: u8) -> u32 {
 
 const classify := fn(letter: char) -> u32 {
     return switch letter {
-        case 'a'..='z' { 0 }
-        case 'q' { 1 }
-        case 'A' { 2 }
-        case _ { 3 }
+        case 'a'..='z': { 0 };
+        case 'q': { 1 };
+        case 'A': { 2 };
+        case _: { 3 };
     };
 };
 "
@@ -888,10 +888,10 @@ const classify := fn(letter: char) -> u32 {
 
 const classify := fn(word: String) -> u32 {
     return switch word {
-        case \"north\" { 0 }
-        case \"south\" { 1 }
-        case \"north\" { 2 }
-        case _ { 3 }
+        case \"north\": { 0 };
+        case \"south\": { 1 };
+        case \"north\": { 2 };
+        case _: { 3 };
     };
 };
 "
@@ -918,8 +918,8 @@ const Pair := union {
 
 const classify := fn(pair: Pair) -> u32 {
     return switch pair {
-        case .both((false, false)) { 0 }
-        case .neither { 1 }
+        case .both((false, false)): { 0 };
+        case .neither: { 1 };
     };
 };
 "
@@ -944,8 +944,8 @@ const Token := union {
 
 const classify := fn(token: Token) -> u32 {
     return switch token {
-        case .text(\"a\") { 0 }
-        case .end { 1 }
+        case .text(\"a\"): { 0 };
+        case .end: { 1 };
     };
 };
 "

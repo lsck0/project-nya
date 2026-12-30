@@ -36,8 +36,8 @@ const show := fn(holds: b8, name: String) {
 
 const is_some := fn(value: ?u32) -> b8 {
     return switch value {
-        case .some(_) { true }
-        case .none { false }
+        case .some(_): { true };
+        case .none: { false };
     };
 };
 

@@ -232,19 +232,19 @@ const line_decode := fn(T: type, line: String, number: u32, memory: *mut arena.A
 requires T: Plain
 {
     switch encoding.base64_decode(memory, line) {
-        case .value(bytes) {
+        case .value(bytes): {
             if bytes.count != meta.size_of(T) {
                 return .error(.malformed(.{ line = number }));
             }
             let mut read := meta.zero(T);
             storage.copy(meta.bytes_mut(&mut read), bytes);
             return read;
-        }
-        case .error(.malformed(_)) {
+        };
+        case .error(.malformed(_)): {
             return .error(.malformed(.{ line = number }));
-        }
-        case .error(.out_of_memory) {
+        };
+        case .error(.out_of_memory): {
             return .error(.out_of_memory);
-        }
+        };
     }
 };

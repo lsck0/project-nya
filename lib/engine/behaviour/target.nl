@@ -162,14 +162,14 @@ pub const Targeting.pick := fn(
     let mut best_score: f32 = 0.0;
     for candidate in candidates {
         let score := switch targeting.score(viewer, candidate) {
-            case .value(found) { found }
-            case .error(miss) {
+            case .value(found): { found };
+            case .error(miss): {
                 switch miss {
-                    case .out_of_range { lock.out_of_range += 1; }
-                    case .outside_cone { lock.outside_cone += 1; }
+                    case .out_of_range: { lock.out_of_range += 1; };
+                    case .outside_cone: { lock.outside_cone += 1; };
                 }
                 continue;
-            }
+            };
         };
         let is_better := if let .some(other) := best {
             score > best_score or (score == best_score and is_before(candidate.entity, other.entity))

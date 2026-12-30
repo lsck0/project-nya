@@ -101,14 +101,14 @@ pub const Once.meet := fn(
         return .error(error.create(.once_store_missing, "no `Services.once`: this route cannot keep its answers"));
     };
     let key := switch key_read(exchange) {
-        case .value(key) { key }
-        case .error(.malformed) {
+        case .value(key): { key };
+        case .error(.malformed): {
             let detail := f"an Idempotency-Key is 1 to {KEY_BYTES_MAX} printable characters without a space";
             return .value(route.refuse(exchange, .bad_request, detail));
-        }
-        case .error(.out_of_memory) {
+        };
+        case .error(.out_of_memory): {
             return .error(error.create(.out_of_memory, "no memory is left"));
-        }
+        };
     };
     if key == "" {
         if once.is_required {
@@ -123,22 +123,22 @@ pub const Once.meet := fn(
         is_required = once.is_required,
     };
     return switch store.claim(&request, &asked, exchange.now) {
-        case .fresh(place) { store.begin(
+        case .fresh(place): { store.begin(
             exchange,
             .{ store, place = place.index, generation = place.generation, request },
-        ) }
-        case .answered(place) { store.replay(exchange, place) }
-        case .running {
+        ) };
+        case .answered(place): { store.replay(exchange, place) };
+        case .running: {
             let detail := "a request with this Idempotency-Key is still running";
             .value(route.refuse(exchange, .conflict, detail, .{ retry_after = .some(time.seconds(1)) }))
-        }
-        case .other_request { .value(refuse_reuse(exchange)) }
-        case .caller_full(wait) {
+        };
+        case .other_request: { .value(refuse_reuse(exchange)) };
+        case .caller_full(wait): {
             store.full_answer(exchange, &request, .too_many_requests, "you hold too many Idempotency-Keys", wait)
-        }
-        case .full(wait) {
+        };
+        case .full(wait): {
             store.full_answer(exchange, &request, .service_unavailable, "no new Idempotency-Key can be kept now", wait)
-        }
+        };
     };
 };
 
@@ -162,13 +162,13 @@ const key_read := fn(exchange: *http.Exchange) -> Result(String, union { malform
     let mut key := request.header(KEY_HEADER).or("");
     if key == "" and request.media_type is .some(.form) {
         key = switch request.form(exchange.memory, KEY_FIELD) {
-            case .value(found) { found.or("") }
-            case .error(.out_of_memory) {
+            case .value(found): { found.or("") };
+            case .error(.out_of_memory): {
                 return .error(.out_of_memory);
-            }
-            case .error(_) {
+            };
+            case .error(_): {
                 return .error(.malformed);
-            }
+            };
         };
     }
     if key.count > KEY_BYTES_MAX {
@@ -761,11 +761,11 @@ const Store.begin := fn(
 ) -> Result(route.Met(void), error.Error) {
     if let .some(durable) := store.shared.options.durable {
         let found := switch durable.begin(durable.state, exchange, &claim.request) {
-            case .value(found) { found }
-            case .error(failure) {
+            case .value(found): { found };
+            case .error(failure): {
                 store.drop(&claim);
                 return .value(store_unavailable(exchange, failure));
-            }
+            };
         };
         if let .some(before) := found {
             return .value(store.found_answer(exchange, &claim, before));
@@ -794,14 +794,14 @@ const Store.found_answer := fn(
     found: Found,
 ) -> route.Met(void) {
     switch found {
-        case .other_request {
+        case .other_request: {
             store.drop(claim);
             return refuse_reuse(exchange);
-        }
-        case .answer(answer) {
+        };
+        case .answer(answer): {
             store.keep(claim, answer, exchange.now);
             return store.answer_write(exchange, answer);
-        }
+        };
     }
 };
 
@@ -815,16 +815,16 @@ const Store.full_answer := fn(
 ) -> Result(route.Met(void), error.Error) {
     if let .some(durable) := store.shared.options.durable {
         switch durable.find(durable.state, exchange, request) {
-            case .value(.some(.answer(answer))) {
+            case .value(.some(.answer(answer))): {
                 return .value(store.answer_write(exchange, answer));
-            }
-            case .value(.some(.other_request)) {
+            };
+            case .value(.some(.other_request)): {
                 return .value(refuse_reuse(exchange));
-            }
-            case .value(.none) {}
-            case .error(failure) {
+            };
+            case .value(.none): {};
+            case .error(failure): {
                 return .value(store_unavailable(exchange, failure));
-            }
+            };
         }
     }
     context.live.add(store.object, REFUSED);

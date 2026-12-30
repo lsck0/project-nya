@@ -611,9 +611,17 @@ fn switch_render(switch: Switch, instances: Vec<SwitchType>) -> GeneratedSwitch 
     let mut arm_lines = Vec::new();
     for (index, arm) in switch.arms.iter().enumerate() {
         arm_lines.push(line_next(&source));
-        let patterns: Vec<String> = arm.alternatives.iter().map(|&pattern| pattern_text(&switch, pattern)).collect();
+        let takes_any = |pattern: &PatternId| {
+            matches!(switch.patterns[pattern.0 as usize], Pattern::Wildcard | Pattern::Binding(_))
+        };
+        // Every other arm names its whole value, which changes nothing it takes, and stands without braces.
+        let is_other = index % 2 == 1;
+        let whole = if is_other && !arm.alternatives.iter().any(takes_any) { "whole @ " } else { "" };
+        let pattern_whole = |&pattern: &PatternId| format!("{whole}{}", pattern_text(&switch, pattern));
+        let patterns: Vec<String> = arm.alternatives.iter().map(pattern_whole).collect();
         let guard = if arm.guarded { " if strict" } else { "" };
-        source.push_str(&format!("        case {}{guard} {{ {index} }}\n", patterns.join(", ")));
+        let body = if is_other { index.to_string() } else { format!("{{ {index} }}") };
+        source.push_str(&format!("        case {}{guard}: {body};\n", patterns.join(", ")));
     }
     source.push_str("    };\n};\n");
     if is_generic {

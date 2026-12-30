@@ -55,22 +55,22 @@ requires T != String
         return;
     }
     switch meta.kind(T) {
-        case .struct {
+        case .struct: {
             unroll for field in meta.fields(T) {
                 record.write(meta.field_get(value, field));
             }
-        }
-        case .vector {
+        };
+        case .vector: {
             for lane in 0 .. T.count {
                 let part := value[lane];
                 record.bytes(meta.bytes(&part));
             }
-        }
-        case .bool {
+        };
+        case .bool: {
             let byte: u8 = if value { 1 } else { 0 };
             record.bytes(meta.bytes(&byte));
-        }
-        case _ { record.bytes(meta.bytes(&value)); }
+        };
+        case _: { record.bytes(meta.bytes(&value)); };
     }
 };
 

@@ -217,7 +217,7 @@ pub const send := fn(
         log.count("http.client.calls", 1);
         log.histogram("http.client.seconds", taken.seconds());
         switch &answer {
-            case .value(found) {
+            case .value(found): {
                 let timing := &found.timing;
                 log.debug(
                     "http call answered",
@@ -236,8 +236,8 @@ pub const send := fn(
                         first_byte = timing.first_byte,
                     },
                 );
-            }
-            case .error(failure) {
+            };
+            case .error(failure): {
                 log.count("http.client.failures", 1);
                 log.warn(
                     "http call failed",
@@ -250,7 +250,7 @@ pub const send := fn(
                         line = site.line,
                     },
                 );
-            }
+            };
         }
         return answer;
     }
@@ -283,8 +283,8 @@ pub const post := fn(
 
 const url_read := fn(source: String) -> Result(url.Url, CallError) {
     let target := switch url.parse(source) {
-        case .value(target) { target }
-        case .error(failure) { return .error(.url_malformed(failure)); }
+        case .value(target): { target };
+        case .error(failure): { return .error(.url_malformed(failure)); };
     };
     let parts := target.parts();
     if parts.has_userinfo {
@@ -418,13 +418,13 @@ const tries_run := fn(
         }
         if tried > call.retries or not is_worth_retrying(call, &answer) {
             switch &mut answer {
-                case .value(found) { found.tries = tried; }
-                case .error(failure) {
+                case .value(found): { found.tries = tried; };
+                case .error(failure): {
                     // A refusal may name bytes of the answer, so those stay. No other failure holds any.
                     if not (*failure is .malformed(_)) {
                         memory.scope_end(mark);
                     }
-                }
+                };
             }
             return answer;
         }
@@ -453,15 +453,15 @@ const tries_run := fn(
 const is_worth_retrying := fn(call: *Call, answer: *Result(Answer, CallError)) -> b8 {
     let may_repeat := call.method.is_idempotent() or call.retries_unsafe;
     return switch answer {
-        case .value(found) {
+        case .value(found): {
             let is_untouched := found.status == .too_many_requests;
             rate.is_worth_retrying(found.status.code()) and (is_untouched or may_repeat)
-        }
+        };
         // The server never heard of it.
-        case .error(.unresolved), .error(.unreachable) { true }
-        case .error(.timed_out), .error(.cut_short), .error(.failed(_)) { may_repeat }
+        case .error(.unresolved), .error(.unreachable): { true };
+        case .error(.timed_out), .error(.cut_short), .error(.failed(_)): { may_repeat };
         // The same again would end the same.
-        case .error(_) { false }
+        case .error(_): { false };
     };
 };
 
@@ -621,9 +621,9 @@ const redirect_take := fn(
     }
     // 303 always asks for a GET. For the two older ones browsers turned a POST into one, which servers now count on.
     let becomes_get := switch status {
-        case .see_other { hop.method != .head }
-        case .moved_permanently, .found { hop.method == .post }
-        case _ { false }
+        case .see_other: { hop.method != .head };
+        case .moved_permanently, .found: { hop.method == .post };
+        case _: { false };
     };
     if becomes_get {
         hop.method = .get;
@@ -662,8 +662,8 @@ pub const Answer.read := fn(answer: *Answer, memory: *mut arena.Arena, T: type) 
     }
     // Servers that say nothing mostly mean JSON.
     return switch request.body_read(.some(answer.media_type.or(.json)), answer.body, memory, T) {
-        case .value(value) { .value(value) }
-        case .error(failure) { .error(.body(failure)) }
+        case .value(value): { .value(value) };
+        case .error(failure): { .error(.body(failure)) };
     };
 };
 
@@ -673,8 +673,8 @@ pub const Answer.problem := fn(answer: *Answer, memory: *mut arena.Arena) -> ?me
         return .none;
     }
     return switch request.body_read(.some(.json), answer.body, memory, message.Problem) {
-        case .value(problem) { .some(problem) }
-        case .error(_) { .none }
+        case .value(problem): { .some(problem) };
+        case .error(_): { .none };
     };
 };
 

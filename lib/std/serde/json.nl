@@ -162,13 +162,13 @@ pub const JsonReader.is_redacted := fn(reader: *JsonReader, is_secret: b8) -> b8
 pub const JsonReader.stop_other := fn(reader: *mut JsonReader, expected: String) -> Stopped {
     let input := &mut reader.input;
     let found: ?String = switch input.front() {
-        case '{' { .some("an object") }
-        case '[' { .some("an array") }
-        case '"' { .some("a string") }
-        case 't', 'f' { .some("a boolean") }
-        case 'n' { .some("null") }
-        case '-', '0' ..= '9' { .some("a number") }
-        case _ { .none }
+        case '{': { .some("an object") };
+        case '[': { .some("an array") };
+        case '"': { .some("a string") };
+        case 't', 'f': { .some("a boolean") };
+        case 'n': { .some("null") };
+        case '-', '0' ..= '9': { .some("a number") };
+        case _: { .none };
     };
     return if let .some(words) := found {
         input.stop_type(expected, words)
@@ -428,30 +428,30 @@ limit depth CALLS_MAX
     reader.input.frame_begin()!;
     defer reader.input.frame_end();
     switch reader.input.front() {
-        case '{' {
+        case '{': {
             let mut container := reader.record_open("")!;
             while reader.member_next(&mut container)! is .some(_) limit none {
                 reader.skip()!;
             }
-        }
-        case '[' {
+        };
+        case '[': {
             let mut container := reader.list_open(false, "")!;
             while reader.element_next(&mut container)! limit none {
                 reader.skip()!;
             }
-        }
-        case '"' {
+        };
+        case '"': {
             _ = reader.string_read("")!;
-        }
-        case 't', 'f' {
+        };
+        case 't', 'f': {
             _ = reader.boolean_read()!;
-        }
-        case 'n' {
+        };
+        case 'n': {
             reader.input.word_expect("null")!;
-        }
-        case _ {
+        };
+        case _: {
             _ = reader.number_read("a value")!;
-        }
+        };
     }
 };
 

@@ -113,11 +113,11 @@ const Source.choose := fn(source: *mut Source, most: u64) -> u64 {
     }
     let mut value: u64 = 0;
     switch &mut source.origin {
-        case .seed(state) {
+        case .seed(state): {
             *state = *state +% GOLDEN;
             value = scaled(mix(*state), 64, most);
-        }
-        case .bytes(bytes) {
+        };
+        case .bytes(bytes): {
             let count := (64 - bits.leading_zeros(most) + 7) / 8;
             let mut drawn: u64 = 0;
             for index in 0 .. count {
@@ -127,13 +127,13 @@ const Source.choose := fn(source: *mut Source, most: u64) -> u64 {
                 }
             }
             value = scaled(drawn, count * 8, most);
-        }
-        case .choices(choices) {
+        };
+        case .choices(choices): {
             if source.position < choices.count {
                 value = math.min(choices[source.position].value, most);
                 source.position += 1;
             }
-        }
+        };
     }
     if source.taken.push(.{ value, most }) is .error(_) {
         source.reject("the memory for a case's choices is used up");
@@ -206,9 +206,9 @@ pub const Source.any := fn(source: *mut Source, T: type) -> ?T {
         // The choices of a value that was thrown away go too, so that a replay draws the kept one at once.
         source.taken.truncate(start);
         switch source.drawn(T) {
-            case .value(value) { return .some(value); }
-            case .rejected { return .none; }
-            case .broken(entry) { clause = entry; }
+            case .value(value): { return .some(value); };
+            case .rejected: { return .none; };
+            case .broken(entry): { clause = entry; };
         }
         if source.origin is .choices(_) {
             // Only a shrunk sequence gets here, and it is another case than the one it came from.
@@ -306,26 +306,26 @@ const Source.unchecked := fn(source: *mut Source, T: type) -> ?T {
         return .some(source.character_draw());
     }
     switch meta.kind(T) {
-        case .integer {
+        case .integer: {
             return .some(source.integer_draw(T));
-        }
-        case .float {
+        };
+        case .float: {
             return .some(source.float_draw(T));
-        }
-        case .boolean {
+        };
+        case .boolean: {
             return .some(source.draw_bits(1) == 1);
-        }
-        case .enum {
+        };
+        case .enum: {
             return .some(*source.pick(meta.values(T)));
-        }
-        case .tuple {
+        };
+        case .tuple: {
             let mut value := meta.unwritten(T);
             unroll for field in meta.fields(T) {
                 meta.field_set(&mut value, field, source.any(field.type)?);
             }
             return .some(value);
-        }
-        case .union {
+        };
+        case .union: {
             let variants := meta.variants(T);
             let chosen := source.within(0 .. variants.count);
             let mut index: u64 = 0;
@@ -336,25 +336,25 @@ const Source.unchecked := fn(source: *mut Source, T: type) -> ?T {
                 index += 1;
             }
             unreachable("the index drawn is one of the variants");
-        }
-        case .array(array) {
+        };
+        case .array(array): {
             let mut value := meta.unwritten(T);
             for index in 0 .. array.count {
                 value[index] = source.any(array.element)?;
             }
             return .some(value);
-        }
-        case .slice(slice) {
+        };
+        case .slice(slice): {
             let items := source.slice_draw(slice.element)?;
             return .some(items);
-        }
-        case .pointer(pointer) {
+        };
+        case .pointer(pointer): {
             let one := source.slice_of(pointer.target, 1)?;
             return .some(&mut one[0]);
-        }
-        case _ {
+        };
+        case _: {
             meta.check(false, .predicate, f"{T} has no values to draw; attach `arbitrary`, the shape `Arbitrary`");
-        }
+        };
     }
     return .none;
 };
@@ -367,23 +367,23 @@ requires T: Integer
         return source.signed_from(T, source.draw_bits(convert.exact(u8, bits_count)));
     }
     switch source.draw_bits(2) {
-        case 0 {
+        case 0: {
             return source.signed_from(T, source.draw_bits(8));
-        }
-        case 1 {
+        };
+        case 1: {
             // Within 8 of the largest or the smallest, or of a power of two.
             let near := source.draw_bits(3);
             let edge := switch source.draw_bits(2) {
-                case 0 { convert.truncate(u64, T.maximum) -% near }
-                case 1 { convert.truncate(u64, T.minimum) +% near }
-                case 2 { (1 << source.within(0 .. bits_count)) +% near }
-                case _ { (1 << source.within(0 .. bits_count)) -% near }
+                case 0: { convert.truncate(u64, T.maximum) -% near };
+                case 1: { convert.truncate(u64, T.minimum) +% near };
+                case 2: { (1 << source.within(0 .. bits_count)) +% near };
+                case _: { (1 << source.within(0 .. bits_count)) -% near };
             };
             return convert.truncate(T, edge);
-        }
-        case _ {
+        };
+        case _: {
             return source.signed_from(T, source.draw_bits(convert.exact(u8, bits_count)));
-        }
+        };
     }
 };
 
@@ -403,18 +403,18 @@ requires T: Float
 {
     const SPECIAL: T[_] = .{ 0.0, -0.0, 1.0, -1.0, 0.5, T.infinity, -T.infinity, T.nan, T.maximum, T.minimum_positive };
     switch source.draw_bits(2) {
-        case 0 {
+        case 0: {
             return convert.round_nearest(T, source.signed_from(s64, source.draw_bits(12)));
-        }
-        case 1 {
+        };
+        case 1: {
             return *source.pick(SPECIAL[..]);
-        }
-        case 2 {
+        };
+        case 2: {
             return convert.round_nearest(T, (source.fraction() - 0.5) * 2000000.0);
-        }
-        case _ {
+        };
+        case _: {
             return T.from_bits(convert.truncate(T.Bits, source.draw_bits(meta.size_of(T) * 8)));
-        }
+        };
     }
 };
 
@@ -435,20 +435,20 @@ const Source.character_draw := fn(source: *mut Source) -> char {
         '\u{FEFF}',
     };
     switch source.draw_bits(2) {
-        case 0 {
+        case 0: {
             return char.('a' + source.within(0 ..= 25));
-        }
-        case 1 {
+        };
+        case 1: {
             return char.(source.within(' ' ..= '~'));
-        }
-        case 2 {
+        };
+        case 2: {
             return *source.pick(SPECIAL[..]);
-        }
-        case _ {
+        };
+        case _: {
             // The surrogates, 0xD800 to 0xDFFF, are no characters, so the numbers past them move down over the gap.
             let number := source.within(u32.(0) ..= 0x10F7FF);
             return char.(if number >= 0xD800 { number + 0x800 } else { number });
-        }
+        };
     }
 };
 
@@ -572,24 +572,24 @@ requires T: Integer
     let mut minimum: ?T = .none;
     let mut maximum: ?T = .none;
     switch operator {
-        case .equal {
+        case .equal: {
             minimum = .some(at);
             maximum = .some(at);
-        }
-        case .less {
+        };
+        case .less: {
             maximum = .some(if at == T.minimum { at } else { at - 1 });
-        }
-        case .less_equal {
+        };
+        case .less_equal: {
             maximum = .some(at);
-        }
-        case .greater {
+        };
+        case .greater: {
             minimum = .some(if at == T.maximum { at } else { at + 1 });
-        }
-        case .greater_equal {
+        };
+        case .greater_equal: {
             minimum = .some(at);
-        }
-        case .not_equal {}
-        case .none {}
+        };
+        case .not_equal: {};
+        case .none: {};
     }
     if let .some(least) := minimum {
         bounds.minimum = .some(math.max(bounds.minimum.or(least), least));
@@ -601,10 +601,10 @@ requires T: Integer
 
 pub const flipped := fn(operator: meta.Operator) -> meta.Operator {
     return switch operator {
-        case .less { .greater }
-        case .less_equal { .greater_equal }
-        case .greater { .less }
-        case .greater_equal { .less_equal }
-        case _ { operator }
+        case .less: { .greater };
+        case .less_equal: { .greater_equal };
+        case .greater: { .less };
+        case .greater_equal: { .less_equal };
+        case _: { operator };
     };
 };

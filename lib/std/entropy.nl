@@ -40,9 +40,9 @@ pub const Table := struct {
 /// The table of the machine the program runs on, which a program starts with in `context.entropy`.
 pub const system := fn() -> Table {
     return switch build.target.os {
-        case .linux, .android { .{ fill = linux_fill } }
-        case .windows { .{ fill = windows_fill } }
-        case .none, .web { unimplemented("this target has no entropy table") }
+        case .linux, .android: { .{ fill = linux_fill } };
+        case .windows: { .{ fill = windows_fill } };
+        case .none, .web: { unimplemented("this target has no entropy table") };
     };
 };
 

@@ -1686,8 +1686,8 @@ fn later_file_generate(random: &mut Random, scope: String, from: &GeneratedFile)
             ),
             Exported::Enum => format!(
                 "\nconst use{index} := fn(side: {name}) -> {name} {{\n    if side == {name}.left {{\n        \
-                 return .right;\n    }}\n    return switch side {{\n        case .left {{ {name}.right }}\n        \
-                 case .right {{ .left }}\n    }};\n}};\n"
+                 return .right;\n    }}\n    return switch side {{\n        case .left: {{ {name}.right }};\n        \
+                 case .right: {{ .left }};\n    }};\n}};\n"
             ),
         });
     }
@@ -2512,7 +2512,7 @@ const MACROS: &str = "const sum := fn(value: u32) -> meta.Code {
     return quote { $value + 1 };
 };
 const chosen := fn(value: u32) -> meta.Code {
-    return quote { switch $value { case 1 { 2 } case _ { 3 } } };
+    return quote { switch $value { case 1: { 2 }; case _: { 3 }; } };
 };
 ";
 
@@ -2565,8 +2565,8 @@ const EXPRESSION_PLACES: [&str; 65] = [
     "const main := fn() { loop limit iterations @ { use(1); } };",
     "const main := fn() { for x in @ { use(x); } };",
     "const main := fn() { for x in 0..@ { use(x); } };",
-    "const main := fn() { switch @ { case 1 { use(1); } case _ {} } };",
-    "const main := fn() { switch n(1) { case x if @ { use(1); } case _ {} } };",
+    "const main := fn() { switch @ { case 1: { use(1); }; case _: {}; } };",
+    "const main := fn() { switch n(1) { case x if @: { use(1); }; case _: {}; } };",
     "const main := fn() { unless @ { use(1); } };",
     "const main := fn() { either b(1) { use(1); } or_else @ };",
     "const main := fn() { use(@); };",

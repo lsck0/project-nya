@@ -42,24 +42,24 @@ const event_of := fn(code: u32) -> Event {
 
 const step := fn(machine: *mut Machine, event: Event) {
     switch event {
-        case .digit(value) {
+        case .digit(value): {
             machine.number = (machine.number * 10 + value) & 65535;
-        }
-        case .letter(value) {
+        };
+        case .letter(value): {
             if machine.is_word == false {
                 machine.words = machine.words + 1;
             }
             machine.is_word = true;
             machine.number = machine.number ^ value;
-        }
-        case .space {
+        };
+        case .space: {
             machine.is_word = false;
-        }
-        case .end {
+        };
+        case .end: {
             machine.numbers = machine.numbers + machine.number;
             machine.number = 0;
             machine.is_word = false;
-        }
+        };
     }
 };
 

@@ -219,8 +219,8 @@ const spent_state := fn(connection: db.Connection) -> Result(SpentState, error.E
 
 const flag_of := fn(value: queries.Value) -> b8 {
     return switch value {
-        case .integer(number) { number != 0 }
-        case _ { false }
+        case .integer(number): { number != 0 };
+        case _: { false };
     };
 };
 
@@ -453,8 +453,8 @@ pub const row_open := fn(
 /// Whether a write failed because the value is another row's already.
 pub const is_taken := fn(failure: *orm.Error) -> b8 {
     return switch failure {
-        case .constraint(broken) { broken.kind == .unique or broken.kind == .primary_key }
-        case _ { false }
+        case .constraint(broken): { broken.kind == .unique or broken.kind == .primary_key };
+        case _: { false };
     };
 };
 

@@ -114,15 +114,15 @@ fn answers(name: &str, declarations: &str, expected: i32) {
 fn a_switch_takes_the_first_arm_that_matches() {
     answers(
         "lower_switch_integers",
-        "const LAST: s32 = 9;\n\nconst pick := fn(value: s32) -> s32 {\n    return switch value {\n        case 0, 7 { 1 }\n        \
-         case -2 { 2 }\n        case n if n < 0 { 3 }\n        case LAST { 4 }\n        case _ { 0 }\n    };\n};\n\n\
+        "const LAST: s32 = 9;\n\nconst pick := fn(value: s32) -> s32 {\n    return switch value {\n        case 0, 7: { 1 };\n        \
+         case -2: { 2 };\n        case n if n < 0: { 3 };\n        case LAST: { 4 };\n        case _: { 0 };\n    };\n};\n\n\
          const answer := fn() -> s32 {\n    return pick(7) + (pick(-2) * 5) + (pick(-3) * 25) + pick(9) + pick(3) + (pick(0) * 125);\n};\n",
         1 + 10 + 75 + 4 + 125,
     );
     answers(
         "lower_switch_truth",
-        "const pick := fn(value: b8) -> s32 {\n    return switch value {\n        case true { 40 }\n        case false { 2 }\n    };\n};\n\n\
-         const last := fn(value: b8) -> s32 {\n    switch value {\n        case false { return 0; }\n        case _ { return 100; }\n    }\n};\n\n\
+        "const pick := fn(value: b8) -> s32 {\n    return switch value {\n        case true: { 40 };\n        case false: { 2 };\n    };\n};\n\n\
+         const last := fn(value: b8) -> s32 {\n    switch value {\n        case false: { return 0; };\n        case _: { return 100; };\n    }\n};\n\n\
          const answer := fn() -> s32 {\n    return pick(true) + pick(false) + last(true) + last(false);\n};\n",
         142,
     );
@@ -132,9 +132,9 @@ fn a_switch_takes_the_first_arm_that_matches() {
 fn a_switch_binds_a_variant_s_payload_and_a_guard_reads_it() {
     answers(
         "lower_switch_union",
-        "const total := fn(reading: Reading) -> s32 {\n    return switch reading {\n        case .counted(n) if n > 10 and let half := n - 10 and half < 5 { half }\n        \
-         case .scaled(pair) if let .counted(n) := Reading.counted(pair.left) and n == 3 { n * pair.right }\n        \
-         case .counted(n) { n * 10 }\n        case .scaled(_) { 100 }\n        case .missing { 1 }\n    };\n};\n\n\
+        "const total := fn(reading: Reading) -> s32 {\n    return switch reading {\n        case .counted(n) if n > 10 and let half := n - 10 and half < 5: { half };\n        \
+         case .scaled(pair) if let .counted(n) := Reading.counted(pair.left) and n == 3: { n * pair.right };\n        \
+         case .counted(n): { n * 10 };\n        case .scaled(_): { 100 };\n        case .missing: { 1 };\n    };\n};\n\n\
          const answer := fn() -> s32 {\n    return total(.counted(12)) + total(.counted(4)) + total(.scaled(.{ left = 3, right = 7 }))\n        \
          + total(.scaled(.{ left = 4, right = 7 })) + total(.missing);\n};\n"
             .replace("Reading.counted(pair.left)", "wrapped(pair.left)")
@@ -149,8 +149,8 @@ fn a_switch_binds_a_variant_s_payload_and_a_guard_reads_it() {
 fn a_switch_matches_the_variants_of_an_option() {
     answers(
         "lower_switch_option",
-        "const doubled := fn(found: ?s32) -> s32 {\n    return switch found {\n        case .some(value) { value * 2 }\n        \
-         case .none { 1 }\n    };\n};\n\n\
+        "const doubled := fn(found: ?s32) -> s32 {\n    return switch found {\n        case .some(value): { value * 2 };\n        \
+         case .none: { 1 };\n    };\n};\n\n\
          const answer := fn() -> s32 {\n    let mut total: s32 = 0;\n    if let .some(value) := wrapped(5) { total = value; }\n    \
          return total + doubled(.some(20)) + doubled(.none);\n};\n\n\
          const wrapped := fn(value: s32) -> ?s32 {\n    return .some(value);\n};\n",
@@ -164,8 +164,8 @@ fn a_switch_and_a_labelled_block_give_aggregates() {
     answers(
         "lower_switch_aggregate",
         "const build := fn(value: s32) -> Pair {\n    return block:found {\n        switch value {\n            \
-         case 0 { break found .{ left = 1, right = 2 }; }\n            case _ {}\n        }\n        \
-         switch value {\n            case 1 { .{ left = 10, right = 20 } }\n            case _ { .{ left = value, right = value } }\n        }\n    };\n};\n\n\
+         case 0: { break found .{ left = 1, right = 2 }; };\n            case _: {};\n        }\n        \
+         switch value {\n            case 1: { .{ left = 10, right = 20 } };\n            case _: { .{ left = value, right = value } };\n        }\n    };\n};\n\n\
          const answer := fn() -> s32 {\n    let none := build(0);\n    let one := build(1);\n    let more := build(50);\n    \
          return none.left + none.right + one.left + one.right + more.left + more.right;\n};\n",
         133,
@@ -178,9 +178,9 @@ fn nested_loops_leave_and_repeat_the_one_they_name() {
         "lower_loop_labels",
         "const answer := fn() -> s32 {\n    let mut total: s32 = 0;\n    let mut row: s32 = 0;\n    loop:rows {\n        \
          row = row + 1;\n        let mut column: s32 = 0;\n        loop {\n            column = column + 1;\n            \
-         switch column > 3 {\n                case true { break; }\n                case false {}\n            }\n            \
-         switch row == 2 {\n                case true { continue rows; }\n                case false {}\n            }\n            \
-         switch row == 4 {\n                case true { break rows; }\n                case false {}\n            }\n            \
+         switch column > 3 {\n                case true: { break; };\n                case false: {};\n            }\n            \
+         switch row == 2 {\n                case true: { continue rows; };\n                case false: {};\n            }\n            \
+         switch row == 4 {\n                case true: { break rows; };\n                case false: {};\n            }\n            \
          total = total + column;\n        }\n        total = total + 10;\n    }\n    return (total * 4) + row;\n};\n",
         // Rows 1 and 3 add 1 + 2 + 3 and 10 each, rows 2 and 4 nothing.
         32 * 4 + 4,
@@ -198,7 +198,7 @@ fn a_value_of_an_empty_type_runs_its_parts_and_ends_the_path() {
     let bodies = [
         "    let dead: Dead = .{ left = 1, right = leave(3) };\n    return field(dead);\n",
         "    let only: Only = .never(leave(3));\n    return 1;\n",
-        "    switch true {\n        case true if leave(3) {}\n        case _ { return 1; }\n    }\n",
+        "    switch true {\n        case true if leave(3): {};\n        case _: { return 1; };\n    }\n",
     ];
     for (index, body) in bodies.into_iter().enumerate() {
         let program = format!("{declarations}const answer := fn() -> s32 {{\n{body}}};\n");
@@ -211,7 +211,7 @@ fn a_value_of_an_empty_type_runs_its_parts_and_ends_the_path() {
 fn a_break_whose_value_never_arrives_leaves_nothing_to_join() {
     let program = "const same := fn(x: u32) -> u32 {\n    return x;\n};\n\n\
                    const kept := fn(done: b8) -> u32 {\n    let x: u32 = block:a {\n        \
-                   switch done {\n            case true { break a 3; }\n            case false { break a same({ exit(7); }); }\n        \
+                   switch done {\n            case true: { break a 3; };\n            case false: { break a same({ exit(7); }); };\n        \
                    }\n    };\n    return x;\n};\n\nconst never := fn() -> u32 {\n    \
                    let x: u32 = block:a { break a same({ exit(7); }); };\n};\n\n";
     let answer =
@@ -233,12 +233,12 @@ fn a_capture_block_writes_its_captures_and_jumps_in_the_function_around_it() {
         [stop, mut index, mut total] {
             index = index + 1;
             switch index == 2 {
-                case true { continue; }
-                case false {}
+                case true: { continue; };
+                case false: {};
             }
             switch index == stop {
-                case true { break; }
-                case false {}
+                case true: { break; };
+                case false: {};
             }
             total = total + index;
         }
@@ -246,8 +246,8 @@ fn a_capture_block_writes_its_captures_and_jumps_in_the_function_around_it() {
     let raised := [total] { let one: s32 = 1; total + one };
     [raised] {
         switch raised == 9 {
-            case true { return raised * 4; }
-            case false {}
+            case true: { return raised * 4; };
+            case false: {};
         }
     }
     return raised;
@@ -268,7 +268,7 @@ fn a_loop_past_its_limit_traps_at_its_word() {
         format!(
             "const LIMIT: u32 = 3;\n\nconst counted := fn(bound: u8) -> s32 {{\n    let mut count: s32 = 0;\n    \
              loop limit iterations {bound} {{\n        count = count + 1;\n        switch count == {last} {{\n            \
-             case true {{ return count; }}\n            case false {{ continue; }}\n        }}\n    }}\n}};\n\n\
+             case true: {{ return count; }};\n            case false: {{ continue; }};\n        }}\n    }}\n}};\n\n\
              const answer := fn() -> s32 {{\n    return counted(3);\n}};\n"
         )
     };
@@ -427,9 +427,9 @@ const Kind := union {
 
 const kind_of := fn(value: u64) -> Kind {
     return switch value {
-        case 0 { .none }
-        case n if n < 4 { .one(n) }
-        case _ { .pair(.{ left = value, right = value + 1 }) }
+        case 0: { .none };
+        case n if n < 4: { .one(n) };
+        case _: { .pair(.{ left = value, right = value + 1 }) };
     };
 };
 
@@ -771,7 +771,7 @@ impl ControlPrinter {
                 } else {
                     format!(
                         "loop:l{label} limit {limit} {{\nc{label} = c{label} + 1;\n\
-                         switch c{label} > {turns} {{ case true {{ break; }} case false {{}} }}\n"
+                         switch c{label} > {turns} {{ case true: {{ break; }}; case false: {{}}; }}\n"
                     )
                 };
                 self.0.push_str(&format!("let mut c{label}: u64 = 0;\n{head}"));
@@ -857,14 +857,14 @@ impl ControlPrinter {
                     (Scrutinee::Kind(_), Some(variant)) => variant_pattern(*variant, arm.binding),
                 })
                 .collect();
-            self.0.push_str(&format!("case {} ", patterns.join(", ")));
+            self.0.push_str(&format!("case {}", patterns.join(", ")));
             if let Some((left, right)) = &arm.guard {
-                self.0.push_str("if ");
+                self.0.push_str(" if ");
                 self.pair(left, " < ", right);
-                self.0.push(' ');
             }
+            self.0.push_str(": ");
             self.block(&arm.steps, arm.value.as_ref());
-            self.0.push('\n');
+            self.0.push_str(";\n");
         }
         self.0.push('}');
     }
@@ -1026,4 +1026,52 @@ fn generated_control_flow_runs_as_the_reference_evaluator_does() {
         }
         Ok(())
     });
+}
+
+/// The body of an arm is one expression or one statement, and its `;` drops no value, R-046, R-061.
+#[test]
+fn r046_an_arm_without_braces_gives_its_value_or_runs_its_statement() {
+    answers(
+        "lower_short_arms",
+        "const pick := fn(value: s32) -> s32 {\n    return switch value {\n        case 0: 1;\n        case 1: { 2 };\n        \
+         case n if n < 5: if n == 2 { 3 } else { 4 };\n        case _: switch value { case 5: 5; case _: 6; };\n    };\n};\n\n\
+         const answer := fn() -> s32 {\n    let mut total: s32 = 0;\n    let mut index: s32 = 0;\n    loop limit none {\n        \
+         index += 1;\n        switch index {\n            case 1: continue;\n            case 2: total += 10;\n            \
+         case 4: break;\n            case _: {};\n        }\n    }\n    \
+         return total + index + pick(0) + pick(1) + pick(2) + pick(3) + pick(5) + pick(9);\n};\n",
+        10 + 4 + 1 + 2 + 3 + 4 + 5 + 6,
+    );
+}
+
+/// `name @ pattern` binds a copy of the value the pattern matches, R-212.
+#[test]
+fn r212_a_name_for_the_whole_holds_the_matched_value() {
+    answers(
+        "lower_whole_by_value",
+        "const kept := fn(reading: Reading) -> Reading {\n    return switch reading {\n        \
+         case whole @ .counted(n) if n > 10: whole;\n        case .scaled(both): .counted(both.left);\n        \
+         case whole @ .counted(_), whole @ .missing: whole;\n    };\n};\n\n\
+         const total := fn(reading: Reading) -> s32 {\n    return switch kept(reading) {\n        \
+         case .counted(few @ 3): few * 10;\n        case .counted(n): n;\n        case .scaled(_): 1000;\n        \
+         case .missing: 100;\n    };\n};\n\n\
+         const answer := fn() -> s32 {\n    return total(.counted(12)) + total(.counted(3)) \
+         + total(.scaled(.{ left = 7, right = 1 })) + total(.missing);\n};\n",
+        12 + 30 + 7 + 100,
+    );
+}
+
+/// Through a pointer the name for the whole is a pointer to it, of the same mutability, R-212.
+#[test]
+fn r212_a_name_for_the_whole_behind_a_pointer_writes_through() {
+    answers(
+        "lower_whole_by_pointer",
+        "const change := fn(reading: *mut Reading) {\n    switch reading {\n        case whole @ .counted(n): {\n            \
+         *n += 1;\n            *whole = .scaled(.{ left = *n, right = 2 });\n        };\n        \
+         case .scaled(pair): pair.left = 50;\n        case .missing: {};\n    }\n};\n\n\
+         const answer := fn() -> s32 {\n    let mut reading: Reading = .counted(4);\n    change(&mut reading);\n    \
+         let first := left(reading);\n    change(&mut reading);\n    return first + left(reading);\n};\n\n\
+         const left := fn(reading: Reading) -> s32 {\n    return switch reading {\n        case .scaled(pair): pair.left;\n        \
+         case _: 0;\n    };\n};\n",
+        5 + 50,
+    );
 }

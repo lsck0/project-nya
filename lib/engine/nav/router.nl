@@ -9,10 +9,10 @@
 //! // each tick
 //! router.tick(&grid);
 //! switch router.answer(ticket) {
-//!     case .waiting(_) {}
-//!     case .found(path) { walker.path_copy(path.cells); }  // it lasts `kept_ticks`
-//!     case .refused(why) { walker.think(why); }
-//!     case .expired { walker.ask_again(); }
+//!     case .waiting(_): {};
+//!     case .found(path): { walker.path_copy(path.cells); };  // it lasts `kept_ticks`
+//!     case .refused(why): { walker.think(why); };
+//!     case .expired: { walker.ask_again(); };
 //! }
 //! ```
 //!
@@ -346,15 +346,15 @@ const Router.batch_wait := fn(router: *mut Router, batch: *mut Batch) {
     }
     for index in 0 .. batch.count {
         switch batch.answers[index] {
-            case .value(path) {
+            case .value(path): {
                 context.live.add(router.object, FOUND);
                 context.live.add(router.object, EXPANDED, path.expanded);
-            }
-            case .error(refusal) {
+            };
+            case .error(refusal): {
                 context.live.add(router.object, REFUSED);
                 let question := batch.questions[index];
                 log.debug("no path", .{ from = question.from, to = question.to, why = refusal });
-            }
+            };
         }
     }
 };
@@ -423,11 +423,11 @@ pub const Router.copy_take := fn(router: *mut Router, copy: *mut RouterCopy) -> 
         grids.elements_copy(kept.questions[0 .. batch.count], batch.questions[0 .. batch.count]);
         if batch.is_sent {
             switch router.contents.hold(batch.grid.revision, batch.grid.costs) {
-                case .value(content) { kept.grid = .some(content); }
-                case .error(refused) {
+                case .value(content): { kept.grid = .some(content); };
+                case .error(refused): {
                     Router.copy_destroy(copy);
                     return .error(refused);
-                }
+                };
             }
         }
     }
@@ -493,8 +493,8 @@ pub const Router.answer := fn(router: *Router, ticket: Ticket) -> Answer {
         return .expired;
     }
     return switch batch.answers[ticket.index] {
-        case .value(path) { .found(path) }
-        case .error(refusal) { .refused(refusal) }
+        case .value(path): { .found(path) };
+        case .error(refusal): { .refused(refusal) };
     };
 };
 

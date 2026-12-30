@@ -130,8 +130,8 @@ pub const Error := union {
 
 const answer := fn(result: Result($T, code.Refused), process: String, operation: Operation) -> Result(T, Error) {
     return switch result {
-        case .value(value) { .value(value) }
-        case .error(.refused(number)) { .error(.failed(.{ process, operation, code = number })) }
+        case .value(value): { .value(value) };
+        case .error(.refused(number)): { .error(.failed(.{ process, operation, code = number })) };
     };
 };
 
@@ -145,25 +145,25 @@ const answer_id := fn(result: Result($T, code.Refused), id: u32, operation: Oper
 
 const pushed := fn(result: Result($T, arena.OutOfMemory), process: String, operation: Operation) -> Result(T, Error) {
     return switch result {
-        case .value(value) { .value(value) }
-        case .error(.out_of_memory) { .error(.failed(.{ process, operation, code = code.NO_MEMORY })) }
+        case .value(value): { .value(value) };
+        case .error(.out_of_memory): { .error(.failed(.{ process, operation, code = code.NO_MEMORY })) };
     };
 };
 
 /// Tells of a failure and hands the result on.
 const recorded := fn(result: Result($T, Error), object: live.Object = .{}) -> Result(T, Error) {
     switch &result {
-        case .value(_) {}
-        case .error(.not_found(missing)) {
+        case .value(_): {};
+        case .error(.not_found(missing)): {
             log.count("process.errors", 1);
             log.warn("program not found", .{ program = missing.program });
-        }
-        case .error(.timed_out(late)) {
+        };
+        case .error(.timed_out(late)): {
             log.count("process.errors", 1);
             context.live.failed(object, "timed out");
             log.warn("program timed out", .{ program = late.program, running = context.live.read(object) });
-        }
-        case .error(.failed(refusal)) {
+        };
+        case .error(.failed(refusal)): {
             log.count("process.errors", 1);
             context.live.failed(object, refusal.reason());
             log.warn(
@@ -177,7 +177,7 @@ const recorded := fn(result: Result($T, Error), object: live.Object = .{}) -> Re
                     running = context.live.read(object),
                 },
             );
-        }
+        };
     }
     return result;
 };
@@ -391,7 +391,7 @@ pub const Table := struct {
 /// The table of the machine the program runs on, which a program starts with in `context.processes`.
 pub const system := fn() -> Table {
     return switch build.target.os {
-        case .linux, .android {
+        case .linux, .android: {
             .{
                 start = system_start,
                 wait = system_wait,
@@ -411,8 +411,8 @@ pub const system := fn() -> Table {
                 channel_write = system_channel_write,
                 channel_close = system_channel_close,
             }
-        }
-        case .windows {
+        };
+        case .windows: {
             .{
                 start = system_start,
                 wait = system_wait,
@@ -432,8 +432,8 @@ pub const system := fn() -> Table {
                 channel_write = system_channel_write,
                 channel_close = system_channel_close,
             }
-        }
-        case .none, .web { unimplemented("this target has no process table") }
+        };
+        case .none, .web: { unimplemented("this target has no process table") };
     };
 };
 
@@ -710,9 +710,9 @@ pub const Process.signal := fn(process: *mut Process, signal: Signal) -> Result(
     context.live.state_set(
         process.object,
         switch signal {
-            case .interrupt { PROGRAM_INTERRUPTED }
-            case .terminate { PROGRAM_TERMINATED }
-            case .kill { PROGRAM_KILLED }
+            case .interrupt: { PROGRAM_INTERRUPTED };
+            case .terminate: { PROGRAM_TERMINATED };
+            case .kill: { PROGRAM_KILLED };
         },
     );
     return recorded(context.processes.signal(process, signal), process.object);
@@ -782,8 +782,8 @@ const program_in := fn(
 
 const is_program := fn(path: String) -> b8 {
     return switch file.information(path) {
-        case .value(found) { found.kind == .file and (found.permissions & PERMISSIONS_EXECUTE) != 0 }
-        case .error(_) { false }
+        case .value(found): { found.kind == .file and (found.permissions & PERMISSIONS_EXECUTE) != 0 };
+        case .error(_): { false };
     };
 };
 
@@ -1039,11 +1039,11 @@ const Process.capture_write := fn(process: *mut Process, capture: *mut Capture) 
         return;
     };
     switch capture.write(writer) {
-        case .value(count) {
+        case .value(count): {
             capture.input = capture.input[count..];
             context.live.add(process.object, PROGRAM_INPUT, count);
-        }
-        case .error(.refused(number)) {
+        };
+        case .error(.refused(number)): {
             // A program may end or close its input without having read it all, as `head` does.
             if code.is_unread(number) {
                 log.debug(
@@ -1054,7 +1054,7 @@ const Process.capture_write := fn(process: *mut Process, capture: *mut Capture) 
             } else if not code.is_interrupted(number) {
                 return answer(.error(.refused(number)), process.program, .write);
             }
-        }
+        };
     }
 };
 
@@ -1067,7 +1067,7 @@ const Process.capture_read := fn(process: *mut Process, capture: *mut Capture, i
     let room := pushed(output.extend_uninitialized(PIPE_BYTES), process.program, .read)!;
     // What the read did not fill is taken back, in every case below.
     switch capture.read(reader, index, room) {
-        case .value(.some(bytes)) {
+        case .value(.some(bytes)): {
             // The three numbers stand in the order of the pipes.
             context.live.add(process.object, PROGRAM_OUTPUT + index, bytes.count);
             if meta.address(bytes.start) == meta.address(room.start) {
@@ -1077,17 +1077,17 @@ const Process.capture_read := fn(process: *mut Process, capture: *mut Capture, i
             // A simulated pipe hands out its own bytes, which are copied behind what was captured.
             output.truncate(position);
             pushed(output.append(bytes), process.program, .read)!;
-        }
-        case .value(.none) {
+        };
+        case .value(.none): {
             output.truncate(position);
             capture.reader_close(index);
-        }
-        case .error(.refused(number)) {
+        };
+        case .error(.refused(number)): {
             output.truncate(position);
             if not code.is_interrupted(number) {
                 return answer(.error(.refused(number)), process.program, .read);
             }
-        }
+        };
     }
 };
 
@@ -1097,18 +1097,18 @@ const system_start := fn(_: *mut Table, arguments: Slice(*String), options: Star
     let mark := scratch.scope_begin();
     defer scratch.scope_end(mark);
     switch options.streams {
-        case .inherited {
+        case .inherited: {
             return system_spawn(arguments, options, .{ .none, .none, .none, .none }, scratch);
-        }
-        case .discarded {
+        };
+        case .discarded: {
             let mut nothing := Pipe.nothing(arguments[0])!;
             defer nothing.close();
             let end := nothing.reader;
             return system_spawn(arguments, options, .{ end, end, end, .none }, scratch);
-        }
-        case .captured {
+        };
+        case .captured: {
             return system_start_captured(arguments, options, memory, scratch);
-        }
+        };
     }
 };
 
@@ -1203,12 +1203,12 @@ const system_channel_write := fn(_: *mut Table, handle: s64, bytes: Slice(*u8)) 
             linux_file.write(convert.exact(s32, handle), rest)
         };
         switch written {
-            case .value(count) { rest = rest[count..]; }
-            case .error(.refused(number)) {
+            case .value(count): { rest = rest[count..]; };
+            case .error(.refused(number)): {
                 if not code.is_interrupted(number) {
                     return .error(.refused(number));
                 }
-            }
+            };
         }
     }
 };
@@ -1456,9 +1456,9 @@ const linux_wait_ready := fn(
 
 const linux_signal := fn(_: *mut Table, process: *mut Process, signal: Signal) -> Result(void, Error) {
     let number := switch signal {
-        case .interrupt { linux.SIGNAL_INTERRUPT }
-        case .terminate { linux.SIGNAL_TERMINATE }
-        case .kill { linux.SIGNAL_KILL }
+        case .interrupt: { linux.SIGNAL_INTERRUPT };
+        case .terminate: { linux.SIGNAL_TERMINATE };
+        case .kill: { linux.SIGNAL_KILL };
     };
     return answer(linux.signal_send(process.id, process.is_group, number), process.program, .signal);
 };
@@ -1755,10 +1755,10 @@ const windows_wait_ready := fn(
 
 const windows_signal := fn(_: *mut Table, process: *mut Process, signal: Signal) -> Result(void, Error) {
     let asked := switch signal {
-        case .kill { windows.kill(convert.exact(u64, process.handle), windows_group(process)) }
-        case .interrupt, .terminate {
+        case .kill: { windows.kill(convert.exact(u64, process.handle), windows_group(process)) };
+        case .interrupt, .terminate: {
             if process.is_group { windows.interrupt(process.id) } else { .error(.refused(code.NOT_SUPPORTED)) }
-        }
+        };
     };
     return answer(asked, process.program, .signal);
 };

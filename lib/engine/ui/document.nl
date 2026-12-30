@@ -189,9 +189,9 @@ const Cover := enum u8 {
 
 const cover_of := fn(widget: *present.WidgetDraw) -> Cover {
     return switch &widget.content {
-        case .scrim { .everything }
-        case .panel(panel) { if panel.options.is_passive { .nothing } else { .beneath } }
-        case _ { .nothing }
+        case .scrim: { .everything };
+        case .panel(panel): { if panel.options.is_passive { .nothing } else { .beneath } };
+        case _: { .nothing };
     };
 };
 
@@ -601,28 +601,28 @@ pub const Refusal := enum u8 {
 
 pub const Refusal.status := fn(refusal: Refusal) -> http.Status {
     return switch refusal {
-        case .cross_site { .forbidden }
-        case .session_replayed { .conflict }
-        case .file_too_large { .payload_too_large }
-        case .event_malformed, .widget_unknown, .file_unclear { .unprocessable_content }
-        case .not_a_form, .malformed, .field_repeated, .too_many_fields, .return_malformed { .bad_request }
+        case .cross_site: { .forbidden };
+        case .session_replayed: { .conflict };
+        case .file_too_large: { .payload_too_large };
+        case .event_malformed, .widget_unknown, .file_unclear: { .unprocessable_content };
+        case .not_a_form, .malformed, .field_repeated, .too_many_fields, .return_malformed: { .bad_request };
     };
 };
 
 /// For the answer, so it says what was wrong and not what was sent.
 pub const Refusal.detail := fn(refusal: Refusal) -> String {
     return switch refusal {
-        case .cross_site { "another site's page may not write here" }
-        case .not_a_form { "this route takes the form of its page" }
-        case .malformed { "the form cannot be read" }
-        case .field_repeated { "a field stands twice in the form" }
-        case .too_many_fields { "the form has more fields than a page can" }
-        case .event_malformed { "an event names an element of the page and has a value of its kind" }
-        case .widget_unknown { "the page has more widgets than it can take input for" }
-        case .file_unclear { "choose one file" }
-        case .file_too_large { "the file is too large" }
-        case .return_malformed { "an upload returns to a path of this site" }
-        case .session_replayed { "the session is older than one seen since, load the page again" }
+        case .cross_site: { "another site's page may not write here" };
+        case .not_a_form: { "this route takes the form of its page" };
+        case .malformed: { "the form cannot be read" };
+        case .field_repeated: { "a field stands twice in the form" };
+        case .too_many_fields: { "the form has more fields than a page can" };
+        case .event_malformed: { "an event names an element of the page and has a value of its kind" };
+        case .widget_unknown: { "the page has more widgets than it can take input for" };
+        case .file_unclear: { "choose one file" };
+        case .file_too_large: { "the file is too large" };
+        case .return_malformed: { "an upload returns to a path of this site" };
+        case .session_replayed: { "the session is older than one seen since, load the page again" };
     };
 };
 
@@ -662,10 +662,10 @@ pub const PostedField := struct {
 @trace("ui.form.read")
 pub const Posted.read := fn(exchange: *mut http.Exchange) -> Result(Posted, Refused) {
     let fields := switch exchange.request.form_fields(exchange.memory) {
-        case .value(read) { read }
-        case .error(.not_a_form) { return .error(.refused(.not_a_form)); }
-        case .error(.malformed(_)) { return .error(.refused(.malformed)); }
-        case .error(.out_of_memory) { return .error(.out_of_memory); }
+        case .value(read): { read };
+        case .error(.not_a_form): { return .error(.refused(.not_a_form)); };
+        case .error(.malformed(_)): { return .error(.refused(.malformed)); };
+        case .error(.out_of_memory): { return .error(.out_of_memory); };
     };
     if fields.count > FIELDS_MAX {
         return .error(.refused(.too_many_fields));
@@ -971,17 +971,17 @@ pub const Upload.read := fn(
     bytes_max: u64 = UPLOAD_BYTES_MAX,
 ) -> Result(Upload, Refused) {
     let mut parts := switch exchange.request.multipart() {
-        case .value(opened) { opened }
-        case .error(.not_multipart) { return .error(.refused(.not_a_form)); }
-        case .error(_) { return .error(.refused(.malformed)); }
+        case .value(opened): { opened };
+        case .error(.not_multipart): { return .error(.refused(.not_a_form)); };
+        case .error(_): { return .error(.refused(.malformed)); };
     };
     let mut upload: ?Upload = .none;
     let mut return_to: ?String = .none;
     loop limit iterations multipart.PARTS_MAX + 1 {
         let part := switch parts.next() {
-            case .value(.some(next)) { next }
-            case .value(.none) { break; }
-            case .error(_) { return .error(.refused(.malformed)); }
+            case .value(.some(next)): { next };
+            case .value(.none): { break; };
+            case .error(_): { return .error(.refused(.malformed)); };
         };
         if part.name == UPLOAD_RETURN_FIELD {
             let .value(path) := text.from_utf8(part.body) else {
@@ -1262,7 +1262,7 @@ pub const Form.replay := fn(
         let row := &form.rows[number];
         let shown := field.shown.or(row.drawn);
         switch row.control {
-            case .text {
+            case .text: {
                 let .some(given) := field.value else {
                     continue;
                 };
@@ -1283,8 +1283,8 @@ pub const Form.replay := fn(
                 text_replace(passes, application, bounds, kept, false);
                 passes.leave(application);
                 has_moved = true;
-            }
-            case .range {
+            };
+            case .range: {
                 let .some(place) := range_read(field.value.or("")) else {
                     continue;
                 };
@@ -1298,8 +1298,8 @@ pub const Form.replay := fn(
                 }
                 slide(passes, application, track, place);
                 has_moved = true;
-            }
-            case .check, .radio {
+            };
+            case .check, .radio: {
                 // An unchecked box posts nothing but what it was drawn with, and an unchecked radio is never what was
                 // pressed.
                 let is_on := if row.control == .check { field.value is .some(_) } else { field.is_chosen };
@@ -1314,8 +1314,8 @@ pub const Form.replay := fn(
                 click(point);
                 passes.pass(application);
                 has_moved = true;
-            }
-            case .color {
+            };
+            case .color: {
                 let .some(given) := field.value else {
                     continue;
                 };
@@ -1331,9 +1331,9 @@ pub const Form.replay := fn(
                 if color_replace(passes, application, bounds, row.drawn, given).or(false) {
                     has_moved = true;
                 }
-            }
-            case .none, .submit, .scroll {
-            }
+            };
+            case .none, .submit, .scroll: {
+            };
         }
     }
 
@@ -1341,7 +1341,7 @@ pub const Form.replay := fn(
         return .value(outcome);
     };
     switch pressed {
-        case .enter {
+        case .enter: {
             // The browser does not say in which field, so it is the last one that changed.
             let .some(number) := entered else {
                 return .value(outcome);
@@ -1354,8 +1354,8 @@ pub const Form.replay := fn(
             click(point);
             passes.pass(application);
             key_pressed(passes, application, .enter, .{});
-        }
-        case .widget(aim) {
+        };
+        case .widget(aim): {
             let .some(number) := form.row_aimed(aim) else {
                 return .value(form.missed(aim.key));
             };
@@ -1367,11 +1367,11 @@ pub const Form.replay := fn(
                 }
                 click(point);
             }
-        }
-        case .back(key), .forward(key) {
+        };
+        case .back(key), .forward(key): {
             let turned := form.page_turn(passes, application, key, pressed is .back(_), has_moved);
             return .value(if turned is .stale { turned } else { outcome });
-        }
+        };
     }
     return .value(outcome);
 };
@@ -1505,7 +1505,7 @@ pub const Form.event := fn(
     let row := &form.rows[number];
     let is_as_seen := if let .some(.widget(aim)) := press_read(posted.id) { aim.seen == row.seen } else { false };
     switch posted.event {
-        case .change {
+        case .change: {
             let is_on := posted.value == "true";
             if not is_on and posted.value != "false" {
                 return .error(.refused(.event_malformed));
@@ -1520,8 +1520,8 @@ pub const Form.event := fn(
                 }
                 click(row.point());
             }
-        }
-        case .input {
+        };
+        case .input: {
             let place := posted.place()!;
             if row.control == .range {
                 if not row.is_reached(passes, application, row.point()) {
@@ -1529,8 +1529,8 @@ pub const Form.event := fn(
                 }
                 slide(passes, application, row.value_bounds, place);
             }
-        }
-        case .text, .submit, .left {
+        };
+        case .text, .submit, .left: {
             // What was typed is kept in any case. Enter does something, so it asks for the field as it was seen.
             if row.control == .text {
                 let kept := text.truncate(posted.value, row.bytes_max);
@@ -1546,18 +1546,18 @@ pub const Form.event := fn(
                     passes.leave(application);
                 }
             }
-        }
-        case .color {
+        };
+        case .color: {
             if row.control == .color {
                 if not row.is_reached(passes, application, row.point()) {
                     return .value(.stale);
                 }
                 _ = color_replace(passes, application, row.value_bounds, row.drawn, posted.value)!;
             }
-        }
-        case .click, .wheel, .key, .paste, .resize {
+        };
+        case .click, .wheel, .key, .paste, .resize: {
             return .error(.refused(.event_malformed));
-        }
+        };
     }
     return .value(.replayed);
 };
@@ -1587,11 +1587,11 @@ const Form.click_event := fn(
         }
     }
     let aim := switch press {
-        case .widget(found) { found }
-        case .back(key), .forward(key) {
+        case .widget(found): { found };
+        case .back(key), .forward(key): {
             return .value(form.page_turn(passes, application, key, press is .back(_), false));
-        }
-        case .enter { return .error(.refused(.event_malformed)); }
+        };
+        case .enter: { return .error(.refused(.event_malformed)); };
     };
     let .some(number) := form.row_aimed(aim) else {
         return form.event_missed(aim.key);
@@ -2144,10 +2144,10 @@ const Clients.held_read := fn(
     held: *mut Held(State),
 ) -> Result(?Fresh, arena.OutOfMemory) {
     let cookie := switch exchange.request.cookie(clients.options.cookie) {
-        case .value(.some(value)) { value }
-        case .value(.none) { return .value(.some(.no_cookie)); }
-        case .error(.repeated) { return .value(.some(.cookie_repeated)); }
-        case .error(_) { return .value(.some(.cookie_malformed)); }
+        case .value(.some(value)): { value };
+        case .value(.none): { return .value(.some(.no_cookie)); };
+        case .error(.repeated): { return .value(.some(.cookie_repeated)); };
+        case .error(_): { return .value(.some(.cookie_malformed)); };
     };
     let opened := switch seal.token_open(
         clients.options.secrets,
@@ -2156,10 +2156,10 @@ const Clients.held_read := fn(
         exchange.now,
         exchange.memory,
     ) {
-        case .value(bytes) { bytes }
-        case .error(.refused) { return .value(.some(.cookie_refused)); }
-        case .error(.expired) { return .value(.some(.cookie_expired)); }
-        case .error(.out_of_memory) { return .error(.out_of_memory); }
+        case .value(bytes): { bytes };
+        case .error(.refused): { return .value(.some(.cookie_refused)); };
+        case .error(.expired): { return .value(.some(.cookie_expired)); };
+        case .error(.out_of_memory): { return .error(.out_of_memory); };
     };
     defer secret.wipe(opened);
     let own := meta.size_of(Sealed);
@@ -2319,9 +2319,9 @@ pub const Clients.checked := fn(
     result: Result($T, Refused),
 ) -> Result(T, error.Error) {
     return switch result {
-        case .value(value) { .value(value) }
-        case .error(.refused(refusal)) { clients.refuse(exchange, refusal) }
-        case .error(.out_of_memory) { exchange.refuse(.service_unavailable, "there is no memory for this page now") }
+        case .value(value): { .value(value) };
+        case .error(.refused(refusal)): { clients.refuse(exchange, refusal) };
+        case .error(.out_of_memory): { exchange.refuse(.service_unavailable, "there is no memory for this page now") };
     };
 };
 
@@ -2370,8 +2370,8 @@ const url_kept := fn(address: String) -> ?url.Url {
         return .none;
     };
     return switch parsed.parts().scheme {
-        case .http, .https { .some(parsed) }
-        case .ws, .wss { .none }
+        case .http, .https: { .some(parsed) };
+        case .ws, .wss: { .none };
     };
 };
 
@@ -2419,9 +2419,9 @@ pub const Metadata.tags := fn(metadata: *Metadata) -> html.Safe {
     );
 
     let card_name := switch metadata.card {
-        case .none { "" }
-        case .summary { "summary" }
-        case .summary_large_image { "summary_large_image" }
+        case .none: { "" };
+        case .summary: { "summary" };
+        case .summary_large_image: { "summary_large_image" };
     };
     let card := if card_name.count > 0 {
         html.each(
@@ -2839,14 +2839,14 @@ const control_of := fn(widget: *present.WidgetDraw) -> Control {
         return .none;
     }
     return switch widget.kind() {
-        case .button, .chrome, .selectable, .segment, .row, .menu_item, .section, .dropdown { .submit }
-        case .toggle { .check }
-        case .radio { .radio }
-        case .slider { .range }
-        case .field { .text }
-        case .color_picker { .color }
+        case .button, .chrome, .selectable, .segment, .row, .menu_item, .section, .dropdown: { .submit };
+        case .toggle: { .check };
+        case .radio: { .radio };
+        case .slider: { .range };
+        case .field: { .text };
+        case .color_picker: { .color };
         case .scrim, .page, .panel, .label, .chart, .icon, .qr, .grip, .scrollbar, .rule, .stripe, .underline, .upload,
-            .radial, .header, .meter, .heat, .pair, .tag { .none }
+            .radial, .header, .meter, .heat, .pair, .tag: { .none };
     };
 };
 
@@ -2865,11 +2865,11 @@ const draw := fn(document: *mut Document, widget: *present.WidgetDraw) {
     let name := document.form.add(widget, control_of(widget), reach);
     let row := document.form.row_begin(&name, widget);
     let element := switch document.element(&name, widget, row) {
-        case .value(made) { made }
-        case .error(.out_of_memory) {
+        case .value(made): { made };
+        case .error(.out_of_memory): {
             document.markup.drop();
             return;
-        }
+        };
     };
     let part := document.markup.count;
     if not document.markup.write(element) {
@@ -2913,98 +2913,98 @@ const Document.element := fn(
     let button := attributes" id=\"{id}\"{name.press_attributes()} class=\"nya-{kind}\"";
     return .value(
         switch &widget.content {
-            case .button, .chrome(_) { html"<button{button}{state}>{label}</button>
-" }
-            case .selectable(choice), .segment(choice), .row(choice) {
+            case .button, .chrome(_): { html"<button{button}{state}>{label}</button>
+" };
+            case .selectable(choice), .segment(choice), .row(choice): {
                 html"<button{button}{row} aria-pressed=\"{choice.is_on}\"{state}>{label}</button>
 "
-            }
-            case .section(mark) {
+            };
+            case .section(mark): {
                 html"<button{button} aria-expanded=\"{mark.mark == .expanded}\"{state}>{label}</button>
 "
-            }
-            case .menu_item(item) {
+            };
+            case .menu_item(item): {
                 let hint := if item.hint.count > 0 { html" <kbd>{item.hint}</kbd>" } else { html"" };
                 html"<button{button}{menu_role(item)}{state}>{label}{hint}</button>
 "
-            }
-            case .toggle(choice) {
+            };
+            case .toggle(choice): {
                 let checked := if choice.is_on { attributes" checked" } else { attributes"" };
                 html"<label id=\"{id}\" class=\"nya-toggle\" data-seen=\"{name.seen}\">{name.drawn_field()}<input id=\"{id}-i\" name=\"{id}\" type=\"checkbox\"{checked}{state}> {label}</label>
 "
-            }
-            case .radio(choice) {
+            };
+            case .radio(choice): {
                 // One name for all, so the browser lets go of one when it takes another. The program decides in any case.
                 let checked := if choice.is_on { attributes" checked" } else { attributes"" };
                 html"<label id=\"{id}\" class=\"nya-radio\" data-seen=\"{name.seen}\">{name.drawn_field()}<input id=\"{id}-i\" type=\"radio\" name=\"{RADIO_FIELD}\" value=\"{id}\"{checked}{state}> {label}</label>
 "
-            }
-            case .slider(slider) {
+            };
+            case .slider(slider): {
                 html"<div id=\"{id}\" class=\"nya-slider\">{name.drawn_field()}<label for=\"{id}-i\">{label}</label> <input id=\"{id}-i\" name=\"{id}\" type=\"range\" min=\"0\" max=\"{RANGE_MAX}\" value=\"{range_place(slider.share)}\" aria-label=\"{label}\"{state}></div>
 "
-            }
-            case .field(field) {
+            };
+            case .field(field): {
                 let kind_of_text := if field.is_masked { "password" } else { "text" };
                 html"<div id=\"{id}\" class=\"nya-field\" data-seen=\"{name.seen}\">{name.drawn_field()}<label for=\"{id}-i\">{label}</label> <input id=\"{id}-i\" name=\"{id}\" type=\"{kind_of_text}\" maxlength=\"{field.bytes_max}\" value=\"{field_text(field)}\" placeholder=\"{field.placeholder}\"{filled_attribute(field)} aria-label=\"{field_name(label, field)}\"{state}></div>
 "
-            }
-            case .dropdown(dropdown) {
+            };
+            case .dropdown(dropdown): {
                 // Its open list arrives as selectables of their own.
                 html"<div id=\"{id}\" class=\"nya-dropdown\"><label for=\"{id}-i\">{label}</label> <button id=\"{id}-i\"{name.press_attributes()} aria-haspopup=\"listbox\" aria-expanded=\"{dropdown.is_open}\"{state}>{dropdown.chosen}</button></div>
 "
-            }
-            case .color_picker(picker) {
+            };
+            case .color_picker(picker): {
                 let code := picker.value.to_u32() >> 8;
                 let written := f"#{code:0>6x}";
                 html"<div id=\"{id}\" class=\"nya-picker\">{name.drawn_field()}<label for=\"{id}-i\">{label}</label> <input id=\"{id}-i\" name=\"{id}\" type=\"color\" value=\"{written}\" aria-label=\"{label}\"{state}></div>
 "
-            }
-            case .panel(panel) { section_open(id, label, panel.options) }
-            case .qr(code) {
+            };
+            case .panel(panel): { section_open(id, label, panel.options) };
+            case .qr(code): {
                 let width := f"{style_sheet.pixels(widget.bounds.width)}";
                 let height := f"{style_sheet.pixels(widget.bounds.height)}";
                 let image := style_sheet.qr_image(code, width, height)!;
                 let words := html"{label}";
                 html"<div id=\"{id}\" class=\"nya-qr\" role=\"img\" aria-label=\"{label}\">{image.or(words)}</div>
 "
-            }
-            case .header(_) { html"<h3 id=\"{id}\" class=\"nya-header\">{label}</h3>
-" }
-            case .meter(meter) {
+            };
+            case .header(_): { html"<h3 id=\"{id}\" class=\"nya-header\">{label}</h3>
+" };
+            case .meter(meter): {
                 html"<label id=\"{id}\" class=\"nya-meter\">{label} <meter min=\"0\" max=\"{meter.cells}\" value=\"{meter.filled}\">{meter.value}</meter> {meter.value}</label>
 "
-            }
-            case .heat(_) {
+            };
+            case .heat(_): {
                 html"<div id=\"{id}\" class=\"nya-heat\" role=\"img\" aria-label=\"{label}\">{label}</div>
 "
-            }
-            case .tag(_) { html"<span id=\"{id}\" class=\"nya-tag\">{label}</span>
-" }
-            case .pair(pair) {
+            };
+            case .tag(_): { html"<span id=\"{id}\" class=\"nya-tag\">{label}</span>
+" };
+            case .pair(pair): {
                 let unit := if pair.unit.count > 0 { html" {pair.unit}" } else { html"" };
                 html"<dl id=\"{id}\" class=\"nya-pair\"><dt>{label}</dt><dd>{pair.value}{unit}</dd></dl>
 "
-            }
-            case .label(_) { html"<p id=\"{id}\" class=\"nya-label\"{name.said_attribute()}>{label}</p>
-" }
-            case .upload(upload) {
+            };
+            case .label(_): { html"<p id=\"{id}\" class=\"nya-label\"{name.said_attribute()}>{label}</p>
+" };
+            case .upload(upload): {
                 html"<div id=\"{id}\" class=\"nya-upload\">{document.form.upload_controls(name, widget, upload, true)}</div>
 "
-            }
-            case .radial(radial) {
+            };
+            case .radial(radial): {
                 let items := radial_items(radial, attributes"");
                 html"<ol id=\"{id}\" class=\"nya-radial\" role=\"listbox\">{items}</ol>
 "
-            }
-            case .chart(_) {
+            };
+            case .chart(_): {
                 // Not drawn, and said to be there, since a reader has no other way to know that something is missing.
                 html"<div id=\"{id}\" class=\"nya-chart\" role=\"img\" aria-label=\"{label}\"></div>
 "
-            }
-            case .scrim, .page, .icon(_), .grip(_), .scrollbar(_), .rule, .stripe, .underline(_) {
+            };
+            case .scrim, .page, .icon(_), .grip(_), .scrollbar(_), .rule, .stripe, .underline(_): {
                 html"<div id=\"{id}\" class=\"nya-{kind}\" aria-hidden=\"true\">{label}</div>
 "
-            }
+            };
         },
     );
 };
@@ -3045,9 +3045,9 @@ pub const radial_items := fn(radial: *present.RadialDraw, lit_attributes: html.A
 const section_open := fn(id: String, label: String, options: *ui.Panel) -> html.Safe {
     let is_grid := options.direction == .grid;
     let flow := switch options.direction {
-        case .row, .flow { " nya-row" }
-        case .grid { " nya-grid" }
-        case .column { "" }
+        case .row, .flow: { " nya-row" };
+        case .grid: { " nya-grid" };
+        case .column: { "" };
     };
     let frame := if options.is_frameless { " nya-frameless" } else { "" };
     let group := if label.count > 0 { attributes" role=\"group\" aria-label=\"{label}\"" } else { attributes"" };

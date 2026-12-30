@@ -192,8 +192,8 @@ pub const Guard.network_of := fn(guard: *Guard, from: *net.Address) -> u64 {
     let mut bytes: u8[ADDRESS_BYTES] = .{};
     let mut writer: wire.Writer = .{ bytes = bytes[..] };
     switch from.host {
-        case .v4(host) { writer.append(host[..]); }
-        case .v6(host) { writer.append(host.bytes[0 .. ALLOWANCE_V6_BYTES]); }
+        case .v4(host): { writer.append(host[..]); };
+        case .v6(host): { writer.append(host.bytes[0 .. ALLOWANCE_V6_BYTES]); };
     }
     let hashed := hashed_under(&guard.allowance_key, bytes[0 .. writer.count]);
     return if hashed == 0 { 1 } else { hashed };
@@ -229,9 +229,9 @@ const ADDRESS_BYTES: u64 = 32;
 /// bits. None for one of each family.
 pub const shared_bytes := fn(left: *net.Host, right: *net.Host) -> u64 {
     return switch (*left, *right) {
-        case (.v4(one), .v4(other)) { shared_count(one[..], other[..]) }
-        case (.v6(one), .v6(other)) { shared_count(one.bytes[..], other.bytes[..]) }
-        case _ { 0 }
+        case (.v4(one), .v4(other)): { shared_count(one[..], other[..]) };
+        case (.v6(one), .v6(other)): { shared_count(one.bytes[..], other.bytes[..]) };
+        case _: { 0 };
     };
 };
 
@@ -248,11 +248,11 @@ const Guard.cookie_of := fn(guard: *Guard, from: *net.Address, epoch: u64) -> u6
     let mut bytes: u8[ADDRESS_BYTES] = .{};
     let mut writer: wire.Writer = .{ bytes = bytes[..] };
     switch from.host {
-        case .v4(host) { writer.append(host[..]); }
-        case .v6(host) {
+        case .v4(host): { writer.append(host[..]); };
+        case .v6(host): {
             writer.append(host.bytes[..]);
             writer.fixed(host.zone);
-        }
+        };
     }
     writer.fixed(from.port);
     writer.fixed(epoch);

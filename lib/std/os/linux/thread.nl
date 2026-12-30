@@ -13,8 +13,8 @@ const signals := scope "std/os/linux/signal";
 const threads := scope "std/thread";
 
 const CALL_FUTEX: s64 = switch build.target.arch {
-    case .x86_64 { 202 }
-    case _ { 98 }
+    case .x86_64: { 202 };
+    case _: { 98 };
 };
 const FUTEX_WAIT_PRIVATE: s32 = 128;
 const FUTEX_WAKE_PRIVATE: s32 = 129;
@@ -114,16 +114,16 @@ const pthread_getspecific: fn(slot: u32) -> u64;
 const name_change: fn(number: s64, option: s64, name: *u8) -> s64;
 
 const CALL_PRCTL: s64 = switch build.target.arch {
-    case .x86_64 { 157 }
-    case _ { 167 }
+    case .x86_64: { 157 };
+    case _: { 167 };
 };
 
 @c_import(.{ library = "c" })
 const gettid: fn() -> s32;
 
 const CALL_THREAD_SIGNAL: s64 = switch build.target.arch {
-    case .x86_64 { 234 }
-    case _ { 131 }
+    case .x86_64: { 234 };
+    case _: { 131 };
 };
 
 /// `tgkill`.
@@ -131,8 +131,8 @@ const CALL_THREAD_SIGNAL: s64 = switch build.target.arch {
 const thread_signal: fn(number: s64, process: s64, thread: s64, signal: s64) -> s64;
 
 const CALL_MEMORY_READ: s64 = switch build.target.arch {
-    case .x86_64 { 310 }
-    case _ { 270 }
+    case .x86_64: { 310 };
+    case _: { 270 };
 };
 
 /// `struct iovec`.
@@ -317,9 +317,9 @@ pub const ADDRESS_BITS: u64 = 0xFFFFFFFFFFFF;
 /// The return addresses of the calling thread's frames, innermost first, and how many there are.
 pub const stack_read := fn(into: Slice(*mut u64)) -> u64 {
     let frame: u64 = switch build.target.arch {
-        case .x86_64 { asm(.x86_64)[out pointer: u64 = rax] { "mov rax, rbp" } }
-        case .aarch64 { asm(.aarch64)[out pointer: u64 = x0] { "mov x0, x29" } }
-        case _ { 0 }
+        case .x86_64: { asm(.x86_64)[out pointer: u64 = rax] { "mov rax, rbp" } };
+        case .aarch64: { asm(.aarch64)[out pointer: u64 = x0] { "mov x0, x29" } };
+        case _: { 0 };
     };
     return frames_follow(frame, into);
 };

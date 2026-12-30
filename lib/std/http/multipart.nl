@@ -46,8 +46,8 @@ pub const Multipart := struct {
 
 const is_boundary_byte := fn(byte: u8) -> b8 {
     return switch byte {
-        case '\'', '(', ')', '+', '_', ',', '-', '.', '/', ':', '=', '?', ' ' { true }
-        case _ { text.is_letter_or_digit(byte) }
+        case '\'', '(', ')', '+', '_', ',', '-', '.', '/', ':', '=', '?', ' ': { true };
+        case _: { text.is_letter_or_digit(byte) };
     };
 };
 
@@ -224,10 +224,10 @@ const disposition_read := fn(value: String, offset: u64, part: *mut Part) -> Res
     let mut name: ?String = .none;
     loop limit iterations value.count + 1 {
         let next := switch parameters.next() {
-            case .value(next) { next }
-            case .error(.malformed(at)) {
+            case .value(next): { next };
+            case .error(.malformed(at)): {
                 return .error(.malformed(.{ offset = offset + at, expected = "name=\"value\"" }));
-            }
+            };
         };
         let .some(parameter) := next else {
             break;

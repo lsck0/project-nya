@@ -650,10 +650,10 @@ pub const Interface.node_canvas := fn(
     if interface.is_drawn(canvas) {
         let object := interface.listing.row(&CANVAS, key, id, interface.pass(), site);
         let gesture: u64 = switch graph.memory.gesture {
-            case .idle { 0 }
-            case .panning(_) { 1 }
-            case .linking(_) { 2 }
-            case .dragging(_) { 3 }
+            case .idle: { 0 };
+            case .panning(_): { 1 };
+            case .linking(_): { 2 };
+            case .dragging(_): { 3 };
         };
         context.live.state_set(object, gesture);
         context.live.capacity_set(object, NUMBER_PORTS, PORTS_MAX);

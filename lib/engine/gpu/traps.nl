@@ -121,14 +121,14 @@ const place_create := fn(device: *mut Device) -> Result(Place, Error) {
     download_information.usage = sdl.SDL_GPU_TRANSFERBUFFERUSAGE_DOWNLOAD;
     download_information.size = REPORT_BYTES;
     return switch table.transfer_create(device.raw, &download_information) {
-        case .value(download) {
+        case .value(download): {
             device.numbers.transfer_bytes += if download is .some(_) { REPORT_BYTES } else { 0 };
             .value(.{ buffer, download })
-        }
-        case .error(refusal) {
+        };
+        case .error(refusal): {
             place_release(device, .{ buffer });
             .error(refusal)
-        }
+        };
     };
 };
 
@@ -273,14 +273,14 @@ const reports_read := fn(device: *mut Device, submission: u64) {
 const report_read := fn(device: *mut Device, report: *Report) -> ?graphics.Trap {
     let table := &mut context.gpu.table;
     let mapped := switch table.transfer_map(device.raw, report.place.download, false) {
-        case .value(start) { start }
-        case .error(refusal) {
+        case .value(start): { start };
+        case .error(refusal): {
             log.error(
                 "what a compute shader reports cannot be read",
                 .{ pipeline = report.pipeline.text(), reason = refusal.reason },
             );
             return .none;
-        }
+        };
     };
     let .some(start) := mapped else {
         return .none;

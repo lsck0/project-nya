@@ -899,18 +899,18 @@ const typing_run := fn(
     let steps := if is_command { .{} } else { given.typed };
     for step in steps {
         switch *step {
-            case .letters(letters) {
+            case .letters(letters): {
                 let typed := returns_drop(context.temporary, letters)!;
                 is_typed = range_replace(interface, source, view, selection_of(editor), typed, .typed) or is_typed;
-            }
-            case .erased(times) {
+            };
+            case .erased(times): {
                 for _ in 0 .. times {
                     if not erase_run(interface, source, view, true, false) {
                         break;
                     }
                     is_typed = true;
                 }
-            }
+            };
         }
         is_moved = true;
     }
@@ -1108,14 +1108,14 @@ const syntax_state_at := fn(view: *mut TextView, content: String, upto: u64) -> 
 
 const token_color := fn(style: *ui.Style, token: code_syntax.Token) -> Color {
     return switch token {
-        case .text { style.text.normal }
-        case .keyword { style.syntax.keyword }
-        case .type { style.syntax.type }
-        case .constant { style.syntax.constant }
-        case .number { style.syntax.number }
-        case .string { style.syntax.string }
-        case .comment { style.syntax.comment }
-        case .directive { style.syntax.directive }
+        case .text: { style.text.normal };
+        case .keyword: { style.syntax.keyword };
+        case .type: { style.syntax.type };
+        case .constant: { style.syntax.constant };
+        case .number: { style.syntax.number };
+        case .string: { style.syntax.string };
+        case .comment: { style.syntax.comment };
+        case .directive: { style.syntax.directive };
     };
 };
 
@@ -2102,11 +2102,11 @@ requires view.bytes_max <= TEXT_BYTES_MAX and source.view().count <= u32.maximum
     }
 
     let is_changed := switch find.run(interface, source, view, asked) {
-        case .value(changed) { changed }
-        case .error(_) {
+        case .value(changed): { changed };
+        case .error(_): {
             log.warn("no memory to replace in a text", .{ widget = id, bytes = source.view().count });
             false
-        }
+        };
     };
     find.is_open = not asked.is_closed;
     find.count(view, source.view());

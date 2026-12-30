@@ -297,16 +297,16 @@ limit depth CALLS_MAX
     while reader.element_next(&mut container)! limit none {
         let mark := input.mark();
         switch enum_read(element_of(T), reader) {
-            case .value(value) {
+            case .value(value): {
                 if value in values {
                     return .error(input.stop(.syntax(input.failure_here("each name once", "a name again"))));
                 }
                 values = values.with(value);
-            }
-            case .error(stopped) {
+            };
+            case .error(stopped): {
                 input.unknown_skip(stopped, mark)!;
                 reader.skip()!;
-            }
+            };
         }
     }
     return .value(.some(values));
@@ -324,15 +324,15 @@ limit depth CALLS_MAX
         let mark := input.mark();
         let step: Step = .{ above = input.path, index = .some(index), offset = reader.value_offset() };
         switch child_read(E, reader, .some(&step), secrecy_of(E)) {
-            case .value(.some(item)) {
+            case .value(.some(item)): {
                 _ = items.push(item)!;
-            }
-            case .value(.none) {
+            };
+            case .value(.none): {
                 is_whole = false;
-            }
-            case .error(stopped) {
+            };
+            case .error(stopped): {
                 unknown_skip(reader, stopped, mark, &step, secrecy_of(E), type_words(E))!;
-            }
+            };
         }
         index += 1;
     }
@@ -432,19 +432,19 @@ limit depth CALLS_MAX
                 const SECRECY := part_secrecy(field);
                 let mark := input.mark();
                 switch child_read(field.type, reader, .some(&step), SECRECY) {
-                    case .value(.some(value)) {
+                    case .value(.some(value)): {
                         meta.field_set(&mut parts, PARTS[field_index], value);
-                    }
-                    case .value(.none) {
+                    };
+                    case .value(.none): {
                         is_whole = false;
-                    }
-                    case .error(stopped) {
+                    };
+                    case .error(stopped): {
                         let .some(value) := default_of(field) else {
                             return .error(stopped);
                         };
                         unknown_skip(reader, stopped, mark, &step, SECRECY, type_words(field.type))!;
                         meta.field_set(&mut parts, PARTS[field_index], value);
-                    }
+                    };
                 }
             }
         }
@@ -604,20 +604,20 @@ limit depth CALLS_MAX
             let named: Step = .{ above, name, offset = member.offset };
             let step: Step = .{ above, name, offset = reader.value_offset() };
             let stopped := switch key_step_read(K, input, member.name, &named) {
-                case .value(key) {
+                case .value(key): {
                     switch child_read(V, reader, .some(&step), secrecy_of(V)) {
-                        case .value(.some(value)) {
+                        case .value(.some(value)): {
                             entry_put(&mut entries, key, value, input)!;
                             continue;
-                        }
-                        case .value(.none) {
+                        };
+                        case .value(.none): {
                             is_whole = false;
                             continue;
-                        }
-                        case .error(failed) { failed }
+                        };
+                        case .error(failed): { failed };
                     }
-                }
-                case .error(failed) { failed }
+                };
+                case .error(failed): { failed };
             };
             if input.is_unknown and input.skipped is .some(_) {
                 unknown_skip(reader, stopped, mark, &step, secrecy_of(V), type_words(V))!;
@@ -652,9 +652,9 @@ pub const key_step_read := fn(K: type, input: *mut Input, name: String, step: *S
 /// A type JSON has a text for, which a map's key needs to be a name there, R-177.
 pub const is_json_key := fn(K: type) -> b8 {
     return switch shape_of(K) {
-        case .boolean, .integer, .float, .character, .string, .text, .enumeration { true }
-        case .distinct_value, .written { is_json_key(element_of(K)) }
-        case _ { false }
+        case .boolean, .integer, .float, .character, .string, .text, .enumeration: { true };
+        case .distinct_value, .written: { is_json_key(element_of(K)) };
+        case _: { false };
     };
 };
 
@@ -1097,11 +1097,11 @@ pub const number_parse := fn(T: type, number: String, input: *mut Input) -> Resu
     }
     // What is left is out of range, or spelled as `T.parse` takes none: `1e3`, `1_000`, `0xFF`.
     let scanned := switch exact.scan(digits) {
-        case .value(found) { found }
-        case .error(.invalid(at)) {
+        case .value(found): { found };
+        case .error(.invalid(at)): {
             input.position -= digits.count - at;
             return .error(input.stop_syntax("a number", input.front_words()));
-        }
+        };
     };
     if shape_of(T) == .float {
         if scanned.form == .decimal {
@@ -1217,19 +1217,19 @@ pub const quoted_write := fn(
         out.write(value[start .. index])!;
         start = index + 1;
         switch byte {
-            case '"' {
+            case '"': {
                 out.write("\\\"")!;
-            }
-            case '\\' {
+            };
+            case '\\': {
                 out.write("\\\\")!;
-            }
-            case '\n' {
+            };
+            case '\n': {
                 out.write("\\n")!;
-            }
-            case '\t' {
+            };
+            case '\t': {
                 out.write("\\t")!;
-            }
-            case _ {
+            };
+            case _: {
                 let high := u64.(byte >> 4);
                 let low := u64.(byte & 15);
                 if escapes == .json {
@@ -1246,7 +1246,7 @@ pub const quoted_write := fn(
                     out.write(HEXADECIMAL[low ..= low])!;
                     out.write("}")!;
                 }
-            }
+            };
         }
     }
     out.write(value[start..])!;

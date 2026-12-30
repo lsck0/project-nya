@@ -293,9 +293,9 @@ const files_find := fn(
     let mut written: (?file.Identity)[2] = .{};
     for index in 0 .. own.count {
         written[index] = switch file.information(own[index]) {
-            case .value(found) { .some(found.identity) }
-            case .error(.not_found(_)) { .none }
-            case .error(.failed(refusal)) { return .error(.failed(refusal)); }
+            case .value(found): { .some(found.identity) };
+            case .error(.not_found(_)): { .none };
+            case .error(.failed(refusal)): { return .error(.failed(refusal)); };
         };
     }
     let mut found := list.DynamicArray(String).create(memory);

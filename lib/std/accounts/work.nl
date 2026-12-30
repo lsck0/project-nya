@@ -59,18 +59,18 @@ requires bound.bits > 0 and bound.bits <= BITS_MAX
     holder_write(content[1 .. NONCE_START], bound.address, bound.name);
     secrets.entropy_fill(content[NONCE_START..])!;
     switch seal.token_seal(seal_secrets, LABEL, content[..], LIFE, now, memory) {
-        case .value(puzzle) {
+        case .value(puzzle): {
             return puzzle;
-        }
-        case .error(.entropy_unavailable) {
+        };
+        case .error(.entropy_unavailable): {
             return .error(.entropy_unavailable);
-        }
-        case .error(.out_of_memory) {
+        };
+        case .error(.out_of_memory): {
             return .error(.out_of_memory);
-        }
-        case .error(.too_long) {
+        };
+        case .error(.too_long): {
             unreachable("the content has a fixed size below the bound");
-        }
+        };
     }
 };
 
@@ -106,14 +106,14 @@ pub const is_solved := fn(
         return false;
     }
     let opened := switch seal.token_open(seal_secrets, LABEL, puzzle, now, memory) {
-        case .value(plain) { plain }
-        case .error(.out_of_memory) {
+        case .value(plain): { plain };
+        case .error(.out_of_memory): {
             return .error(.out_of_memory);
-        }
-        case .error(.refused), .error(.expired) {
+        };
+        case .error(.refused), .error(.expired): {
             log.count("accounts.work.refused", 1);
             return false;
-        }
+        };
     };
     defer opened.wipe();
     let content := opened.reveal();

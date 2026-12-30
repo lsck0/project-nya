@@ -396,9 +396,9 @@ const Parser.deepen := fn(parser: *mut Parser) -> Result(void, Error) {
 
 const Parser.at_name := fn(parser: *Parser) -> b8 {
     return switch parser.token.kind {
-        case .quoted_name { true }
-        case .word { not parser.at_any(RESERVED) }
-        case .string, .blob, .number, .parameter, .symbol, .end { false }
+        case .quoted_name: { true };
+        case .word: { not parser.at_any(RESERVED) };
+        case .string, .blob, .number, .parameter, .symbol, .end: { false };
     };
 };
 
@@ -550,12 +550,12 @@ limit depth DEPTH_MAX
         parser.advance()!;
     }
     switch parser.token.kind {
-        case .number, .string, .blob, .parameter {
+        case .number, .string, .blob, .parameter: {
             parser.advance()!;
             return .value(.{});
-        }
-        case .end { return .error(parser.refuse("expected a value")); }
-        case .word, .quoted_name, .symbol {}
+        };
+        case .end: { return .error(parser.refuse("expected a value")); };
+        case .word, .quoted_name, .symbol: {};
     }
     if parser.take("null")! {
         return .value(.{});

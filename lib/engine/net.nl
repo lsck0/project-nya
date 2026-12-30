@@ -122,7 +122,7 @@ pub const LaunchError.format := fn(
     _: text.Options,
 ) -> Result(void, error.Error) {
     switch *failure {
-        case .invalid(what) { out.write(f"-{what.flag}: {what.why}")!; }
+        case .invalid(what): { out.write(f"-{what.flag}: {what.why}")!; };
     }
 };
 
@@ -230,7 +230,7 @@ pub const Launch.report := fn(launch: *Launch) {
         log.warn("playing over a bad network on purpose", .{ conditions = f"{launch.conditions:?}" });
     }
     switch launch.role {
-        case .client(target) {
+        case .client(target): {
             log.info(
                 "joining a host",
                 .{
@@ -240,17 +240,17 @@ pub const Launch.report := fn(launch: *Launch) {
                     is_pinned = target.key is .some(_),
                 },
             );
-        }
-        case .dedicated {
+        };
+        case .dedicated: {
             log.info("hosting without a player", .{ port = launch.listen, players = launch.players_max });
-        }
-        case .alone {
+        };
+        case .alone: {
             if launch.listen is .some(_) {
                 log.info("playing, and others may join", .{ port = launch.listen, players = launch.players_max });
             } else {
                 log.info("playing alone", .{});
             }
-        }
+        };
     }
     if launch.allowed.is_closed {
         log.info("only the listed players may join", .{ listed = launch.allowed.keys.count });

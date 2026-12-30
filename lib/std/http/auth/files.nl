@@ -291,12 +291,12 @@ const file_put := fn(exchange: *mut Exchange, caller: auth.Caller) -> Result(htt
         return exchange.problem(.bad_request, BROKEN);
     };
     return switch files().put(owner, sent.file_name.or(""), sent.body, exchange.memory)! {
-        case .too_large { exchange.problem(.payload_too_large, "the file is too large") }
-        case .full { exchange.problem(.conflict, "your files take all the room there is, delete some first") }
-        case .file(row) {
+        case .too_large: { exchange.problem(.payload_too_large, "the file is too large") };
+        case .full: { exchange.problem(.conflict, "your files take all the room there is, delete some first") };
+        case .file(row): {
             exchange.response.json(&shown_of(&row))!;
             .created
-        }
+        };
     };
 };
 
@@ -341,16 +341,16 @@ const file_get := fn(exchange: *mut Exchange, caller: auth.Caller, id: s64) -> R
     let blob_id := db.BlobId.parse(row.blob)!;
     // The type its sender claimed was not kept: a browser only saves it, and trusts nobody's word.
     switch asked {
-        case .partial(range) {
+        case .partial(range): {
             // Only the bytes of the range leave the database.
             let window := opened.bytes.read(exchange.memory, blob_id, range.offset, range.size)!;
             return exchange.partial(window, range, row.size, .bytes);
-        }
-        case .whole {
+        };
+        case .whole: {
             let bytes := opened.bytes.get(exchange.memory, blob_id)!;
             return exchange.ranged(bytes, .bytes, etag);
-        }
-        case .unsatisfiable { unreachable("the range was decided above") }
+        };
+        case .unsatisfiable: { unreachable("the range was decided above") };
     }
 };
 

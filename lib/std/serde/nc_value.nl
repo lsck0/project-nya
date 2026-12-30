@@ -93,31 +93,31 @@ pub const held_index := fn(Root: type, T: type) -> u64 {
 /// The number type under a distinct type or itself, `void` for another.
 pub const number_under := fn(T: type) -> type {
     return switch shape_of(T) {
-        case .integer, .float { T }
-        case .distinct_value { number_under(element_of(T)) }
-        case _ { void }
+        case .integer, .float: { T };
+        case .distinct_value: { number_under(element_of(T)) };
+        case _: { void };
     };
 };
 
 /// The type as a file states it, without spaces: `String[]`, `u32[4]`, `?Theme`, `(u8,String)`.
 const type_source := fn(T: type) -> String {
     let words: String = switch shape_of(T) {
-        case .optional { f"?{type_source(element_of(T))}" }
-        case .array { if meta.kind(T) is .array { f"{type_source(element_of(T))}[{array_count(T)}]" } else { type_words(
+        case .optional: { f"?{type_source(element_of(T))}" };
+        case .array: if meta.kind(T) is .array { f"{type_source(element_of(T))}[{array_count(T)}]" } else { type_words(
             T,
-        ) } }
-        case .list {
+        ) };
+        case .list: {
             if meta.generic(T) == list.DynamicArray { f"{type_source(element_of(T))}[]" } else { type_words(T) }
-        }
-        case .tuple {
+        };
+        case .tuple: {
             let mut parts := "";
             for part in meta.fields(T) {
                 let comma := if parts.count > 0 { "," } else { "" };
                 parts = f"{parts}{comma}{type_source(part.type)}";
             }
             f"({parts})"
-        }
-        case _ { type_words(T) }
+        };
+        case _: { type_words(T) };
     };
     return kept(words.copy(meta.arena()));
 };
@@ -130,9 +130,9 @@ pub const is_stated := fn(T: type, stated: String) -> b8 {
 /// Whether a value takes its type from its place.
 pub const is_literal_held := fn(held: *Held) -> b8 {
     return switch *held {
-        case .number(_), .character(_), .boolean(_) { true }
-        case .text(given) { given.is_literal }
-        case _ { false }
+        case .number(_), .character(_), .boolean(_): { true };
+        case .text(given): { given.is_literal };
+        case _: { false };
     };
 };
 
@@ -167,9 +167,9 @@ pub const unknown_of := fn(T: type) -> Held {
 /// Whether it is of the type, with a value or without.
 pub const is_held := fn(T: type, held: *Held) -> b8 {
     return switch *held {
-        case .place(any) { meta.cast(T, any) is .some(_) }
-        case .unknown(.some(type_info)) { type_info.name == meta.type_info(T).name }
-        case _ { false }
+        case .place(any): { meta.cast(T, any) is .some(_) };
+        case .unknown(.some(type_info)): { type_info.name == meta.type_info(T).name };
+        case _: { false };
     };
 };
 
@@ -179,16 +179,16 @@ pub const value_in := fn(T: type, held: *Held) -> ?*T {
 
 pub const is_known := fn(held: *Held) -> b8 {
     return switch *held {
-        case .unknown(_) { false }
-        case .text(given) { given.is_known }
-        case _ { true }
+        case .unknown(_): { false };
+        case .text(given): { given.is_known };
+        case _: { true };
     };
 };
 
 pub const has_count := fn(shape: Shape) -> b8 {
     return switch shape {
-        case .list, .array, .string, .map, .set, .flags { true }
-        case _ { false }
+        case .list, .array, .string, .map, .set, .flags: { true };
+        case _: { false };
     };
 };
 
@@ -209,14 +209,14 @@ requires has_count(shape_of(T))
 
 pub const held_words := fn(held: *Held) -> String {
     return switch *held {
-        case .number(number) { number.number().words() }
-        case .text(_) { "a String" }
-        case .character(_) { "a char" }
-        case .boolean(_) { "a b8" }
-        case .place(any) { scopes_drop(any.type_info?.name, context.temporary).or("another type") }
-        case .record(_) { "a literal without a type" }
-        case .unknown(.some(type_info)) { scopes_drop(type_info.name, context.temporary).or("another type") }
-        case .unknown(.none) { "a value" }
+        case .number(number): { number.number().words() };
+        case .text(_): { "a String" };
+        case .character(_): { "a char" };
+        case .boolean(_): { "a b8" };
+        case .place(any): { scopes_drop(any.type_info?.name, context.temporary).or("another type") };
+        case .record(_): { "a literal without a type" };
+        case .unknown(.some(type_info)): { scopes_drop(type_info.name, context.temporary).or("another type") };
+        case .unknown(.none): { "a value" };
     };
 };
 
@@ -259,21 +259,21 @@ pub const is_equality := fn(operator: Operator) -> b8 {
 
 pub const is_comparison := fn(operator: Operator) -> b8 {
     return switch operator {
-        case .equal, .not_equal, .less, .less_equal, .greater, .greater_equal { true }
-        case _ { false }
+        case .equal, .not_equal, .less, .less_equal, .greater, .greater_equal: { true };
+        case _: { false };
     };
 };
 
 /// Whether the operator, a comparison, holds for the order, and `.none` for another operator.
 pub const order_fits := fn(operator: Operator, order: Order) -> ?b8 {
     return switch operator {
-        case .equal { .some(order is .equal) }
-        case .not_equal { .some(not (order is .equal)) }
-        case .less { .some(order is .less) }
-        case .less_equal { .some(not (order is .greater)) }
-        case .greater { .some(order is .greater) }
-        case .greater_equal { .some(not (order is .less)) }
-        case _ { .none }
+        case .equal: { .some(order is .equal) };
+        case .not_equal: { .some(not (order is .equal)) };
+        case .less: { .some(order is .less) };
+        case .less_equal: { .some(not (order is .greater)) };
+        case .greater: { .some(order is .greater) };
+        case .greater_equal: { .some(not (order is .less)) };
+        case _: { .none };
     };
 };
 
@@ -291,25 +291,25 @@ const is_boolean_held := fn(held: *Held) -> b8 {
 
 const character_of := fn(held: *Held) -> ?char {
     return switch *held {
-        case .character(character) { .some(character) }
-        case .place(any) { if let .some(character) := meta.cast(char, any) { .some(*character) } else { .none } }
-        case _ { .none }
+        case .character(character): { .some(character) };
+        case .place(any): { if let .some(character) := meta.cast(char, any) { .some(*character) } else { .none } };
+        case _: { .none };
     };
 };
 
 const text_of := fn(held: *Held) -> ?String {
     return switch *held {
-        case .text(given) { if given.is_known { .some(given.value) } else { .none } }
-        case .place(any) { if let .some(value) := meta.cast(String, any) { .some(*value) } else { .none } }
-        case _ { .none }
+        case .text(given): { if given.is_known { .some(given.value) } else { .none } };
+        case .place(any): { if let .some(value) := meta.cast(String, any) { .some(*value) } else { .none } };
+        case _: { .none };
     };
 };
 
 const boolean_of := fn(held: *Held) -> ?b8 {
     return switch *held {
-        case .boolean(value) { .some(value) }
-        case .place(any) { if let .some(value) := meta.cast(b8, any) { .some(*value) } else { .none } }
-        case _ { .none }
+        case .boolean(value): { .some(value) };
+        case .place(any): { if let .some(value) := meta.cast(b8, any) { .some(*value) } else { .none } };
+        case _: { .none };
     };
 };
 
@@ -394,8 +394,8 @@ const is_part_equatable := fn(T: type) -> b8 {
         }
     }
     return switch shape_of(T) {
-        case .float, .text, .pointer, .written, .list, .set, .map, .unsupported { false }
-        case _ { true }
+        case .float, .text, .pointer, .written, .list, .set, .map, .unsupported: { false };
+        case _: { true };
     };
 };
 

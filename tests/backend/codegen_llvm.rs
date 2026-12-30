@@ -2296,8 +2296,8 @@ const Checked := union(T: type) {
 
 const Checked.(_!) := fn(checked: Checked($T)) -> Branch(T, u8) {
     return switch checked {
-        case .fine(value) { .proceed(value) }
-        case .rejected(code) { .stop(code) }
+        case .fine(value): { .proceed(value) };
+        case .rejected(code): { .stop(code) };
     };
 };
 
@@ -2319,16 +2319,16 @@ const admitted_age := fn(age: u32) -> Checked(u32) {
 
 const main := fn() {
     switch admitted_age(30) {
-        case .fine(age) {
+        case .fine(age): {
             if age == 30 {
                 io.println("30");
             } else {
                 io.println("wrong");
             }
-        }
-        case .rejected(_) {
+        };
+        case .rejected(_): {
             io.println("rejected");
-        }
+        };
     }
 };
 "#;
@@ -2615,12 +2615,12 @@ const main := fn() {
     let mut sample: Sample = .{ value = 3, valid = false };
     let mut seen: b8 = sample_check(&mut sample, 10);
     switch seen {
-        case true { decimal_put(sample.value + 1); }
-        case false { decimal_put(0); }
+        case true: { decimal_put(sample.value + 1); };
+        case false: { decimal_put(0); };
     }
     switch sample.valid {
-        case true { seen = false; }
-        case false {}
+        case true: { seen = false; };
+        case false: {};
     }
     let newline: u64 = 10;
     let written := byte_write(1, &newline, 1);
@@ -5089,9 +5089,9 @@ const record_weight := fn(record: *Record) -> u32 {
         weight += 1;
     }
     switch record.color {
-        case .red { weight += 2; }
-        case .green { weight += 3; }
-        case .blue { weight += 4; }
+        case .red: { weight += 2; };
+        case .green: { weight += 3; };
+        case .blue: { weight += 4; };
     }
     return weight;
 };
@@ -5105,9 +5105,9 @@ const main := fn() {
         total += 1;
     }
     switch record.color {
-        case .red { total += 2; }
-        case .green { total += 3; }
-        case .blue { total += 4; }
+        case .red: { total += 2; };
+        case .green: { total += 3; };
+        case .blue: { total += 4; };
     }
     let local: Record = .{ ready = true, color = .green, count = 5 };
     if let .some(found) := meta.cast(Record, meta.any(&local)) {

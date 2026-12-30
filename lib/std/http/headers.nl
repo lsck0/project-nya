@@ -92,8 +92,8 @@ pub const is_secret := fn(name: String) -> b8 {
 /// RFC 9110's `tchar`, what names, methods and cookies' names are made of.
 pub const is_token_byte := fn(byte: u8) -> b8 {
     return switch byte {
-        case '!', '#', '$', '%', '&', '\'', '*', '+', '-', '.', '^', '_', '`', '|', '~' { true }
-        case _ { text.is_letter_or_digit(byte) }
+        case '!', '#', '$', '%', '&', '\'', '*', '+', '-', '.', '^', '_', '`', '|', '~': { true };
+        case _: { text.is_letter_or_digit(byte) };
     };
 };
 
@@ -129,8 +129,8 @@ pub const Header.create := fn(name: String, value: String) -> Header {
 /// The value for the code that sends it.
 pub const Header.reveal := fn(header: *Header) -> String {
     return switch header.value {
-        case .open(value) { value }
-        case .secret(value) { value.reveal() }
+        case .open(value): { value };
+        case .secret(value): { value.reveal() };
     };
 };
 
@@ -139,8 +139,8 @@ pub const Header.format := fn(header: *Header, out: *mut io.Writer, _: text.Opti
     out.write(": ")!;
     out.write(
         switch header.value {
-            case .open(value) { value }
-            case .secret(_) { "<redacted>" }
+            case .open(value): { value };
+            case .secret(_): { "<redacted>" };
         },
     )!;
 };
@@ -161,8 +161,8 @@ const Headers.first := fn(headers: *Headers, name: String) -> ?*Header {
 /// The first header called `name`, any case. `.none` for a secret one too, which `find_secret` gives.
 pub const Headers.find := fn(headers: *Headers, name: String) -> ?String {
     return switch headers.first(name)?.value {
-        case .open(value) { .some(value) }
-        case .secret(_) { .none }
+        case .open(value): { .some(value) };
+        case .secret(_): { .none };
     };
 };
 

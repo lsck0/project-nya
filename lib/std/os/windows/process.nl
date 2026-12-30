@@ -582,9 +582,9 @@ pub const has_ended := fn(process: u64, timeout_nanoseconds: u64) -> Result(b8, 
     loop limit none {
         let milliseconds := math.min(math.div_ceil(rest, NANOSECONDS_PER_MILLISECOND), WAIT_MILLISECONDS_MAX);
         switch wait_one(process, convert.exact(u32, milliseconds)) {
-            case WAIT_DONE { return true; }
-            case WAIT_FAILED { return .error(.refused(code.last())); }
-            case _ {}
+            case WAIT_DONE: { return true; };
+            case WAIT_FAILED: { return .error(.refused(code.last())); };
+            case _: {};
         }
         if rest != u64.maximum {
             rest -= math.min(rest, milliseconds * NANOSECONDS_PER_MILLISECOND);
@@ -821,14 +821,14 @@ pub const Exchange.written := fn(exchange: *mut Exchange, writer: u64) -> Result
 /// It may be empty, which is what a child's write of nothing brings and not the end.
 pub const Exchange.taken := fn(exchange: *mut Exchange, reader: u64, index: u64) -> Result(?Slice(*u8), code.Refused) {
     return switch exchange.reading[index].take(reader) {
-        case .value(count) { .value(.some(exchange.bytes[index][..count])) }
-        case .error(.refused(number)) {
+        case .value(count): { .value(.some(exchange.bytes[index][..count])) };
+        case .error(.refused(number)): {
             if number == code.BROKEN_PIPE or number == code.PIPE_NOT_CONNECTED {
                 .value(.none)
             } else {
                 .error(.refused(number))
             }
-        }
+        };
     };
 };
 
@@ -1065,17 +1065,17 @@ const handle_target := fn(handle: u64, memory: *mut arena.Arena) -> Result(Slice
     for index in u32.(0) .. 3 {
         if standard_handle(STANDARD_INPUT - index) == handle {
             return switch index {
-                case 0 { "standard input".bytes() }
-                case 1 { "standard output".bytes() }
-                case _ { "standard error".bytes() }
+                case 0: { "standard input".bytes() };
+                case 1: { "standard output".bytes() };
+                case _: { "standard error".bytes() };
             };
         }
     }
     return switch file_kind(handle) {
         // A volume without a letter gives its files no path.
-        case FILE_DISK { files.path_of(handle, memory).or("a file".bytes()) }
-        case FILE_DEVICE { "a device".bytes() }
-        case FILE_PIPE { "a pipe or a socket".bytes() }
-        case _ { "a file".bytes() }
+        case FILE_DISK: { files.path_of(handle, memory).or("a file".bytes()) };
+        case FILE_DEVICE: { "a device".bytes() };
+        case FILE_PIPE: { "a pipe or a socket".bytes() };
+        case _: { "a file".bytes() };
     };
 };

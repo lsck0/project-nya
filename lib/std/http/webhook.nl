@@ -104,11 +104,11 @@ pub const Webhook.meet := fn(
     };
     let verified := @trace("http.webhook") { verify(sender, exchange.request, body.bytes, exchange.now) };
     let checked := switch verified {
-        case .value(checked) { checked }
-        case .error(refusal) {
+        case .value(checked): { checked };
+        case .error(refusal): {
             let reason := f"{sender.name}: {refusal}";
             return .value(route.refuse(exchange, .unauthorized, "the signature does not hold", .{ reason }));
-        }
+        };
     };
     let .some(store) := sender.deliveries else {
         return .value(.given(checked.delivery));
@@ -116,15 +116,15 @@ pub const Webhook.meet := fn(
     // One second more, since the timestamp is judged by whole ones.
     let expires := checked.delivery.sent + sender.tolerance + time.seconds(1);
     return switch store.claim(exchange, sender.name, checked.keys, expires)! {
-        case .fresh {
+        case .fresh: {
             if let .error(failure) := exchange.attach(Pending.{ store, keys = checked.keys, expires }) {
                 // Nobody else would end it, and the sender's next try would find it running for ever.
                 store.drop(checked.keys);
                 return .error(failure);
             }
             .value(.given(checked.delivery))
-        }
-        case .seen {
+        };
+        case .seen: {
             // A success, or the sender would send it for ever.
             log.count("http.webhook_repeated", 1);
             log.info(
@@ -132,18 +132,18 @@ pub const Webhook.meet := fn(
                 .{ request = exchange.id, sender = sender.name, id = checked.delivery.id },
             );
             .value(.answered(.no_content))
-        }
-        case .running {
+        };
+        case .running: {
             let options := route.RefuseOptions.{ reason = "it is still running", retry_after = .some(time.seconds(5)) };
             .value(route.refuse(exchange, .service_unavailable, "this delivery is running already", options))
-        }
-        case .full {
+        };
+        case .full: {
             let options := route.RefuseOptions.{
                 reason = "every delivery it holds is running",
                 retry_after = .some(time.seconds(60)),
             };
             .value(route.refuse(exchange, .service_unavailable, "too many deliveries, send it again later", options))
-        }
+        };
     };
 };
 
@@ -192,13 +192,13 @@ pub const verify := fn(
         return .error(.signature_malformed);
     };
     let received := switch encoding.hex_decode(context.temporary, digits) {
-        case .value(received) { received }
-        case .error(.malformed(_)) {
+        case .value(received): { received };
+        case .error(.malformed(_)): {
             return .error(.signature_malformed);
-        }
-        case .error(.out_of_memory) {
+        };
+        case .error(.out_of_memory): {
             return .error(.out_of_memory);
-        }
+        };
     };
 
     // What the sender signed is the id where it signs one, the timestamp and the body, which are hashed in these pieces.
@@ -228,7 +228,7 @@ const Signed := struct {
 
 const proves := fn(proof: *Proof, signed: Signed, received: Slice(*u8)) -> Result(b8, Refusal) {
     return switch *proof {
-        case .hmac_sha256(key) {
+        case .hmac_sha256(key): {
             if key.bytes.count < 16 {
                 return .value(false);
             }
@@ -237,8 +237,8 @@ const proves := fn(proof: *Proof, signed: Signed, received: Slice(*u8)) -> Resul
             running.write(signed.stamp.bytes());
             running.write(signed.body);
             .value(running.finish().is(received))
-        }
-        case .ed25519(key) {
+        };
+        case .ed25519(key): {
             let mut signature_read: signature.Signature = .{ bytes = .{} };
             if received.count != signature.SIGNATURE_BYTES {
                 return .value(false);
@@ -251,14 +251,14 @@ const proves := fn(proof: *Proof, signed: Signed, received: Slice(*u8)) -> Resul
             memories.copy(message[signed.id.count .. head_count], signed.stamp.bytes());
             memories.copy(message[head_count..], signed.body);
             .value(key.verify(message, &signature_read) is .value(_))
-        }
+        };
     };
 };
 
 const header_single := fn(request: *http.Request, name: String) -> Result(?String, union { header_repeated; }) {
     return switch request.headers.find_single(name) {
-        case .value(found) { .value(found.map(fn(value) value.reveal())) }
-        case .error(_) { .error(.header_repeated) }
+        case .value(found): { .value(found.map(fn(value) value.reveal())) };
+        case .error(_): { .error(.header_repeated) };
     };
 };
 
@@ -271,8 +271,8 @@ const timestamp_read := fn(source: String) -> ?s64 {
         return if second <= SECOND_MAX { .some(convert.exact(s64, second)) } else { .none };
     }
     return switch time.Instant.parse(source) {
-        case .value(moment) { .some(second_of(moment)) }
-        case .error(_) { .none }
+        case .value(moment): { .some(second_of(moment)) };
+        case .error(_): { .none };
     };
 };
 
@@ -538,15 +538,15 @@ const DeliveryStore.claim := fn(
     context.live.set(store.object, HELD, held);
     if claimed == .fresh and let .some(durable) := store.shared.options.durable {
         switch durable.is_known(durable.state, exchange, &keys) {
-            case .value(false) {}
-            case .value(true) {
+            case .value(false): {};
+            case .value(true): {
                 store.settle(keys);
                 claimed = .seen;
-            }
-            case .error(failure) {
+            };
+            case .error(failure): {
                 store.drop(keys);
                 return .error(failure);
-            }
+            };
         }
     }
     if claimed == .full {

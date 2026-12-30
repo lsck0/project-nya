@@ -63,10 +63,10 @@ const counted := fn(count: u64) -> u64 {
     let mut index: u64 = 0;
     loop   limit iterations   count{
         switch index == count {
-            case true {
+            case true: {
                 break;
-            }
-            case false {}
+            };
+            case false: {};
         }
         index = index+1;
     }
@@ -95,10 +95,10 @@ const counted := fn(count: u64) -> u64 {
     let mut index: u64 = 0;
     loop limit iterations count {
         switch index == count {
-            case true {
+            case true: {
                 break;
-            }
-            case false {}
+            };
+            case false: {};
         }
         index = index + 1;
     }
@@ -516,4 +516,22 @@ fn format_spaces_a_comment_touching_a_symbol_once() {
 #[test]
 fn format_joins_a_member_digit_to_its_dot() {
     formatted_assert("scope main;\nconst p := pair. 1.2;\n", "scope main;\nconst p := pair.1.2;\n");
+}
+
+/// The one form of an arm, R-046: one space after its `:`, none before it or before its `;`, and the body on the
+/// `case`'s line; `name @ pattern` has a space on each side of its `@`, R-212.
+#[test]
+fn r046_format_writes_an_arm_in_one_form() {
+    let body = |statements: &str| format!("scope main;\nconst f := fn() {{\n{statements}\n}};\n");
+    formatted_assert(
+        &body("switch x {\ncase   0 :1 ;\ncase 1:\nreturn;\ncase 2:{a();b();} ;\ncase _ if c  :{ };\n}"),
+        &body(
+            "    switch x {\n        case 0: 1;\n        case 1: return;\n        case 2: { a(); b(); };\n        case _ if c: {};\n    }",
+        ),
+    );
+    formatted_assert(
+        &body("switch x {\ncase whole@.ok(inner  @(a,b)):use(whole);\ncase _: {};\n}"),
+        &body("    switch x {\n        case whole @ .ok(inner @ (a, b)): use(whole);\n        case _: {};\n    }"),
+    );
+    formatted_assert(&body("let whole@.{x,y}:=point;"), &body("    let whole @ .{ x, y } := point;"));
 }

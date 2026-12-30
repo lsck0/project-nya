@@ -22,12 +22,12 @@
 //! }
 //! session.outgoing_clear(sent);
 //! // The host answers what it dropped too, or that person's copy would stay another for good:
-//! case .said(word) { _ = session.world_receive(&mut monsters, word.player, &word.event.edited, &mut level); }
-//! case .dropped(word) {
+//! case .said(word): { _ = session.world_receive(&mut monsters, word.player, &word.event.edited, &mut level); };
+//! case .dropped(word): {
 //!     _ = session.world_receive(&mut monsters, word.player, &word.event.edited, &mut level, true);
-//! }
+//! };
 //! // Some was not even read, so that person starts over:
-//! case .unread(player) { session.person_again(player); }
+//! case .unread(player): { session.person_again(player); };
 //! // And once a tick:
 //! session.newcomers_serve(&host)!;
 //! for letter in session.outgoing() { host.tell(letter.to, .edited(letter.message)); }
@@ -1190,21 +1190,21 @@ const Session.letter_place := fn(session: *Session, serial: u64) -> ?u64 {
 const letter_key := fn(letter: *Letter, hash_key: (u64, u64)) -> ?u64 {
     let mut hasher := hash.Hasher.create_keyed(hash_key);
     switch &letter.message {
-        case .edit(now) {
+        case .edit(now): {
             hasher.write_word(1);
             hasher.write(now.change.path.bytes());
-        }
-        case .applied(now) {
+        };
+        case .applied(now): {
             hasher.write_word(2);
             hasher.write_word(u64.(u32.(now.author)));
             hasher.write(now.change.path.bytes());
-        }
-        case .selection(now) {
+        };
+        case .selection(now): {
             hasher.write_word(3);
             hasher.write_word(u64.(u32.(now.person)));
-        }
-        case .select(_) { hasher.write_word(4); }
-        case _ { return .none; }
+        };
+        case .select(_): { hasher.write_word(4); };
+        case _: { return .none; };
     }
     return .some(hasher.finish());
 };
@@ -1365,7 +1365,7 @@ const Session.host_take := fn(
         return .value(.{});
     }
     switch *message {
-        case .edit(asked) {
+        case .edit(asked): {
             let number := asked.number;
             let change := asked.change;
             // No session sends such a path, so nobody waits for an answer.
@@ -1385,25 +1385,25 @@ const Session.host_take := fn(
             }
             context.live.add(session.object, EDITS);
             session.changed(change)!;
-        }
-        case .lock(subject) {
+        };
+        case .lock(subject): {
             if not is_subject(subject) {
                 return .error(.path_invalid);
             }
             // Someone else having it is no fault, and neither is having too many. The asker was told.
             switch session.lock_order(from, subject) {
-                case .value(_), .error(.held(_)), .error(.full) {}
-                case .error(failure) { return .error(failure); }
+                case .value(_), .error(.held(_)), .error(.full): {};
+                case .error(failure): { return .error(failure); };
             }
-        }
-        case .unlock(subject) { session.unlock_order(from, subject)!; }
-        case .select(selected) {
+        };
+        case .unlock(subject): { session.unlock_order(from, subject)!; };
+        case .select(selected): {
             session.selection_keep(from, selected)!;
             let shown := selected[0 .. math.min(selected.count, SELECTED_MAX)];
             session.letter_push(.everyone, .selection(.{ person = from, selected = shown }))!;
             session.letters_coalesce();
-        }
-        case _ { return .error(.not_allowed); }
+        };
+        case _: { return .error(.not_allowed); };
     }
     return .value(.{});
 };
@@ -1433,7 +1433,7 @@ const is_change := fn(change: *Change) -> b8 {
 
 const Session.person_take := fn(session: *mut Session, message: *Message) -> Result(void, Error) {
     switch *message {
-        case .applied(ordered) {
+        case .applied(ordered): {
             // Already in the state this person came with.
             if ordered.sequence <= session.sequence {
                 return .value(.{});
@@ -1453,8 +1453,8 @@ const Session.person_take := fn(session: *mut Session, message: *Message) -> Res
             if not is_outrun {
                 session.changed(ordered.change)!;
             }
-        }
-        case .rejected(refused) {
+        };
+        case .rejected(refused): {
             let number := refused.number;
             let stands := refused.stands;
             if not is_change(&stands) {
@@ -1469,12 +1469,12 @@ const Session.person_take := fn(session: *mut Session, message: *Message) -> Res
             if not is_outrun {
                 session.changed(stands)!;
             }
-        }
-        case .locked(lock) { session.lock_set(lock.subject, lock.owner)!; }
-        case .unlocked(subject) { session.lock_clear(subject); }
-        case .selection(shown) { session.selection_keep(shown.person, shown.selected)!; }
-        case .left(person) { session.selection_forget(person); }
-        case .state(part) {
+        };
+        case .locked(lock): { session.lock_set(lock.subject, lock.owner)!; };
+        case .unlocked(subject): { session.lock_clear(subject); };
+        case .selection(shown): { session.selection_keep(shown.person, shown.selected)!; };
+        case .left(person): { session.selection_forget(person); };
+        case .state(part): {
             if part.is_first {
                 // What this person did and nobody answered goes to the host again, and stands here until it is.
                 let waiting := session.flying_again()!;
@@ -1510,8 +1510,8 @@ const Session.person_take := fn(session: *mut Session, message: *Message) -> Res
             if part.is_last {
                 log.info("the shared document is whole", .{ values = session.values.items.count });
             }
-        }
-        case _ { return .error(.not_allowed); }
+        };
+        case _: { return .error(.not_allowed); };
     }
     return .value(.{});
 };

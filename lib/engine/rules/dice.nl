@@ -49,9 +49,9 @@ pub const Term := struct {
 /// How many dice of a term count toward its total.
 pub const Term.kept := fn(term: Term) -> u32 {
     return switch term.keep {
-        case .all { term.count }
-        case .highest(count) { count }
-        case .lowest(count) { count }
+        case .all: { term.count };
+        case .highest(count): { count };
+        case .lowest(count): { count };
     };
 };
 
@@ -102,25 +102,25 @@ pub const Malformed := struct {
 
 pub const Problem.message := fn(problem: Problem) -> String {
     return switch problem {
-        case .empty { "no dice; write `2d6`" }
-        case .too_long { "dice are at most 128 bytes long" }
-        case .expected_term { "expected dice, `2d6`, or a whole number" }
-        case .expected_sides { "expected the number of sides, `d6`, or `d%`" }
-        case .expected_operator { "expected `+`, `-` or the end" }
-        case .too_many_terms { "at most 8 terms of dice" }
-        case .count_out_of_range { "1 to 100 dice are thrown at once" }
-        case .sides_out_of_range { "a die has 2 to 1000 sides" }
-        case .constant_out_of_range { "the whole numbers add up to at most 100000 either way" }
-        case .keep_out_of_range { "keep or drop at least one die, and leave at least one" }
+        case .empty: { "no dice; write `2d6`" };
+        case .too_long: { "dice are at most 128 bytes long" };
+        case .expected_term: { "expected dice, `2d6`, or a whole number" };
+        case .expected_sides: { "expected the number of sides, `d6`, or `d%`" };
+        case .expected_operator: { "expected `+`, `-` or the end" };
+        case .too_many_terms: { "at most 8 terms of dice" };
+        case .count_out_of_range: { "1 to 100 dice are thrown at once" };
+        case .sides_out_of_range: { "a die has 2 to 1000 sides" };
+        case .constant_out_of_range: { "the whole numbers add up to at most 100000 either way" };
+        case .keep_out_of_range: { "keep or drop at least one die, and leave at least one" };
     };
 };
 
 /// `dice"2d6+1"`, a constant.
 pub const dice := fn($source: String) -> Dice {
     return switch parse(source, meta.arena()) {
-        case .value(thrown) { thrown }
-        case .error(.malformed(at)) { meta.fail_at(source, at.offset, at.problem.message()) }
-        case .error(.out_of_memory) { meta.fail_at(source, 0, "no memory for these dice's distribution") }
+        case .value(thrown): { thrown };
+        case .error(.malformed(at)): { meta.fail_at(source, at.offset, at.problem.message()) };
+        case .error(.out_of_memory): { meta.fail_at(source, 0, "no memory for these dice's distribution") };
     };
 };
 
@@ -278,14 +278,14 @@ const terms_read := fn(
         }
 
         switch reader.peek() {
-            case '+' { is_subtracted = false; }
-            case '-' { is_subtracted = true; }
-            case _ {
+            case '+': { is_subtracted = false; };
+            case '-': { is_subtracted = true; };
+            case _: {
                 if reader.offset < source.count {
                     return .error(reader.fail(.expected_operator));
                 }
                 return .value(constant);
-            }
+            };
         }
         reader.offset += 1;
     }
@@ -348,9 +348,9 @@ const Term.mean := fn(term: Term) -> f64 {
     let sides := convert.exact(f64, term.sides);
     let kept := convert.exact(f64, term.kept());
     let is_lowest := switch term.keep {
-        case .all { return kept * (sides + 1.0) / 2.0; }
-        case .highest(_) { false }
-        case .lowest(_) { true }
+        case .all: { return kept * (sides + 1.0) / 2.0; };
+        case .highest(_): { false };
+        case .lowest(_): { true };
     };
     let mut highest: f64 = 0.0;
     for face in 1 ..= term.sides {
@@ -576,9 +576,9 @@ pub const Dice.roll := fn(pool: *Dice, generator: *mut random.Generator) -> Roll
         }
         let thrown := roll.faces.view()[start..];
         switch term.keep {
-            case .all {}
-            case .highest(count) { best_keep(thrown, count, true); }
-            case .lowest(count) { best_keep(thrown, count, false); }
+            case .all: {};
+            case .highest(count): { best_keep(thrown, count, true); };
+            case .lowest(count): { best_keep(thrown, count, false); };
         }
         let mut sum: s32 = 0;
         for face in thrown {
@@ -607,9 +607,9 @@ pub const Dice.total := fn(pool: *Dice, generator: *mut random.Generator) -> s32
                 *face = .{ value = convert.exact(u16, generator.below(term.sides) + 1) };
             }
             switch term.keep {
-                case .all {}
-                case .highest(count) { best_keep(faces, count, true); }
-                case .lowest(count) { best_keep(faces, count, false); }
+                case .all: {};
+                case .highest(count): { best_keep(faces, count, true); };
+                case .lowest(count): { best_keep(faces, count, false); };
             }
             for face in faces {
                 sum += if face.is_kept { face.value } else { 0 };

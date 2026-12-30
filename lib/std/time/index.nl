@@ -377,9 +377,9 @@ pub const days_in_month := fn(year: s32, month: u8) -> u8
 requires month >= 1 and month <= 12
 {
     return switch month {
-        case 2 { if is_leap_year(year) { 29 } else { 28 } }
-        case 4, 6, 9, 11 { 30 }
-        case _ { 31 }
+        case 2: { if is_leap_year(year) { 29 } else { 28 } };
+        case 4, 6, 9, 11: { 30 };
+        case _: { 31 };
     };
 };
 

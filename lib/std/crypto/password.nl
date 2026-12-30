@@ -6,8 +6,8 @@
 //! peppers[1].set(secret_before);
 //! let stored := password.store(typed, &peppers[0], memory)!;
 //! switch password.verify(typed, .some(stored), peppers[..], memory)! {
-//!     case .right(proven) { if proven.is_outdated() { store_again(typed); } }
-//!     case .wrong { }
+//!     case .right(proven): { if proven.is_outdated() { store_again(typed); } };
+//!     case .wrong: { };
 //! }
 //! ```
 //!
@@ -191,7 +191,7 @@ requires peppers.count > 0
     let mut failure: ?VerifyError = .none;
     if let .some(written) := stored {
         switch row_read(String.(written), memory) {
-            case .value(found) {
+            case .value(found): {
                 if found.cost.memory_kibibytes > cost_max.memory_kibibytes or found.cost.passes > cost_max.passes {
                     failure = .some(.too_costly);
                 } else if let .some(named) := pepper_find(peppers, found.pepper_id) {
@@ -200,13 +200,13 @@ requires peppers.count > 0
                 } else {
                     failure = .some(.pepper_unknown);
                 }
-            }
-            case .error(.malformed) {
+            };
+            case .error(.malformed): {
                 failure = .some(.malformed);
-            }
-            case .error(.out_of_memory) {
+            };
+            case .error(.out_of_memory): {
                 return .error(.out_of_memory);
-            }
+            };
         }
     }
 
@@ -474,14 +474,14 @@ const base64_read := fn(
     written: String,
 ) -> Result(Slice(*u8), union { malformed; out_of_memory; }) {
     switch encoding.base64_decode(memory, written) {
-        case .value(bytes) {
+        case .value(bytes): {
             return bytes;
-        }
-        case .error(.out_of_memory) {
+        };
+        case .error(.out_of_memory): {
             return .error(.out_of_memory);
-        }
-        case .error(.malformed(_)) {
+        };
+        case .error(.malformed(_)): {
             return .error(.malformed);
-        }
+        };
     }
 };

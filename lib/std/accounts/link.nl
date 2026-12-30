@@ -251,10 +251,10 @@ pub const reset := fn(
     let asker: password.Asker = .known(convert.exact(u64, s64.(live.account)));
     // And before the link is spent, so a password that is refused leaves the link good.
     let stored := switch account.password_prepare(accounts, typed, asker, memory)! {
-        case .stored(made) { made }
-        case .refused(why) {
+        case .stored(made): { made };
+        case .refused(why): {
             return .value(.password_refused(why));
-        }
+        };
     };
     return accounts.connection.transaction(
         fn[accounts, token, stored, memory]() -> Result(Reset, error.Error) {

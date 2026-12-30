@@ -77,7 +77,7 @@ pub const Posted := struct(Wallet: type, Currency: type) {
 
 const posted := fn(transfer: Transfer($Wallet, $Currency)) -> Posted(Wallet, Currency) {
     return switch transfer {
-        case .move(moved) {
+        case .move(moved): {
             .{
                 kind = .move,
                 from = .some(moved.from),
@@ -85,22 +85,22 @@ const posted := fn(transfer: Transfer($Wallet, $Currency)) -> Posted(Wallet, Cur
                 currency = .some(moved.currency),
                 amount = moved.amount,
             }
-        }
-        case .mint(minted) {
+        };
+        case .mint(minted): {
             .{ kind = .mint, to = .some(minted.to), currency = .some(minted.currency), amount = minted.amount }
-        }
-        case .burn(burned) {
+        };
+        case .burn(burned): {
             .{ kind = .burn, from = .some(burned.from), currency = .some(burned.currency), amount = burned.amount }
-        }
+        };
     };
 };
 
 /// Whether it names no wallet that its kind has none of, as every one that a ledger wrote.
 const Posted.is_formed := fn(transfer: *Posted($Wallet, $Currency)) -> b8 {
     return switch transfer.kind {
-        case .move { true }
-        case .mint { transfer.from is .none }
-        case .burn { transfer.to is .none }
+        case .move: { true };
+        case .mint: { transfer.from is .none };
+        case .burn: { transfer.to is .none };
     };
 };
 
@@ -154,8 +154,8 @@ pub const Ledger.apply := fn(
         // It applied to these very balances once, so it does again.
         let oldest := ledger.entries.remove(0);
         ledger.base = switch folded(ledger.base, oldest.transfers.view()) {
-            case .value(base) { base }
-            case .error(_) { unreachable }
+            case .value(base): { base };
+            case .error(_): { unreachable };
         };
     }
     ledger.sequence_last += 1;
@@ -244,8 +244,8 @@ pub const Ledger.verify := fn(
             }
         }
         balances = switch folded(balances, entry.transfers.view()) {
-            case .value(after) { after }
-            case .error(_) { return .error(.corrupt(.entry(sequence))); }
+            case .value(after): { after };
+            case .error(_): { return .error(.corrupt(.entry(sequence))); };
         };
     }
     if balances != ledger.balances {

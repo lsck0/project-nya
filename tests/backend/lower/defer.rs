@@ -33,11 +33,11 @@ const leaves := fn(digits: *mut u64, way: u64) -> u64 {
             loop {
                 defer push(digits, 4);
                 switch way {
-                    case 0 { return round; }
-                    case 1 { break; }
-                    case 2 { break inner 7; }
-                    case 3 { break outer; }
-                    case _ { continue outer; }
+                    case 0: { return round; };
+                    case 1: { break; };
+                    case 2: { break inner 7; };
+                    case 3: { break outer; };
+                    case _: { continue outer; };
                 }
             }
             8

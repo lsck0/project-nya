@@ -90,13 +90,13 @@ pub const SignedIn.meet := fn(
         return .error(error.create(.verifier_missing, "no `context.auth.verifier`: this route can know nobody"));
     };
     let caller := switch verifier.check(verifier.state, exchange)! {
-        case .caller(known) { known }
-        case .absent {
+        case .caller(known): { known };
+        case .absent: {
             return refused(exchange, .unauthorized, "this route needs you signed in", "no credential");
-        }
-        case .refused(reason) {
+        };
+        case .refused(reason): {
             return refused(exchange, .unauthorized, "this route needs you signed in", reason);
-        }
+        };
     };
     let facts := caller.facts();
     http.identify(exchange, facts.subject, facts.session.map(fn(session) s64.(session)));
@@ -157,11 +157,11 @@ pub const Confirmed.meet := fn(
 ) -> Result(http.Met(callers.Caller), error.Error) {
     let known := SignedIn.{ scopes = .some(needed.scopes) };
     let caller := switch known.meet(exchange, .{})! {
-        case .given(found) { found }
-        case .answered(status) {
+        case .given(found): { found };
+        case .answered(status): {
             return .value(.answered(status));
-        }
-        case .instead(_) { unreachable("a sign-in gives a caller or answers") }
+        };
+        case .instead(_): { unreachable("a sign-in gives a caller or answers") };
     };
     if let .some((detail, reason)) := lack_of(&caller, exchange.now, needed.within, needed.second_factor) {
         return refused(exchange, .forbidden, detail, reason);
@@ -227,16 +227,16 @@ pub const credential_of := fn(request: *http.Request) -> Credential {
     };
     if let .some(found) := header {
         return switch credentials.after(found.reveal(), BEARER) {
-            case .some(sent) { .bearer(.{ text = sent }) }
-            case .none { .malformed }
+            case .some(sent): { .bearer(.{ text = sent }) };
+            case .none: { .malformed };
         };
     }
     let .value(cookie) := request.cookie(SESSION_COOKIE) else {
         return .malformed;
     };
     return switch cookie {
-        case .some(found) { .cookie(.{ text = found.reveal() }) }
-        case .none { .absent }
+        case .some(found): { .cookie(.{ text = found.reveal() }) };
+        case .none: { .absent };
     };
 };
 
@@ -256,20 +256,20 @@ const token_check := fn(state: meta.Any, exchange: *mut http.Exchange) -> Result
         unreachable("`token_verifier` sets the state");
     };
     let sent := switch credential_of(exchange.request) {
-        case .bearer(found), .cookie(found) { found }
-        case .absent {
+        case .bearer(found), .cookie(found): { found };
+        case .absent: {
             return .value(.absent);
-        }
-        case .malformed {
+        };
+        case .malformed: {
             return .value(.refused("the credential is malformed"));
-        }
+        };
     };
     return switch signer.caller(sent.reveal(), exchange.now, exchange.memory) {
-        case .value(known) { .value(.caller(known)) }
-        case .error(.expired) { .value(.refused("the token expired")) }
-        case .error(.not_yet_valid) { .value(.refused("the token is not valid yet")) }
-        case .error(.refused) { .value(.refused("the token's signature does not hold")) }
-        case .error(.malformed) { .value(.refused("the token is malformed")) }
-        case .error(.out_of_memory) { .error(.out_of_memory) }
+        case .value(known): { .value(.caller(known)) };
+        case .error(.expired): { .value(.refused("the token expired")) };
+        case .error(.not_yet_valid): { .value(.refused("the token is not valid yet")) };
+        case .error(.refused): { .value(.refused("the token's signature does not hold")) };
+        case .error(.malformed): { .value(.refused("the token is malformed")) };
+        case .error(.out_of_memory): { .error(.out_of_memory) };
     };
 };

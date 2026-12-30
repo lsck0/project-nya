@@ -73,8 +73,8 @@ pub const FAILURE_BYTES_MAX: u64 = 64;
 /// Whether this build measures, R-259. A number that would cost something where it moves, as each push of an arena, is
 /// kept behind it, a constant, so a release build holds no trace of it.
 pub const IS_MEASURING: b8 = switch build.mode {
-    case .debug, .dev, .test, .profile { true }
-    case .release, .bench, .fuzz, .coverage { false }
+    case .debug, .dev, .test, .profile: { true };
+    case .release, .bench, .fuzz, .coverage: { false };
 };
 
 pub const Unit := enum u8 {
@@ -237,9 +237,9 @@ pub const Resource.format := fn(
         }
         out.write(
             switch numbers[index].unit {
-                case .count { "" }
-                case .bytes { " bytes" }
-                case .nanoseconds { " ns" }
+                case .count: { "" };
+                case .bytes: { " bytes" };
+                case .nanoseconds: { " ns" };
             },
         )!;
         if reading.peak > reading.value {
@@ -511,8 +511,8 @@ pub const DOUBLE_RELEASES_MAX: u64 = 32;
 /// Whether each object keeps the stacks that made and released it, which a leak and a double release are reported with,
 /// R-318.
 pub const HAS_STACKS: b8 = switch build.mode {
-    case .debug, .dev, .test, .fuzz { true }
-    case .release, .bench, .profile, .coverage { false }
+    case .debug, .dev, .test, .fuzz: { true };
+    case .release, .bench, .profile, .coverage: { false };
 };
 
 const Stacks := struct {
@@ -974,8 +974,8 @@ const Slot.peak_raise := fn(slot: *Slot, number: u64, value: u64) {
     let mut peak := slot.peaks[number].load(.relaxed);
     while value > peak limit none {
         switch slot.peaks[number].compare_exchange_weak(peak, value, .relaxed) {
-            case .value(_) { return; }
-            case .error(actual) { peak = actual; }
+            case .value(_): { return; };
+            case .error(actual): { peak = actual; };
         }
     }
 };
@@ -1269,9 +1269,9 @@ const float_change := fn(cell: *atomic.Atomic(u64), value: f64, change: FloatCha
     loop limit none {
         let before := convert.from_bits(f64, found);
         let after := switch change {
-            case .add { before + value }
-            case .lower { if found == 0 { value } else { math.min(before, value) } }
-            case .raise { if found == 0 { value } else { math.max(before, value) } }
+            case .add: { before + value };
+            case .lower: { if found == 0 { value } else { math.min(before, value) } };
+            case .raise: { if found == 0 { value } else { math.max(before, value) } };
         };
         // A minimum or maximum that does not move writes nothing, so the line stays shared with the other readers.
         if change != .add and found != 0 and after == before {
@@ -1279,8 +1279,8 @@ const float_change := fn(cell: *atomic.Atomic(u64), value: f64, change: FloatCha
         }
         let stored := if after == 0.0 { -0.0 } else { after };
         switch cell.compare_exchange_weak(found, convert.bits(stored), .relaxed) {
-            case .value(_) { return; }
-            case .error(actual) { found = actual; }
+            case .value(_): { return; };
+            case .error(actual): { found = actual; };
         }
     }
 };
@@ -1302,11 +1302,11 @@ const Registry.metric_slot := fn(registry: *Registry, hash: u64, name: String, k
         let mut found := slot.hash.load(.acquire);
         if found == 0 {
             switch slot.hash.compare_exchange(0, hash, .acquire_release) {
-                case .value(_) {
+                case .value(_): {
                     slot.name_set(name, kind);
                     return .some(slot);
-                }
-                case .error(actual) { found = actual; }
+                };
+                case .error(actual): { found = actual; };
             }
         }
         if found == hash {

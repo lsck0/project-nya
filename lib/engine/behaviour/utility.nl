@@ -71,10 +71,10 @@ pub const BrainProblem.format := fn(
     _: text.Options,
 ) -> Result(void, error.Error) {
     switch *problem {
-        case .no_choices { out.write("a brain has at least one choice")!; }
-        case .same_action(places) {
+        case .no_choices: { out.write("a brain has at least one choice")!; };
+        case .same_action(places): {
             out.write(f"choices[{places.0}] and choices[{places.1}] are the same action")!;
-        }
+        };
     }
 };
 
@@ -101,14 +101,14 @@ pub const Consideration.answer := fn(consideration: *Consideration($Input), inpu
     let slope := consideration.slope;
     let exponent := consideration.exponent;
     let shaped := switch consideration.curve {
-        case .linear { slope * from_offset }
-        case .power {
+        case .linear: { slope * from_offset };
+        case .power: {
             let is_flat := from_offset < 0 and exponent != math.floor(exponent);
             if is_flat { 0.0 } else { slope * math.pow(from_offset, exponent) }
-        }
-        case .logistic { slope / (1.0 + math.exp(-exponent * from_offset)) }
-        case .step { if x >= consideration.x_offset { slope } else { 0.0 } }
-        case .inverse {
+        };
+        case .logistic: { slope / (1.0 + math.exp(-exponent * from_offset)) };
+        case .step: { if x >= consideration.x_offset { slope } else { 0.0 } };
+        case .inverse: {
             if from_offset == 0 {
                 return if slope > 0 {
                     1.0
@@ -119,7 +119,7 @@ pub const Consideration.answer := fn(consideration: *Consideration($Input), inpu
                 };
             }
             slope / from_offset
-        }
+        };
     };
     let y := shaped + consideration.y_offset;
     return if math.is_nan(y) { 0.0 } else { math.clamp(y, 0.0 ..= 1.0) };

@@ -8,15 +8,15 @@
 //! const Tale.Check := union { is_set: Flag; gold_at_least: u32; };
 //! const Tale.holds := fn(tale: *Tale, check: *Tale.Check) -> b8 {
 //!     return switch *check {
-//!         case .is_set(flag) { *tale.flags[flag] != 0 }
-//!         case .gold_at_least(count) { tale.gold >= count }
+//!         case .is_set(flag): { *tale.flags[flag] != 0 };
+//!         case .gold_at_least(count): { tale.gold >= count };
 //!     };
 //! };
 //! const Tale.Change := union { set: Flag; pay: u32; };
 //! const Tale.apply := fn(tale: *mut Tale, change: *Tale.Change) {
 //!     switch *change {
-//!         case .set(flag) { *tale.flags[flag] = 1; }
-//!         case .pay(count) { tale.gold = math.subtract_saturate(tale.gold, count); }
+//!         case .set(flag): { *tale.flags[flag] = 1; };
+//!         case .pay(count): { tale.gold = math.subtract_saturate(tale.gold, count); };
 //!     }
 //! };
 //! ```

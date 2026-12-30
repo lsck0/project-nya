@@ -79,8 +79,8 @@ pub const Request.create := fn(
     path_and_query: String,
 ) -> Result(Request, union { target: url.ParseError; not_utf8; out_of_memory; }) {
     let target := switch url.parse_target(path_and_query.copy(memory)!) {
-        case .value(target) { target }
-        case .error(failure) { return .error(.target(failure)); }
+        case .value(target): { target };
+        case .error(failure): { return .error(.target(failure)); };
     };
     return .value(.{ method, path = path_decode(memory, target)!, target });
 };
@@ -98,9 +98,9 @@ const path_decode := fn(
     target: url.Target,
 ) -> Result(String, union { not_utf8; out_of_memory; }) {
     return switch url.component_decode(memory, target.path()) {
-        case .value(path) { .value(path) }
-        case .error(.out_of_memory) { .error(.out_of_memory) }
-        case .error(_) { .error(.not_utf8) }
+        case .value(path): { .value(path) };
+        case .error(.out_of_memory): { .error(.out_of_memory) };
+        case .error(_): { .error(.not_utf8) };
     };
 };
 
@@ -212,8 +212,8 @@ pub const Request.range := fn(request: *Request, size: u64, etag: String) -> Ran
         return .whole;
     }
     return switch request.header("range") {
-        case .some(header) { range_parse(header, size) }
-        case .none { .whole }
+        case .some(header): { range_parse(header, size) };
+        case .none: { .whole };
     };
 };
 
@@ -345,11 +345,11 @@ const fields_parse := fn(
 
 const field_decode := fn(memory: *mut arena.Arena, source: String, offset: u64) -> Result(String, FormError) {
     return switch url.form_decode(memory, source) {
-        case .value(decoded) { .value(decoded) }
-        case .error(.out_of_memory) { .error(.out_of_memory) }
-        case .error(.escape_malformed(at)), .error(.zero_byte(at)), .error(.invalid_utf8(at)) {
+        case .value(decoded): { .value(decoded) };
+        case .error(.out_of_memory): { .error(.out_of_memory) };
+        case .error(.escape_malformed(at)), .error(.zero_byte(at)), .error(.invalid_utf8(at)): {
             .error(.malformed(.{ offset = offset + at.offset, expected = at.expected }))
-        }
+        };
     };
 };
 
@@ -410,23 +410,23 @@ pub const body_read := fn(
         return .error(.missing);
     };
     return switch known {
-        case .json { document_answer(serde.json_parse(T, body, memory)) }
-        case .nya { document_answer(serde.ns_parse(T, body, memory)) }
-        case .form {
+        case .json: { document_answer(serde.json_parse(T, body, memory)) };
+        case .nya: { document_answer(serde.ns_parse(T, body, memory)) };
+        case .form: {
             let .value(source) := text.from_utf8(body) else {
                 return .error(.malformed(.{ field = "", message = "a form is written in ASCII" }));
             };
             pairs_read(source, memory, T)
-        }
-        case _ { .error(.unsupported(known)) }
+        };
+        case _: { .error(.unsupported(known)) };
     };
 };
 
 const document_answer := fn(answer: Result($T, serde.Error)) -> Result(T, BodyError) {
     return switch answer {
-        case .value(value) { .value(value) }
+        case .value(value): { .value(value) };
         // It says which field, where and what was expected there, and none of what was sent.
-        case .error(failure) { .error(.malformed(.{ field = "", message = f"{failure}" })) }
+        case .error(failure): { .error(.malformed(.{ field = "", message = f"{failure}" })) };
     };
 };
 
@@ -439,10 +439,10 @@ requires meta.kind(T) is .struct
     // Of one pair more than `T` has fields, one is unknown or given twice, and that is refused below. So whoever sends
     // a million pairs chooses neither the memory nor the comparisons.
     let fields := switch fields_parse(memory, source, meta.fields(T).count + 1) {
-        case .value(fields) { fields }
-        case .error(.out_of_memory) { return .error(.out_of_memory); }
-        case .error(.not_a_form) { unreachable("the media type is not looked at here"); }
-        case .error(.malformed(at)) { return .error(.malformed(.{ field = "", message = f"{at}" })); }
+        case .value(fields): { fields };
+        case .error(.out_of_memory): { return .error(.out_of_memory); };
+        case .error(.not_a_form): { unreachable("the media type is not looked at here"); };
+        case .error(.malformed(at)): { return .error(.malformed(.{ field = "", message = f"{at}" })); };
     };
     for index in 0 .. fields.count {
         for earlier in fields[..index] {
@@ -515,9 +515,9 @@ const field_parse := fn(F: type, value: String) -> ?F
 requires F == b8
 {
     return switch value {
-        case "true", "on" { .some(true) }
-        case "false" { .some(false) }
-        case _ { .none }
+        case "true", "on": { .some(true) };
+        case "false": { .some(false) };
+        case _: { .none };
     };
 };
 
@@ -539,8 +539,8 @@ const field_parse := fn(F: type, value: String) -> ?F
 requires F != String and F != b8 and not (meta.kind(F) is .enum)
 {
     return switch F.parse(value) {
-        case .value(parsed) { .some(parsed) }
-        case .error(_) { .none }
+        case .value(parsed): { .some(parsed) };
+        case .error(_): { .none };
     };
 };
 
@@ -606,8 +606,8 @@ pub const RequestParser.reset := fn(parser: *mut RequestParser) {
 /// The head once it is in, the body still empty, or `.none`.
 pub const RequestParser.head := fn(parser: *RequestParser) -> ?*Request {
     return switch &parser.request {
-        case .some(request) { .some(request) }
-        case .none { .none }
+        case .some(request): { .some(request) };
+        case .none: { .none };
     };
 };
 
@@ -782,16 +782,16 @@ const RequestParser.request_line_read := fn(
         return .error(refused(.target_malformed, target_start));
     };
     let target := switch url.parse_target(source) {
-        case .value(target) { target }
-        case .error(.too_long(_)) { return .error(refused(.target_too_long, target_start)); }
-        case .error(failure) {
+        case .value(target): { target };
+        case .error(.too_long(_)): { return .error(refused(.target_too_long, target_start)); };
+        case .error(failure): {
             return .error(refused(.target_malformed, target_start + failure.unexpected().offset));
-        }
+        };
     };
     let path := switch path_decode(parser.memory, target) {
-        case .value(path) { path }
-        case .error(.not_utf8) { return .error(refused(.path_not_text, target_start)); }
-        case .error(.out_of_memory) { return .error(.out_of_memory); }
+        case .value(path): { path };
+        case .error(.not_utf8): { return .error(refused(.path_not_text, target_start)); };
+        case .error(.out_of_memory): { return .error(.out_of_memory); };
     };
     return .value(.{ method, path, target, version });
 };
@@ -806,19 +806,19 @@ const RequestParser.header_read := fn(
     let header := wire.header_read(parser.memory, line, offset)!;
     framed.header_take(&header, offset)!;
     switch header.name {
-        case "content-type" {
+        case "content-type": {
             if request.media_type is .some {
                 return .error(refused(.content_type_repeated, offset));
             }
             request.media_type = .some(message.MediaType.of_header(header.reveal()));
-        }
-        case "host" {
+        };
+        case "host": {
             if request.headers.count_of("host") > 0 {
                 return .error(refused(.host_repeated, offset));
             }
             parser.host_read(header.reveal(), offset, request)!;
-        }
-        case _ {}
+        };
+        case _: {};
     }
     let is_full := request.headers.count() == parser.limits.headers_max;
     if is_full or request.headers.push(header) is .error(_) {
@@ -851,7 +851,7 @@ const RequestParser.host_read := fn(
 /// but the connection's buffer.
 const RequestParser.body_parse := fn(parser: *mut RequestParser, bytes: Slice(*u8)) -> Result(?Slice(*u8), ParseError) {
     switch &mut parser.framing {
-        case .length(length) {
+        case .length(length): {
             if *length > parser.limits.body_bytes_max {
                 return .error(refused(.body_too_large, parser.head_bytes));
             }
@@ -860,14 +860,14 @@ const RequestParser.body_parse := fn(parser: *mut RequestParser, bytes: Slice(*u
             }
             parser.position = parser.head_bytes + *length;
             return .value(.some(bytes[parser.head_bytes .. parser.position]));
-        }
-        case .chunked(chunks) {
+        };
+        case .chunked(chunks): {
             chunks.body_bytes_max = parser.limits.body_bytes_max;
             if not chunks.scan(bytes)! {
                 return .value(.none);
             }
             parser.position = chunks.position;
             return .value(.some(chunks.join(parser.memory, bytes)!));
-        }
+        };
     }
 };

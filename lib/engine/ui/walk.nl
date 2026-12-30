@@ -267,76 +267,76 @@ const Walk.play := fn(walk: *mut Walk, step: *Step) {
         walk.note(f"  walk: {walk.step_line(step)}");
     }
     switch step {
-        case .surface(name) {
+        case .surface(name): {
             walk.surface_choose(*name);
-        }
-        case .click(target) {
+        };
+        case .click(target): {
             walk.click_play(target);
-        }
-        case .key(key) {
+        };
+        case .key(key): {
             walk.send(.key_down(.{ key = *key, place = *key }));
             walk.send(.key_up(.{ key = *key, place = *key }));
             walk.advance(SETTLE_FRAMES);
-        }
-        case .key_down(key) {
+        };
+        case .key_down(key): {
             walk.send(.key_down(.{ key = *key, place = *key }));
             walk.advance(0);
-        }
-        case .key_up(key) {
+        };
+        case .key_up(key): {
             walk.send(.key_up(.{ key = *key, place = *key }));
             walk.advance(0);
-        }
-        case .text(typed) {
+        };
+        case .text(typed): {
             walk.send(.text_typed(*typed));
             walk.advance(SETTLE_FRAMES);
-        }
-        case .wait(frames) {
+        };
+        case .wait(frames): {
             walk.advance(*frames);
-        }
-        case .shot(name) {
+        };
+        case .shot(name): {
             walk.shot_play(*name);
-        }
-        case .level(level) {
+        };
+        case .level(level): {
             for surface in walk.options.surfaces {
                 surface.audit.level = *level;
             }
             walk.advance(0);
-        }
-        case .expect(expected) {
+        };
+        case .expect(expected): {
             if not expected.holds() {
                 walk.miss(f"  WALK {walk.screen} : expected that {expected.what}");
             }
             walk.advance(0);
-        }
-        case .point(pointing) {
+        };
+        case .point(pointing): {
             walk.point_play(pointing);
-        }
-        case .press(pressing) {
+        };
+        case .press(pressing): {
             walk.press_play(pressing);
-        }
-        case .run(function) {
+        };
+        case .run(function): {
             function();
             walk.advance(SETTLE_FRAMES);
-        }
+        };
     }
 };
 
 const Walk.step_line := fn(walk: *Walk, step: *Step) -> String {
     return switch step {
-        case .click(target) { f"click {target.kind} '{target.label}'" }
-        case .key(key) { f"key {*key}" }
-        case .key_down(key) { f"key {*key} down" }
-        case .key_up(key) { f"key {*key} up" }
-        case .text(typed) {
+        case .click(target): { f"click {target.kind} '{target.label}'" };
+        case .key(key): { f"key {*key}" };
+        case .key_down(key): { f"key {*key} down" };
+        case .key_up(key): { f"key {*key} up" };
+        case .text(typed): {
             if walk.is_typing_shown() { f"text '{*typed}'" } else { "text, into no field that shows it" }
-        }
-        case .surface(name), .shot(name) { f"{meta.variant(*step)} '{*name}'" }
-        case .wait(frames) { f"wait {*frames}" }
-        case .level(level) { f"audit at level {*level}" }
-        case .expect(expected) { f"expect that {expected.what}" }
-        case .point(pointing) { f"point at {pointing.share.x}, {pointing.share.y} of the target" }
-        case .press(pressing) { f"press {pressing.button} at {pressing.share.x}, {pressing.share.y} of the target" }
-        case .run { "run" }
+        };
+        case .surface(name), .shot(name): { f"{meta.variant(*step)} '{*name}'" };
+        case .wait(frames): { f"wait {*frames}" };
+        case .level(level): { f"audit at level {*level}" };
+        case .expect(expected): { f"expect that {expected.what}" };
+        case .point(pointing): { f"point at {pointing.share.x}, {pointing.share.y} of the target" };
+        case .press(pressing): { f"press {pressing.button} at {pressing.share.x}, {pressing.share.y} of the target" };
+        case .run: { "run" };
     };
 };
 

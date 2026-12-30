@@ -67,12 +67,12 @@ pub const Step.format := fn(step: *Step($Source), out: *mut io.Writer, _: text.O
 requires Source: Formattable
 {
     switch step.operation {
-        case .base { out.write(f"{step.amount} base")!; }
-        case .flat { out.write(f"{step.amount:+}")!; }
-        case .share { out.write(f"{step.amount * 100.0:+}%")!; }
-        case .factor { out.write(f"times {step.amount}")!; }
-        case .bound { out.write(f"held at {step.amount}")!; }
-        case .drawn { out.write(f"drew {step.amount}")!; }
+        case .base: { out.write(f"{step.amount} base")!; };
+        case .flat: { out.write(f"{step.amount:+}")!; };
+        case .share: { out.write(f"{step.amount * 100.0:+}%")!; };
+        case .factor: { out.write(f"times {step.amount}")!; };
+        case .bound: { out.write(f"held at {step.amount}")!; };
+        case .drawn: { out.write(f"drew {step.amount}")!; };
     }
     if let .some(source) := step.source {
         out.write(f" from {source}")!;

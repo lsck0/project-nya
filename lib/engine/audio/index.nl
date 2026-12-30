@@ -255,15 +255,15 @@ pub const Reason.format := fn(
 ) -> Result(void, error.Error) {
     _ = options;
     switch *reason {
-        case .muted { out.write("muted")!; }
-        case .not_loaded { out.write("not loaded yet")!; }
-        case .outranked { out.write("every voice plays something more important")!; }
-        case .not_finite { out.write("an option is no finite number")!; }
-        case .out_of_range(name) { out.write(f"`{name}` is out of its range")!; }
-        case .wrong_bus { out.write("nothing plays on the master bus")!; }
-        case .removed { out.write("the sound was removed")!; }
-        case .malformed(words) { out.write(words.view())!; }
-        case .queue_full { out.write("too many sounds at once")!; }
+        case .muted: { out.write("muted")!; };
+        case .not_loaded: { out.write("not loaded yet")!; };
+        case .outranked: { out.write("every voice plays something more important")!; };
+        case .not_finite: { out.write("an option is no finite number")!; };
+        case .out_of_range(name): { out.write(f"`{name}` is out of its range")!; };
+        case .wrong_bus: { out.write("nothing plays on the master bus")!; };
+        case .removed: { out.write("the sound was removed")!; };
+        case .malformed(words): { out.write(words.view())!; };
+        case .queue_full: { out.write("too many sounds at once")!; };
     }
 };
 
@@ -555,8 +555,8 @@ pub const Audio.start := fn(
         state.buses_send(&audio.audience);
         if let .some(begin) := output.start {
             switch state.streams.start() {
-                case .value(_) {}
-                case .error(failure) { return .error(.thread(failure)); }
+                case .value(_): {};
+                case .error(failure): { return .error(.thread(failure)); };
             }
             defer(.error) state.streams.stop();
             device_error(begin(output, mixing))!;
@@ -577,9 +577,9 @@ const State.device_show := fn(state: *mut State) {
 
 const device_error := fn(answer: Result($T, device.Refused)) -> Result(T, Error) {
     return switch answer {
-        case .value(value) { .value(value) }
-        case .error(.refused(reason)) { .error(.device(reason)) }
-        case .error(.out_of_memory) { .error(.out_of_memory) }
+        case .value(value): { .value(value) };
+        case .error(.refused(reason)): { .error(.device(reason)) };
+        case .error(.out_of_memory): { .error(.out_of_memory) };
     };
 };
 
@@ -691,8 +691,8 @@ pub const Audio.sound_add_encoded := fn(
         return .error(.is_not_running);
     };
     return switch loading {
-        case .whole { state.sound_add_whole(name, bytes, site) }
-        case .streamed { state.sound_add_streamed(name, bytes, is_static, site) }
+        case .whole: { state.sound_add_whole(name, bytes, site) };
+        case .streamed: { state.sound_add_streamed(name, bytes, is_static, site) };
     };
 };
 
@@ -791,12 +791,12 @@ const State.is_read := fn(state: *State, memory: *arena.Arena) -> b8 {
 
 const decode_error := fn(answer: Result($T, decode.Error)) -> Result(T, Error) {
     return switch answer {
-        case .value(value) { .value(value) }
-        case .error(.malformed(reason)) { .error(.malformed(reason)) }
-        case .error(.empty) { .error(.malformed("a sound without samples")) }
-        case .error(.too_long) { .error(.too_long) }
-        case .error(.too_many_streams) { .error(.malformed("too many streams play")) }
-        case .error(.out_of_memory) { .error(.out_of_memory) }
+        case .value(value): { .value(value) };
+        case .error(.malformed(reason)): { .error(.malformed(reason)) };
+        case .error(.empty): { .error(.malformed("a sound without samples")) };
+        case .error(.too_long): { .error(.too_long) };
+        case .error(.too_many_streams): { .error(.malformed("too many streams play")) };
+        case .error(.out_of_memory): { .error(.out_of_memory) };
     };
 };
 
@@ -816,11 +816,11 @@ const State.sound_hold := fn(
     context.live.set(object, SOUND_BYTES, pcm.values.count * 4 + bytes.count);
     let held: Held = .{ memory = own, name = kept, pcm, bytes, bytes_rate_hz, object };
     return switch state.sounds.insert(held, site) {
-        case .value(sound) { .value(sound) }
-        case .error(_) {
+        case .value(sound): { .value(sound) };
+        case .error(_): {
             context.live.close(object);
             .error(.out_of_memory)
-        }
+        };
     };
 };
 
@@ -901,16 +901,16 @@ pub const Clip.decode := fn(
         return .value(.{ bytes = loading.bytes, is_static = loading.is_static, name = loading.path });
     }
     return switch decode.whole(loading.bytes, loading.staging) {
-        case .value(whole) {
+        case .value(whole): {
             .value(
                 .{
                     pcm = .{ values = whole.values, rate_hz = whole.rate_hz, channels = whole.channels },
                     name = loading.path,
                 },
             )
-        }
-        case .error(.out_of_memory) { .error(.out_of_memory) }
-        case .error(failure) { .error(loading.malformed(f"{failure:?}")) }
+        };
+        case .error(.out_of_memory): { .error(.out_of_memory) };
+        case .error(failure): { .error(loading.malformed(f"{failure:?}")) };
     };
 };
 
@@ -930,9 +930,9 @@ pub const Clip.upload := fn(clip: *mut Clip, _: *mut asset.Uploads) -> Result(vo
     // The samples lay in the loader's own memory, which goes now.
     clip.pcm = .{};
     switch added {
-        case .value(sound) { clip.sound = .some(sound); }
-        case .error(.out_of_memory) { return .error(.out_of_memory); }
-        case .error(failure) { return .error(.malformed(f"{failure:?}")); }
+        case .value(sound): { clip.sound = .some(sound); };
+        case .error(.out_of_memory): { return .error(.out_of_memory); };
+        case .error(failure): { return .error(.malformed(f"{failure:?}")); };
     }
 };
 
@@ -1028,11 +1028,11 @@ const Audio.play_any := fn(
         return .{};
     }
     return switch state.voice_begin(&audio.audience, &mut playable, options, track, site) {
-        case .value(voice) {
+        case .value(voice): {
             audio.audience.caption_add(&options, voice);
             voice
-        }
-        case .error(reason) {
+        };
+        case .error(reason): {
             // Read whether or not it is heard.
             audio.audience.caption_add(&options, .{});
             // A stream that was opened for it has nobody to close it.
@@ -1043,7 +1043,7 @@ const Audio.play_any := fn(
                 audio.unheard_keep(playable.name, &options, reason, site);
             }
             .{}
-        }
+        };
     };
 };
 
@@ -1075,17 +1075,17 @@ const Audio.unheard_keep := fn(
     log.count("audio.unheard", 1);
     switch reason {
         // Part of every game, so they are listed and not logged.
-        case .muted, .outranked, .not_loaded {}
-        case _ { log.warn("a sound was not played", .{ sound = name, reason = f"{reason}", site = f"{site}" }); }
+        case .muted, .outranked, .not_loaded: {};
+        case _: { log.warn("a sound was not played", .{ sound = name, reason = f"{reason}", site = f"{site}" }); };
     }
 };
 
 const is_place_finite := fn(place: Place) -> b8 {
     return switch place {
-        case .centred { true }
-        case .pan(pan) { math.is_finite(pan) }
-        case .flat(at) { math.is_finite(at) }
-        case .point(at) { math.is_finite(at) }
+        case .centred: { true };
+        case .pan(pan): { math.is_finite(pan) };
+        case .flat(at): { math.is_finite(at) };
+        case .point(at): { math.is_finite(at) };
     };
 };
 
@@ -1221,11 +1221,11 @@ const State.source_open := fn(
     // A loop's start is in the file's own frames, whose rate `sound_add_streamed` found when it opened the file.
     let loop_frame := if is_loop { .some(frames_in(held.bytes_rate_hz, options.loop_start)) } else { .none };
     switch state.streams.open(held.bytes, .{ name = held.name, loop_frame }) {
-        case .value(opened) {
+        case .value(opened): {
             playable.stream = .some(opened.index);
             playable.source = .{ stream = .some(opened.queue), channels = opened.channels, rate_hz = opened.rate_hz };
-        }
-        case .error(failure) { return .error(malformed_of(f"{failure:?}")); }
+        };
+        case .error(failure): { return .error(malformed_of(f"{failure:?}")); };
     }
 };
 
@@ -1751,9 +1751,9 @@ const Audience.captions_update := fn(audience: *mut Audience, state: ?*State, se
 
 const Audience.side_of := fn(audience: *Audience, place: Place) -> ?Side {
     return switch place {
-        case .centred, .pan(_) { .none }
-        case .flat(at) { .some(panner.side(audience.plane_listener.relative(at))) }
-        case .point(at) { .some(panner.side(audience.listener.relative(&audience.frame, at))) }
+        case .centred, .pan(_): { .none };
+        case .flat(at): { .some(panner.side(audience.plane_listener.relative(at))) };
+        case .point(at): { .some(panner.side(audience.listener.relative(&audience.frame, at))) };
     };
 };
 
@@ -1884,11 +1884,11 @@ const State.world_follow := fn(state: *mut State, audience: *Audience, seconds: 
 
 const State.ear := fn(state: *State, audience: *Audience) -> propagation.Ear {
     return switch state.propagation.space {
-        case .space { .{ position = audience.listener.position, right = audience.frame.right } }
-        case .plane {
+        case .space: { .{ position = audience.listener.position, right = audience.frame.right } };
+        case .plane: {
             let at := audience.plane_listener.position;
             .{ position = .{ at.x, at.y, 0.0 }, right = .{ 1.0, 0.0, 0.0 } }
-        }
+        };
     };
 };
 
@@ -1898,11 +1898,11 @@ const State.traced_position := fn(state: *State, slot: *Slot) -> ?f32x3 {
         return .none;
     }
     return switch slot.options.place {
-        case .point(at) { if state.propagation.space is .space { .some(at) } else { .none } }
-        case .flat(at) {
+        case .point(at): { if state.propagation.space is .space { .some(at) } else { .none } };
+        case .flat(at): {
             if state.propagation.space is .plane { .some(.{ at.x, at.y, 0.0 }) } else { .none }
-        }
-        case _ { .none }
+        };
+        case _: { .none };
     };
 };
 
@@ -1933,13 +1933,13 @@ const State.control_heard := fn(state: *State, audience: *Audience, index: u32) 
         }
     }
     let relative: f32x3 = switch slot.options.place {
-        case .centred { return control; }
-        case .pan(pan) {
+        case .centred: { return control; };
+        case .pan(pan): {
             control.placement = .balance(panner.balance(pan));
             return control;
-        }
-        case .flat(at) { audience.plane_listener.relative(at + .{ path.offset.x, path.offset.y }) }
-        case .point(at) { audience.listener.relative(&audience.frame, at + path.offset) }
+        };
+        case .flat(at): { audience.plane_listener.relative(at + .{ path.offset.x, path.offset.y }) };
+        case .point(at): { audience.listener.relative(&audience.frame, at + path.offset) };
     };
     let heard := panner.heard(relative);
     control.gain *= heard.gain * path.gain;

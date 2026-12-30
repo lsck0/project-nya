@@ -35,22 +35,22 @@ limit depth 16
         return true;
     }
     return switch meta.kind(T) {
-        case .vector, .array, .distinct { has_clause(meta.part_types(T)[0]) }
-        case .struct, .tuple {
+        case .vector, .array, .distinct: { has_clause(meta.part_types(T)[0]) };
+        case .struct, .tuple: {
             let mut any := false;
             unroll for field in meta.fields(T) {
                 any = any or has_clause(field.type);
             }
             any
-        }
-        case .union {
+        };
+        case .union: {
             let mut any := false;
             unroll for variant in meta.variants(T) {
                 any = any or (variant.type != void and has_clause(variant.type));
             }
             any
-        }
-        case _ { false }
+        };
+        case _: { false };
     };
 };
 
@@ -63,14 +63,14 @@ limit depth 16
     }
     let mut count: u64 = 0;
     switch meta.kind(T) {
-        case .vector, .array { count = T.count * count_of(meta.part_types(T)[0]); }
-        case .distinct { count = count_of(meta.part_types(T)[0]); }
-        case .struct, .tuple {
+        case .vector, .array: { count = T.count * count_of(meta.part_types(T)[0]); };
+        case .distinct: { count = count_of(meta.part_types(T)[0]); };
+        case .struct, .tuple: {
             unroll for field in meta.fields(T) {
                 count += count_of(field.type);
             }
-        }
-        case .union {
+        };
+        case .union: {
             // Which one it is, then room for each.
             count = 1;
             unroll for variant in meta.variants(T) {
@@ -78,8 +78,8 @@ limit depth 16
                     count += count_of(variant.type);
                 }
             }
-        }
-        case _ { count = 1; }
+        };
+        case _: { count = 1; };
     }
     return count;
 };
@@ -100,22 +100,22 @@ limit depth 16
         return;
     }
     switch meta.kind(T) {
-        case .integer { out[0] = convert.truncate(s64, *item); }
-        case .boolean { out[0] = if *item { 1 } else { 0 }; }
-        case .enum { out[0] = convert.truncate(s64, meta.enum_value(*item)); }
-        case .float { out[0] = float_write(convert.round_nearest(f64, *item), step); }
-        case .vector, .array {
+        case .integer: { out[0] = convert.truncate(s64, *item); };
+        case .boolean: { out[0] = if *item { 1 } else { 0 }; };
+        case .enum: { out[0] = convert.truncate(s64, meta.enum_value(*item)); };
+        case .float: { out[0] = float_write(convert.round_nearest(f64, *item), step); };
+        case .vector, .array: {
             const EACH := count_of(meta.part_types(T)[0]);
             for index in 0 .. T.count {
                 let part := (*item)[index];
                 write(out[index * EACH .. (index + 1) * EACH], &part, step);
             }
-        }
-        case .distinct {
+        };
+        case .distinct: {
             let base := meta.part_types(T)[0].(*item);
             write(out, &base, step);
-        }
-        case .struct, .tuple {
+        };
+        case .struct, .tuple: {
             let mut at: u64 = 0;
             unroll for field in meta.fields(T) {
                 const EACH := count_of(field.type);
@@ -123,8 +123,8 @@ limit depth 16
                 write(out[at .. at + EACH], &part, step);
                 at += EACH;
             }
-        }
-        case .union {
+        };
+        case .union: {
             for lane in out {
                 *lane = 0;
             }
@@ -139,8 +139,8 @@ limit depth 16
                     at += EACH;
                 }
             }
-        }
-        case _ {}
+        };
+        case _: {};
     }
 };
 
@@ -161,36 +161,36 @@ limit depth 16
         return if (word & ~T.all.word) == 0 { .some(.{ word }) } else { .none };
     }
     switch meta.kind(T) {
-        case .integer {
+        case .integer: {
             // A `u64` went out as the `s64` of the same bits.
             if meta.size_of(T) == 8 {
                 return .some(convert.truncate(T, lanes[0]));
             }
             return convert.checked(T, lanes[0]);
-        }
-        case .boolean {
+        };
+        case .boolean: {
             return if lanes[0] == 0 or lanes[0] == 1 { .some(lanes[0] == 1) } else { .none };
-        }
-        case .enum {
+        };
+        case .enum: {
             let .some(number) := convert.checked(meta.part_types(T)[0], lanes[0]) else {
                 return .none;
             };
             return T.from_value(number);
-        }
-        case .float {
+        };
+        case .float: {
             let wide := float_read(lanes[0], step)?;
             return .some(convert.round_nearest(T, wide));
-        }
-        case .vector, .array {
+        };
+        case .vector, .array: {
             const EACH := count_of(meta.part_types(T)[0]);
             let mut items := meta.unwritten(T);
             for index in 0 .. T.count {
                 items[index] = read(meta.part_types(T)[0], lanes[index * EACH .. (index + 1) * EACH], step)?;
             }
             return .some(items);
-        }
-        case .distinct { return convert.checked(T, read(meta.part_types(T)[0], lanes, step)?); }
-        case .struct, .tuple {
+        };
+        case .distinct: { return convert.checked(T, read(meta.part_types(T)[0], lanes, step)?); };
+        case .struct, .tuple: {
             // A struct is read as its parts first, since one that its own clause refuses would trap.
             const Read := if meta.kind(T) is .struct { convert.Parts(T) } else { T };
             let mut parts := meta.unwritten(Read);
@@ -201,8 +201,8 @@ limit depth 16
                 at += EACH;
             }
             return convert.checked(T, parts);
-        }
-        case .union {
+        };
+        case .union: {
             let mut at: u64 = 1;
             unroll for variant in meta.variants(T) {
                 let is_it := lanes[0] == convert.truncate(s64, meta.enum_value(variant));
@@ -220,8 +220,8 @@ limit depth 16
                 }
             }
             return .none;
-        }
-        case _ { return .none; }
+        };
+        case _: { return .none; };
     }
 };
 
@@ -234,15 +234,15 @@ limit depth 16
     }
     let mut item := *from;
     switch meta.kind(T) {
-        case .float { item = math.lerp(*from, *to, convert.round_nearest(T, share)); }
-        case .vector, .array {
+        case .float: { item = math.lerp(*from, *to, convert.round_nearest(T, share)); };
+        case .vector, .array: {
             for index in 0 .. T.count {
                 let start := (*from)[index];
                 let end := (*to)[index];
                 item[index] = blend(&start, &end, share);
             }
-        }
-        case .struct {
+        };
+        case .struct: {
             // Halfway between two values may be none that a `requires` allows.
             if meta.generic(T) != flags.Flags and meta.clause(T).count == 0 {
                 unroll for field in meta.fields(T) {
@@ -251,8 +251,8 @@ limit depth 16
                     meta.field_set(&mut item, field, blend(&start, &end, share));
                 }
             }
-        }
-        case _ {}
+        };
+        case _: {};
     }
     return item;
 };

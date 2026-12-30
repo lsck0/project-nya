@@ -596,16 +596,16 @@ pub const Interface.sound_take := fn(interface: *mut Interface($State, $presente
         interface.state.cue_hover_seconds = now + f64.(sounds.hover_interval_seconds);
     }
     let asset := switch cue {
-        case .none { "" }
-        case .hover { sounds.hover }
-        case .press { sounds.press }
-        case .type { sounds.type }
-        case .erase { sounds.erase }
-        case .activate { sounds.activate }
-        case .open { sounds.open }
-        case .close { sounds.close }
-        case .submit { sounds.submit }
-        case .refuse { sounds.refuse }
+        case .none: { "" };
+        case .hover: { sounds.hover };
+        case .press: { sounds.press };
+        case .type: { sounds.type };
+        case .erase: { sounds.erase };
+        case .activate: { sounds.activate };
+        case .open: { sounds.open };
+        case .close: { sounds.close };
+        case .submit: { sounds.submit };
+        case .refuse: { sounds.refuse };
     };
     if asset == "" {
         return .none;
@@ -914,12 +914,12 @@ pub const Take := enum u8 {
 pub const Interface.press_take := fn(interface: *mut Interface($State, $presenter), press: Take) -> b8 {
     let state := &mut interface.state;
     let direction: ?Press = switch press {
-        case .up { .some(.up) }
-        case .down { .some(.down) }
-        case .left { .some(.left) }
-        case .right { .some(.right) }
-        case .tab { .some(.tab) }
-        case .confirm, .cancel { .none }
+        case .up: { .some(.up) };
+        case .down: { .some(.down) };
+        case .left: { .some(.left) };
+        case .right: { .some(.right) };
+        case .tab: { .some(.tab) };
+        case .confirm, .cancel: { .none };
     };
     if let .some(way) := direction {
         let is_pressed := state.has_press(way);
@@ -1048,18 +1048,18 @@ pub const Interface.has_pointer := fn(interface: *Interface($State, $presenter))
 /// or a drag begun on the scene and let go over a panel would never end.
 pub const Interface.claims := fn(interface: *Interface($State, $presenter), happened: *app_event.Event) -> b8 {
     return switch happened.kind {
-        case .mouse_down(press) { interface.state.has_pointer_at(interface.state.unmirrored(press.position)) }
-        case .mouse_wheel(wheel) { interface.state.has_pointer_at(interface.state.unmirrored(wheel.position)) }
-        case _ { false }
+        case .mouse_down(press): { interface.state.has_pointer_at(interface.state.unmirrored(press.position)) };
+        case .mouse_wheel(wheel): { interface.state.has_pointer_at(interface.state.unmirrored(wheel.position)) };
+        case _: { false };
     };
 };
 
 /// Handles every key, letter, press and notch, for a screen that has the game behind it stand still.
 pub const modal_event := fn(happened: *mut app_event.Event) -> b8 {
     let is_input := switch happened.kind {
-        case .key_down(_), .key_up(_), .text_typed(_), .text_composed(_) { true }
-        case .mouse_down(_), .mouse_up(_), .mouse_wheel(_) { true }
-        case _ { false }
+        case .key_down(_), .key_up(_), .text_typed(_), .text_composed(_): { true };
+        case .mouse_down(_), .mouse_up(_), .mouse_wheel(_): { true };
+        case _: { false };
     };
     happened.is_handled = happened.is_handled or is_input;
     return is_input;
@@ -2869,18 +2869,18 @@ pub const Interface.color_picker := fn(
         }
         if is_active and (given.is_pointer_down or given.is_pointer_released) and interface.picker_part != .none {
             switch interface.picker_part {
-                case .plane {
+                case .plane: {
                     hsv.saturation = math.clamp((point.x - plane.x) / plane.width, 0.0 ..= 1.0);
                     hsv.value = 1.0 - math.clamp((point.y - plane.y) / plane.height, 0.0 ..= 1.0);
-                }
-                case .hue {
+                };
+                case .hue: {
                     // Never the whole way round, which is red again.
                     hsv.hue = math.clamp((point.y - hue.y) / hue.height, 0.0 ..= 0.999) * 360.0;
-                }
-                case .alpha {
+                };
+                case .alpha: {
                     hsv.alpha = math.clamp((point.x - alpha.x) / alpha.width, 0.0 ..= 1.0);
-                }
-                case .none {}
+                };
+                case .none: {};
             }
             has_moved = true;
         }

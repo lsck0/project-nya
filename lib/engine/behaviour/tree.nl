@@ -127,28 +127,28 @@ pub const TreeProblem.format := fn(
     _: text.Options,
 ) -> Result(void, error.Error) {
     switch *problem {
-        case .empty { out.write("a tree has at least one node")!; }
-        case .unknown(nearest) {
+        case .empty: { out.write("a tree has at least one node")!; };
+        case .unknown(nearest): {
             out.write("no leaf and no kind of node has this name")!;
             if let .some(name) := nearest {
                 out.write(f", did you mean `{name}`")!;
             }
-        }
-        case .indentation { out.write(f"a child stands {INDENT} spaces deeper than its parent")!; }
-        case .second_root { out.write("a tree has one root, so put both under a sequence, a selector or a parallel")!; }
-        case .needs_children { out.write("this node needs children")!; }
-        case .needs_one_child { out.write("this node takes exactly one child")!; }
-        case .takes_no_children { out.write("this node takes no children")!; }
-        case .needs_number { out.write("this node needs its number of seconds")!; }
-        case .takes_no_number { out.write("nothing goes after this node's name")!; }
-        case .bad_number { out.write("this is no number the node takes")!; }
-        case .too_many_successes(children) { out.write(f"it has only {children} children that could succeed")!; }
-        case .never_runs {
+        };
+        case .indentation: { out.write(f"a child stands {INDENT} spaces deeper than its parent")!; };
+        case .second_root: out.write("a tree has one root, so put both under a sequence, a selector or a parallel")!;
+        case .needs_children: { out.write("this node needs children")!; };
+        case .needs_one_child: { out.write("this node takes exactly one child")!; };
+        case .takes_no_children: { out.write("this node takes no children")!; };
+        case .needs_number: { out.write("this node needs its number of seconds")!; };
+        case .takes_no_number: { out.write("nothing goes after this node's name")!; };
+        case .bad_number: { out.write("this is no number the node takes")!; };
+        case .too_many_successes(children): { out.write(f"it has only {children} children that could succeed")!; };
+        case .never_runs: {
             out.write("this node never runs, since the one before it always ends the parent or runs for ever")!;
-        }
-        case .too_deep { out.write(f"a tree is at most {DEPTH_MAX} deep")!; }
-        case .too_many_nodes { out.write(f"a tree has at most {NODES_MAX} nodes")!; }
-        case .out_of_memory { out.write("there is no memory for the tree")!; }
+        };
+        case .too_deep: { out.write(f"a tree is at most {DEPTH_MAX} deep")!; };
+        case .too_many_nodes: { out.write(f"a tree has at most {NODES_MAX} nodes")!; };
+        case .out_of_memory: { out.write("there is no memory for the tree")!; };
     }
 };
 
@@ -165,8 +165,8 @@ pub const TreeFault.format := fn(fault: *TreeFault, out: *mut io.Writer, _: text
 /// The tree `source` says, checked while compiling.
 pub const Tree.of := fn($leaves: Slice(*Leaf($A)), $source: String) -> Tree(A) {
     switch Tree.parse(meta.arena(), leaves, source) {
-        case .value(parsed) { return parsed; }
-        case .error(fault) { meta.fail_at_value(fault.at, f"{fault.problem}"); }
+        case .value(parsed): { return parsed; };
+        case .error(fault): { meta.fail_at_value(fault.at, f"{fault.problem}"); };
     }
 };
 
@@ -227,15 +227,15 @@ pub const Tree.parse := fn(
         let kind := kind_read(leaves, line)!;
         let mut node: Node = .{ kind, end = 0, depth = convert.exact(u32, level), offset = line.offset };
         switch kind {
-            case .sequence, .repeat(_) {
+            case .sequence, .repeat(_): {
                 node.slot = counts_count;
                 counts_count += 1;
-            }
-            case .cooldown(_), .timeout(_), .wait(_) {
+            };
+            case .cooldown(_), .timeout(_), .wait(_): {
                 node.slot = marks_count;
                 marks_count += 1;
-            }
-            case .selector, .parallel(_), .invert, .succeed, .leaf(_) {}
+            };
+            case .selector, .parallel(_), .invert, .succeed, .leaf(_): {};
         }
         nodes[count] = node;
         words[count] = line.word;
@@ -291,26 +291,26 @@ const KINDS: String[_] = .{
 
 const kind_read := fn(leaves: Slice(*Leaf($A)), line: Line) -> Result(Kind, TreeFault) {
     let kind: Kind = switch line.word {
-        case "sequence" { .sequence }
-        case "selector" { .selector }
-        case "invert" { .invert }
-        case "succeed" { .succeed }
-        case "parallel" {
+        case "sequence": { .sequence };
+        case "selector": { .selector };
+        case "invert": { .invert };
+        case "succeed": { .succeed };
+        case "parallel": {
             return .value(.parallel(count_read(line)!));
-        }
-        case "repeat" {
+        };
+        case "repeat": {
             return .value(.repeat(count_read(line)!));
-        }
-        case "cooldown" {
+        };
+        case "cooldown": {
             return .value(.cooldown(seconds_read(line)!));
-        }
-        case "timeout" {
+        };
+        case "timeout": {
             return .value(.timeout(seconds_read(line)!));
-        }
-        case "wait" {
+        };
+        case "wait": {
             return .value(.wait(seconds_read(line)!));
-        }
-        case _ { .leaf(leaf_find(leaves, line.word)!) }
+        };
+        case _: { .leaf(leaf_find(leaves, line.word)!) };
     };
     if line.number.count > 0 {
         return .error(.{ at = line.number, problem = .takes_no_number });
@@ -397,9 +397,9 @@ const children_check := fn(nodes: Slice(*mut Node), words: Slice(*String)) -> Re
             succeeding += if ends[child].succeeds { 1 } else { 0 };
             failing += if ends[child].fails { 1 } else { 0 };
             switch node.kind {
-                case .sequence { reached = ends[child].succeeds; }
-                case .selector { reached = ends[child].fails; }
-                case _ {}
+                case .sequence: { reached = ends[child].succeeds; };
+                case .selector: { reached = ends[child].fails; };
+                case _: {};
             }
             child = nodes[child].end;
         }
@@ -418,22 +418,22 @@ const children_check := fn(nodes: Slice(*mut Node), words: Slice(*String)) -> Re
         }
 
         ends[position] = switch node.kind {
-            case .sequence { .{ succeeds = succeeding == children, fails = failing > 0 } }
-            case .selector { .{ succeeds = succeeding > 0, fails = failing == children } }
-            case .parallel(written) {
+            case .sequence: { .{ succeeds = succeeding == children, fails = failing > 0 } };
+            case .selector: { .{ succeeds = succeeding > 0, fails = failing == children } };
+            case .parallel(written): {
                 let needed := if written == 0 { children } else { written };
                 if needed > children {
                     return .error(.{ at, problem = .too_many_successes(children) });
                 }
                 node.kind = .parallel(needed);
                 .{ succeeds = succeeding >= needed, fails = failing > children - needed }
-            }
-            case .invert { .{ succeeds = failing > 0, fails = succeeding > 0 } }
-            case .succeed { .{ succeeds = succeeding > 0 or failing > 0, fails = false } }
-            case .repeat(times) { .{ succeeds = times > 0 and succeeding > 0, fails = failing > 0 } }
-            case .cooldown(_), .timeout(_) { .{ succeeds = succeeding > 0, fails = true } }
-            case .wait(_) { .{ succeeds = true, fails = false } }
-            case .leaf(_) { .{ succeeds = true, fails = true } }
+            };
+            case .invert: { .{ succeeds = failing > 0, fails = succeeding > 0 } };
+            case .succeed: { .{ succeeds = succeeding > 0 or failing > 0, fails = false } };
+            case .repeat(times): { .{ succeeds = times > 0 and succeeding > 0, fails = failing > 0 } };
+            case .cooldown(_), .timeout(_): { .{ succeeds = succeeding > 0, fails = true } };
+            case .wait(_): { .{ succeeds = true, fails = false } };
+            case .leaf(_): { .{ succeeds = true, fails = true } };
         };
     }
 };
@@ -453,16 +453,16 @@ const shape_of := fn(nodes: Slice(*Node), leaves: Slice(*Leaf($A))) -> u64 {
 /// The node as its text says it.
 pub const Tree.name := fn(tree: *Tree($A), position: u32) -> String {
     return switch tree.nodes[position].kind {
-        case .leaf(leaf) { tree.leaves[leaf].name }
-        case .sequence { "sequence" }
-        case .selector { "selector" }
-        case .parallel(_) { "parallel" }
-        case .invert { "invert" }
-        case .succeed { "succeed" }
-        case .repeat(_) { "repeat" }
-        case .cooldown(_) { "cooldown" }
-        case .timeout(_) { "timeout" }
-        case .wait(_) { "wait" }
+        case .leaf(leaf): { tree.leaves[leaf].name };
+        case .sequence: { "sequence" };
+        case .selector: { "selector" };
+        case .parallel(_): { "parallel" };
+        case .invert: { "invert" };
+        case .succeed: { "succeed" };
+        case .repeat(_): { "repeat" };
+        case .cooldown(_): { "cooldown" };
+        case .timeout(_): { "timeout" };
+        case .wait(_): { "wait" };
     };
 };
 
@@ -826,11 +826,11 @@ requires agents.count <= crowd.minds.count
         if crowd.shape != crowd.tree.shape {
             let active := crowd.active_count;
             report.change = switch crowd.reload() {
-                case .value(change) { .some(change) }
-                case .error(_) {
+                case .value(change): { .some(change) };
+                case .error(_): {
                     log.error("there is no memory to say what a tree's reload changed", .{ agents_restarted = active });
                     .some(.{ fit = .other_shape, agents_restarted = active })
-                }
+                };
             };
         }
         crowd.clock += options.seconds;
@@ -947,7 +947,7 @@ const Run.node_tick := fn(run: *mut Run($A), position: u32, was_running: b8) -> 
     let node := &run.tree.nodes[position];
     let first := position + 1;
     switch node.kind {
-        case .sequence {
+        case .sequence: {
             let mut child := if was_running { run.counts[node.slot] } else { first };
             while child < node.end limit iterations NODES_MAX {
                 let status := run.tick(child);
@@ -958,8 +958,8 @@ const Run.node_tick := fn(run: *mut Run($A), position: u32, was_running: b8) -> 
                 child = run.tree.nodes[child].end;
             }
             return .success;
-        }
-        case .selector {
+        };
+        case .selector: {
             let mut child := first;
             while child < node.end limit iterations NODES_MAX {
                 let status := run.tick(child);
@@ -971,8 +971,8 @@ const Run.node_tick := fn(run: *mut Run($A), position: u32, was_running: b8) -> 
                 child = run.tree.nodes[child].end;
             }
             return .failure;
-        }
-        case .parallel(needed) {
+        };
+        case .parallel(needed): {
             let mut children: u32 = 0;
             let mut successes: u32 = 0;
             let mut failures: u32 = 0;
@@ -997,18 +997,18 @@ const Run.node_tick := fn(run: *mut Run($A), position: u32, was_running: b8) -> 
             }
             run.halt_children(position, .none);
             return if successes >= needed { .success } else { .failure };
-        }
-        case .invert {
+        };
+        case .invert: {
             return switch run.tick(first) {
-                case .success { .failure }
-                case .failure { .success }
-                case .running { .running }
+                case .success: { .failure };
+                case .failure: { .success };
+                case .running: { .running };
             };
-        }
-        case .succeed {
+        };
+        case .succeed: {
             return if run.tick(first) == .running { .running } else { .success };
-        }
-        case .repeat(times) {
+        };
+        case .repeat(times): {
             if not was_running {
                 run.counts[node.slot] = 0;
             }
@@ -1022,8 +1022,8 @@ const Run.node_tick := fn(run: *mut Run($A), position: u32, was_running: b8) -> 
             // Once a tick at most, or a child that succeeds at once would spin here.
             run.counts[node.slot] += 1;
             return if run.counts[node.slot] >= times { .success } else { .running };
-        }
-        case .cooldown(seconds) {
+        };
+        case .cooldown(seconds): {
             if not was_running and run.clock < run.marks[node.slot] {
                 return .failure;
             }
@@ -1032,8 +1032,8 @@ const Run.node_tick := fn(run: *mut Run($A), position: u32, was_running: b8) -> 
                 run.marks[node.slot] = run.clock + seconds;
             }
             return status;
-        }
-        case .timeout(seconds) {
+        };
+        case .timeout(seconds): {
             if not was_running {
                 run.marks[node.slot] = run.clock + seconds;
             }
@@ -1043,16 +1043,16 @@ const Run.node_tick := fn(run: *mut Run($A), position: u32, was_running: b8) -> 
                 return .failure;
             }
             return status;
-        }
-        case .wait(seconds) {
+        };
+        case .wait(seconds): {
             if not was_running {
                 run.marks[node.slot] = run.clock;
             }
             return if run.clock - run.marks[node.slot] >= seconds { .success } else { .running };
-        }
-        case .leaf(leaf) {
+        };
+        case .leaf(leaf): {
             return run.tree.leaves[leaf].run(run.agent, .{ seconds = run.seconds, is_started = not was_running });
-        }
+        };
     }
 };
 
@@ -1108,10 +1108,10 @@ pub const Reasons.format := fn(
     for position in 0 .. convert.exact(u32, tree.nodes.count) {
         out.write(
             switch reasons.crowd.outcome(reasons.index, position) {
-                case .not_asked { "        " }
-                case .failure { "failed  " }
-                case .success { "done    " }
-                case .running { "running " }
+                case .not_asked: { "        " };
+                case .failure: { "failed  " };
+                case .success: { "done    " };
+                case .running: { "running " };
             },
         )!;
         for _ in 0 .. tree.nodes[position].depth {
@@ -1333,11 +1333,11 @@ const Crowd.is_sound := fn(crowd: *Crowd($A), saved: *CrowdSaved, position: u64)
             continue;
         }
         let is_sound := switch node.kind {
-            case .sequence { crowd.runs_child(mind, index, counts[node.slot]) }
-            case .repeat(_) { counts[node.slot] < u32.maximum }
-            case .cooldown(_), .timeout(_) { math.is_finite(marks[node.slot]) }
-            case .wait(_) { math.is_finite(marks[node.slot]) and marks[node.slot] <= saved.clock }
-            case _ { true }
+            case .sequence: { crowd.runs_child(mind, index, counts[node.slot]) };
+            case .repeat(_): { counts[node.slot] < u32.maximum };
+            case .cooldown(_), .timeout(_): { math.is_finite(marks[node.slot]) };
+            case .wait(_): { math.is_finite(marks[node.slot]) and marks[node.slot] <= saved.clock };
+            case _: { true };
         };
         if not is_sound {
             return false;
@@ -1396,10 +1396,10 @@ const Crowd.agent_put := fn(crowd: *mut Crowd($A), saved: *CrowdSaved, position:
     for node in crowd.tree.nodes {
         // Neither ends later than it would when it began now, whatever a damaged save says.
         switch node.kind {
-            case .cooldown(seconds), .timeout(seconds) {
+            case .cooldown(seconds), .timeout(seconds): {
                 marks[node.slot] = math.min(marks[node.slot], crowd.clock + seconds);
-            }
-            case _ {}
+            };
+            case _: {};
         }
     }
 };

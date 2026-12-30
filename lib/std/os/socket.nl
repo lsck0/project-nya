@@ -112,9 +112,9 @@ pub const Native := struct {
 
 /// `.none` on a target without sockets, where every opening call fails and no handle exists for the others.
 const host: ?Native = switch build.target.os {
-    case .linux, .android { .some(linux.native) }
-    case .windows { .some(windows.native) }
-    case .web, .none { .none }
+    case .linux, .android: { .some(linux.native) };
+    case .windows: { .some(windows.native) };
+    case .web, .none: { .none };
 };
 
 const native_get := fn() -> Result(Native, net.Error) {
@@ -153,7 +153,7 @@ pub const timeout_milliseconds := fn(timeout: ?time.Duration) -> s32 {
 const address_encode := fn(native: *Native, address: net.Address, family: net.Family) -> (SocketAddress, u32) {
     let port := bits.swap_bytes(address.port);
     switch address.host {
-        case .v4(octets) {
+        case .v4(octets): {
             if family == .v4 {
                 return (.{ family = FAMILY_V4, port, v4 = octets }, V4_BYTES);
             }
@@ -162,10 +162,10 @@ const address_encode := fn(native: *Native, address: net.Address, family: net.Fa
                 mapped.v6[index] = if index < 12 { V4_MAPPED[index] } else { octets[index - 12] };
             }
             return (mapped, V6_BYTES);
-        }
-        case .v6(.{ bytes, zone }) {
+        };
+        case .v6(.{ bytes, zone }): {
             return (.{ family = native.family_v6, port, v6 = bytes, zone }, V6_BYTES);
-        }
+        };
     }
 };
 
@@ -200,8 +200,8 @@ pub const stream_open := fn(peer: *SocketAddress) -> Result(u64, net.Error) {
 
 const family_number := fn(native: *Native, family: net.Family) -> u16 {
     return switch family {
-        case .v4 { FAMILY_V4 }
-        case .v6 { native.family_v6 }
+        case .v4: { FAMILY_V4 };
+        case .v6: { native.family_v6 };
     };
 };
 
@@ -322,9 +322,9 @@ pub const accept := fn(_: *mut net.Network, listener: net.Socket) -> Result(?(ne
     let native := native_get()!;
     let mut encoded: SocketAddress = .{};
     let handle := switch native.accept(handle_of(listener), &mut encoded) {
-        case .value(accepted) { accepted }
-        case .error(code) if native.is_would_block(code) { return .none; }
-        case .error(code) { return .error(native.error_from(.accept, code)); }
+        case .value(accepted): { accepted };
+        case .error(code) if native.is_would_block(code): { return .none; };
+        case .error(code): { return .error(native.error_from(.accept, code)); };
     };
     let .some(from) := address_decode(&native, &encoded) else {
         native.close(handle);
@@ -350,9 +350,9 @@ pub const close_send := fn(_: *mut net.Network, socket: net.Socket) {
 /// A count of bytes moved, `.none` where the host would have blocked.
 const moved := fn(native: *Native, operation: net.Operation, result: Result(u64, s32)) -> Result(?u64, net.Error) {
     return switch result {
-        case .value(count) { .value(.some(count)) }
-        case .error(code) if native.is_would_block(code) { .value(.none) }
-        case .error(code) { .error(native.error_from(operation, code)) }
+        case .value(count): { .value(.some(count)) };
+        case .error(code) if native.is_would_block(code): { .value(.none) };
+        case .error(code): { .error(native.error_from(operation, code)) };
     };
 };
 
@@ -431,8 +431,8 @@ pub const watcher_condition := fn(_: *mut net.Network, watcher: meta.Any) -> net
 pub const pending_error := fn(_: *mut net.Network, socket: net.Socket) -> Result(void, net.Error) {
     let native := native_get()!;
     let code := switch native.pending_error(handle_of(socket)) {
-        case .value(held) { held }
-        case .error(refused) { refused }
+        case .value(held): { held };
+        case .error(refused): { refused };
     };
     if code != 0 {
         return .error(native.error_from(.connect, code));

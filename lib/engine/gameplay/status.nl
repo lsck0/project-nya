@@ -79,17 +79,17 @@ pub const Definition.check := fn(
         return .error(.invalid(.duration));
     }
     switch definition.stacking {
-        case .refresh {}
-        case .stack(count) {
+        case .refresh: {};
+        case .stack(count): {
             if count == 0 or count > STACKS_MAX {
                 return .error(.invalid(.stacks));
             }
-        }
-        case .strongest(rank) {
+        };
+        case .strongest(rank): {
             if not (rank.strength >= 0.0 and math.is_finite(rank.strength)) {
                 return .error(.invalid(.strength));
             }
-        }
+        };
     }
     if let .some(pulse) := definition.pulse {
         let most := pulse.amount * convert.round_nearest(f32, stacks_max_of(definition));

@@ -155,15 +155,15 @@ pub const parse := fn(
             return .error(.malformed(.{ offset, expected = "a cookie's name" }));
         }
         let value := switch cookie_value(source) {
-            case .value(value) { value }
-            case .error(failure) {
+            case .value(value): { value };
+            case .error(failure): {
                 let at := if let .value_malformed(at) := failure { at } else { 0 };
                 return .error(
                     .malformed(
                         .{ offset = offset + name.count + 1 + at, expected = "a character of a cookie's value" },
                     ),
                 );
-            }
+            };
         };
         for index in 0 .. used {
             if pairs[index].name == name {
@@ -242,9 +242,9 @@ pub const Cookie.header := fn(cookie: *Cookie, memory: *mut arena.Arena) -> Resu
     }
     out.write(
         switch cookie.same_site {
-            case .strict { "; SameSite=Strict" }
-            case .lax { "; SameSite=Lax" }
-            case .none { "; SameSite=None" }
+            case .strict: { "; SameSite=Strict" };
+            case .lax: { "; SameSite=Lax" };
+            case .none: { "; SameSite=None" };
         },
     )!;
     if cookie.is_secure {

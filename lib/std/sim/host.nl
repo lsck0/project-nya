@@ -147,9 +147,9 @@ pub const Host.signal_send := fn(host: *mut Host, signal: signals.Signal) {
         return;
     }
     let code_number: u8 = switch signal {
-        case .hangup { 1 }
-        case .interrupt { 2 }
-        case _ { 15 }
+        case .hangup: { 1 };
+        case .interrupt: { 2 };
+        case _: { 15 };
     };
     host.world.program_exit(host.number, EXIT_SIGNALLED + code_number);
 };
@@ -217,10 +217,10 @@ pub const Host.program_end := fn(host: *mut Host) {
 const host_fact := fn(table: *mut platforms.Table, fact: platforms.Fact, into: Slice(*mut u8)) -> ?u64 {
     let options := &host_of(table).options;
     let told := switch fact {
-        case .processor { options.processor }
-        case .distribution { options.distribution }
-        case .kernel { options.kernel }
-        case .name { options.name }
+        case .processor: { options.processor };
+        case .distribution: { options.distribution };
+        case .kernel: { options.kernel };
+        case .name: { options.name };
     };
     let bytes := told.bytes();
     let mut count := math.min(bytes.count, into.count);
@@ -235,11 +235,11 @@ const host_fact := fn(table: *mut platforms.Table, fact: platforms.Fact, into: S
 const host_measure := fn(table: *mut platforms.Table, measure: platforms.Measure) -> ?u64 {
     let host := host_of(table);
     return switch measure {
-        case .processor_count { .some(host.options.processor_count) }
+        case .processor_count: { .some(host.options.processor_count) };
         // One thread runs at a time.
-        case .processor_idle_count { .some(math.subtract_saturate(host.options.processor_count, 1)) }
-        case .memory_bytes { .some(host.options.memory_bytes) }
-        case .graphics_memory_bytes { host.options.graphics_memory_bytes }
+        case .processor_idle_count: { .some(math.subtract_saturate(host.options.processor_count, 1)) };
+        case .memory_bytes: { .some(host.options.memory_bytes) };
+        case .graphics_memory_bytes: { host.options.graphics_memory_bytes };
     };
 };
 
@@ -583,12 +583,12 @@ const host_send := fn(table: *mut platforms.Table, connection: interprocess.Hand
     let index := u64.(connection);
     let fault := host.world.cross(.local_send, "a local connection");
     switch fault {
-        case .some(.closed) {
+        case .some(.closed): {
             host.connection_break(index);
             return .none;
-        }
-        case .some(.blocked) { return .some(0); }
-        case _ {}
+        };
+        case .some(.blocked): { return .some(0); };
+        case _: {};
     }
     let other := &mut host.ends[index ^ 1];
     if not host.ends[index].is_open or not other.is_open {

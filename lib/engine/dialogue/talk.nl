@@ -110,17 +110,17 @@ pub const DialogueProblem.format := fn(
 ) -> Result(void, error.Error) {
     out.write(
         switch *problem {
-            case .no_nodes { "a dialogue has at least one node" }
-            case .too_many_nodes { "a dialogue has at most 256 nodes" }
-            case .empty_id { "a node needs an id" }
-            case .id_taken { "an earlier node has this id" }
-            case .no_such_node { "no node has this id" }
-            case .endless { "from here it goes around for ever without a line or a choice" }
-            case .unreachable_node { "nothing leads to this node" }
-            case .no_options { "a choice needs options" }
-            case .no_such_option { "the timeout picks an option the choice does not have" }
-            case .timeout_hidden { "the timeout picks an option with a condition, which may not show" }
-            case .too_deep { "its condition nests more than 16 deep" }
+            case .no_nodes: { "a dialogue has at least one node" };
+            case .too_many_nodes: { "a dialogue has at most 256 nodes" };
+            case .empty_id: { "a node needs an id" };
+            case .id_taken: { "an earlier node has this id" };
+            case .no_such_node: { "no node has this id" };
+            case .endless: { "from here it goes around for ever without a line or a choice" };
+            case .unreachable_node: { "nothing leads to this node" };
+            case .no_options: { "a choice needs options" };
+            case .no_such_option: { "the timeout picks an option the choice does not have" };
+            case .timeout_hidden: { "the timeout picks an option with a condition, which may not show" };
+            case .too_deep: { "its condition nests more than 16 deep" };
         },
     )!;
 };
@@ -142,8 +142,8 @@ pub const DialogueFault.format := fn(
 /// `source` checked while compiling, a mistake reported at its place in the code or in the `.nc` file.
 pub const Dialogue.of := fn($source: Dialogue($T, $Speaker)) -> Dialogue(T, Speaker) {
     switch source.checked() {
-        case .value(sound) { return sound; }
-        case .error(fault) { meta.fail_at_value(fault.at, f"{fault.problem}"); }
+        case .value(sound): { return sound; };
+        case .error(fault): { meta.fail_at_value(fault.at, f"{fault.problem}"); };
     }
 };
 
@@ -317,12 +317,12 @@ const Ways.next := fn(ways: *mut Ways($T, $Speaker)) -> ?String {
     let position := ways.position;
     ways.position += 1;
     return switch ways.node.kind {
-        case .line(line) { if position == 0 { .some(line.next) } else { .none } }
-        case .choice(choice) {
+        case .line(line): { if position == 0 { .some(line.next) } else { .none } };
+        case .choice(choice): {
             if position < choice.options.count { .some(choice.options[position].next) } else { .none }
-        }
-        case .change(change) { if position == 0 { .some(change.next) } else { .none } }
-        case .branch(branch) {
+        };
+        case .change(change): { if position == 0 { .some(change.next) } else { .none } };
+        case .branch(branch): {
             if position == 0 {
                 .some(branch.next)
             } else if position == 1 {
@@ -330,9 +330,9 @@ const Ways.next := fn(ways: *mut Ways($T, $Speaker)) -> ?String {
             } else {
                 .none
             }
-        }
-        case .jump(target) { if position == 0 { .some(target) } else { .none } }
-        case .end { .none }
+        };
+        case .jump(target): { if position == 0 { .some(target) } else { .none } };
+        case .end: { .none };
     };
 };
 
@@ -409,13 +409,13 @@ pub const TalkError.format := fn(
     _: text.Options,
 ) -> Result(void, error.Error) {
     switch *failure {
-        case .other_dialogue(name) { out.write(f"the talk is of the dialogue `{name}`")!; }
-        case .node_gone(id) { out.write(f"the dialogue has no node `{id}` to stand on any more")!; }
-        case .node_passes(id) { out.write(f"nobody stands on the node `{id}` any more, it only leads on")!; }
-        case .not_a_line(id) { out.write(f"the talk stands on `{id}`, which is no line to go on from")!; }
-        case .not_a_choice(id) { out.write(f"the talk stands on `{id}`, which offers nothing to pick")!; }
-        case .no_such_option(option) { out.write(f"the choice has no option {option}")!; }
-        case .option_hidden(option) { out.write(f"option {option} does not show now")!; }
+        case .other_dialogue(name): { out.write(f"the talk is of the dialogue `{name}`")!; };
+        case .node_gone(id): { out.write(f"the dialogue has no node `{id}` to stand on any more")!; };
+        case .node_passes(id): { out.write(f"nobody stands on the node `{id}` any more, it only leads on")!; };
+        case .not_a_line(id): { out.write(f"the talk stands on `{id}`, which is no line to go on from")!; };
+        case .not_a_choice(id): { out.write(f"the talk stands on `{id}`, which offers nothing to pick")!; };
+        case .no_such_option(option): { out.write(f"the choice has no option {option}")!; };
+        case .option_hidden(option): { out.write(f"option {option} does not show now")!; };
     }
 };
 
@@ -501,18 +501,18 @@ const Dialogue.run := fn(dialogue: *Dialogue($T, $Speaker), tale: *mut T, id: St
         };
         hint = index;
         switch dialogue.nodes[index].kind {
-            case .line(_), .choice(_), .end {
+            case .line(_), .choice(_), .end: {
                 let node := dialogue.nodes[index].id;
                 return .{ at = .{ dialogue = dialogue.name, node }, index = convert.exact(u32, index) };
-            }
-            case .change(change) {
+            };
+            case .change(change): {
                 for one in change.changes {
                     tale.apply(one);
                 }
                 at = change.next;
-            }
-            case .branch(branch) { at = if holds(&branch.when, tale) { branch.next } else { branch.otherwise }; }
-            case .jump(target) { at = target; }
+            };
+            case .branch(branch): { at = if holds(&branch.when, tale) { branch.next } else { branch.otherwise }; };
+            case .jump(target): { at = target; };
         }
     }
 };
@@ -556,8 +556,8 @@ pub const Dialogue.next := fn(
 ) -> Result(void, TalkError) {
     @trace("dialogue.next") {
         switch dialogue.line_take(&talk.at, tale, u64.(talk.node_index)) {
-            case .value(landing) { dialogue.stand(talk, tale, landing); }
-            case .error(failure) { return .error(talk.refuse(failure)); }
+            case .value(landing): { dialogue.stand(talk, tale, landing); };
+            case .error(failure): { return .error(talk.refuse(failure)); };
         }
     }
 };
@@ -580,7 +580,7 @@ const Dialogue.line_take := fn(
 /// could be kept; `begin` starts over.
 pub const Dialogue.resume := fn(dialogue: *Dialogue($T, $Speaker), saved: *TalkPlace) -> Result(Talk, TalkError) {
     switch dialogue.stop_index(saved, 0) {
-        case .value(index) {
+        case .value(index): {
             let node := &dialogue.nodes[index];
             // At its time or past it only a damaged save stands, or one from before the time was made shorter. Picked
             // at once, the player would never see the choice.
@@ -604,11 +604,11 @@ pub const Dialogue.resume := fn(dialogue: *Dialogue($T, $Speaker), saved: *TalkP
                     stops = 1,
                 },
             );
-        }
-        case .error(failure) {
+        };
+        case .error(failure): {
             log.warn("a talk was dropped", .{ dialogue = saved.dialogue, node = saved.node, why = failure });
             return .error(failure);
-        }
+        };
     }
 };
 
@@ -621,12 +621,12 @@ pub const Dialogue.pick := fn(
 ) -> Result(void, TalkError) {
     @trace("dialogue.pick") {
         switch dialogue.option_take(&talk.at, tale, option, u64.(talk.node_index)) {
-            case .value(landing) {
+            case .value(landing): {
                 log.debug("an option was picked", .{ dialogue = dialogue.name, node = talk.at.node, option });
                 talk.picks = math.add_saturate(talk.picks, 1);
                 dialogue.stand(talk, tale, landing);
-            }
-            case .error(failure) { return .error(talk.refuse(failure)); }
+            };
+            case .error(failure): { return .error(talk.refuse(failure)); };
         }
     }
 };
@@ -695,10 +695,10 @@ pub const Dialogue.offers := fn(
     tale: *T,
 ) -> Result(Slice(*Offer(T)), union { talk: TalkError; out_of_memory; }) {
     let node := switch dialogue.node(talk) {
-        case .value(found) { found }
-        case .error(failure) {
+        case .value(found): { found };
+        case .error(failure): {
             return .error(.talk(failure));
-        }
+        };
     };
     let .choice(choice) := node.kind else {
         return .value(.{});
@@ -909,15 +909,15 @@ pub const Dialogue.moves := fn(
     $move_of: fn(move: TalkMove) -> Move,
 ) -> Result(void, arena.OutOfMemory) {
     switch dialogue.nodes[node].kind {
-        case .line(_) { _ = moves.push(move_of(.next))!; }
-        case .choice(choice) {
+        case .line(_): { _ = moves.push(move_of(.next))!; };
+        case .choice(choice): {
             for option in 0 .. choice.options.count {
                 if holds(&choice.options[option].when, tale) {
                     _ = moves.push(move_of(.pick(convert.exact(u32, option))))!;
                 }
             }
-        }
-        case .change(_), .branch(_), .jump(_), .end {}
+        };
+        case .change(_), .branch(_), .jump(_), .end: {};
     }
 };
 
@@ -925,8 +925,8 @@ pub const Dialogue.moves := fn(
 pub const Dialogue.take := fn(dialogue: *Dialogue($T, $Speaker), node: u32, tale: *mut T, move: *TalkMove) -> u32 {
     let at: TalkPlace = .{ dialogue = dialogue.name, node = dialogue.nodes[node].id };
     let taken := switch *move {
-        case .next { dialogue.line_take(&at, tale, u64.(node)) }
-        case .pick(option) { dialogue.option_take(&at, tale, option, u64.(node)) }
+        case .next: { dialogue.line_take(&at, tale, u64.(node)) };
+        case .pick(option): { dialogue.option_take(&at, tale, option, u64.(node)) };
     };
     let .value(stands) := taken else {
         // `moves` gives only what the node allows.

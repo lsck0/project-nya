@@ -357,6 +357,10 @@ tests = [
     { test = "tests/fuzz/oracle.rs::r046_exhaustiveness_differential_over_concrete_switches", phase = "P6" },
     { test = "tests/fuzz/oracle.rs::r046_exhaustiveness_differential_over_generic_switches", phase = "P6" },
     { test = "tests/fuzz/oracle.rs::r046_generated_switches_reach_every_form", phase = "P6" },
+    { test = "tests/frontend/syntax.rs::r046_an_arm_is_a_pattern_a_colon_one_body_and_a_semicolon", phase = "P1a" },
+    { test = "tests/frontend/syntax.rs::r046_a_missing_colon_or_semicolon_is_one_error_with_a_certain_fix", phase = "P1a" },
+    { test = "tests/frontend/format.rs::r046_format_writes_an_arm_in_one_form", phase = "P1a" },
+    { test = "tests/backend/lower/control.rs::r046_an_arm_without_braces_gives_its_value_or_runs_its_statement", phase = "P1b" },
 ]
 
 [R-047]
@@ -1116,6 +1120,14 @@ tests = [
     { test = "tests/frontend/check.rs::r212_a_guard_is_ignored_by_the_coverage_check", phase = "P6" },
     { test = "tests/frontend/check.rs::r212_patterns_stand_in_if_let_while_let_for_let_else_and_is", phase = "P6" },
     { test = "tests/frontend/check.rs::r212_matching_through_a_pointer_binds_pointers_of_its_mutability_and_looks_through_payload_pointers", phase = "P6" },
+    { test = "tests/frontend/syntax.rs::r212_a_name_for_the_whole_stands_wherever_a_pattern_does", phase = "P1a" },
+    { test = "tests/frontend/syntax.rs::r212_a_name_for_the_whole_over_every_value_is_the_one_name", phase = "P1a" },
+    { test = "tests/frontend/syntax.rs::r212_a_mark_is_no_name_for_the_whole", phase = "P1a" },
+    { test = "tests/frontend/check/patterns.rs::r212_a_name_for_the_whole_is_the_value_its_pattern_matches", phase = "P1b" },
+    { test = "tests/frontend/check/coverage.rs::r212_a_name_for_the_whole_covers_what_its_pattern_does", phase = "P1b" },
+    { test = "tests/frontend/interpret/values.rs::r212_short_arms_and_names_for_the_whole_evaluate", phase = "P1b" },
+    { test = "tests/backend/lower/control.rs::r212_a_name_for_the_whole_holds_the_matched_value", phase = "P1b" },
+    { test = "tests/backend/lower/control.rs::r212_a_name_for_the_whole_behind_a_pointer_writes_through", phase = "P1b" },
 ]
 
 [R-213]
@@ -1602,6 +1614,7 @@ tests = [
     { test = "tests/frontend/expand.rs::r276_guard_conditions_join_with_and_left_to_right_and_short_circuit", phase = "P1b" },
     { test = "tests/frontend/expand.rs::r276_a_guard_that_is_not_a_condition_is_an_error", phase = "P1b" },
     { test = "tests/frontend/expand.rs::r276_a_guard_is_ignored_by_the_coverage_check", phase = "P6" },
+    { test = "tests/frontend/check/control.rs::r276_an_assignment_behind_a_let_in_a_condition_is_one_error", phase = "P1b" },
 ]
 
 [R-277]

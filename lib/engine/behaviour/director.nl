@@ -335,7 +335,7 @@ const Director.wave_clear := fn(director: *mut Director) {
 
 const Director.phase_step := fn(director: *mut Director, pacing: *Pacing, is_hurt: b8) {
     let next: Phase = switch director.phase {
-        case .build_up {
+        case .build_up: {
             if is_hurt {
                 .relax
             } else if director.intensity >= pacing.intensity_peak or director.phase_seconds >= pacing.build_up_seconds {
@@ -343,11 +343,11 @@ const Director.phase_step := fn(director: *mut Director, pacing: *Pacing, is_hur
             } else {
                 .build_up
             }
-        }
-        case .peak { if is_hurt or director.phase_seconds >= pacing.peak_seconds { .relax } else { .peak } }
-        case .relax {
+        };
+        case .peak: { if is_hurt or director.phase_seconds >= pacing.peak_seconds { .relax } else { .peak } };
+        case .relax: {
             if not is_hurt and director.phase_seconds >= pacing.relax_seconds { .build_up } else { .relax }
-        }
+        };
     };
     if next != director.phase {
         director.phase = next;

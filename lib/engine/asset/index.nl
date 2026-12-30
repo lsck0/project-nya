@@ -317,8 +317,8 @@ pub const declared := fn(
 requires K: Loadable
 {
     let facts := switch K.check(content, &options) {
-        case .value(found) { found }
-        case .error(reason) { meta.fail_at(path, 0, reason) }
+        case .value(found): { found };
+        case .error(reason): { meta.fail_at(path, 0, reason) };
     };
     return .{
         source = .{
@@ -355,10 +355,10 @@ pub const Failure := union {
 
 pub const Failure.format := fn(failure: *Failure, out: *mut io.Writer, _: text.Options) -> Result(void, error.Error) {
     switch *failure {
-        case .out_of_memory { out.write("out of memory")!; }
-        case .not_found(missing) { out.write(f"no file {missing.path}")!; }
-        case .failed(refusal) { out.write(f"reading {refusal.path} failed with code {refusal.code}")!; }
-        case .malformed(reason), .unsupported(reason) { out.write(reason)!; }
+        case .out_of_memory: { out.write("out of memory")!; };
+        case .not_found(missing): { out.write(f"no file {missing.path}")!; };
+        case .failed(refusal): { out.write(f"reading {refusal.path} failed with code {refusal.code}")!; };
+        case .malformed(reason), .unsupported(reason): { out.write(reason)!; };
     }
 };
 
@@ -461,8 +461,8 @@ pub const Uploads.texture := fn(
             sampler,
         },
     ) {
-        case .value(made) { made }
-        case .error(reason) { return .error(gpu_failure(uploads.memory, reason)); }
+        case .value(made): { made };
+        case .error(reason): { return .error(gpu_failure(uploads.memory, reason)); };
     };
     if let .error(reason) := uploads.fill(device, texture, pixels.bytes, levels > 1) {
         device.texture_release(texture);
@@ -503,21 +503,21 @@ requires values.count > 0
         return .value(.none);
     };
     return switch device.buffer_from(name, values) {
-        case .value(made) {
+        case .value(made): {
             uploads.gpu_bytes += device.buffer(made).size;
             uploads.sent_bytes += device.buffer(made).size;
             .value(.some(made))
-        }
-        case .error(reason) { .error(gpu_failure(uploads.memory, reason)) }
+        };
+        case .error(reason): { .error(gpu_failure(uploads.memory, reason)) };
     };
 };
 
 /// Of the names an asset adds in its `upload`, `engine/shown`. Two names with one id refuse the asset.
 pub const Uploads.named := fn(uploads: *mut Uploads, added: Result(void, names.NameError)) -> Result(void, Failure) {
     return switch added {
-        case .value(_) { .value() }
-        case .error(.out_of_memory) { .error(.out_of_memory) }
-        case .error(.clash(pair)) {
+        case .value(_): { .value() };
+        case .error(.out_of_memory): { .error(.out_of_memory) };
+        case .error(.clash(pair)): {
             .error(
                 .unsupported(
                     arena.print(
@@ -526,7 +526,7 @@ pub const Uploads.named := fn(uploads: *mut Uploads, added: Result(void, names.N
                     )!,
                 ),
             )
-        }
+        };
     };
 };
 
@@ -543,13 +543,13 @@ const levels_of := fn(width: u32, height: u32) -> u32 {
 
 const gpu_failure := fn(memory: *mut arena.Arena, reason: gpu.Error) -> Failure {
     return switch reason {
-        case .memory { .out_of_memory }
-        case .refused(refused) {
+        case .memory: { .out_of_memory };
+        case .refused(refused): {
             switch arena.print(memory, refused.reason) {
-                case .value(kept) { .unsupported(kept) }
-                case .error(_) { .out_of_memory }
+                case .value(kept): { .unsupported(kept) };
+                case .error(_): { .out_of_memory };
             }
-        }
+        };
     };
 };
 
@@ -952,15 +952,15 @@ const Assets.loaders_start := fn(assets: *mut Assets) -> Result(void, error.Erro
             },
         );
         switch begun {
-            case .value(loader) {
+            case .value(loader): {
                 loaders[index] = loader;
                 started += 1;
-            }
-            case .error(refusal) {
+            };
+            case .error(refusal): {
                 // One thread fewer is slower and nothing else; with none, `update` decodes.
                 log.warn("an asset loader did not start", .{ started, reason = refusal.message });
                 break;
-            }
+            };
         }
     }
     assets.loaders = loaders[..started];
@@ -1445,11 +1445,11 @@ const Assets.load_begin := fn(assets: *mut Assets, index: u32) -> b8 {
     // Without a device the pixels stay in memory, and come there after the load that could still ask for more.
     let capacity := if assets.device is .none { ASSET_BYTES_MAX } else { ASSET_BYTES_FIRST };
     let is_begun := switch task_create(entry, capacity, STAGING_BYTES_FIRST) {
-        case .value(task) {
+        case .value(task): {
             entry.task = .some(task);
             assets.running.push(index) is .value
-        }
-        case .error(_) { false }
+        };
+        case .error(_): { false };
     };
     if not is_begun {
         entry_task_drop(entry, .none);
@@ -1524,8 +1524,8 @@ const entry_load := fn(entry: *mut Entry, shared: *Shared) {
                 loaded = .error(too_large(&mut task.staging, task.size_bytes));
             }
             switch loaded {
-                case .value(value) { task.value = .some(value); }
-                case .error(reason) { task.failure = .some(reason); }
+                case .value(value): { task.value = .some(value); };
+                case .error(reason): { task.failure = .some(reason); };
             }
         }
     }
@@ -1583,9 +1583,9 @@ const task_load := fn(entry: *Entry, task: *mut Task, shared: *Shared) -> Result
         staging = &mut task.staging,
         has_blocks = shared.has_blocks,
         beside = switch entry.place {
-            case .embedded { beside_embedded }
-            case .directory { beside_file }
-            case .pack { beside_packed }
+            case .embedded: { beside_embedded };
+            case .directory: { beside_file };
+            case .pack: { beside_packed };
         },
         store = shared,
         files = if let .some(files) := &mut task.files { .some(files) } else { .none },
@@ -1853,16 +1853,16 @@ const entry_refuse := fn(entry: *mut Entry, reason: Failure, is_passing: b8) {
 /// The reason with its words copied out of the load's memory, which goes.
 const failure_keep := fn(entry: *mut Entry, reason: Failure) -> Failure {
     return switch reason {
-        case .out_of_memory { .out_of_memory }
+        case .out_of_memory: { .out_of_memory };
         // The path is the refusal's own: it may be that of a file beside the asset.
-        case .not_found(missing) { .not_found(
+        case .not_found(missing): { .not_found(
             .{ path = words_keep(entry, missing.path), operation = missing.operation, code = missing.code },
-        ) }
-        case .failed(refusal) { .failed(
+        ) };
+        case .failed(refusal): { .failed(
             .{ path = words_keep(entry, refusal.path), operation = refusal.operation, code = refusal.code },
-        ) }
-        case .malformed(said) { .malformed(words_keep(entry, said)) }
-        case .unsupported(said) { .unsupported(words_keep(entry, said)) }
+        ) };
+        case .malformed(said): { .malformed(words_keep(entry, said)) };
+        case .unsupported(said): { .unsupported(words_keep(entry, said)) };
     };
 };
 
@@ -1930,9 +1930,9 @@ const Assets.watch := fn(assets: *mut Assets) {
             }
             entry.watch.next = now + every;
             let is_changed := switch entry.place {
-                case .embedded { entry_named(entry).source.hash != entry.source_hash }
-                case .directory { files_changed(entry) }
-                case .pack { false }
+                case .embedded: { entry_named(entry).source.hash != entry.source_hash };
+                case .directory: { files_changed(entry) };
+                case .pack: { false };
             };
             if not is_changed {
                 continue;
@@ -2269,8 +2269,8 @@ pub const Words.check := fn(content: Slice(*u8), _: *Words.Options) -> Result(Wo
 pub const Words.decode := fn(loading: *mut Loading, _: *Words.Options, _: ?*Words.Facts) -> Result(Words, Failure) {
     let kept := loading.bytes_kept()!;
     return switch text.from_utf8(kept) {
-        case .value(read) { .value(.{ words = read }) }
-        case .error(.invalid_utf8(at)) { .error(loading.malformed(f"no UTF-8 from byte {at} on")) }
+        case .value(read): { .value(.{ words = read }) };
+        case .error(.invalid_utf8(at)): { .error(loading.malformed(f"no UTF-8 from byte {at} on")) };
     };
 };
 
@@ -2286,8 +2286,8 @@ pub const Data.asset_name := "data";
 
 pub const Data.check := fn(content: Slice(*u8), _: *Data($T).Options) -> Result(Data(T).Facts, String) {
     return switch serde.nc_parse(T, content, meta.arena()) {
-        case .value(value) { .value(.{ value }) }
-        case .error(reason) { .error(f"{reason}") }
+        case .value(value): { .value(.{ value }) };
+        case .error(reason): { .error(f"{reason}") };
     };
 };
 
@@ -2304,7 +2304,7 @@ pub const Data.decode := fn(
         return .value(.{ value = known.value });
     }
     return switch serde.nc_parse(T, loading.bytes, loading.memory) {
-        case .value(value) { .value(.{ value }) }
-        case .error(reason) { .error(loading.malformed(f"{reason}")) }
+        case .value(value): { .value(.{ value }) };
+        case .error(reason): { .error(loading.malformed(f"{reason}")) };
     };
 };

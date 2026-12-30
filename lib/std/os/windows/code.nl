@@ -93,53 +93,53 @@ pub const opened := fn(handle: u64) -> Result(u64, Refused) {
 /// `result` of a push as this module's.
 pub const pushed := fn(result: Result($T, arena.OutOfMemory)) -> Result(T, Refused) {
     return switch result {
-        case .value(value) { .value(value) }
-        case .error(.out_of_memory) { .error(.refused(NOT_ENOUGH_MEMORY)) }
+        case .value(value): { .value(value) };
+        case .error(.out_of_memory): { .error(.refused(NOT_ENOUGH_MEMORY)) };
     };
 };
 
 /// What `number` says, for a log line.
 pub const reason := fn(number: s32) -> String {
     return switch number {
-        case INVALID_FUNCTION { "not offered by this file system" }
-        case FILE_NOT_FOUND { "no such file" }
-        case PATH_NOT_FOUND { "no such directory" }
-        case TOO_MANY_OPEN_FILES { "too many files open" }
-        case ACCESS_DENIED { "permission denied" }
-        case INVALID_HANDLE { "not an open handle" }
-        case NOT_ENOUGH_MEMORY { "out of memory" }
-        case INVALID_DRIVE { "no such drive" }
-        case OTHER_DEVICE { "on another file system" }
-        case WRITE_PROTECTED { "write protected" }
-        case NOT_READY { "the device is not ready" }
-        case SHARING_VIOLATION { "in use by another program" }
-        case LOCK_VIOLATION { "locked by another program" }
-        case END_OF_FILE { "at the end of the file" }
-        case HANDLE_DISK_FULL, DISK_FULL { "no space left" }
-        case NOT_SUPPORTED { "not supported here" }
-        case FILE_EXISTS, ALREADY_EXISTS { "already there" }
-        case INVALID_PARAMETER { "invalid argument" }
-        case BROKEN_PIPE, NO_DATA, PIPE_NOT_CONNECTED { "nobody is at the other end of the pipe" }
-        case BUFFER_TOO_SMALL { "the answer does not fit" }
-        case INVALID_NAME { "not a name Windows allows" }
-        case SEEK_ON_DEVICE { "a device has no position" }
-        case NOT_EMPTY { "directory not empty" }
-        case NOT_LOCKED { "not locked" }
-        case NOT_A_PROGRAM { "not a program" }
-        case NAME_TOO_LONG { "name too long" }
-        case PIPE_BUSY { "the pipe is taken" }
-        case NOT_DIRECTORY { "not a directory" }
-        case NEEDS_ELEVATION { "only an administrator may start it" }
-        case NO_UNICODE_TRANSLATION { "a name that is not Unicode" }
-        case DEVICE_FAILED { "input or output failed" }
-        case NOT_FOUND { "not found" }
-        case QUOTA { "quota used up" }
-        case PRIVILEGE_NOT_HELD { "this user may not do that, links need developer mode or an administrator" }
-        case COMMIT_LIMIT { "the page file is used up" }
-        case TIMED_OUT { "timed out" }
-        case CANNOT_RESOLVE_NAME { "too many links or levels" }
-        case NOT_A_LINK { "not a link" }
-        case _ { "refused by the system" }
+        case INVALID_FUNCTION: { "not offered by this file system" };
+        case FILE_NOT_FOUND: { "no such file" };
+        case PATH_NOT_FOUND: { "no such directory" };
+        case TOO_MANY_OPEN_FILES: { "too many files open" };
+        case ACCESS_DENIED: { "permission denied" };
+        case INVALID_HANDLE: { "not an open handle" };
+        case NOT_ENOUGH_MEMORY: { "out of memory" };
+        case INVALID_DRIVE: { "no such drive" };
+        case OTHER_DEVICE: { "on another file system" };
+        case WRITE_PROTECTED: { "write protected" };
+        case NOT_READY: { "the device is not ready" };
+        case SHARING_VIOLATION: { "in use by another program" };
+        case LOCK_VIOLATION: { "locked by another program" };
+        case END_OF_FILE: { "at the end of the file" };
+        case HANDLE_DISK_FULL, DISK_FULL: { "no space left" };
+        case NOT_SUPPORTED: { "not supported here" };
+        case FILE_EXISTS, ALREADY_EXISTS: { "already there" };
+        case INVALID_PARAMETER: { "invalid argument" };
+        case BROKEN_PIPE, NO_DATA, PIPE_NOT_CONNECTED: { "nobody is at the other end of the pipe" };
+        case BUFFER_TOO_SMALL: { "the answer does not fit" };
+        case INVALID_NAME: { "not a name Windows allows" };
+        case SEEK_ON_DEVICE: { "a device has no position" };
+        case NOT_EMPTY: { "directory not empty" };
+        case NOT_LOCKED: { "not locked" };
+        case NOT_A_PROGRAM: { "not a program" };
+        case NAME_TOO_LONG: { "name too long" };
+        case PIPE_BUSY: { "the pipe is taken" };
+        case NOT_DIRECTORY: { "not a directory" };
+        case NEEDS_ELEVATION: { "only an administrator may start it" };
+        case NO_UNICODE_TRANSLATION: { "a name that is not Unicode" };
+        case DEVICE_FAILED: { "input or output failed" };
+        case NOT_FOUND: { "not found" };
+        case QUOTA: { "quota used up" };
+        case PRIVILEGE_NOT_HELD: { "this user may not do that, links need developer mode or an administrator" };
+        case COMMIT_LIMIT: { "the page file is used up" };
+        case TIMED_OUT: { "timed out" };
+        case CANNOT_RESOLVE_NAME: { "too many links or levels" };
+        case NOT_A_LINK: { "not a link" };
+        case _: { "refused by the system" };
     };
 };
 

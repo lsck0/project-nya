@@ -56,35 +56,35 @@ pub const Token.format := fn(token: *Token, out: *mut io.Writer, _: text.Options
 
 pub const Token.kind_name := fn(token: *Token) -> String {
     return switch token.kind {
-        case .identifier { "identifier" }
-        case .integer { "integer" }
-        case .float { "float" }
-        case .string(_) { "string" }
-        case .character(_) { "character" }
-        case .comment(_) { "comment" }
-        case .symbol(_) { "symbol" }
-        case .invalid { "invalid" }
+        case .identifier: { "identifier" };
+        case .integer: { "integer" };
+        case .float: { "float" };
+        case .string(_): { "string" };
+        case .character(_): { "character" };
+        case .comment(_): { "comment" };
+        case .symbol(_): { "symbol" };
+        case .invalid: { "invalid" };
     };
 };
 
 pub const Token.is_terminated := fn(token: *Token) -> b8 {
     return switch token.kind {
-        case .string(quoted), .character(quoted) { quoted.terminated }
-        case .comment(comment) { comment.terminated }
-        case _ { true }
+        case .string(quoted), .character(quoted): { quoted.terminated };
+        case .comment(comment): { comment.terminated };
+        case _: { true };
     };
 };
 
 /// What is wrong with a token whatever the grammar: an `invalid` one, or one without its end.
 pub const Token.fault := fn(token: *Token, source: String, path: String = "") -> ?Fault {
     let message := switch token.kind {
-        case .invalid { "this character starts no token" }
-        case .string(quoted) if not quoted.terminated { "this string has no closing quote" }
-        case .character(quoted) if not quoted.terminated { "this character literal has no closing quote" }
-        case .comment(comment) if not comment.terminated { "this comment has no closing `*/`" }
-        case _ {
+        case .invalid: { "this character starts no token" };
+        case .string(quoted) if not quoted.terminated: { "this string has no closing quote" };
+        case .character(quoted) if not quoted.terminated: { "this character literal has no closing quote" };
+        case .comment(comment) if not comment.terminated: { "this comment has no closing `*/`" };
+        case _: {
             return .none;
-        }
+        };
     };
     return .some(.{ source, path, token = *token, message });
 };
@@ -104,9 +104,9 @@ pub const Fault.exit_code: u8 = 65;
 pub const Fault.format := fn(fault: *Fault, out: *mut io.Writer, _: text.Options) -> Result(void, error.Error) {
     let token := &fault.token;
     let opening_count: u64 = switch token.kind {
-        case .string(_), .character(_) { 1 }
-        case .comment(_) { 2 }
-        case _ { 0 }
+        case .string(_), .character(_): { 1 };
+        case .comment(_): { 2 };
+        case _: { 0 };
     };
     let closing_count := if token.is_terminated() { opening_count } else { 0 };
     let token_start := token.offset - opening_count;
@@ -194,37 +194,37 @@ const Scan := struct {
 const token_scan := fn(source: String, start: u64, options: Options) -> Scan {
     let following := byte_at(source, start + 1);
     switch byte_at(source, start) {
-        case 'a' ..= 'z', 'A' ..= 'Z', '_' {
+        case 'a' ..= 'z', 'A' ..= 'Z', '_': {
             return whole(.identifier, start, identifier_end(source, start, options));
-        }
-        case 0x80 ..= 0xFF if options.unicode_identifiers {
+        };
+        case 0x80 ..= 0xFF if options.unicode_identifiers: {
             return whole(.identifier, start, identifier_end(source, start, options));
-        }
-        case '0' ..= '9' {
+        };
+        case '0' ..= '9': {
             return number_scan(source, start, options);
-        }
-        case '"' {
+        };
+        case '"': {
             let (end, terminated) := quoted_end(source, start + 1, '"');
             return delimited(.string(.{ terminated }), start + 1, end, terminated, 1);
-        }
-        case '\'' if options.character_literals {
+        };
+        case '\'' if options.character_literals: {
             let (end, terminated) := quoted_end(source, start + 1, '\'');
             return delimited(.character(.{ terminated }), start + 1, end, terminated, 1);
-        }
-        case '/' if following == '/' {
+        };
+        case '/' if following == '/': {
             let end := line_end(source, start + 2);
             return whole(.comment(.{ single_line = true, terminated = true }), start + 2, end);
-        }
-        case '/' if following == '*' {
+        };
+        case '/' if following == '*': {
             let (end, terminated) := block_comment_end(source, start + 2);
             return delimited(.comment(.{ single_line = false, terminated }), start + 2, end, terminated, 2);
-        }
-        case ' ' ..= '~' {
+        };
+        case ' ' ..= '~': {
             return whole(.symbol(byte_at(source, start)), start, start + 1);
-        }
-        case _ {
+        };
+        case _: {
             return whole(.invalid, start, character_end(source, start));
-        }
+        };
     }
 };
 
@@ -320,12 +320,12 @@ const space_end := fn(source: String, start: u64) -> u64 {
     let mut end := start;
     loop limit none {
         switch byte_at(source, end) {
-            case ' ', '\t', '\r', '\n' {
+            case ' ', '\t', '\r', '\n': {
                 end += 1;
-            }
-            case _ {
+            };
+            case _: {
                 return end;
-            }
+            };
         }
     }
 };
@@ -334,15 +334,15 @@ const identifier_end := fn(source: String, start: u64, options: Options) -> u64 
     let mut end := start;
     loop limit none {
         switch byte_at(source, end) {
-            case 'a' ..= 'z', 'A' ..= 'Z', '0' ..= '9', '_' {
+            case 'a' ..= 'z', 'A' ..= 'Z', '0' ..= '9', '_': {
                 end += 1;
-            }
-            case 0x80 ..= 0xFF if options.unicode_identifiers {
+            };
+            case 0x80 ..= 0xFF if options.unicode_identifiers: {
                 end += 1;
-            }
-            case _ {
+            };
+            case _: {
                 return end;
-            }
+            };
         }
     }
 };
@@ -358,9 +358,9 @@ const character_end := fn(source: String, start: u64) -> u64 {
 
 const is_digit := fn(byte: u8, radix: u8) -> b8 {
     return switch byte {
-        case '0' ..= '9' { byte - '0' < radix }
-        case 'a' ..= 'f', 'A' ..= 'F' { radix == 16 }
-        case _ { false }
+        case '0' ..= '9': { byte - '0' < radix };
+        case 'a' ..= 'f', 'A' ..= 'F': { radix == 16 };
+        case _: { false };
     };
 };
 

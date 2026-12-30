@@ -59,9 +59,9 @@ pub const FactionsProblem.format := fn(
     _: text.Options,
 ) -> Result(void, error.Error) {
     let message := switch problem.kind {
-        case .with_itself { "relates a faction to itself" }
-        case .named_twice { "relates two factions a second time" }
-        case .out_of_range { "is outside the range of a standing" }
+        case .with_itself: { "relates a faction to itself" };
+        case .named_twice: { "relates two factions a second time" };
+        case .out_of_range: { "is outside the range of a standing" };
     };
     out.write(f"relations[{problem.relation}] {message}")!;
 };
@@ -175,9 +175,9 @@ const Factions.attitudes_count := fn(factions: *Factions($Faction), reputation: 
     let mut counts: u32[3] = .{ 0, 0, 0 };
     for (_, value) in reputation.standing.walk() {
         let number := switch factions.attitude(*value) {
-            case .hostile { HOSTILE }
-            case .neutral { NEUTRAL }
-            case .friendly { FRIENDLY }
+            case .hostile: { HOSTILE };
+            case .neutral: { NEUTRAL };
+            case .friendly: { FRIENDLY };
         };
         counts[number] += 1;
     }

@@ -215,8 +215,8 @@ pub const refused := fn(operation: Operation) -> Refused {
         return .{ operation, reason = "SDL gave no reason", is_lost = false };
     };
     let reason := switch text.from_c(said) {
-        case .value(words) { words.copy(context.temporary).or("no memory for SDL's reason") }
-        case .error(_) { "SDL's reason is not UTF-8" }
+        case .value(words): { words.copy(context.temporary).or("no memory for SDL's reason") };
+        case .error(_): { "SDL's reason is not UTF-8" };
     };
     // SDL has no other way to tell a lost device than Vulkan's name for it in the words.
     return .{ operation, reason, is_lost = text.contains(reason, "VK_ERROR_DEVICE_LOST") };

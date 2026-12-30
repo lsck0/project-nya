@@ -88,6 +88,7 @@ pub enum Class {
     TypedLiteral,
     StructLiteral,
     Rename,
+    WholePattern,
     Parenthesized,
     Tuple,
     CompileTime,
@@ -176,6 +177,7 @@ const RULES: &[(&str, Rule)] = &[
     ("struct_literal", Rule::Class(Class::StructLiteral)),
     ("field_initializer", Rule::Class(Class::Assignment)),
     ("field_rename", Rule::Class(Class::Rename)),
+    ("whole_pattern", Rule::Class(Class::WholePattern)),
     ("parenthesized_expression", Rule::Class(Class::Parenthesized)),
     ("let_else_pattern", Rule::Open),
     ("tuple_expression", Rule::Class(Class::Tuple)),
@@ -1269,6 +1271,8 @@ impl HandOutline<'_> {
                     self.outline.ends.remove(first);
                 }
             }
+            // The body of a `case` without braces is the grammar's statement itself.
+            NodeKind::Block if tree.tokens.kind(tree.main_token(node)) != TokenKind::BraceOpen => self.children(node),
             NodeKind::Block => self.whole(Class::Block, node),
             NodeKind::CaptureBlock => self.whole(Class::CaptureBlock, node),
             NodeKind::LabeledBlock => self.whole(Class::LabeledBlock, node),
@@ -1354,6 +1358,7 @@ impl HandOutline<'_> {
                 }
             }
             NodeKind::Rename => self.whole(Class::Rename, node),
+            NodeKind::WholePattern => self.whole(Class::WholePattern, node),
             NodeKind::Paren => {
                 self.outline.push(Class::Parenthesized, range);
                 if let Some(inner) = tree.slot(node, 0) {

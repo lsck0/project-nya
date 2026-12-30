@@ -39,18 +39,18 @@ pub const Volume := struct {
 pub const Volume.is_entered := fn(volume: *Volume, view: *View) -> b8 {
     let camera := &view.camera;
     switch camera.lens {
-        case .perspective(_) {
+        case .perspective(_): {
             let nearest := math.clamp(camera.position, volume.origin ..= volume.origin + volume.size);
             let tangent := camera.tangent();
             let corner := camera.near * math.sqrt(1.0 + tangent * tangent * (1.0 + view.aspect * view.aspect));
             return math.distance(nearest, camera.position) <= corner;
-        }
-        case .orthographic(_) {
+        };
+        case .orthographic(_): {
             // The near plane may be as wide as the world, so it counts wherever it cuts the box.
             let half := volume.size * 0.5;
             let along := math.dot(volume.origin + half - camera.position, view.basis.forward);
             return math.abs(along - camera.near) <= math.dot(half, math.abs(view.basis.forward));
-        }
+        };
     }
 };
 
@@ -87,8 +87,8 @@ pub const March.create := fn(volume: *Volume, view: *View) -> March {
         cell,
         forward = view.basis.forward,
         is_orthographic = switch view.camera.lens {
-            case .perspective(_) { 0.0 }
-            case .orthographic(_) { 1.0 }
+            case .perspective(_): { 0.0 };
+            case .orthographic(_): { 1.0 };
         },
         texel = 1.0 / view.size,
     };

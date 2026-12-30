@@ -248,11 +248,11 @@ const socket_open := fn(sink: *mut Sink, _: curl.curlsocktype, address: *mut cur
         return curl.CURL_SOCKET_BAD;
     }
     return switch socket.stream_open(encoded) {
-        case .value(handle) { convert.exact(curl.curl_socket_t, handle) }
-        case .error(failure) {
+        case .value(handle): { convert.exact(curl.curl_socket_t, handle) };
+        case .error(failure): {
             log.warn("http socket could not be opened", .{ reason = failure });
             curl.CURL_SOCKET_BAD
-        }
+        };
     };
 };
 
@@ -445,19 +445,19 @@ const failure_of := fn(answer: curl.CURLcode) -> TransferError {
 
 const curl_failure := fn(answer: curl.CURLcode) -> TransferError {
     return switch answer {
-        case .CURLE_OPERATION_TIMEDOUT { .timed_out }
-        case .CURLE_COULDNT_RESOLVE_HOST { .unresolved }
-        case .CURLE_COULDNT_CONNECT { .unreachable }
-        case .CURLE_OUT_OF_MEMORY { .out_of_memory }
-        case .CURLE_PEER_FAILED_VERIFICATION, .CURLE_SSL_CONNECT_ERROR { .certificate_refused }
-        case .CURLE_SSL_CACERT_BADFILE { .certificates_missing }
-        case .CURLE_UNSUPPORTED_PROTOCOL, .CURLE_NOT_BUILT_IN { .unsupported }
-        case .CURLE_PARTIAL_FILE, .CURLE_GOT_NOTHING, .CURLE_RECV_ERROR, .CURLE_SEND_ERROR { .cut_short }
-        case _ {
+        case .CURLE_OPERATION_TIMEDOUT: { .timed_out };
+        case .CURLE_COULDNT_RESOLVE_HOST: { .unresolved };
+        case .CURLE_COULDNT_CONNECT: { .unreachable };
+        case .CURLE_OUT_OF_MEMORY: { .out_of_memory };
+        case .CURLE_PEER_FAILED_VERIFICATION, .CURLE_SSL_CONNECT_ERROR: { .certificate_refused };
+        case .CURLE_SSL_CACERT_BADFILE: { .certificates_missing };
+        case .CURLE_UNSUPPORTED_PROTOCOL, .CURLE_NOT_BUILT_IN: { .unsupported };
+        case .CURLE_PARTIAL_FILE, .CURLE_GOT_NOTHING, .CURLE_RECV_ERROR, .CURLE_SEND_ERROR: { .cut_short };
+        case _: {
             // What curl says of it names no URL.
             let reason := text.from_c(curl.curl_easy_strerror(answer)).or("no text");
             log.warn("curl failed", .{ code = answer, reason });
             failure_of(answer)
-        }
+        };
     };
 };

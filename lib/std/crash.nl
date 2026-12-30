@@ -141,8 +141,8 @@ pub const note := fn(name: String, words: String) {
 /// refused reservation nothing can be relied on, not even the heap.
 pub const is_sound := fn(trap: *meta.Trap) -> b8 {
     return switch trap.kind {
-        case .stack, .fault, .out_of_memory { false }
-        case _ { true }
+        case .stack, .fault, .out_of_memory: { false };
+        case _: { true };
     };
 };
 
@@ -334,8 +334,8 @@ const machine_describe := fn(host: *platform.Host, memory: *mut arena.Arena) -> 
 
 const megabytes := fn(bytes: ?u64) -> String {
     return switch bytes {
-        case .some(known) { f"{known / 1048576} MiB" }
-        case .none { "unknown" }
+        case .some(known): { f"{known / 1048576} MiB" };
+        case .none: { "unknown" };
     };
 };
 
@@ -343,13 +343,13 @@ const megabytes := fn(bytes: ?u64) -> String {
 /// is no such place, and then a crash only prints.
 const directory_find := fn(program: String, memory: *mut arena.Arena) -> Result(String, arena.OutOfMemory) {
     let directory := switch context.environment.variable("NYA_CRASH_DIRECTORY") {
-        case .some(named) { named.copy(memory)! }
-        case .none {
+        case .some(named): { named.copy(memory)! };
+        case .none: {
             let .value(data) := context.environment.user_directory(.data, program, memory) else {
                 return "";
             };
             arena.print(memory, f"{data}/crash")!
-        }
+        };
     };
     // The report is the user's alone, and so is what it stands in.
     if let .error(failure) := file.Directory.create(directory, .{ is_private = true }) {
@@ -367,10 +367,10 @@ const prepare_all := fn() {
         return;
     }
     let prepared := switch build.target.os {
-        case .linux, .android { linux.prepare() }
-        case .windows { windows.prepare(&mut state.security, &mut state.watches) }
+        case .linux, .android: { linux.prepare() };
+        case .windows: { windows.prepare(&mut state.security, &mut state.watches) };
         // On `none` and the web a fault reaches `faulted` through what the program or the loader declares.
-        case _ { .value() }
+        case _: { .value() };
     };
     if let .error(failure) := prepared {
         log.warn("hardware faults will leave no report", .{ failure });
@@ -416,8 +416,8 @@ const reports_prune := fn() -> Result(void, error.Error) {
 /// The id of the thread whose crash is captured, which is `own` where no other was first.
 const State.claim := fn(state: *mut State, own: u64) -> u64 {
     return switch state.crashed.compare_exchange(0, own, .acquire_release) {
-        case .value(_) { own }
-        case .error(holder) { holder }
+        case .value(_): { own };
+        case .error(holder): { holder };
     };
 };
 
@@ -496,8 +496,8 @@ const State.trapped_too := fn(
 
 const hold := fn() -> noreturn {
     switch build.target.os {
-        case .windows { windows.hold() }
-        case _ { linux.hold() }
+        case .windows: { windows.hold() };
+        case _: { linux.hold() };
     }
 };
 
@@ -505,16 +505,16 @@ const hold := fn() -> noreturn {
 /// a lock a stopped thread may hold, so there it finds none, and `nya crash` reads the raw stack.
 const frames_read := fn(registers: *Registers, into: Slice(*mut u64)) -> u64 {
     return switch build.target.os {
-        case .linux, .android { linux.frames_read(registers, into) }
-        case _ { 0 }
+        case .linux, .android: { linux.frames_read(registers, into) };
+        case _: { 0 };
     };
 };
 
 const thread_id := fn() -> u64 {
     return switch build.target.os {
-        case .linux, .android { linux_thread.id() }
-        case .windows { windows_thread.id() }
-        case _ { 1 }
+        case .linux, .android: { linux_thread.id() };
+        case .windows: { windows_thread.id() };
+        case _: { 1 };
     };
 };
 
@@ -550,8 +550,8 @@ const register_names := fn() -> Slice(*String) {
 /// watchdog does this to a thread that hangs. It returns once the thread was asked; Linux alone can ask.
 pub const thread_trap := fn(id: u64) -> Result(void, error.Error) {
     let asked := switch build.target.os {
-        case .linux, .android { linux.thread_trap(id) }
-        case _ { windows.thread_trap(id) }
+        case .linux, .android: { linux.thread_trap(id) };
+        case _: { windows.thread_trap(id) };
     };
     if let .error(.refused(number)) := asked {
         return .error(error.create(.not_supported, f"thread {id} cannot be made to crash, code {number}"));
@@ -618,8 +618,8 @@ pub const capture := fn(trap: *mut meta.Trap) {
     }
     if let .some(opened) := state.report {
         switch build.target.os {
-            case .windows { windows.file_close(opened); }
-            case _ { linux.file_close(opened); }
+            case .windows: { windows.file_close(opened); };
+            case _: { linux.file_close(opened); };
         }
         // The number may be another file's from now on.
         state.report = .none;
@@ -701,9 +701,9 @@ pub const watchdog_ended := fn() -> noreturn {
 /// that waits for a person.
 pub const watchdog_set := fn(seconds: u32) {
     switch build.target.os {
-        case .linux, .android { linux.watchdog_set(seconds); }
-        case .windows { windows.watchdog_set(&mut context.crashing.watches, seconds); }
-        case _ {}
+        case .linux, .android: { linux.watchdog_set(seconds); };
+        case .windows: { windows.watchdog_set(&mut context.crashing.watches, seconds); };
+        case _: {};
     }
 };
 
@@ -791,8 +791,8 @@ const State.report_create := fn(state: *mut State) {
             return;
         }
         let created := switch build.target.os {
-            case .windows { windows.file_create(path, state.security) }
-            case _ { linux.file_create(path) }
+            case .windows: { windows.file_create(path, state.security) };
+            case _: { linux.file_create(path) };
         };
         if let .some(opened) := created {
             state.report = .some(opened);
@@ -1000,9 +1000,9 @@ pub const build_id := fn(memory: *mut arena.Arena) -> Result(String, arena.OutOf
 
 const modules_read := fn(into: Slice(*mut Module), room: Slice(*mut u8)) -> u64 {
     return switch build.target.os {
-        case .linux, .android { linux.modules_read(into, room) }
-        case .windows { windows.modules_read(into, room) }
-        case _ { 0 }
+        case .linux, .android: { linux.modules_read(into, room) };
+        case .windows: { windows.modules_read(into, room) };
+        case _: { 0 };
     };
 };
 
@@ -1231,8 +1231,8 @@ const State.memory_write := fn(state: *mut State) {
 
 const address_write := fn(opened: u64, address: u64, count: u64) -> u64 {
     return switch build.target.os {
-        case .windows { windows.file_write(opened, address, count) }
-        case _ { linux.file_write(opened, address, count) }
+        case .windows: { windows.file_write(opened, address, count) };
+        case _: { linux.file_write(opened, address, count) };
     };
 };
 
@@ -1254,9 +1254,9 @@ const ERROR_OUTPUT: u64 = if build.target.os == .windows { windows.ERROR_OUTPUT 
 /// At once: C's `exit` and Windows' `ExitProcess` run what was registered and take locks for it.
 const exit_now := fn(status: u8) -> noreturn {
     switch build.target.os {
-        case .linux, .android { linux.exit_now(status) }
-        case .windows { windows.exit_now(status) }
-        case _ { context.processes.exit(status) }
+        case .linux, .android: { linux.exit_now(status) };
+        case .windows: { windows.exit_now(status) };
+        case _: { context.processes.exit(status) };
     }
 };
 
@@ -1534,8 +1534,8 @@ pub const library_present := fn(name: String) -> Result(b8, arena.OutOfMemory) {
     }
     let bytes := terminated(name, context.temporary)!;
     return switch build.target.os {
-        case .windows { windows.library_present(bytes) }
-        case _ { linux.library_present(bytes) }
+        case .windows: { windows.library_present(bytes) };
+        case _: { linux.library_present(bytes) };
     };
 };
 

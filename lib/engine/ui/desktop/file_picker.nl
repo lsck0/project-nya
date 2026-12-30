@@ -366,10 +366,10 @@ requires name.count > 0
             return .some(.control);
         }
         switch *byte {
-            case '<', '>', ':', '"', '/', '\\', '|', '?', '*' {
+            case '<', '>', ':', '"', '/', '\\', '|', '?', '*': {
                 return .some(.forbidden);
-            }
-            case _ {}
+            };
+            case _: {};
         }
     }
     if text.ends_with(name, ".") or text.ends_with(name, " ") {
@@ -392,13 +392,13 @@ const Entry.is_before := fn(entry: *Entry, other: *Entry, sort: Column, is_desce
     let mut order: Order = .equal;
     // An entry the system tells nothing of counts as empty and as old as can be.
     switch sort {
-        case .name {}
-        case .size {
+        case .name: {};
+        case .size: {
             order = entry.size_bytes().compare(&other.size_bytes());
-        }
-        case .modified {
+        };
+        case .modified: {
             order = entry.modified().compare(&other.modified());
-        }
+        };
     }
     if order == .equal {
         order = entry.folded.compare(&other.folded);
@@ -456,22 +456,22 @@ const Found := union {
 
 const reason_of := fn(failure: file.Error) -> String {
     return switch failure {
-        case .not_found(missing) { missing.reason() }
-        case .failed(refusal) { refusal.reason() }
+        case .not_found(missing): { missing.reason() };
+        case .failed(refusal): { refusal.reason() };
     };
 };
 
 const look_up := fn(path: String) -> Found {
     return switch file.information(path) {
-        case .value(status) {
+        case .value(status): {
             switch status.kind {
-                case .file { .file }
-                case .directory { .directory }
-                case .link, .other { .other }
+                case .file: { .file };
+                case .directory: { .directory };
+                case .link, .other: { .other };
             }
-        }
-        case .error(.not_found(_)) { .nothing }
-        case .error(.failed(refusal)) { .refused(refusal.reason()) }
+        };
+        case .error(.not_found(_)): { .nothing };
+        case .error(.failed(refusal)): { .refused(refusal.reason()) };
     };
 };
 
@@ -525,24 +525,24 @@ const Picker.list := fn(picker: *mut Picker) -> Result(void, arena.OutOfMemory) 
 
     if not picker.is_place_read {
         switch zone.local(picker.memory) {
-            case .value(place) {
+            case .value(place): {
                 picker.place = place;
                 picker.is_place_read = true;
-            }
-            case .error(failure) {
+            };
+            case .error(failure): {
                 log.debug("the file picker shows times in UTC", .{ failure = f"{failure:?}" });
-            }
+            };
         }
     }
     let directory := switch file.Directory.open(picker.listed.view(), &mut picker.listing) {
-        case .value(opened) { opened }
-        case .error(failure) {
+        case .value(opened): { opened };
+        case .error(failure): {
             let reason := reason_of(failure);
             picker.problem = .some(.cannot_list(reason));
             context.live.failed(picker.object, reason);
             log.warn("a directory cannot be listed", .{ reason });
             return;
-        }
+        };
     };
 
     let room := math.min(directory.names.count, ENTRIES_MAX);
@@ -582,8 +582,8 @@ const Picker.entry_read := fn(picker: *Picker, name: String) -> Result(?Entry, a
     defer context.temporary.scope_end(mark);
     let path := paths.join(context.temporary, picker.listed.view(), name)!;
     let information: ?file.Information = switch file.information(path) {
-        case .value(status) { .some(status) }
-        case .error(_) { .none }
+        case .value(status): { .some(status) };
+        case .error(_): { .none };
     };
     let is_directory := if let .some(known) := information { known.kind == .directory } else { false };
     if not is_directory and (picker.options.mode == .folder or not picker.is_listed_name(name)) {
@@ -606,14 +606,14 @@ const Picker.start := fn(picker: *mut Picker) -> Result(void, arena.OutOfMemory)
     if not paths.is_absolute(picker.directory.view()) {
         let given := if picker.directory.count == 0 { "." } else { picker.directory.view() };
         switch file.absolute(given, context.temporary) {
-            case .value(whole) {
+            case .value(whole): {
                 if whole.count <= PATH_BYTES_MAX {
                     buffer_set(&mut picker.directory, whole)!;
                 }
-            }
-            case .error(failure) {
+            };
+            case .error(failure): {
                 log.warn("the file picker cannot find where it starts", .{ reason = reason_of(failure) });
-            }
+            };
         }
     }
     if not picker.enter(picker.directory.view(), true)! {
@@ -678,16 +678,16 @@ const Picker.submit := fn(picker: *mut Picker) -> Result(b8, arena.OutOfMemory) 
         return picker.save(target, found);
     }
     switch found {
-        case .file {
+        case .file: {
             picker.pick(target)!;
             return true;
-        }
-        case .refused(reason) {
+        };
+        case .refused(reason): {
             picker.problem = .some(.cannot_read(reason));
-        }
-        case .nothing, .other, .directory {
+        };
+        case .nothing, .other, .directory: {
             picker.problem = .some(.no_file);
-        }
+        };
     }
     return false;
 };
@@ -712,22 +712,22 @@ const Picker.save := fn(picker: *mut Picker, named: String, named_found: Found) 
         found = look_up(target);
     }
     switch found {
-        case .nothing {}
-        case .directory {
+        case .nothing: {};
+        case .directory: {
             picker.problem = .some(.is_folder);
             return false;
-        }
-        case .refused(reason) {
+        };
+        case .refused(reason): {
             picker.problem = .some(.cannot_read(reason));
             return false;
-        }
-        case .file, .other {
+        };
+        case .file, .other: {
             if picker.replacing.view() != target {
                 buffer_set(&mut picker.replacing, target)!;
                 picker.problem = .some(.exists);
                 return false;
             }
-        }
+        };
     }
     picker.pick(target)!;
     return true;
@@ -745,20 +745,20 @@ pub const Picker.answer := fn(picker: *mut Picker, answer: SystemAnswer) {
         return;
     }
     switch answer {
-        case .failed {
+        case .failed: {
             log.warn("the system's file dialog failed", .{});
             picker.turn = .here;
-        }
-        case .cancelled {
+        };
+        case .cancelled: {
             picker.turn = .idle;
             picker.is_open = false;
-        }
-        case .picked(path) {
+        };
+        case .picked(path): {
             if picker.answer_take(path) is .error(_) {
                 picker.turn = .here;
                 picker.memory_failed();
             }
-        }
+        };
     }
 };
 
@@ -796,19 +796,19 @@ const Picker.system_waits := fn(picker: *mut Picker) -> b8 {
         return false;
     };
     switch picker.turn {
-        case .idle {
+        case .idle: {
             // Before the question, since the answer may come while it is asked.
             picker.turn = .waiting;
             if let .error(.unavailable(reason)) := dialog.ask(dialog, picker) {
                 log.info("the file picker stands in for the system's dialog", .{ reason });
                 picker.turn = .here;
             }
-        }
-        case .stale {
+        };
+        case .stale: {
             // Its dialog is still on the screen and stands for this opening too.
             picker.turn = .waiting;
-        }
-        case .waiting, .picked, .here {}
+        };
+        case .waiting, .picked, .here: {};
     }
     return picker.turn != .here;
 };
@@ -1039,25 +1039,25 @@ const hidden_marks_tell := fn(interface: *mut Interface($State, $presenter), nam
 const Picker.problem_text := fn(picker: *Picker, problem: Problem) -> String {
     let name := name_shown(picker.name.view());
     return switch problem {
-        case .cannot_list(reason) { f"Cannot list {name_shown(picker.listed.view())}: {reason}." }
-        case .cannot_open(entry) { f"Cannot open {name_shown(entry)}." }
-        case .cannot_read(reason) { f"Cannot read {name}: {reason}." }
-        case .nothing_chosen { if picker.options.mode == .open { "Pick a file." } else { "Type a name." } }
-        case .name(fault) {
+        case .cannot_list(reason): { f"Cannot list {name_shown(picker.listed.view())}: {reason}." };
+        case .cannot_open(entry): { f"Cannot open {name_shown(entry)}." };
+        case .cannot_read(reason): { f"Cannot read {name}: {reason}." };
+        case .nothing_chosen: { if picker.options.mode == .open { "Pick a file." } else { "Type a name." } };
+        case .name(fault): {
             switch fault {
-                case .folder { "That names a folder, not a file." }
-                case .control { "A name cannot hold a control character." }
-                case .forbidden { "A name cannot hold any of < > : \" / \\ | ? *." }
-                case .ending { "A name cannot end in a dot or a space." }
-                case .device { "That name is reserved for a device on Windows." }
-                case .too_long { "That name is too long." }
+                case .folder: { "That names a folder, not a file." };
+                case .control: { "A name cannot hold a control character." };
+                case .forbidden: { "A name cannot hold any of < > : \" / \\ | ? *." };
+                case .ending: { "A name cannot end in a dot or a space." };
+                case .device: { "That name is reserved for a device on Windows." };
+                case .too_long: { "That name is too long." };
             }
-        }
-        case .path_too_long { "That path is too long." }
-        case .no_file { f"There is no file {name}." }
-        case .is_folder { f"{name} is a folder." }
-        case .exists { f"{name} exists. Save again to replace it." }
-        case .out_of_memory { "Out of memory." }
+        };
+        case .path_too_long: { "That path is too long." };
+        case .no_file: { f"There is no file {name}." };
+        case .is_folder: { f"{name} is a folder." };
+        case .exists: { f"{name} exists. Save again to replace it." };
+        case .out_of_memory: { "Out of memory." };
     };
 };
 
@@ -1114,9 +1114,9 @@ const body_draw := fn(
             picker.is_open = false;
         }
         let action := switch picker.options.mode {
-            case .open { "open" }
-            case .save { "save" }
-            case .folder { "choose" }
+            case .open: { "open" };
+            case .save: { "save" };
+            case .folder: { "choose" };
         };
         if interface.button(action) {
             is_picked = picker.submit()!;
@@ -1143,9 +1143,9 @@ const Picker.show := fn(
         picker.options.title
     } else {
         switch picker.options.mode {
-            case .open { "Open file" }
-            case .save { "Save file" }
-            case .folder { "Choose folder" }
+            case .open: { "Open file" };
+            case .save: { "Save file" };
+            case .folder: { "Choose folder" };
         }
     };
     if not interface.dialog_begin(id, .{ title }, &mut picker.is_open, site) {

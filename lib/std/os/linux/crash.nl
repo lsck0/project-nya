@@ -41,12 +41,12 @@ const DEFAULT_ACTION: u64 = 0;
 const IGNORE_ACTION: u64 = 1;
 
 const CALL_DIRECTORY_READ: s64 = switch build.target.arch {
-    case .x86_64 { 217 }
-    case _ { 61 }
+    case .x86_64: { 217 };
+    case _: { 61 };
 };
 const CALL_THREAD_SIGNAL: s64 = switch build.target.arch {
-    case .x86_64 { 234 }
-    case _ { 131 }
+    case .x86_64: { 234 };
+    case _: { 131 };
 };
 
 const OPEN_WRITE: u32 = 1;
@@ -61,7 +61,7 @@ const STOP_MILLISECONDS: s64 = 200;
 
 /// The names `Registers.values` has its registers in.
 pub const REGISTER_NAMES: Slice(*String) = switch build.target.arch {
-    case .x86_64 {
+    case .x86_64: {
         .{
             "r8",
             "r9",
@@ -82,8 +82,8 @@ pub const REGISTER_NAMES: Slice(*String) = switch build.target.arch {
             "rip",
             "eflags",
         }
-    }
-    case .aarch64 {
+    };
+    case .aarch64: {
         .{
             "x0",
             "x1",
@@ -120,23 +120,23 @@ pub const REGISTER_NAMES: Slice(*String) = switch build.target.arch {
             "pc",
             "pstate",
         }
-    }
-    case _ { .{} }
+    };
+    case _: { .{} };
 };
 
 /// Where the registers stand in the `ucontext_t` a handler is given.
 const REGISTERS_OFFSET: u64 = switch build.target.arch {
-    case .x86_64 { 40 }
-    case _ { 184 }
+    case .x86_64: { 40 };
+    case _: { 184 };
 };
 const STACK_POINTER: u64 = switch build.target.arch {
-    case .x86_64 { 15 }
-    case _ { 31 }
+    case .x86_64: { 15 };
+    case _: { 31 };
 };
 const INSTRUCTION: u64 = STACK_POINTER + 1;
 const FRAME_POINTER: u64 = switch build.target.arch {
-    case .x86_64 { 10 }
-    case _ { 29 }
+    case .x86_64: { 10 };
+    case _: { 29 };
 };
 /// Where arm64 has the address its function returns to until that function calls another.
 const LINK: u64 = 30;
@@ -291,12 +291,12 @@ const registers_read := fn(machine: *mut u8) -> crashes.Registers {
 const fault_entry := fn(number: s32, information: *Information, machine: *mut u8) {
     let registers := registers_read(machine);
     let (name, has_address) := switch number {
-        case SEGMENTATION { ("segmentation fault", true) }
-        case BUS { ("bus error", true) }
-        case ILLEGAL { ("illegal instruction", true) }
-        case ARITHMETIC { ("arithmetic fault", true) }
-        case ABORT { ("abort called from C", false) }
-        case _ { ("asked to crash by a watchdog", false) }
+        case SEGMENTATION: { ("segmentation fault", true) };
+        case BUS: { ("bus error", true) };
+        case ILLEGAL: { ("illegal instruction", true) };
+        case ARITHMETIC: { ("arithmetic fault", true) };
+        case ABORT: { ("abort called from C", false) };
+        case _: { ("asked to crash by a watchdog", false) };
     };
     let address := if has_address { information.address } else { 0 };
     // A guard page lies right below the stack it guards, so what hit it stands near the stack pointer. Both may be any
@@ -422,8 +422,8 @@ pub const frames_read := fn(registers: *crashes.Registers, into: Slice(*mut u64)
     if linux_thread.link_read(registers.instruction) is .none {
         // A call through a bad address: no frame was made yet, and only the call itself says where it came from.
         let caller := switch build.target.arch {
-            case .x86_64 { linux_thread.link_read(registers.stack_pointer).or(.{}).before }
-            case _ { registers.values[LINK] & linux_thread.ADDRESS_BITS }
+            case .x86_64: { linux_thread.link_read(registers.stack_pointer).or(.{}).before };
+            case _: { registers.values[LINK] & linux_thread.ADDRESS_BITS };
         };
         if caller != 0 {
             into[count] = caller;
@@ -437,8 +437,8 @@ pub const frames_read := fn(registers: *crashes.Registers, into: Slice(*mut u64)
 pub const file_create := fn(path: String) -> ?u64 {
     let flags := OPEN_WRITE | OPEN_CREATE | OPEN_EXCLUSIVE | OPEN_CLOSE_ON_EXECUTE;
     return switch linux_file.open(path, flags, 0o600) {
-        case .value(opened) { .some(convert.exact(u64, opened)) }
-        case .error(_) { .none }
+        case .value(opened): { .some(convert.exact(u64, opened)) };
+        case .error(_): { .none };
     };
 };
 
@@ -536,9 +536,9 @@ const hexadecimal_read := fn(line: Slice(*u8), at: *mut u64) -> u64 {
     while *at < line.count limit iterations 17 {
         let byte := line[*at];
         let digit: u8 = switch byte {
-            case '0' ..= '9' { byte - '0' }
-            case 'a' ..= 'f' { byte - 'a' + 10 }
-            case _ { break; }
+            case '0' ..= '9': { byte - '0' };
+            case 'a' ..= 'f': { byte - 'a' + 10 };
+            case _: { break; };
         };
         number = (number << 4) | digit;
         *at += 1;

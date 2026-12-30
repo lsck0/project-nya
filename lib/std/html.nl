@@ -186,8 +186,8 @@ const css_url := fn(address: String) -> Css {
     for index in 0 .. bytes.count {
         let byte := bytes[index];
         let is_percent_form := switch byte {
-            case '"', '\'', '\\', '<', '>', '(', ')', 0x7F { true }
-            case _ { byte <= 0x20 }
+            case '"', '\'', '\\', '<', '>', '(', ')', 0x7F: { true };
+            case _: { byte <= 0x20 };
         };
         if not is_percent_form and byte != '&' {
             continue;
@@ -228,10 +228,10 @@ const writes_of := fn(literal: meta.Literal, language: Language) -> meta.Code {
     let mut writes := meta.Code.empty(.statements);
     let mut position := Position.{
         state = switch language {
-            case .html { .text }
-            case .attributes { .after_value }
-            case .css { .style }
-            case .script { .script }
+            case .html: { .text };
+            case .attributes: { .after_value };
+            case .css: { .style };
+            case .script: { .script };
         },
     };
     let mut start: u64 = 0;
@@ -239,44 +239,44 @@ const writes_of := fn(literal: meta.Literal, language: Language) -> meta.Code {
         position = part_read(&mut writes, source, start, hole.offset, language, position);
         let value := meta.parse_expression(literal, hole.offset + 1, hole.end() - 1);
         switch hole_place(&mut position, source, hole.offset) {
-            case .text {
+            case .text: {
                 if let .some(inner) := value.prefixed("html") {
                     writes.append(writes_of(inner, .html));
                 } else {
                     writes.append(quote { append(&mut page, rendered($value).source); });
                 }
-            }
-            case .address { writes.append(quote { append(&mut page, address_of($value).source); }); }
-            case .attributes {
+            };
+            case .address: { writes.append(quote { append(&mut page, address_of($value).source); }); };
+            case .attributes: {
                 if let .some(inner) := value.prefixed("attributes") {
                     writes.append(writes_of(inner, .attributes));
                 } else {
                     writes.append(quote { append(&mut page, attributes_of($value).source); });
                 }
-            }
-            case .css {
+            };
+            case .css: {
                 if let .some(inner) := value.prefixed("css") {
                     writes.append(writes_of(inner, .css));
                 } else {
                     writes.append(quote { append(&mut page, css_of($value).source); });
                 }
-            }
-            case .css_quoted { writes.append(quote { append(&mut page, escaped(css_of($value).source).source); }); }
-            case .script { writes.append(quote { append(&mut page, script_of($value).source); }); }
+            };
+            case .css_quoted: { writes.append(quote { append(&mut page, escaped(css_of($value).source).source); }); };
+            case .script: { writes.append(quote { append(&mut page, script_of($value).source); }); };
         }
         start = hole.end();
     }
     position = part_read(&mut writes, source, start, source.count, language, position);
     let is_whole := switch language {
-        case .html { position.state == .text }
-        case .attributes {
+        case .html: { position.state == .text };
+        case .attributes: {
             switch position.state {
-                case .after_value, .attribute, .after_name, .before_name { true }
-                case _ { false }
+                case .after_value, .attribute, .after_name, .before_name: { true };
+                case _: { false };
             }
-        }
-        case .css { position.state == .style }
-        case .script { position.state == .script }
+        };
+        case .css: { position.state == .style };
+        case .script: { position.state == .script };
     };
     if not is_whole {
         meta.fail_at(
@@ -371,12 +371,12 @@ const escaped := fn(source: String) -> Safe {
 /// What stands for a byte in escaped text, empty for a byte that needs none.
 const replacement_of := fn(byte: u8) -> String {
     return switch byte {
-        case '&' { "&amp;" }
-        case '<' { "&lt;" }
-        case '>' { "&gt;" }
-        case '"' { "&quot;" }
-        case '\'' { "&#39;" }
-        case _ { "" }
+        case '&': { "&amp;" };
+        case '<': { "&lt;" };
+        case '>': { "&gt;" };
+        case '"': { "&quot;" };
+        case '\'': { "&#39;" };
+        case _: { "" };
     };
 };
 
@@ -514,14 +514,14 @@ const position_after := fn(piece: *Piece, language: Language, begun: Position) -
     while index < bytes.count limit none {
         let byte := bytes[index];
         switch position.state {
-            case .text {
+            case .text: {
                 if byte == '<' {
                     start = tag_open(&mut position, piece, index);
                     index = start;
                     continue;
                 }
-            }
-            case .tag_name, .before_name, .attribute, .after_name, .before_value, .unquoted, .after_value {
+            };
+            case .tag_name, .before_name, .attribute, .after_name, .before_value, .unquoted, .after_value: {
                 if position.state == .tag_name and (is_blank(byte) or byte == '/' or byte == '>') {
                     position.element = name_small(piece.text[start .. index]);
                 } else if position.state == .attribute
@@ -536,8 +536,8 @@ const position_after := fn(piece: *Piece, language: Language, begun: Position) -
                 if position.state != previous {
                     start = if position.state == .quoted { index + 1 } else { index };
                 }
-            }
-            case .quoted {
+            };
+            case .quoted: {
                 if byte == position.quote_byte {
                     position.state = .after_value;
                 } else if is_any(position.attribute, ADDRESS_ATTRIBUTES) {
@@ -547,8 +547,8 @@ const position_after := fn(piece: *Piece, language: Language, begun: Position) -
                 } else if is_instruction(&position) and position.lead != .given {
                     position.lead = if begins_refresh(bytes[start .. index + 1]) { .start } else { .foreign };
                 }
-            }
-            case .comment {
+            };
+            case .comment: {
                 let inside := bytes[start .. index];
                 if byte == '>'
                     and (inside.count == 0
@@ -557,13 +557,13 @@ const position_after := fn(piece: *Piece, language: Language, begun: Position) -
                     or text.ends_with(inside, "--!".bytes())) {
                         position.state = .text;
                     }
-            }
-            case .declaration {
+            };
+            case .declaration: {
                 if byte == '>' {
                     position.state = .text;
                 }
-            }
-            case .words, .style, .script, .raw {
+            };
+            case .words, .style, .script, .raw: {
                 if byte == '<' and ends_element(&position, piece, index) {
                     position.state = .tag_name;
                     position.is_end_tag = true;
@@ -571,7 +571,7 @@ const position_after := fn(piece: *Piece, language: Language, begun: Position) -
                     index = start;
                     continue;
                 }
-            }
+            };
         }
         index += 1;
     }
@@ -767,17 +767,17 @@ const begins_refresh := fn(value: Slice(*u8)) -> b8 {
 const lead_after := fn(lead: Lead, byte: u8, word: Slice(*u8)) -> Lead {
     let settles := byte == '/' or byte == '?' or byte == '#';
     return switch lead {
-        case .settled { .settled }
+        case .settled: { .settled };
         // A second `/` begins a host, and so do a `\`, `&#47;` and one behind a line end, which a browser drops.
-        case .slash {
+        case .slash: {
             if byte == '/' or byte == '\\' or byte <= ' ' or byte == '&' {
                 .foreign
             } else {
                 .settled
             }
-        }
-        case .foreign { .foreign }
-        case .given {
+        };
+        case .foreign: { .foreign };
+        case .given: {
             if byte == '/' {
                 .slash
             } else if settles {
@@ -785,8 +785,8 @@ const lead_after := fn(lead: Lead, byte: u8, word: Slice(*u8)) -> Lead {
             } else {
                 .foreign
             }
-        }
-        case .start, .word {
+        };
+        case .start, .word: {
             if byte == '/' and lead == .start {
                 .slash
             } else if settles or (byte == ':' and is_known_scheme(word)) {
@@ -797,30 +797,30 @@ const lead_after := fn(lead: Lead, byte: u8, word: Slice(*u8)) -> Lead {
             } else {
                 .word
             }
-        }
+        };
     };
 };
 
 /// What the hole at `offset` takes, and the position behind it.
 const hole_place := fn(position: *mut Position, source: String, offset: u64) -> Place {
     switch position.state {
-        case .text, .words { return .text; }
-        case .style { return .css; }
-        case .script { return .script; }
-        case .tag_name, .before_name, .attribute, .after_name, .after_value {
+        case .text, .words: { return .text; };
+        case .style: { return .css; };
+        case .script: { return .script; };
+        case .tag_name, .before_name, .attribute, .after_name, .after_value: {
             if position.is_end_tag {
                 meta.fail_at(source, offset, "an end tag has no attributes");
             }
             position.state = .after_value;
             return .attributes;
-        }
-        case .quoted { return value_place(position, source, offset); }
-        case .before_value, .unquoted {
+        };
+        case .quoted: { return value_place(position, source, offset); };
+        case .before_value, .unquoted: {
             meta.fail_at(source, offset, "a value with a hole stands in quotes: a space would end it otherwise");
-        }
-        case .comment, .declaration, .raw {
+        };
+        case .comment, .declaration, .raw: {
             meta.fail_at(source, offset, "no hole can stand here, since no escape hides where this ends");
-        }
+        };
     }
 };
 
@@ -860,21 +860,21 @@ const value_place := fn(position: *mut Position, source: String, offset: u64) ->
         return .text;
     }
     switch position.lead {
-        case .settled { return .text; }
-        case .start {
+        case .settled: { return .text; };
+        case .start: {
             position.lead = .given;
             return .address;
-        }
-        case .slash {
+        };
+        case .slash: {
             meta.fail_at(source, offset, "`/` and a value may be `//host`: give the whole address as a `url.Target`");
-        }
-        case .word, .given, .foreign {
+        };
+        case .word, .given, .foreign: {
             meta.fail_at(
                 source,
                 offset,
                 "what stands before this hole does not settle the address: end it with `/`, `?` or `#`",
             );
-        }
+        };
     }
 };
 

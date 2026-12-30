@@ -148,13 +148,7 @@ fn arms_taken(body: &CheckedBody, arms: [u32; 2], value: u128) -> Option<TakenAr
     for &arm in &body.arms[arms[0] as usize..arms[1] as usize] {
         let mut matching = None;
         for pattern in arm.patterns[0]..arm.patterns[1] {
-            let is_match = match body.patterns[pattern as usize] {
-                Pattern::Any | Pattern::Bind(_) => true,
-                Pattern::Boolean(truth) => u128::from(truth) == value,
-                Pattern::Integer(bits) => body.integers[bits as usize] == value,
-                Pattern::Point(_) | Pattern::Variant { .. } | Pattern::Parts(_) | Pattern::Pointee(_) => return None,
-            };
-            if is_match && matching.is_none() {
+            if scalar_matches(body, pattern, value)? && matching.is_none() {
                 matching = Some(pattern);
             }
         }
@@ -167,16 +161,40 @@ fn arms_taken(body: &CheckedBody, arms: [u32; 2], value: u128) -> Option<TakenAr
     None
 }
 
-/// Leaves a `switch` the arms its value may take. The certain one takes any value, and gives it to the local that its
-/// pattern names, if it names one.
+/// Whether a scalar's pattern matches `value`, `None` for any other pattern.
+fn scalar_matches(body: &CheckedBody, pattern: u32, value: u128) -> Option<bool> {
+    match body.patterns[pattern as usize] {
+        Pattern::Any | Pattern::Bind(_) => Some(true),
+        Pattern::Boolean(truth) => Some(u128::from(truth) == value),
+        Pattern::Integer(bits) => Some(body.integers[bits as usize] == value),
+        Pattern::Whole { pattern, .. } => scalar_matches(body, pattern, value),
+        Pattern::Point(_) | Pattern::Variant { .. } | Pattern::Parts(_) | Pattern::Pointee(_) => None,
+    }
+}
+
+/// The pattern that takes every value and binds what a scalar's pattern does.
+fn any_value_pattern(body: &mut CheckedBody, pattern: u32) -> u32 {
+    let row = match body.patterns[pattern as usize] {
+        Pattern::Bind(_) => return pattern,
+        Pattern::Whole { name, pattern } => Pattern::Whole { name, pattern: any_value_pattern(body, pattern) },
+        Pattern::Any
+        | Pattern::Boolean(_)
+        | Pattern::Integer(_)
+        | Pattern::Point(_)
+        | Pattern::Variant { .. }
+        | Pattern::Parts(_)
+        | Pattern::Pointee(_) => Pattern::Any,
+    };
+    body.patterns.push(row);
+    body.pattern_types.push(body.pattern_types[pattern as usize]);
+    body.patterns.len() as u32 - 1
+}
+
+/// Leaves a `switch` the arms its value may take. The certain one takes any value, and gives it to the locals that its
+/// pattern names.
 fn switch_decide(body: &mut CheckedBody, switch: DecidedSwitch) {
     let TakenArms { guarded, certain, pattern } = switch.taken;
-    let mut any_value = pattern;
-    if !matches!(body.patterns[pattern as usize], Pattern::Bind(_)) {
-        any_value = body.patterns.len() as u32;
-        body.patterns.push(Pattern::Any);
-        body.pattern_types.push(body.pattern_types[pattern as usize]);
-    }
+    let any_value = any_value_pattern(body, pattern);
     let start = body.arms.len() as u32;
     body.arms.extend(guarded);
     body.arms.push(Arm { patterns: [any_value, any_value + 1], ..certain });

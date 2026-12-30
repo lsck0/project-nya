@@ -513,16 +513,16 @@ pub const Closest := struct {
 
 pub const Refusal.format := fn(refusal: *Refusal, out: *mut io.Writer, _: text.Options) -> Result(void, error.Error) {
     switch *refusal {
-        case .start_blocked(cell) { out.write(f"the start {cell} is blocked")!; }
-        case .goal_blocked(cell) { out.write(f"the goal {cell} is blocked")!; }
-        case .goal_outside(cell) { out.write(f"the goal {cell} is off the grid")!; }
-        case .no_way(closest) {
+        case .start_blocked(cell): { out.write(f"the start {cell} is blocked")!; };
+        case .goal_blocked(cell): { out.write(f"the goal {cell} is blocked")!; };
+        case .goal_outside(cell): { out.write(f"the goal {cell} is off the grid")!; };
+        case .no_way(closest): {
             out.write(f"no way leads there, the closest cell is {closest.cell}, {closest.expanded} expanded")!;
-        }
-        case .out_of_budget(closest) {
+        };
+        case .out_of_budget(closest): {
             out.write(f"the budget of {closest.expanded} cells ran out, the closest was {closest.cell}")!;
-        }
-        case .out_of_memory { out.write("there is no memory for the path")!; }
+        };
+        case .out_of_memory: { out.write("there is no memory for the path")!; };
     }
 };
 
@@ -624,21 +624,21 @@ pub const Search.path := fn(
         let result := search.path_find(memory, from, to, options);
         context.live.add(search.object, SEARCHES);
         switch result {
-            case .value(path) {
+            case .value(path): {
                 context.live.add(search.object, EXPANDED, path.expanded);
                 if path.is_partial {
                     context.live.add(search.object, PARTIAL);
                 }
-            }
-            case .error(refusal) {
+            };
+            case .error(refusal): {
                 context.live.add(search.object, REFUSED);
                 switch refusal {
-                    case .no_way(closest), .out_of_budget(closest) {
+                    case .no_way(closest), .out_of_budget(closest): {
                         context.live.add(search.object, EXPANDED, closest.expanded);
-                    }
-                    case .start_blocked(_), .goal_blocked(_), .goal_outside(_), .out_of_memory {}
+                    };
+                    case .start_blocked(_), .goal_blocked(_), .goal_outside(_), .out_of_memory: {};
                 }
-            }
+            };
         }
         return result;
     }
@@ -664,12 +664,12 @@ const Search.path_find := fn(
     let start := grid.position(from).or_error(.start_blocked(from))!;
 
     let jumps := switch options.method {
-        case .automatic { options.diagonal and grid.weighted_count == 0 }
-        case .expand { false }
-        case .jump {
+        case .automatic: { options.diagonal and grid.weighted_count == 0 };
+        case .expand: { false };
+        case .jump: {
             assert options.diagonal;
             true
-        }
+        };
     };
     let mut reached := search.explore(start, goal, options, jumps);
     if jumps and options.partial and not reached.is_found {

@@ -285,9 +285,9 @@ pub const Server.tick := fn(server: *mut Server) {
                 break;
             };
             switch event {
-                case .connected(peer) { peer_add(server, peer); }
-                case .disconnected(peer) { peer_remove(server, peer); }
-                case .data(received) { peer_receive(server, received); }
+                case .connected(peer): { peer_add(server, peer); };
+                case .disconnected(peer): { peer_remove(server, peer); };
+                case .data(received): { peer_receive(server, received); };
             }
         }
         for peer in server.peers {
@@ -434,16 +434,16 @@ const peer_receive := fn(server: *mut Server, received: interprocess.Received) {
     let mut start: u64 = 0;
     while peer.is_taken limit none {
         switch interprocess.frame_read(peer.gathered[start .. peer.count]) {
-            case .partial { break; }
-            case .invalid(_) {
+            case .partial: { break; };
+            case .invalid(_): {
                 peer_cut(server, peer, "its message has no length one may have");
                 return;
-            }
-            case .message(bytes) {
+            };
+            case .message(bytes): {
                 let count := bytes.count;
                 message_take(server, peer, bytes);
                 start += interprocess.FRAME_HEADER_BYTES + count;
-            }
+            };
         }
     }
     if peer.is_taken {
@@ -508,20 +508,20 @@ const message_take := fn(server: *mut Server, peer: *mut Peer, bytes: Slice(*u8)
     }
     let caller := caller_of(server, peer);
     switch request.operation {
-        case .hello { reply_own(server, peer, request.id, "done", f"{VERSION}", ""); }
-        case .run { submit(server, peer, &request, .line(request.line)); }
-        case .call {
+        case .hello: { reply_own(server, peer, request.id, "done", f"{VERSION}", ""); };
+        case .run: { submit(server, peer, &request, .line(request.line)); };
+        case .call: {
             submit(server, peer, &request, .tool(.{ name = request.name, arguments = request.arguments.text }));
-        }
-        case .tools {
+        };
+        case .tools: {
             switch console.tools(server.shell, &caller, context.temporary) {
-                case .value(tools) { reply_json(server, peer, request.id, &tools); }
-                case .error(failure) { reply_own(server, peer, request.id, "failed", f"{failure}", ""); }
+                case .value(tools): { reply_json(server, peer, request.id, &tools); };
+                case .error(failure): { reply_own(server, peer, request.id, "failed", f"{failure}", ""); };
             }
-        }
-        case .hint {
+        };
+        case .hint: {
             switch console.hint(server.shell, &caller, request.line, context.temporary) {
-                case .value(hint) {
+                case .value(hint): {
                     let shown: HintReply = .{
                         candidates = hint.candidates.items.view(),
                         start = hint.start,
@@ -529,16 +529,16 @@ const message_take := fn(server: *mut Server, peer: *mut Peer, bytes: Slice(*u8)
                         is_unknown = hint.is_unknown,
                     };
                     reply_json(server, peer, request.id, &shown);
-                }
-                case .error(failure) { reply_own(server, peer, request.id, "failed", f"{failure}", ""); }
+                };
+                case .error(failure): { reply_own(server, peer, request.id, "failed", f"{failure}", ""); };
             }
-        }
-        case .listen {
+        };
+        case .listen: {
             peer.is_listening = request.is_on;
             peer.notice_next = server.shell.notices_count();
             reply_own(server, peer, request.id, "done", "", "");
-        }
-        case .cancel {
+        };
+        case .cancel: {
             for index in 0 .. PENDING_MAX {
                 let held := &server.pending[index];
                 let is_its := held.is_taken and is_same(held.peer, peer.peer);
@@ -548,7 +548,7 @@ const message_take := fn(server: *mut Server, peer: *mut Peer, bytes: Slice(*u8)
                 }
             }
             reply_own(server, peer, request.id, "done", "", "");
-        }
+        };
     }
 };
 
@@ -578,22 +578,22 @@ const submit := fn(server: *mut Server, peer: *mut Peer, request: *Request, inpu
         return;
     };
     switch server.shell.submit(caller_of(server, peer), input) {
-        case .value(ticket) { server.pending[index].ticket = .some(ticket); }
-        case .error(refused) {
+        case .value(ticket): { server.pending[index].ticket = .some(ticket); };
+        case .error(refused): {
             let status := switch &refused {
-                case .unknown(_), .not_permitted(_) { "unknown" }
-                case _ { "refused" }
+                case .unknown(_), .not_permitted(_): { "unknown" };
+                case _: { "refused" };
             };
             answer_set(server, index, status, f"{refused}", "");
-        }
+        };
     }
 };
 
 const reply_json := fn(server: *mut Server, peer: *mut Peer, id: u64, value: *$T) {
     let mut written := text.Buffer.create(context.temporary);
     switch serde.json_write(&mut written, *value, .{}, .redact) {
-        case .value(_) { reply_own(server, peer, id, "done", "", written.view()); }
-        case .error(failure) { reply_own(server, peer, id, "failed", f"{failure}", ""); }
+        case .value(_): { reply_own(server, peer, id, "done", "", written.view()); };
+        case .error(failure): { reply_own(server, peer, id, "failed", f"{failure}", ""); };
     }
 };
 
@@ -633,9 +633,9 @@ const pending_take := fn(server: *mut Server, peer: *mut Peer, id: u64) -> ?u64 
         context.live.add(server.object, REFUSED);
         let refusal: Reply = .{ id, status = "refused", text = f"{PENDING_PER_PEER} requests wait already" };
         switch reply_send(server, peer, &refusal) {
-            case .sent, .gone {}
-            case .no_room { peer_cut(server, peer, "it asks and does not read"); }
-            case .too_long, .too_big { peer_cut(server, peer, "no reply to it can be written"); }
+            case .sent, .gone: {};
+            case .no_room: { peer_cut(server, peer, "it asks and does not read"); };
+            case .too_long, .too_big: { peer_cut(server, peer, "no reply to it can be written"); };
         }
         return .none;
     };
@@ -733,12 +733,12 @@ const pending_send := fn(server: *mut Server, index: u64) {
             sent = .too_long;
         }
         switch sent {
-            case .sent {}
-            case .no_room { return; }
+            case .sent: {};
+            case .no_room: { return; };
             // The peer is removed, and this answer with it.
-            case .gone { return; }
-            case .too_big { return; }
-            case .too_long {
+            case .gone: { return; };
+            case .too_big: { return; };
+            case .too_long: {
                 if pending.is_too_long {
                     peer_cut(server, peer, "no reply to it can be written");
                     return;
@@ -746,7 +746,7 @@ const pending_send := fn(server: *mut Server, index: u64) {
                 log.error("a part of an answer fits no message", .{ files = attachments.count });
                 pending.is_too_long = true;
                 return;
-            }
+            };
         }
         if reply.is_last {
             peer.sending = PENDING_MAX;
@@ -834,8 +834,8 @@ const notices_send := fn(server: *mut Server, peer: *mut Peer) {
         let next := notice.sequence + 1;
         switch reply_send(server, peer, &Reply.{ status = "notice", text = notice.words() }) {
             // One that cannot be written is passed over.
-            case .sent, .too_long, .too_big { peer.notice_next = next; }
-            case .no_room, .gone { return; }
+            case .sent, .too_long, .too_big: { peer.notice_next = next; };
+            case .no_room, .gone: { return; };
         }
     }
 };
@@ -959,9 +959,9 @@ const Client.greet := fn(client: *mut Client) -> Result(void, ClientError) {
     client.frame_send(token[..])!;
     let hello := client.request(.{ operation = .hello, name = options.caller }, options.timeout, context.temporary)!;
     return switch hello.status {
-        case "done" { .value(.{}) }
-        case "other_version" { .error(.other_version(hello.text)) }
-        case _ { .error(.invalid) }
+        case "done": { .value(.{}) };
+        case "other_version": { .error(.other_version(hello.text)) };
+        case _: { .error(.invalid) };
     };
 };
 
@@ -1025,15 +1025,15 @@ pub const Client.poll := fn(client: *mut Client, into: *mut arena.Arena) -> Resu
 const Client.reply_next := fn(client: *mut Client, into: *mut arena.Arena) -> Result(?Answer, ClientError) {
     while true limit none {
         switch interprocess.frame_read(client.gathered[..client.count]) {
-            case .invalid(_) { return .error(.invalid); }
-            case .partial {
+            case .invalid(_): { return .error(.invalid); };
+            case .partial: {
                 let got := client.connection.receive(client.gathered[client.count..]).or_error(.closed)!;
                 if got == 0 {
                     return .value(.none);
                 }
                 client.count += got;
-            }
-            case .message(bytes) {
+            };
+            case .message(bytes): {
                 // What is read of a part that is only gathered is given back, so `into` holds the answer and the last part.
                 let mark := into.scope_begin();
                 let read := serde.json_parse(
@@ -1068,7 +1068,7 @@ const Client.reply_next := fn(client: *mut Client, into: *mut arena.Arena) -> Re
                     return .value(.some(answer_of(&reply, words, data)));
                 }
                 into.scope_end(mark);
-            }
+            };
         }
     }
 };

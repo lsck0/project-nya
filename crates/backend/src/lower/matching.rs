@@ -203,7 +203,7 @@ impl Lowerer<'_, '_> {
         self.join_close(matching.join)
     }
 
-    /// The trap of `case true {} case false { meta.trap(...); }`, with which `std` checks an index.
+    /// The trap of `case true: {}; case false: { meta.trap(...); };`, with which `std` checks an index.
     fn trap_unless_true(&self, arms: &[Arm]) -> Option<Trap> {
         let body = &self.input.body;
         let [passed, failed] = arms else { return None };
@@ -461,6 +461,9 @@ impl Lowerer<'_, '_> {
                     let subject = self.pointee_subject(subjects, subject, pattern);
                     waiting.push(PatternTest { subject, pattern });
                 }
+                Pattern::Whole { name, pattern } => {
+                    waiting.extend([PatternTest { subject, pattern }, PatternTest { subject, pattern: name }]);
+                }
                 Pattern::Integer(_) | Pattern::Boolean(_) | Pattern::Variant { .. } => clause.tests.push(test),
             }
         }
@@ -574,6 +577,7 @@ impl Lowerer<'_, '_> {
                     }
                 }
                 Pattern::Parts(patterns) => waiting.extend(input.body.list(patterns)),
+                Pattern::Whole { name, pattern } => waiting.extend([name, pattern]),
                 Pattern::Pointee(pattern) | Pattern::Variant { payload: Some(pattern), .. } => waiting.push(pattern),
                 Pattern::Any | Pattern::Integer(_) | Pattern::Boolean(_) | Pattern::Variant { payload: None, .. } => {}
             }

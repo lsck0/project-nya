@@ -71,7 +71,7 @@ pub const Camera.view := fn(camera: *Camera, size: f32x2) -> View {
     let mut view: View = .{};
     let mut position: f32x2 = .{ 0.0, 0.0 };
     switch *camera {
-        case .top_down(stated) {
+        case .top_down(stated): {
             let zoom := positive_or(stated.zoom, 1.0);
             let rotation := finite_or_zero(stated.rotation);
             let cosine := math.cos(rotation) * zoom;
@@ -79,15 +79,15 @@ pub const Camera.view := fn(camera: *Camera, size: f32x2) -> View {
             view.right = .{ cosine, sine };
             view.down = .{ -sine, cosine };
             position = stated.position;
-        }
-        case .isometric(stated) {
+        };
+        case .isometric(stated): {
             let zoom := positive_or(stated.zoom, 1.0);
             let half_width := positive_or(stated.tile.x, 64.0) * 0.5 * zoom;
             let half_height := positive_or(stated.tile.y, 32.0) * 0.5 * zoom;
             view.right = .{ half_width, half_height };
             view.down = .{ -half_width, half_height };
             position = stated.position;
-        }
+        };
     }
     position = .{ finite_or_zero(position.x), finite_or_zero(position.y) };
     view.offset = size * 0.5 - view.right * position.x - view.down * position.y;

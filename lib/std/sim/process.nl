@@ -142,10 +142,10 @@ const Processes.cross := fn(
     operation: processes.Operation,
 ) -> Result(void, processes.Error) {
     return switch simulated.world.cross(crossed, process) {
-        case .some(.start_fails) { .error(failed(process, operation, code.WOULD_BLOCK)) }
-        case .some(.read_fails) { .error(failed(process, operation, code.INPUT_OUTPUT)) }
-        case .some(.signal_fails), .some(.list_fails) { .error(failed(process, operation, code.DENIED)) }
-        case _ { .value(.{}) }
+        case .some(.start_fails): { .error(failed(process, operation, code.WOULD_BLOCK)) };
+        case .some(.read_fails): { .error(failed(process, operation, code.INPUT_OUTPUT)) };
+        case .some(.signal_fails), .some(.list_fails): { .error(failed(process, operation, code.DENIED)) };
+        case _: { .value(.{}) };
     };
 };
 
@@ -470,9 +470,9 @@ const Child.strike := fn(child: *mut Child, signal: processes.Signal, world: *wo
     }
     child.ends_at = world.time.elapsed;
     let number: u8 = switch signal {
-        case .interrupt { 2 }
-        case .kill { 9 }
-        case .terminate { 15 }
+        case .interrupt: { 2 };
+        case .kill: { 9 };
+        case .terminate: { 15 };
     };
     child.exit_code = EXIT_SIGNALLED + number;
 };

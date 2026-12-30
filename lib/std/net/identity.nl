@@ -72,9 +72,9 @@ pub const load_or_create := fn(
 /// Whether there is a file that holds a key, which is then in `pair`.
 const load := fn(path: String, pair: *mut KeyPair, site: meta.Location) -> Result(b8, Error) {
     let mut opened := switch file.File.open(path) {
-        case .value(stored) { stored }
-        case .error(.not_found(_)) { return .value(false); }
-        case .error(.failed(reason)) { return .error(.failed(reason)); }
+        case .value(stored): { stored };
+        case .error(.not_found(_)): { return .value(false); };
+        case .error(.failed(reason)): { return .error(.failed(reason)); };
     };
     defer opened.close();
     let mut stored: secret.Scratch(FILE_BYTES) = .{};

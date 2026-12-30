@@ -619,15 +619,15 @@ pub const leaks_find := fn(findings: *mut Findings, before: *Before, seed: u64) 
     for leak in context.allocations.leaks(.some(allocated_before)) {
         let place := leak.tally.site;
         switch leak.kind {
-            case .unfreed {
+            case .unfreed: {
                 let message := f"{leak.count} blocks, {leak.bytes} bytes, of heap {leak.tally.name.view()} never freed";
                 findings.add_at(.leak, message, slice.of_one(&place), seed)!;
-            }
-            case .over_budget {
+            };
+            case .over_budget: {
                 let message := f"arena {leak.tally.name.view()} held more than its budget from one reset to the next";
                 findings.add_at(.arena_growth, message, slice.of_one(&place), seed)!;
-            }
-            case .undestroyed {}
+            };
+            case .undestroyed: {};
         }
     }
 };

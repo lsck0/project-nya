@@ -1087,7 +1087,7 @@ mod tests {
             "file.embed[u8](\"c\")",
             "a and file.embed(\"c\") == file.embed(\"d\")",
             "fn() { return file.embed(\"c\"); }",
-            "fn() { return switch a { case file.embed(\"c\") { 1 } case .embed(\"d\") { 2 } }; }",
+            "fn() { return switch a { case file.embed(\"c\"): { 1 }; case .embed(\"d\"): { 2 }; }; }",
             "fn() { #file.embed(\"c\") let d := 1; }",
             "fn() { @file.embed(\"c\") let d := 1; }",
             "fn() { quote { file.embed(\"c\"); }; }",

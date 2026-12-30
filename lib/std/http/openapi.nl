@@ -265,8 +265,8 @@ const operation_write := fn(out: *mut Json, entry: *router.Entry) {
 /// The first line of a doc comment and what follows it.
 const documentation_split := fn(documentation: String) -> (String, String) {
     return switch text.find(documentation, "\n") {
-        case .some(end) { (documentation[0 .. end], text.trim(documentation[end..])) }
-        case .none { (documentation, "") }
+        case .some(end): { (documentation[0 .. end], text.trim(documentation[end..])) };
+        case .none: { (documentation, "") };
     };
 };
 
@@ -334,10 +334,10 @@ const reference_or_schema_write := fn(
 /// "" for a type without one of its own.
 const symbol_of := fn(described: *schema.Schema) -> String {
     return switch *described {
-        case .record(record) { record.symbol }
-        case .alternative(alternative) { alternative.symbol }
-        case .reference(symbol) { symbol }
-        case _ { "" }
+        case .record(record): { record.symbol };
+        case .alternative(alternative): { alternative.symbol };
+        case .reference(symbol): { symbol };
+        case _: { "" };
     };
 };
 
@@ -346,22 +346,22 @@ limit depth schema.DEPTH_MAX + 1
 {
     out.open('{');
     switch *described {
-        case .any {}
-        case .boolean { out.field_text("type", "boolean"); }
-        case .integer(integer) {
+        case .any: {};
+        case .boolean: { out.field_text("type", "boolean"); };
+        case .integer(integer): {
             out.field_text("type", "integer");
             out.field_text("format", if integer.bits > 32 { "int64" } else { "int32" });
             if not integer.is_signed and stated.rules.minimum is .none and stated.rules.above is .none {
                 out.field_raw("minimum", "0");
             }
             numbers_write(out, stated.rules);
-        }
-        case .number(number) {
+        };
+        case .number(number): {
             out.field_text("type", "number");
             out.field_text("format", if number.bits > 32 { "double" } else { "float" });
             numbers_write(out, stated.rules);
-        }
-        case .string(string) {
+        };
+        case .string(string): {
             out.field_text("type", "string");
             if string.format != "" {
                 out.field_text("format", string.format);
@@ -369,8 +369,8 @@ limit depth schema.DEPTH_MAX + 1
                 out.field_text("format", "password");
             }
             lengths_write(out, stated.rules, "Length");
-        }
-        case .choice(names) {
+        };
+        case .choice(names): {
             out.field_text("type", "string");
             out.key("enum");
             out.open('[');
@@ -378,8 +378,8 @@ limit depth schema.DEPTH_MAX + 1
                 out.value_text(*name);
             }
             out.close(']');
-        }
-        case .list(found) {
+        };
+        case .list(found): {
             out.field_text("type", "array");
             out.key("items");
             reference_or_schema_write(out, found.item, .{}, "");
@@ -392,14 +392,14 @@ limit depth schema.DEPTH_MAX + 1
             if found.is_unique {
                 out.field_raw("uniqueItems", "true");
             }
-        }
-        case .dictionary(value) {
+        };
+        case .dictionary(value): {
             out.field_text("type", "object");
             out.key("additionalProperties");
             reference_or_schema_write(out, value, .{}, "");
             lengths_write(out, stated.rules, "Properties");
-        }
-        case .nullable(inner) {
+        };
+        case .nullable(inner): {
             out.key("anyOf");
             out.open('[');
             reference_or_schema_write(out, inner, stated, "");
@@ -407,16 +407,16 @@ limit depth schema.DEPTH_MAX + 1
             out.field_text("type", "null");
             out.close('}');
             out.close(']');
-        }
-        case .record(record) {
+        };
+        case .record(record): {
             out.field_text("title", record.name);
             out.field_text("type", "object");
             record_write(out, record.properties);
             if documentation == "" and record.documentation != "" {
                 out.field_text("description", record.documentation);
             }
-        }
-        case .alternative(alternative) {
+        };
+        case .alternative(alternative): {
             out.field_text("title", alternative.name);
             out.key("oneOf");
             out.open('[');
@@ -424,8 +424,8 @@ limit depth schema.DEPTH_MAX + 1
                 variant_write(out, variant);
             }
             out.close(']');
-        }
-        case .reference(symbol) { out.field_text("$ref", f"#/components/schemas/{symbol}"); }
+        };
+        case .reference(symbol): { out.field_text("$ref", f"#/components/schemas/{symbol}"); };
     }
     if documentation != "" {
         out.field_text("description", documentation);
@@ -536,25 +536,25 @@ limit depth schema.DEPTH_MAX + 1
         return;
     }
     switch *described {
-        case .record(record) {
+        case .record(record): {
             push(found, described);
             for property in record.properties {
                 named_add(found, seen, property.schema);
             }
-        }
-        case .alternative(alternative) {
+        };
+        case .alternative(alternative): {
             push(found, described);
             for variant in alternative.variants {
                 if let .some(inner) := variant.schema {
                     named_add(found, seen, inner);
                 }
             }
-        }
-        case .list(items) { named_add(found, seen, items.item); }
-        case .nullable(inner) { named_add(found, seen, inner); }
-        case .dictionary(value) { named_add(found, seen, value); }
+        };
+        case .list(items): { named_add(found, seen, items.item); };
+        case .nullable(inner): { named_add(found, seen, inner); };
+        case .dictionary(value): { named_add(found, seen, value); };
         // The type a reference names stands further out and was added there.
-        case _ {}
+        case _: {};
     }
 };
 
@@ -573,29 +573,29 @@ const credentials_of := fn(described: router.Router) -> Slice(*route.Credential)
 
 const credential_name := fn(credential: route.Credential) -> String {
     return switch credential {
-        case .bearer { "bearer" }
-        case .cookie(name) { f"cookie.{name}" }
-        case .header(name) { f"header.{name}" }
+        case .bearer: { "bearer" };
+        case .cookie(name): { f"cookie.{name}" };
+        case .header(name): { f"header.{name}" };
     };
 };
 
 const credential_write := fn(out: *mut Json, credential: route.Credential) {
     out.open('{');
     switch credential {
-        case .bearer {
+        case .bearer: {
             out.field_text("type", "http");
             out.field_text("scheme", "bearer");
-        }
-        case .cookie(name) {
+        };
+        case .cookie(name): {
             out.field_text("type", "apiKey");
             out.field_text("in", "cookie");
             out.field_text("name", name);
-        }
-        case .header(name) {
+        };
+        case .header(name): {
             out.field_text("type", "apiKey");
             out.field_text("in", "header");
             out.field_text("name", name);
-        }
+        };
     }
     out.close('}');
 };
@@ -670,8 +670,8 @@ const STYLE: html.Css = css"body{{font:14px ui-monospace,monospace;margin:2rem;m
 /// The base64 a policy names the style by. The page's `<style>` holds these bytes and none beside them.
 const style_hash := fn() -> String {
     return switch encoding.base64_encode(meta.arena(), &hashes.sha256(STYLE.view().bytes()).bytes) {
-        case .value(encoded) { encoded }
-        case .error(_) { meta.trap(.out_of_memory, "no memory to write the OpenAPI page") }
+        case .value(encoded): { encoded };
+        case .error(_): { meta.trap(.out_of_memory, "no memory to write the OpenAPI page") };
     };
 };
 
@@ -694,8 +694,8 @@ requires url.parse_target(options.document_path) is .value(_)
 
 const kept := fn(source: String) -> String {
     return switch source.copy(meta.arena()) {
-        case .value(copied) { copied }
-        case .error(_) { meta.trap(.out_of_memory, "no memory to write the OpenAPI page") }
+        case .value(copied): { copied };
+        case .error(_): { meta.trap(.out_of_memory, "no memory to write the OpenAPI page") };
     };
 };
 
@@ -738,8 +738,8 @@ const body := fn(label: String, described: ?*schema.Schema) -> html.Safe {
         return html"";
     };
     return switch *found {
-        case .record(record) { fields(f"{label}: {record.name}", record.documentation, record.properties) }
-        case _ { html"<p>{label}: {shape(found)}</p>" }
+        case .record(record): { fields(f"{label}: {record.name}", record.documentation, record.properties) };
+        case _: { html"<p>{label}: {shape(found)}</p>" };
     };
 };
 
@@ -768,24 +768,24 @@ const inner_fields := fn(described: *schema.Schema) -> html.Safe
 limit depth schema.DEPTH_MAX + 1
 {
     return switch *described {
-        case .record(record) { fields_list(record.properties) }
-        case .list(items) { inner_fields(items.item) }
-        case .dictionary(value) { inner_fields(value) }
-        case .nullable(inner) { inner_fields(inner) }
-        case .alternative(alternative) {
+        case .record(record): { fields_list(record.properties) };
+        case .list(items): { inner_fields(items.item) };
+        case .dictionary(value): { inner_fields(value) };
+        case .nullable(inner): { inner_fields(inner) };
+        case .alternative(alternative): {
             let items := html.each(
                 alternative.variants,
                 fn(variant: *schema.Alternative) -> html.Safe {
                     let inner := switch variant.schema {
-                        case .some(held) { html"{shape(held)}{bounds(variant.rules)}{inner_fields(held)}" }
-                        case .none { html"" }
+                        case .some(held): { html"{shape(held)}{bounds(variant.rules)}{inner_fields(held)}" };
+                        case .none: { html"" };
                     };
                     return html"<li><code>{variant.name}</code> {inner}</li>";
                 },
             );
             html"<ul>{items}</ul>"
-        }
-        case _ { html"" }
+        };
+        case _: { html"" };
     };
 };
 
@@ -793,36 +793,36 @@ const shape := fn(described: *schema.Schema) -> String
 limit depth schema.DEPTH_MAX + 1
 {
     return switch *described {
-        case .any { "anything" }
-        case .boolean { "true or false" }
-        case .integer(integer) { if integer.is_signed { "a whole number" } else { "a whole number from 0" } }
-        case .number(_) { "a number" }
-        case .string(string) {
+        case .any: { "anything" };
+        case .boolean: { "true or false" };
+        case .integer(integer): { if integer.is_signed { "a whole number" } else { "a whole number from 0" } };
+        case .number(_): { "a number" };
+        case .string(string): {
             switch string.format {
-                case "" { "text" }
-                case "date" { "a date" }
-                case "date-time" { "a time" }
-                case other { other }
+                case "": { "text" };
+                case "date": { "a date" };
+                case "date-time": { "a time" };
+                case other: { other };
             }
-        }
-        case .choice(names) {
+        };
+        case .choice(names): {
             let choices := text.join(meta.arena(), names, ", ").or("");
             f"one of {choices}"
-        }
-        case .list(items) {
+        };
+        case .list(items): {
             switch items.count {
-                case .some(count) { f"a list of {count}, each {shape(items.item)}" }
-                case .none {
+                case .some(count): { f"a list of {count}, each {shape(items.item)}" };
+                case .none: {
                     let words := if items.is_unique { "a list without repeats" } else { "a list" };
                     f"{words}, each {shape(items.item)}"
-                }
+                };
             }
-        }
-        case .dictionary(value) { f"names, each with {shape(value)}" }
-        case .nullable(inner) { f"{shape(inner)}, or null" }
-        case .record(record) { record.name }
-        case .alternative(alternative) { f"one of {alternative.name}" }
-        case .reference(symbol) { symbol }
+        };
+        case .dictionary(value): { f"names, each with {shape(value)}" };
+        case .nullable(inner): { f"{shape(inner)}, or null" };
+        case .record(record): { record.name };
+        case .alternative(alternative): { f"one of {alternative.name}" };
+        case .reference(symbol): { symbol };
     };
 };
 

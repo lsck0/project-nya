@@ -293,12 +293,12 @@ const SolverMemory.free_pop := fn(solver: *mut SolverMemory, class: u64) -> ?*mu
         let next := raw.typed(atomic.Atomic(u64), freed).load(.relaxed) & FREE_OFFSET_MASK;
         let desired := next | ((seen & ~FREE_OFFSET_MASK) +% FREE_COUNT_STEP);
         switch head.compare_exchange_weak(seen, desired, .acquire, .relaxed) {
-            case .value(_) {
+            case .value(_): {
                 return .some(freed);
-            }
-            case .error(found) {
+            };
+            case .error(found): {
                 seen = found;
-            }
+            };
         }
     }
     return .none;
@@ -314,12 +314,12 @@ const SolverMemory.free_push := fn(solver: *mut SolverMemory, class: u64, freed:
         next.store(seen & FREE_OFFSET_MASK, .relaxed);
         let desired := offset | ((seen & ~FREE_OFFSET_MASK) +% FREE_COUNT_STEP);
         switch head.compare_exchange_weak(seen, desired, .release, .relaxed) {
-            case .value(_) {
+            case .value(_): {
                 is_pushed = true;
-            }
-            case .error(found) {
+            };
+            case .error(found): {
                 seen = found;
-            }
+            };
         }
     }
 };

@@ -151,17 +151,17 @@ pub const Player.tick := fn(
         return .nothing;
     }
     switch player.past.seek(kept, rest, tick, step) {
-        case .value(sought) {
+        case .value(sought): {
             if let .some(first) := sought.diverged {
                 player.mark(.error, f"tick {first} ran differently");
             }
             return .sought(sought);
-        }
-        case .error(failure) {
+        };
+        case .error(failure): {
             log.warn("the timeline does not go there", .{ tick, why = f"{failure}" });
             player.mode = .paused;
             return .nothing;
-        }
+        };
     }
 };
 
@@ -172,22 +172,22 @@ const Player.target := fn(player: *Player($E, $Rest, $Input)) -> ?u64 {
     }
     let cursor := player.past.cursor;
     return switch player.mode {
-        case .live { .none }
-        case .paused { .some(cursor) }
-        case .replay {
+        case .live: { .none };
+        case .paused: { .some(cursor) };
+        case .replay: {
             if cursor == player.past.newest {
                 .none
             } else {
                 .some(math.min(cursor + player.speed, player.past.newest))
             }
-        }
-        case .backward {
+        };
+        case .backward: {
             if let .some(oldest) := player.past.oldest() and cursor > oldest {
                 .some(math.max(cursor - math.min(cursor, player.speed), oldest))
             } else {
                 .none
             }
-        }
+        };
     };
 };
 

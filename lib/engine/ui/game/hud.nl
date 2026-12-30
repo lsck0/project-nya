@@ -127,9 +127,9 @@ requires options.lifetime_seconds > 0.0 and options.rise >= 0.0 and options.spre
 
     // In turn and not at random, so a replay floats its numbers where the recording did.
     let side: f32 = switch hud.floaters_added % 3 {
-        case 0 { -1.0 }
-        case 1 { 0.0 }
-        case _ { 1.0 }
+        case 0: { -1.0 };
+        case 1: { 0.0 };
+        case _: { 1.0 };
     };
     let mut kept: text.Fixed(FLOATER_BYTES_MAX) = .{};
     kept.set(label);
@@ -263,9 +263,9 @@ const FLOAT: ui.Panel = .{ is_frameless = true, role = .body, align = .center, g
 const role_color := fn(interface: *Interface($State, $presenter), role: Role) -> Color {
     let style := &interface.look().style;
     return switch role {
-        case .accent { style.accent }
-        case .danger { style.danger }
-        case .text { style.text.normal }
+        case .accent: { style.accent };
+        case .danger: { style.danger };
+        case .text: { style.text.normal };
     };
 };
 

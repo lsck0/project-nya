@@ -75,14 +75,14 @@ pub const NsReader.is_redacted := fn(reader: *NsReader, _: b8) -> b8 {
 pub const NsReader.stop_other := fn(reader: *mut NsReader, expected: String) -> Stopped {
     let input := &mut reader.input;
     let found: ?String = switch input.front() {
-        case '.' { .some(if reader.has(".{") { "a literal in braces" } else { "a name" }) }
-        case '(' { .some("a tuple") }
-        case '"' { .some("a string") }
-        case '\'' { .some("a character") }
-        case '-', '0' ..= '9' { .some("a number") }
-        case 't' { if reader.has("true") { .some("a boolean") } else { .none } }
-        case 'f' { if reader.has("false") { .some("a boolean") } else { .none } }
-        case _ { .none }
+        case '.': { .some(if reader.has(".{") { "a literal in braces" } else { "a name" }) };
+        case '(': { .some("a tuple") };
+        case '"': { .some("a string") };
+        case '\'': { .some("a character") };
+        case '-', '0' ..= '9': { .some("a number") };
+        case 't': { if reader.has("true") { .some("a boolean") } else { .none } };
+        case 'f': { if reader.has("false") { .some("a boolean") } else { .none } };
+        case _: { .none };
     };
     return if let .some(words) := found {
         input.stop_type(expected, words)
@@ -439,29 +439,29 @@ pub const NsWriter.character_write := fn(writer: *mut NsWriter, value: char) -> 
     let number := value.value();
     writer.write("'")!;
     switch value {
-        case '\'' {
+        case '\'': {
             writer.write("\\'")!;
-        }
-        case '\\' {
+        };
+        case '\\': {
             writer.write("\\\\")!;
-        }
-        case '\n' {
+        };
+        case '\n': {
             writer.write("\\n")!;
-        }
-        case '\t' {
+        };
+        case '\t': {
             writer.write("\\t")!;
-        }
-        case '\0' {
+        };
+        case '\0': {
             writer.write("\\0")!;
-        }
-        case _ {
+        };
+        case _: {
             if number < 0x20 {
                 writer.write(f"\\u{{{number:x}}")!;
             } else {
                 writer.body.write(value)!;
                 writer.width += 1;
             }
-        }
+        };
     }
     writer.write("'")!;
 };

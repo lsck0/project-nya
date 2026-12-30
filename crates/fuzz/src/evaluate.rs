@@ -57,10 +57,10 @@ const (drop _ {_}) := fn(value: u32, $body: meta.Code) -> meta.Code {
     return quote { $body };
 };
 const (late _ past _) := fn(value: u32, $stop: meta.Code) -> meta.Code {
-    return quote { switch $stop { case true { return; } case _ {} } $value };
+    return quote { switch $stop { case true: { return; }; case _: {}; } $value };
 };
 const (last _) := fn(value: u32) -> meta.Code {
-    return quote { switch FACTOR { case 3 { return; } case _ {} } $value };
+    return quote { switch FACTOR { case 3: { return; }; case _: {}; } $value };
 };
 const (when let _ := _ and _ {_}) := fn(
     $binding: meta.Pattern, value: $T, $guard: meta.Code, $body: meta.Code
@@ -74,10 +74,10 @@ const (either _ {_} or_else _) := fn(condition: b8, $body: meta.Code, $rest: met
     return quote { if $condition { $body } else $rest };
 };
 const (take _ from _) := fn($binding: meta.Pattern, value: $T) -> meta.Code {
-    return quote { switch $value { case $binding { seen(); $binding; } case _ {} } };
+    return quote { switch $value { case $binding: { seen(); $binding; }; case _: {}; } };
 };
 const (hand _ from _) := fn($binding: meta.Pattern, value: $T) -> meta.Code {
-    return quote { switch $value { case $binding { use($binding); } case _ {} } };
+    return quote { switch $value { case $binding: { use($binding); }; case _: {}; } };
 };
 const (pair _ beside _) := fn($binding: meta.Pattern, value: u32) -> meta.Code {
     return quote { use($binding, $value) };
@@ -558,6 +558,13 @@ impl Evaluator<'_> {
                 Some(inner) => self.matches(inner, value, mutable, false),
                 None => Err(Stop::Unsupported("a pattern")),
             },
+            (NodeKind::WholePattern, _) => {
+                let (Some(name), Some(inner)) = (tree.slot(pattern, 0), tree.slot(pattern, 1)) else {
+                    return Err(Stop::Unsupported("a pattern"));
+                };
+                self.bind(name, value.clone(), mutable, false);
+                self.matches(inner, value, mutable, false)
+            }
             (NodeKind::EnumLiteral, _) => Ok(match self.text(pattern) {
                 b".none" => *value == Value::None,
                 b".some" => matches!(value, Value::Some(_)),

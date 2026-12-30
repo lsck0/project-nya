@@ -30,8 +30,8 @@ pub const Id.to_sql := fn(id: *Id($M)) -> queries.Value {
 
 pub const Id.from_sql := fn(value: queries.Value) -> Result(Id($M), queries.Mismatch) {
     return switch value {
-        case .integer(number) { .value(Id(M).(number)) }
-        case _ { .error(.mismatch) }
+        case .integer(number): { .value(Id(M).(number)) };
+        case _: { .error(.mismatch) };
     };
 };
 
@@ -107,10 +107,10 @@ pub const Class := enum u8 {
 /// `text`, as a `create table` writes it.
 pub const Class.name := fn(class: Class) -> String {
     return switch class {
-        case .integer { "integer" }
-        case .real { "real" }
-        case .text { "text" }
-        case .blob { "blob" }
+        case .integer: { "integer" };
+        case .real: { "real" };
+        case .text: { "text" };
+        case .blob: { "blob" };
     };
 };
 
@@ -353,11 +353,11 @@ limit depth 8
         return .some(.blob);
     }
     return switch meta.kind(F) {
-        case .integer { if F.size <= 8 { .some(.integer) } else { .none } }
-        case .float { if F.size == 4 or F.size == 8 { .some(.real) } else { .none } }
-        case .enum { .some(.text) }
-        case .distinct { class_of(meta.part_types(F)[0]) }
-        case _ { .none }
+        case .integer: { if F.size <= 8 { .some(.integer) } else { .none } };
+        case .float: { if F.size == 4 or F.size == 8 { .some(.real) } else { .none } };
+        case .enum: { .some(.text) };
+        case .distinct: { class_of(meta.part_types(F)[0]) };
+        case _: { .none };
     };
 };
 
@@ -379,10 +379,10 @@ limit depth 8
         return .any;
     }
     return switch meta.kind(F) {
-        case .integer { integer_rule(F) }
-        case .enum { .choices(names_of(F)) }
-        case .distinct { rule_of(meta.part_types(F)[0]) }
-        case _ { .any }
+        case .integer: { integer_rule(F) };
+        case .enum: { .choices(names_of(F)) };
+        case .distinct: { rule_of(meta.part_types(F)[0]) };
+        case _: { .any };
     };
 };
 
@@ -502,10 +502,10 @@ const default_of := fn(value: *$F) -> ?queries.Value {
         return .none;
     };
     let is_written := switch stored {
-        case .real(number) { math.is_finite(number) }
-        case .text(content) { text.find(content, "\0") is .none }
-        case .too_large(_) { false }
-        case _ { true }
+        case .real(number): { math.is_finite(number) };
+        case .text(content): { text.find(content, "\0") is .none };
+        case .too_large(_): { false };
+        case _: { true };
     };
     return if is_written { .some(stored) } else { .none };
 };
@@ -513,22 +513,22 @@ const default_of := fn(value: *$F) -> ?queries.Value {
 /// Writes a default or a bound of a rule as SQL has it.
 pub const literal_write := fn(builder: *mut queries.Builder, value: queries.Value) -> Result(void, arena.OutOfMemory) {
     switch builder.write_literal(value) {
-        case .value(_) {}
-        case .error(.out_of_memory) {
+        case .value(_): {};
+        case .error(.out_of_memory): {
             return .error(.out_of_memory);
-        }
-        case .error(.not_a_literal) {
+        };
+        case .error(.not_a_literal): {
             unreachable("the model's description keeps such a value out");
-        }
+        };
     }
 };
 
 /// Whether the column takes `number`, where it holds integers.
 pub const rule_holds := fn(rule: Rule, number: s64) -> b8 {
     return switch rule {
-        case .range(range) { number >= range.low and number <= range.high }
-        case .character { number >= 0 and number <= 0x10FFFF and (number < 0xD800 or number > 0xDFFF) }
-        case .any, .choices(_) { true }
+        case .range(range): { number >= range.low and number <= range.high };
+        case .character: { number >= 0 and number <= 0x10FFFF and (number < 0xD800 or number > 0xDFFF) };
+        case .any, .choices(_): { true };
     };
 };
 

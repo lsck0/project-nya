@@ -229,21 +229,21 @@ const Recorder.keep := fn(recorder: *mut Recorder, widget: *present.WidgetDraw) 
     let mut kept := *widget;
     kept.label = arena.print(memory, widget.label)!;
     switch &mut kept.content {
-        case .panel(panel) {
+        case .panel(panel): {
             let options := pointed_copy(memory, panel.options)!;
             options.title = arena.print(memory, options.title)!;
             panel.options = options;
-        }
-        case .dropdown(dropdown) {
+        };
+        case .dropdown(dropdown): {
             dropdown.chosen = arena.print(memory, dropdown.chosen)!;
-        }
-        case .field(field) {
+        };
+        case .field(field): {
             field_copy(memory, field)!;
-        }
-        case .color_picker(picker) {
+        };
+        case .color_picker(picker): {
             field_copy(memory, &mut picker.field)!;
-        }
-        case .chart(plot) {
+        };
+        case .chart(plot): {
             let chart := pointed_copy(memory, plot.chart)!;
             let series := memory.copy(chart.series)!;
             for one in series {
@@ -259,17 +259,17 @@ const Recorder.keep := fn(recorder: *mut Recorder, widget: *present.WidgetDraw) 
             chart.marks = marks;
             plot.chart = chart;
             plot.frame = pointed_copy(memory, plot.frame)!;
-        }
-        case .icon(icon) {
+        };
+        case .icon(icon): {
             *icon = pointed_copy(memory, *icon)!;
-        }
-        case .qr(code) {
+        };
+        case .qr(code): {
             *code = pointed_copy(memory, *code)!;
-        }
-        case .menu_item(item) {
+        };
+        case .menu_item(item): {
             item.hint = arena.print(memory, item.hint)!;
-        }
-        case .upload(upload) {
+        };
+        case .upload(upload): {
             // It was one, so its copy is.
             let .value(action) := url.parse_target(arena.print(memory, f"{upload.action}")!) else {
                 unreachable;
@@ -277,28 +277,28 @@ const Recorder.keep := fn(recorder: *mut Recorder, widget: *present.WidgetDraw) 
             upload.action = action;
             upload.return_to = arena.print(memory, upload.return_to)!;
             upload.accept = arena.print(memory, upload.accept)!;
-        }
-        case .radial(radial) {
+        };
+        case .radial(radial): {
             let items := memory.copy(radial.items)!;
             for item in items {
                 *item = arena.print(memory, *item)!;
             }
             radial.items = items;
-        }
-        case .meter(meter) {
+        };
+        case .meter(meter): {
             meter.value = arena.print(memory, meter.value)!;
-        }
-        case .heat(heat) {
+        };
+        case .heat(heat): {
             heat.samples = memory.copy(heat.samples)!;
-        }
-        case .pair(pair) {
+        };
+        case .pair(pair): {
             pair.value = arena.print(memory, pair.value)!;
             pair.unit = arena.print(memory, pair.unit)!;
-        }
-        case .scrim, .page, .label, .button, .selectable, .toggle, .slider, .radio, .section, .chrome, .grip, .scrollbar {
-        }
-        case .rule, .stripe, .underline, .row, .header, .segment, .tag {
-        }
+        };
+        case .scrim, .page, .label, .button, .selectable, .toggle, .slider, .radio, .section, .chrome, .grip, .scrollbar: {
+        };
+        case .rule, .stripe, .underline, .row, .header, .segment, .tag: {
+        };
     }
     recorder.room[recorder.count] = kept;
     recorder.count += 1;

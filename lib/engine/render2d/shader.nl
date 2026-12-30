@@ -130,21 +130,21 @@ const built_in_fragment := fn(
     let mut texel: f32x4 = .{ 1.0, 1.0, 1.0, 1.0 };
     if kind != 0 {
         texel = switch (input.kind >> 4) & 3 {
-            case 0 { first.sample_level(input.uv, texture_level(first.size(), across, down)) }
-            case 1 { second.sample_level(input.uv, texture_level(second.size(), across, down)) }
-            case 2 { third.sample_level(input.uv, texture_level(third.size(), across, down)) }
-            case _ { fourth.sample_level(input.uv, texture_level(fourth.size(), across, down)) }
+            case 0: { first.sample_level(input.uv, texture_level(first.size(), across, down)) };
+            case 1: { second.sample_level(input.uv, texture_level(second.size(), across, down)) };
+            case 2: { third.sample_level(input.uv, texture_level(third.size(), across, down)) };
+            case _: { fourth.sample_level(input.uv, texture_level(fourth.size(), across, down)) };
         };
     }
     return .{
         color = switch kind {
-            case 0 { input.color }
-            case 1 { texel * input.color }
-            case 2 { input.color * texel.x }
-            case _ {
+            case 0: { input.color };
+            case 1: { texel * input.color };
+            case 2: { input.color * texel.x };
+            case _: {
                 let smoothing := convert.round_nearest(f32, input.kind >> 16) / 65535.0;
                 input.color * gpu.smoothstep(0.5 - smoothing, 0.5 + smoothing, texel.x)
-            }
+            };
         },
     };
 };

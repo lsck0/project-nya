@@ -408,11 +408,11 @@ const Stream.fill := fn(stream: *mut Stream) -> b8 {
     }
     let out := queue.next(PIECE_FRAMES);
     let frames := switch stream.decoder.read(out) {
-        case .value(got) { got }
-        case .error(failure) {
+        case .value(got): { got };
+        case .error(failure): {
             stream.fail(failure);
             return false;
-        }
+        };
     };
     if frames == 0 {
         return stream.come_round();
@@ -448,11 +448,11 @@ const Stream.come_round := fn(stream: *mut Stream) -> b8 {
         return false;
     }
     let again := switch Decoder.open(stream.bytes) {
-        case .value(decoder) { decoder }
-        case .error(failure) {
+        case .value(decoder): { decoder };
+        case .error(failure): {
             stream.fail(failure);
             return false;
-        }
+        };
     };
     stream.decoder.close();
     stream.decoder = again;

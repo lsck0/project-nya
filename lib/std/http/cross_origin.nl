@@ -121,8 +121,8 @@ pub const CrossOrigin.text := fn(policy: *CrossOrigin) -> CrossOriginText {
 
 const joined_once := fn(names: Slice(*String)) -> String {
     return switch text.join(meta.arena(), names, ", ") {
-        case .value(joined) { joined }
-        case .error(_) { meta.trap(.out_of_memory, "no memory to describe the routes") }
+        case .value(joined): { joined };
+        case .error(_): { meta.trap(.out_of_memory, "no memory to describe the routes") };
     };
 };
 
@@ -256,8 +256,8 @@ const cross_site_reason := fn(exchange: *http.Exchange) -> ?String {
 pub const last_of := fn(list_text: String) -> String {
     return text.trim(
         switch text.find_last(list_text, ",") {
-            case .some(at) { list_text[at + 1..] }
-            case .none { list_text }
+            case .some(at): { list_text[at + 1..] };
+            case .none: { list_text };
         },
     );
 };

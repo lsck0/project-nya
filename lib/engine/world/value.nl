@@ -60,23 +60,23 @@ limit depth 64
         return is_made_plain(meta.argument_types(T)[0], is_in_run);
     }
     return switch meta.kind(T) {
-        case .integer, .float, .boolean, .vector, .enum { true }
-        case .struct, .tuple {
+        case .integer, .float, .boolean, .vector, .enum: { true };
+        case .struct, .tuple: {
             let mut plain := true;
             unroll for field in meta.fields(T) {
                 plain = plain and is_made_plain(field.type, is_in_run);
             }
             plain
-        }
-        case .union {
+        };
+        case .union: {
             let mut plain := true;
             unroll for variant in meta.variants(T) {
                 plain = plain and (variant.type == void or is_made_plain(variant.type, is_in_run));
             }
             plain
-        }
-        case .array, .distinct { is_made_plain(meta.part_types(T)[0], is_in_run) }
-        case _ { false }
+        };
+        case .array, .distinct: { is_made_plain(meta.part_types(T)[0], is_in_run) };
+        case _: { false };
     };
 };
 
@@ -100,28 +100,28 @@ limit depth 64
         return;
     }
     switch meta.kind(T) {
-        case .integer {
+        case .integer: {
             hasher.write_word(convert.truncate(u64, *item));
             if T.bits > 64 {
                 hasher.write_word(convert.truncate(u64, *item >> 64));
             }
-        }
-        case .boolean { hasher.write_word(if *item { 1 } else { 0 }); }
-        case .float { hasher.write_word(float_bits(*item)); }
-        case .enum { hasher.write_word(convert.truncate(u64, meta.enum_value(*item))); }
-        case .vector, .array {
+        };
+        case .boolean: { hasher.write_word(if *item { 1 } else { 0 }); };
+        case .float: { hasher.write_word(float_bits(*item)); };
+        case .enum: { hasher.write_word(convert.truncate(u64, meta.enum_value(*item))); };
+        case .vector, .array: {
             for index in 0 .. T.count {
                 let part := (*item)[index];
                 digest(hasher, &part);
             }
-        }
-        case .struct, .tuple {
+        };
+        case .struct, .tuple: {
             unroll for field in meta.fields(T) {
                 let part := meta.field_get(*item, field);
                 digest(hasher, &part);
             }
-        }
-        case .union {
+        };
+        case .union: {
             hasher.write_word(convert.truncate(u64, meta.enum_value(meta.variant(*item))));
             unroll for variant in meta.variants(T) {
                 if variant.type != void {
@@ -130,12 +130,12 @@ limit depth 64
                     }
                 }
             }
-        }
-        case .distinct {
+        };
+        case .distinct: {
             let base := meta.part_types(T)[0].(*item);
             digest(hasher, &base);
-        }
-        case _ {}
+        };
+        case _: {};
     }
 };
 
@@ -160,8 +160,8 @@ limit depth 64
         return same;
     }
     return switch meta.kind(T) {
-        case .float { float_bits(*left) == float_bits(*right) }
-        case .vector, .array {
+        case .float: { float_bits(*left) == float_bits(*right) };
+        case .vector, .array: {
             let mut same := true;
             for index in 0 .. T.count {
                 let part_left := (*left)[index];
@@ -169,8 +169,8 @@ limit depth 64
                 same = same and is_same(&part_left, &part_right);
             }
             same
-        }
-        case .struct, .tuple {
+        };
+        case .struct, .tuple: {
             let mut same := true;
             unroll for field in meta.fields(T) {
                 let part_left := meta.field_get(*left, field);
@@ -178,14 +178,14 @@ limit depth 64
                 same = same and is_same(&part_left, &part_right);
             }
             same
-        }
-        case .union { variants_are_same(left, right) }
-        case .distinct {
+        };
+        case .union: { variants_are_same(left, right) };
+        case .distinct: {
             let base_left := meta.part_types(T)[0].(*left);
             let base_right := meta.part_types(T)[0].(*right);
             is_same(&base_left, &base_right)
-        }
-        case _ { *left == *right }
+        };
+        case _: { *left == *right };
     };
 };
 
@@ -235,18 +235,18 @@ limit depth 64
         return changed;
     }
     switch meta.kind(T) {
-        case .struct, .tuple {
+        case .struct, .tuple: {
             unroll for field in meta.fields(T) {
                 let part := meta.field_get(item, field);
                 meta.field_set(&mut changed, field, handles_replace(part, E, state, replace, lost));
             }
-        }
-        case .array {
+        };
+        case .array: {
             for index in 0 .. T.count {
                 changed[index] = handles_replace(item[index], E, state, replace, lost);
             }
-        }
-        case .union {
+        };
+        case .union: {
             unroll for variant in meta.variants(T) {
                 if variant.type != void {
                     if let .some(payload) := meta.variant_get(&item, variant) {
@@ -255,11 +255,11 @@ limit depth 64
                     }
                 }
             }
-        }
-        case .distinct {
+        };
+        case .distinct: {
             changed = T.(handles_replace(meta.part_types(T)[0].(item), E, state, replace, lost));
-        }
-        case _ {}
+        };
+        case _: {};
     }
     return changed;
 };
@@ -277,18 +277,18 @@ limit depth 64
     }
     let mut holds := false;
     switch meta.kind(T) {
-        case .struct, .tuple {
+        case .struct, .tuple: {
             unroll for field in meta.fields(T) {
                 holds = holds or holds_handle(field.type, E);
             }
-        }
-        case .union {
+        };
+        case .union: {
             unroll for variant in meta.variants(T) {
                 holds = holds or (variant.type != void and holds_handle(variant.type, E));
             }
-        }
-        case .array, .distinct { holds = holds_handle(meta.part_types(T)[0], E); }
-        case _ {}
+        };
+        case .array, .distinct: { holds = holds_handle(meta.part_types(T)[0], E); };
+        case _: {};
     }
     return holds;
 };
@@ -314,18 +314,18 @@ limit depth 64
     }
     let mut holds := false;
     switch meta.kind(T) {
-        case .struct, .tuple {
+        case .struct, .tuple: {
             unroll for field in meta.fields(T) {
                 holds = holds or holds_handle_of_other(field.type, E);
             }
-        }
-        case .union {
+        };
+        case .union: {
             unroll for variant in meta.variants(T) {
                 holds = holds or (variant.type != void and holds_handle_of_other(variant.type, E));
             }
-        }
-        case .array, .distinct { holds = holds_handle_of_other(meta.part_types(T)[0], E); }
-        case _ {}
+        };
+        case .array, .distinct: { holds = holds_handle_of_other(meta.part_types(T)[0], E); };
+        case _: {};
     }
     return holds;
 };

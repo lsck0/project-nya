@@ -141,10 +141,10 @@ const Edge.arc_fill := fn(edge: *mut Edge) {
 /// A point of the top left corner's arc at another corner, which is a quarter turn clockwise from the one before.
 const arc_turned := fn(point: f32x2, corner: u32) -> f32x2 {
     return switch corner {
-        case 0 { point }
-        case 1 { .{ -point.y, point.x } }
-        case 2 { .{ -point.x, -point.y } }
-        case _ { .{ point.y, -point.x } }
+        case 0: { point };
+        case 1: { .{ -point.y, point.x } };
+        case 2: { .{ -point.x, -point.y } };
+        case _: { .{ point.y, -point.x } };
     };
 };
 

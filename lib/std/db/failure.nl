@@ -78,9 +78,9 @@ pub const Error := union {
 pub const Error.failure := fn(problem: *Error) -> ?*Failure {
     return switch problem {
         case .not_found(found), .refused(found), .busy(found), .wrong_key(found), .corrupt(found), .disk_full(found),
-            .failed_io(found), .invalid(found), .stopped(found) { found }
-        case .constraint(broken) { &broken.failure }
-        case .out_of_memory { .none }
+            .failed_io(found), .invalid(found), .stopped(found): { found };
+        case .constraint(broken): { &broken.failure };
+        case .out_of_memory: { .none };
     };
 };
 
@@ -163,8 +163,8 @@ pub const text_of := fn(pointer: ?*u8) -> String {
         return "";
     };
     return switch text.from_c(start) {
-        case .value(whole) { whole }
-        case .error(.invalid_utf8(count)) { .{ start, count } }
+        case .value(whole): { whole };
+        case .error(.invalid_utf8(count)): { .{ start, count } };
     };
 };
 

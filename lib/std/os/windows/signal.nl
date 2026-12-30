@@ -38,10 +38,10 @@ const process_exit: fn(exit_code: u32) -> noreturn;
 @c_export("nya_console_handler")
 const handler := fn(event: u32) -> s32 {
     let signal: signals.Signal = switch event {
-        case CONTROL_C, CONTROL_BREAK { .interrupt }
-        case CONTROL_CLOSE { .terminate }
-        case CONTROL_LOGOFF, CONTROL_SHUTDOWN { .hangup }
-        case _ { return 0; }
+        case CONTROL_C, CONTROL_BREAK: { .interrupt };
+        case CONTROL_CLOSE: { .terminate };
+        case CONTROL_LOGOFF, CONTROL_SHUTDOWN: { .hangup };
+        case _: { return 0; };
     };
     let table := context.platform;
     if table.signals_watched[meta.enum_value(signal)].load(.acquire) == 0 {
@@ -87,8 +87,8 @@ const take := fn(table: *platform.Table, signal: signals.Signal) -> b8 {
     let mut count := pending.load(.acquire);
     while count > 0 limit none {
         switch pending.compare_exchange(count, count - 1, .acquire_release) {
-            case .value(_) { return true; }
-            case .error(found) { count = found; }
+            case .value(_): { return true; };
+            case .error(found): { count = found; };
         }
     }
     return false;

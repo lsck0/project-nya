@@ -376,7 +376,7 @@ const PARSE_WORDS: &[&str] = &[
     "let mut total: u64 = 0;\n",
     "const g := fn(item: u32) -> u32 {\n    return item * 2;\n};\n",
     "if a < b { go(); } else { stop(); }\n",
-    "switch shape { case .a(x) { x } case _ {} }\n",
+    "switch shape { case .a(x): { x }; case _: {}; }\n",
     "for value in values |> iter.map(fn(v) v + 1) {\n    total += value;\n}\n",
     "// note\n",
     "const S := struct { a: u32; } requires a > 0;\n",
@@ -1010,7 +1010,7 @@ const CHECK_SOURCE: &str = "scope main;\n\nconst io := scope \"std/io\";\nconst 
     *pair = .{ right = u64.(before.left), left = pair.left };\n    return pair;\n};\n\n\
     const turns := fn(count: u64) -> u64 {\n    let mut turn: u64 = 0;\n    return block:found {\n        \
     loop limit iterations LIMIT {\n            turn = turn + 1;\n            switch turn {\n                \
-    case n if n > count { break found n; }\n                case _ {}\n            }\n        }\n    };\n};\n\n\
+    case n if n > count: { break found n; };\n                case _: {};\n            }\n        }\n    };\n};\n\n\
     const mixed := fn(lanes: f32x4, scale: f32) -> f64 {\n    let mut sum: f64 = 0;\n    \
     defer sum = 0;\n    let turned: f32x2 = .{ scale, lanes.w };\n    let list: f32[2] = .{ 0.5, scale };\n    \
     let cleared := meta.zero(Pair);\n    sum = (lanes.xy * turned).y + list[cleared.right];\n    return sum;\n};\n\n\
@@ -3414,27 +3414,27 @@ const main := fn(builder: *mut build.Builder) {
     let mut anchor: ?meta.Span = .none;
     for message in build.messages(builder, game, wanted) {
         switch message {
-            case .file(file) {
+            case .file(file): {
                 if text.starts_with(file.path, "src/") {
                     anchor = .some(file.span);
                     build.report(builder, meta.Diagnostic.error(file.span, f"message {index}: file {file.path}"));
                     index = index + 1;
                 }
-            }
-            case .declaration(declaration) {
+            };
+            case .declaration(declaration): {
                 if let .some(found) := meta.tag_find(declaration, probe.Probe) {
                     let reported := f"message {index}: declaration {found.name}";
                     build.report(builder, meta.Diagnostic.error(declaration.span, reported));
                     index = index + 1;
                 }
-            }
-            case .checked {
+            };
+            case .checked: {
                 if let .some(span) := anchor {
                     build.report(builder, meta.Diagnostic.error(span, f"message {index}: checked"));
                     index = index + 1;
                 }
-            }
-            case _ {}
+            };
+            case _: {};
         }
     }
 };
@@ -3531,7 +3531,7 @@ const main := fn(builder: *mut build.Builder) {
     let mut checked_count: u64 = 0;
     for message in build.messages(builder, game) {
         switch message {
-            case .file(file) {
+            case .file(file): {
                 if text.starts_with(file.path, "src/") {
                     anchor = .some(file.span);
                 }
@@ -3539,8 +3539,8 @@ const main := fn(builder: *mut build.Builder) {
                     build.report(builder, meta.Diagnostic.error(file.span, f"message {index}: file {file.path}"));
                     index = index + 1;
                 }
-            }
-            case .checked {
+            };
+            case .checked: {
                 checked_count = checked_count + 1;
                 if let .some(span) := anchor {
                     build.report(builder, meta.Diagnostic.error(span, f"message {index}: checked"));
@@ -3549,8 +3549,8 @@ const main := fn(builder: *mut build.Builder) {
                 if checked_count == 1 {
                     build.add_scope(builder, "generated/bindings", meta.scope_make(.{ ("answer", 42) }));
                 }
-            }
-            case _ {}
+            };
+            case _: {};
         }
     }
 };

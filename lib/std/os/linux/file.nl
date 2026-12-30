@@ -17,12 +17,12 @@ pub const APPEND: u32 = 0o2000;
 
 const CLOSE_ON_EXECUTE: u32 = 0o2000000;
 const DIRECTORY_ONLY: u32 = switch build.target.arch {
-    case .aarch64 { 0o40000 }
-    case _ { 0o200000 }
+    case .aarch64: { 0o40000 };
+    case _: { 0o200000 };
 };
 const FOLLOW_NOT: u32 = switch build.target.arch {
-    case .aarch64 { 0o100000 }
-    case _ { 0o400000 }
+    case .aarch64: { 0o100000 };
+    case _: { 0o400000 };
 };
 
 const WORKING_DIRECTORY: s32 = -100;
@@ -609,9 +609,9 @@ pub const Listing.close := fn(listing: *mut Listing) {
 
 const is_self_or_parent := fn(name: Slice(*u8)) -> b8 {
     return switch name.count {
-        case 1 { name[0] == DOT }
-        case 2 { name[0] == DOT and name[1] == DOT }
-        case _ { false }
+        case 1: { name[0] == DOT };
+        case 2: { name[0] == DOT and name[1] == DOT };
+        case _: { false };
     };
 };
 
@@ -647,10 +647,10 @@ pub const tree_remove := fn(path: String) -> Result(void, code.Refused) {
     let mut room := meta.unwritten(PathRoom);
     let root_path := path_write(&mut room, path[..end])!;
     let root := switch open_at(WORKING_DIRECTORY, root_path, READ | DIRECTORY_ONLY | FOLLOW_NOT, 0) {
-        case .value(opened) { opened }
-        case .error(.refused(number)) {
+        case .value(opened): { opened };
+        case .error(.refused(number)): {
             return .error(.refused(if number == code.LINK_LOOP { code.INVALID } else { number }));
-        }
+        };
     };
     let emptied := directory_empty(root, 0);
     let removed := directory_remove(WORKING_DIRECTORY, root_path);
@@ -671,19 +671,19 @@ limit depth TREE_DEPTH_MAX
     let mut first: Result(void, code.Refused) = .value(.{});
     loop limit none {
         switch listing.next() {
-            case .value(.some(name)) {
+            case .value(.some(name)): {
                 let removed := entry_remove(dirfd(listing.stream), name.start, depth + 1);
                 if first is .value(_) {
                     first = removed;
                 }
-            }
-            case .value(.none) {
+            };
+            case .value(.none): {
                 return first;
-            }
-            case .error(refused) {
+            };
+            case .error(refused): {
                 first!;
                 return .error(refused);
-            }
+            };
         }
     }
 };
@@ -702,14 +702,14 @@ limit depth TREE_DEPTH_MAX
         return .error(.refused(code.INVALID));
     }
     let child := switch open_at(parent, name, READ | DIRECTORY_ONLY | FOLLOW_NOT, 0) {
-        case .value(opened) { opened }
-        case .error(.refused(refused)) {
+        case .value(opened): { opened };
+        case .error(.refused(refused)): {
             // Swapped for a link or a file since the first try, so it goes as what it is now.
             if refused == code.LINK_LOOP or refused == code.NOT_DIRECTORY {
                 return code.done(unlinkat(parent, name, 0));
             }
             return .error(.refused(refused));
-        }
+        };
     };
     let emptied := directory_empty(child, depth);
     let removed := directory_remove(parent, name);

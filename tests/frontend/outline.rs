@@ -272,8 +272,8 @@ fn a_mistake_in_std_core_is_reported_where_a_program_uses_it() {
 #[test]
 fn a_mistake_in_a_form_of_an_imported_std_file_is_reported_where_a_program_uses_it() {
     let form = "\nconst meta := scope \"std/meta\";\n\npub const (retry _ {_}) := fn(count: b8, $body: meta.Code) -> \
-                meta.Code {\n    return quote {\n        switch $count {\n            case true { $body }\n            \
-                case false {}\n        }\n    };\n};\n";
+                meta.Code {\n    return quote {\n        switch $count {\n            case true: { $body };\n            \
+                case false: {};\n        }\n    };\n};\n";
     let used = program_calling("println").replace("};\n", "    retry true { }\n};\n");
     for (added, place) in [
         (form.to_owned(), None),

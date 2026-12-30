@@ -68,8 +68,8 @@ pub const Bound.to_f64 := fn(bound: Bound) -> f64 {
 pub const Bound.format := fn(bound: *Bound, out: *mut io.Writer, options: text.Options) -> Result(void, error.Error) {
     _ = options;
     switch *bound {
-        case .whole(whole) { whole.format(out, .{})!; }
-        case .real(real) { real.format(out, .{})!; }
+        case .whole(whole): { whole.format(out, .{})!; };
+        case .real(real): { real.format(out, .{})!; };
     }
 };
 
@@ -77,8 +77,8 @@ const Bound.rounded := fn(bound: Bound, F: type) -> F
 requires meta.kind(F) is .float
 {
     return switch bound {
-        case .whole(whole) { convert.round_nearest(F, whole) }
-        case .real(real) { convert.round_nearest(F, real) }
+        case .whole(whole): { convert.round_nearest(F, whole) };
+        case .real(real): { convert.round_nearest(F, real) };
     };
 };
 
@@ -503,12 +503,12 @@ const order := fn(number: $N, bound: Bound) -> Order {
         return if number < near { .less } else if number > near { .greater } else { .equal };
     } else {
         return switch bound {
-            case .whole(whole) { whole_order(number, whole, whole > 0) }
-            case .real(real) {
+            case .whole(whole): { whole_order(number, whole, whole > 0) };
+            case .real(real): {
                 let floor := math.floor(real);
                 let found := whole_order(number, floor, real > 0.0);
                 if found == .equal and real > floor { .less } else { found }
-            }
+            };
         };
     }
 };
@@ -550,7 +550,7 @@ limit depth DEPTH_MAX
 /// The first whole number on the allowed side of `bound`.
 const whole_nearest := fn(T: type, bound: Bound, is_upward: b8) -> T {
     return switch bound {
-        case .whole(whole) { convert.saturate(T, whole) }
-        case .real(real) { convert.saturate(T, if is_upward { math.ceil(real) } else { math.floor(real) }) }
+        case .whole(whole): { convert.saturate(T, whole) };
+        case .real(real): { convert.saturate(T, if is_upward { math.ceil(real) } else { math.floor(real) }) };
     };
 };

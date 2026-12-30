@@ -958,12 +958,12 @@ pub const Memo.get := fn(memo: *mut Memo($A, $B, $function), item: A, site: meta
     memo.listed.add(MEMO_MISSES);
     let answer := @trace("std.iter.memoize.miss") { function(item) };
     return switch memo.keep(item, answer, site) {
-        case .value(kept) { kept }
-        case .error(_) {
+        case .value(kept): { kept };
+        case .error(_): {
             memo.numbers.refused += 1;
             memo.listed.add(MEMO_REFUSED);
             answer
-        }
+        };
     };
 };
 

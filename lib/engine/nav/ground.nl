@@ -515,13 +515,13 @@ pub const RouteRefusal.format := fn(
     _: text.Options,
 ) -> Result(void, error.Error) {
     switch *refusal {
-        case .start_off_ground(point) { out.write(f"no ground is near the start {point}")!; }
-        case .goal_off_ground(point) { out.write(f"no ground is near the goal {point}")!; }
-        case .islands_apart(islands) {
+        case .start_off_ground(point): { out.write(f"no ground is near the start {point}")!; };
+        case .goal_off_ground(point): { out.write(f"no ground is near the goal {point}")!; };
+        case .islands_apart(islands): {
             out.write(f"the start is on island {islands.start} and the goal on island {islands.goal}")!;
-        }
-        case .refused(why) { out.write(f"{why}")!; }
-        case .out_of_memory { out.write("there is no memory for the route")!; }
+        };
+        case .refused(why): { out.write(f"{why}")!; };
+        case .out_of_memory: { out.write("there is no memory for the route")!; };
     }
 };
 
@@ -585,10 +585,10 @@ const Ground.route_find := fn(
     defer scratch.scope_end(mark);
     let found := ground.search.path(scratch, start, goal);
     let cells := switch found {
-        case .value(path) { path.cells }
-        case .error(refusal) {
+        case .value(path): { path.cells };
+        case .error(refusal): {
             return .error(.refused(refusal));
-        }
+        };
     };
     return .value(.{ corners = ground.string_pull(memory, cells, from, end)!, is_partial = not is_joined });
 };

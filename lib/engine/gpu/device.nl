@@ -141,8 +141,8 @@ pub const SamplerOptions := struct {
 
 const compare_is_same := fn(left: ?sdl.SDL_GPUCompareOp, right: ?sdl.SDL_GPUCompareOp) -> b8 {
     return switch left {
-        case .some(comparison) { if let .some(other) := right { comparison == other } else { false } }
-        case .none { right is .none }
+        case .some(comparison): { if let .some(other) := right { comparison == other } else { false } };
+        case .none: { right is .none };
     };
 };
 
@@ -359,11 +359,11 @@ pub const Device.open := fn(
         frames_in_flight = chosen.frames_in_flight,
     };
     let raw := switch table.device_open(request) {
-        case .value(opened) { opened }
-        case .error(refusal) {
+        case .value(opened): { opened };
+        case .error(refusal): {
             open_failure_explain(&refusal);
             return .error(refusal);
-        }
+        };
     };
     defer(.error) {
         if let .some(gpu) := raw {
@@ -432,8 +432,8 @@ const sdl_words := fn(pointer: ?*u8) -> String {
         return "unknown";
     };
     return switch text.from_c(start) {
-        case .value(words) { words }
-        case .error(_) { "not UTF-8" }
+        case .value(words): { words };
+        case .error(_): { "not UTF-8" };
     };
 };
 
@@ -519,8 +519,8 @@ pub const Device.commands_acquire := fn(device: *mut Device) -> Result(?*mut sdl
     }
     let table := &mut context.gpu.table;
     return switch table.commands_acquire(device.raw) {
-        case .value(commands) { .value(commands) }
-        case .error(refusal) { .error(device.refused(refusal)) }
+        case .value(commands): { .value(commands) };
+        case .error(refusal): { .error(device.refused(refusal)) };
     };
 };
 
@@ -531,8 +531,8 @@ pub const Device.swapchain_acquire := fn(
 ) -> Result(tables.Swapchain, Refused) {
     let table := &mut context.gpu.table;
     return switch table.swapchain_acquire(commands, view.raw) {
-        case .value(taken) { .value(taken) }
-        case .error(refusal) { .error(device.refused(refusal)) }
+        case .value(taken): { .value(taken) };
+        case .error(refusal): { .error(device.refused(refusal)) };
     };
 };
 
@@ -544,8 +544,8 @@ pub const Device.submit := fn(
 ) -> Result(?*mut sdl.SDL_GPUFence, Refused) {
     let table := &mut context.gpu.table;
     return switch table.submit(commands, fenced) {
-        case .value(fence) { .value(fence) }
-        case .error(refusal) { .error(device.refused(refusal)) }
+        case .value(fence): { .value(fence) };
+        case .error(refusal): { .error(device.refused(refusal)) };
     };
 };
 
@@ -726,9 +726,9 @@ const Device.release_now := fn(device: *mut Device, retired: Retired) {
         return;
     };
     switch retired {
-        case .texture(raw) { sdl.SDL_ReleaseGPUTexture(gpu, raw); }
-        case .buffer(raw) { sdl.SDL_ReleaseGPUBuffer(gpu, raw); }
-        case .transfer(raw) { sdl.SDL_ReleaseGPUTransferBuffer(gpu, raw); }
+        case .texture(raw): { sdl.SDL_ReleaseGPUTexture(gpu, raw); };
+        case .buffer(raw): { sdl.SDL_ReleaseGPUBuffer(gpu, raw); };
+        case .transfer(raw): { sdl.SDL_ReleaseGPUTransferBuffer(gpu, raw); };
     }
 };
 
@@ -774,17 +774,17 @@ pub const Device.sampler := fn(device: *mut Device, options: SamplerOptions) -> 
         }
     }
     let address := switch options.address {
-        case .clamp { sdl.SDL_GPU_SAMPLERADDRESSMODE_CLAMP_TO_EDGE }
-        case .repeat { sdl.SDL_GPU_SAMPLERADDRESSMODE_REPEAT }
-        case .mirror { sdl.SDL_GPU_SAMPLERADDRESSMODE_MIRRORED_REPEAT }
+        case .clamp: { sdl.SDL_GPU_SAMPLERADDRESSMODE_CLAMP_TO_EDGE };
+        case .repeat: { sdl.SDL_GPU_SAMPLERADDRESSMODE_REPEAT };
+        case .mirror: { sdl.SDL_GPU_SAMPLERADDRESSMODE_MIRRORED_REPEAT };
     };
     let filter := filter_raw(options.filter);
     let mut information := meta.zero(sdl.SDL_GPUSamplerCreateInfo);
     information.min_filter = filter;
     information.mag_filter = filter;
     information.mipmap_mode = switch options.level_filter {
-        case .linear { sdl.SDL_GPU_SAMPLERMIPMAPMODE_LINEAR }
-        case .nearest { sdl.SDL_GPU_SAMPLERMIPMAPMODE_NEAREST }
+        case .linear: { sdl.SDL_GPU_SAMPLERMIPMAPMODE_LINEAR };
+        case .nearest: { sdl.SDL_GPU_SAMPLERMIPMAPMODE_NEAREST };
     };
     information.address_mode_u = address;
     information.address_mode_v = address;
@@ -799,8 +799,8 @@ pub const Device.sampler := fn(device: *mut Device, options: SamplerOptions) -> 
     let table := &mut context.gpu.table;
     let mut entry: SamplerEntry = .{ options, raw = .none, asked_at = device.frames };
     switch table.sampler_create(device.raw, &information) {
-        case .value(made) { entry.raw = made; }
-        case .error(refusal) {
+        case .value(made): { entry.raw = made; };
+        case .error(refusal): {
             entry.is_refused = true;
             if known is .none {
                 log.error(
@@ -808,7 +808,7 @@ pub const Device.sampler := fn(device: *mut Device, options: SamplerOptions) -> 
                     .{ reason = refusal.reason },
                 );
             }
-        }
+        };
     }
     if let .some(index) := known {
         device.samplers[index] = entry;
@@ -833,8 +833,8 @@ const Device.sampler_alike := fn(device: *Device, compare: ?sdl.SDL_GPUCompareOp
 
 pub const filter_raw := fn(filter: Filter) -> sdl.SDL_GPUFilter {
     return switch filter {
-        case .linear { sdl.SDL_GPU_FILTER_LINEAR }
-        case .nearest { sdl.SDL_GPU_FILTER_NEAREST }
+        case .linear: { sdl.SDL_GPU_FILTER_LINEAR };
+        case .nearest: { sdl.SDL_GPU_FILTER_NEAREST };
     };
 };
 
@@ -880,11 +880,11 @@ pub const Device.texture_reserve := fn(
     let object := context.live.open(&TEXTURE, name, site);
     let entry: TextureEntry = .{ name = Label.of(name), purpose = device.purpose, object };
     return switch device.textures.insert(entry, site) {
-        case .value(made) { .value(made) }
-        case .error(full) {
+        case .value(made): { .value(made) };
+        case .error(full): {
             context.live.close(object);
             .error(full)
-        }
+        };
     };
 };
 
@@ -908,8 +908,8 @@ pub const Device.texture_fill := fn(
     let entry := &mut device.textures[texture];
     let table := &mut context.gpu.table;
     let raw := switch table.texture_create(device.raw, &information) {
-        case .value(made) { made }
-        case .error(refusal) {
+        case .value(made): { made };
+        case .error(refusal): {
             log.error(
                 "a texture was refused",
                 .{
@@ -920,7 +920,7 @@ pub const Device.texture_fill := fn(
                 },
             );
             return .error(refusal);
-        }
+        };
     };
     if device.has_names and let .some(gpu) := device.raw and let .some(made) := raw {
         sdl.SDL_SetGPUTextureName(gpu, made, entry.name.c_text());
@@ -1139,11 +1139,11 @@ requires options.size > 0
     information.size = options.size;
     let table := &mut context.gpu.table;
     let raw := switch table.buffer_create(device.raw, &information) {
-        case .value(made) { made }
-        case .error(refusal) {
+        case .value(made): { made };
+        case .error(refusal): {
             log.error("a buffer was refused", .{ buffer = options.name, size = options.size, reason = refusal.reason });
             return .error(refusal);
-        }
+        };
     };
     let name := Label.of(options.name);
     if device.has_names and let .some(gpu) := device.raw and let .some(made) := raw {
@@ -1160,18 +1160,18 @@ requires options.size > 0
         object,
     };
     switch device.buffers.insert(entry, site) {
-        case .value(made) {
+        case .value(made): {
             device.numbers.created += 1;
             device.numbers.buffer_bytes += options.size;
             return .value(made);
-        }
-        case .error(full) {
+        };
+        case .error(full): {
             context.live.close(object);
             if let .some(made) := raw {
                 device.release_now(.buffer(made));
             }
             return .error(full);
-        }
+        };
     }
 };
 
@@ -1380,11 +1380,11 @@ const Copy.part_end := fn(copy: *mut Copy) {
     device.unframed_add(copy.bytes);
     copy.bytes = 0;
     switch device.commands_acquire() {
-        case .value(next) {
+        case .value(next): {
             copy.commands = next;
             copy.pass_begin();
-        }
-        case .error(refusal) { copy.failure = .some(refusal); }
+        };
+        case .error(refusal): { copy.failure = .some(refusal); };
     }
 };
 
@@ -1547,13 +1547,13 @@ pub const Device.pipeline_create := fn(
     device.shader_refusal_drop(shaders);
     entry.object = context.live.open(&PIPELINE, name, site);
     return switch device.pipelines.insert(entry, site) {
-        case .value(made) { .value(made) }
-        case .error(full) {
+        case .value(made): { .value(made) };
+        case .error(full): {
             context.live.close(entry.object);
             entry.raw_release(device.raw);
             device.shader_refuse(shaders, name, &.{ operation = .pipeline_create, reason = "out of memory" });
             .error(full)
-        }
+        };
     };
 };
 
@@ -1645,11 +1645,11 @@ pub const Device.compute_pipeline_create := fn(
         return .error(.{ operation = .compute_pipeline_create, reason = "the device has no compute" });
     }
     let raw := switch pipelines.compute_make(device.raw, shader) {
-        case .value(made) { made }
-        case .error(refusal) {
+        case .value(made): { made };
+        case .error(refusal): {
             log.error("a compute shader was refused", .{ pipeline = called, reason = refusal.reason });
             return .error(refusal);
-        }
+        };
     };
     let object := context.live.open(&COMPUTE_PIPELINE, called, site);
     return .value(
@@ -1713,15 +1713,15 @@ pub const Device.shaders_refresh := fn(device: *mut Device) {
         }
         entry.key = entry.shader.key;
         switch pipelines.compute_make(device.raw, entry.shader) {
-            case .value(made) {
+            case .value(made): {
                 if let .some(gpu) := device.raw and let .some(old) := entry.raw {
                     sdl.SDL_ReleaseGPUComputePipeline(gpu, old);
                 }
                 entry.raw = made;
                 entry.made = *entry.shader;
                 log.info("a pipeline was made anew for its changed shader", .{ pipeline = entry.name.text() });
-            }
-            case .error(refusal) { refresh_refused(entry.object, entry.name.text(), &refusal); }
+            };
+            case .error(refusal): { refresh_refused(entry.object, entry.name.text(), &refusal); };
         }
     }
 };

@@ -117,23 +117,23 @@ limit depth DEPTH_MAX + 1
     }
     let bits := convert.exact(u32, meta.size_of(T) * 8);
     return switch meta.kind(T) {
-        case .integer { .integer(.{ bits, is_signed = meta.type_info(T).name[0 .. 1] == "s" }) }
-        case .float { .number(.{ bits }) }
-        case .array {
+        case .integer: { .integer(.{ bits, is_signed = meta.type_info(T).name[0 .. 1] == "s" }) };
+        case .float: { .number(.{ bits }) };
+        case .array: {
             let item := kept(describe(meta.part_types(T)[0], above));
             .list(.{ item, count = .some(meta.size_of(T) / meta.size_of(meta.part_types(T)[0])), is_unique = false })
-        }
-        case .distinct { describe(meta.part_types(T)[0], above) }
-        case .pointer { describe(meta.element_of(T), above) }
-        case .enum { .choice(names_of(T)) }
-        case .union { .alternative(
+        };
+        case .distinct: { describe(meta.part_types(T)[0], above) };
+        case .pointer: { describe(meta.element_of(T), above) };
+        case .enum: { .choice(names_of(T)) };
+        case .union: { .alternative(
             .{ symbol = symbol_of(T), name = short_name(T), variants = variants_of(T, inside.items) },
-        ) }
-        case .struct {
+        ) };
+        case .struct: {
             let properties := properties_of(T, inside.items);
             .record(.{ symbol = symbol_of(T), name = short_name(T), documentation = meta.documentation(T), properties })
-        }
-        case _ { .any }
+        };
+        case _: { .any };
     };
 };
 

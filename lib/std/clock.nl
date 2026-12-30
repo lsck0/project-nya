@@ -48,7 +48,7 @@ pub const Table.elapsed := fn(table: *mut Table) -> time.Duration {
 /// The table of the machine the program runs on, which a program starts with in `context.clock`.
 pub const system := fn() -> Table {
     return switch build.target.os {
-        case .linux, .android {
+        case .linux, .android: {
             .{
                 now = linux_now,
                 now_coarse = linux_now_coarse,
@@ -57,8 +57,8 @@ pub const system := fn() -> Table {
                 sleep = linux_sleep,
                 started = time.nanoseconds(linux.monotonic()),
             }
-        }
-        case .windows {
+        };
+        case .windows: {
             .{
                 now = windows_now,
                 now_coarse = windows_now_coarse,
@@ -67,8 +67,8 @@ pub const system := fn() -> Table {
                 sleep = windows_sleep,
                 started = time.nanoseconds(windows.monotonic()),
             }
-        }
-        case .none, .web { unimplemented("this target has no clock table") }
+        };
+        case .none, .web: { unimplemented("this target has no clock table") };
     };
 };
 

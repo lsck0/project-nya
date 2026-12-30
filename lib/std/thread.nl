@@ -55,8 +55,8 @@ const SPIN_PAUSES_MAX: u32 = 64;
 const LOCK_SPIN_PAUSES_MAX: u32 = 128;
 
 const CROSSES: b8 = switch build.mode {
-    case .test, .fuzz { true }
-    case _ { false }
+    case .test, .fuzz: { true };
+    case _: { false };
 };
 
 /// Tells the table that something is taken, where it wants to know.
@@ -151,7 +151,7 @@ pub const number_next := fn(table: *mut Table) -> u32 {
 /// The table of the machine the program runs on, which a program starts with in `context.threads`.
 pub const system := fn(records: *mut Records) -> Table {
     return switch build.target.os {
-        case .linux, .android {
+        case .linux, .android: {
             .{
                 start = linux_start,
                 join = linux_join,
@@ -163,8 +163,8 @@ pub const system := fn(records: *mut Records) -> Table {
                 number = number_next,
                 records = .some(records),
             }
-        }
-        case .windows {
+        };
+        case .windows: {
             .{
                 start = windows_start,
                 join = windows_join,
@@ -176,8 +176,8 @@ pub const system := fn(records: *mut Records) -> Table {
                 number = number_next,
                 records = .some(records),
             }
-        }
-        case .none, .web { unimplemented("this target has no thread table") }
+        };
+        case .none, .web: { unimplemented("this target has no thread table") };
     };
 };
 
@@ -242,18 +242,18 @@ pub const yield := fn() {
 /// The return addresses of the calling thread, innermost first, in every build, and how many there are.
 pub const stack_read := fn(into: Slice(*mut u64)) -> u64 {
     return switch build.target.os {
-        case .linux, .android { linux.stack_read(into) }
-        case .windows { windows.stack_read(into) }
-        case .none, .web { 0 }
+        case .linux, .android: { linux.stack_read(into) };
+        case .windows: { windows.stack_read(into) };
+        case .none, .web: { 0 };
     };
 };
 
 /// The number the system and its tools know the calling thread by, which `context.thread.index` is not.
 pub const system_id := fn() -> u64 {
     return switch build.target.os {
-        case .linux, .android { linux.id() }
-        case .windows { windows.id() }
-        case .none, .web { context.thread.index }
+        case .linux, .android: { linux.id() };
+        case .windows: { windows.id() };
+        case .none, .web: { context.thread.index };
     };
 };
 
@@ -470,14 +470,14 @@ pub const Record.waits_text := fn(record: *Record, memory: *mut arena.Arena) -> 
         target = f"{found.kind.name} {found.name()} made at {site.file}:{site.line}:{site.column}";
     }
     let words := switch made.wait {
-        case .none, .sleep, .turn { "" }
-        case .lock { if let .some(lock) := record.waiting_lock { lock.words() } else { f"for {target}" } }
-        case .join { f"for the end of {target}" }
-        case .semaphore { f"on {target}" }
-        case .send { f"to send, the queue full, on {target}" }
-        case .receive { f"to receive, the queue empty, on {target}" }
+        case .none, .sleep, .turn: { "" };
+        case .lock: { if let .some(lock) := record.waiting_lock { lock.words() } else { f"for {target}" } };
+        case .join: { f"for the end of {target}" };
+        case .semaphore: { f"on {target}" };
+        case .send: { f"to send, the queue full, on {target}" };
+        case .receive: { f"to receive, the queue empty, on {target}" };
         // One that has not begun is on no thread yet.
-        case .job { if target.count == 0 { "for a job" } else { f"for a job on {target}" } }
+        case .job: { if target.count == 0 { "for a job" } else { f"for a job on {target}" } };
     };
     return arena.print(memory, f"{place} {words}");
 };
@@ -522,9 +522,9 @@ pub const Records.create := fn(memory: *mut arena.Arena, count: u64) -> Result(R
 /// Lets each thread find its record without a search, for the records that last as long as the program.
 pub const Records.slot_open := fn(records: *mut Records) {
     records.slot = switch build.target.os {
-        case .linux, .android { linux.slot_create() }
-        case .windows { windows.slot_create() }
-        case .none, .web { .none }
+        case .linux, .android: { linux.slot_create() };
+        case .windows: { windows.slot_create() };
+        case .none, .web: { .none };
     };
 };
 
@@ -537,9 +537,9 @@ const Records.own_set := fn(records: *Records, record: ?*mut Record) -> b8 {
     };
     let value := if let .some(own) := record { u64.(own.place) + 1 } else { 0 };
     return switch build.target.os {
-        case .linux, .android { linux.slot_set(slot, value) }
-        case .windows { windows.slot_set(slot, value) }
-        case .none, .web { false }
+        case .linux, .android: { linux.slot_set(slot, value) };
+        case .windows: { windows.slot_set(slot, value) };
+        case .none, .web: { false };
     };
 };
 
@@ -547,9 +547,9 @@ const Records.own_set := fn(records: *Records, record: ?*mut Record) -> b8 {
 const Records.own_read := fn(records: *Records) -> ?*mut Record {
     let slot := records.slot?;
     let value := switch build.target.os {
-        case .linux, .android { linux.slot_read(slot) }
-        case .windows { windows.slot_read(slot) }
-        case .none, .web { 0 }
+        case .linux, .android: { linux.slot_read(slot) };
+        case .windows: { windows.slot_read(slot) };
+        case .none, .web: { 0 };
     };
     return if value > 0 { .some(&mut records.slots[value - 1]) } else { .none };
 };
@@ -727,9 +727,9 @@ const Records.is_foreign_unfinished := fn(records: *Records, record: *Record) ->
 /// Whether a thread of this program with that id of the system still runs.
 pub const system_has := fn(id: u64) -> b8 {
     return switch build.target.os {
-        case .linux, .android { linux.is_running(id) }
-        case .windows { windows.is_running(id) }
-        case .none, .web { true }
+        case .linux, .android: { linux.is_running(id) };
+        case .windows: { windows.is_running(id) };
+        case .none, .web: { true };
     };
 };
 
@@ -1051,12 +1051,12 @@ const started := fn(options: StartOptions, body: fn(), site: meta.Location) -> R
     record.listed.set(THREAD_STACK, options.stack_bytes);
 
     switch context.threads.start(begun) {
-        case .value(handle) { begun.handle = handle; }
-        case .error(.refused(code)) {
+        case .value(handle): { begun.handle = handle; };
+        case .error(.refused(code)): {
             records.release(record);
             log.error("the system refused to start a thread", .{ thread = name, code }, site);
             return .error(error.create(.thread_refused, f"the system refused to start thread {name}, code {code}"));
-        }
+        };
     }
     log.debug("thread started", .{ thread = name, index }, site);
     return Thread.{ begun };
@@ -1601,8 +1601,8 @@ const raise := fn(most: *atomic.Atomic(u64), value: u64) {
     let mut found := most.load(.relaxed);
     while value > found limit none {
         switch most.compare_exchange_weak(found, value, .relaxed) {
-            case .value(_) { return; }
-            case .error(newer) { found = newer; }
+            case .value(_): { return; };
+            case .error(newer): { found = newer; };
         }
     }
 };
@@ -1891,9 +1891,9 @@ pub const SpinLock.release := fn(lock: *SpinLock) {
 /// Tells the processor that this is a spin, so the other thread of its core runs on.
 const pause := fn() {
     switch build.target.arch {
-        case .x86_64 { asm(.x86_64)[] { "pause" } }
-        case .aarch64 { asm(.aarch64)[] { "yield" } }
-        case _ { atomic.fence(.relaxed); }
+        case .x86_64: { asm(.x86_64)[] { "pause" } };
+        case .aarch64: { asm(.aarch64)[] { "yield" } };
+        case _: { atomic.fence(.relaxed); };
     }
 };
 
@@ -2031,13 +2031,13 @@ const SemaphoreState.take_now := fn(state: *SemaphoreState, share: u64) -> b8 {
     let mut found := state.word.load(.relaxed);
     while count_of(found) > 0 limit none {
         switch state.word.compare_exchange_weak(found, found - share, .acquire) {
-            case .value(_) {
+            case .value(_): {
                 if live.IS_MEASURING {
                     state.listed.subtract(SEMAPHORE_COUNT);
                 }
                 return true;
-            }
-            case .error(newer) { found = newer; }
+            };
+            case .error(newer): { found = newer; };
         }
     }
     return false;

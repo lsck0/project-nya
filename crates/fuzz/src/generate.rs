@@ -2265,6 +2265,11 @@ impl<'program> Printer<'program> {
             let entry = self.node(arm)?;
             self.line_start();
             self.text(b"case ");
+            // Every other arm that can name its whole value does, and every other body of one item stands without braces.
+            let names_whole = matches!(entry.kind, NodeKind::CaseInteger | NodeKind::CaseVariant) && arm % 2 == 0;
+            if names_whole {
+                self.text(format!("whole{arm} @ ").as_bytes());
+            }
             match entry.kind {
                 NodeKind::CaseTrue => self.text(b"true"),
                 NodeKind::CaseFalse => self.text(b"false"),
@@ -2288,9 +2293,12 @@ impl<'program> Printer<'program> {
                 NodeKind::CaseDefault => self.text(b"_"),
                 _ => return Err(Malformed::Misplaced { node: arm }),
             }
-            self.text(b" ");
-            self.block_write(entry.second, tail)?;
-            self.text(b"\n");
+            self.text(b": ");
+            match self.list(entry.second)? {
+                &[item] if tail && arm % 3 == 0 => self.expression_write(item)?,
+                _ => self.block_write(entry.second, tail)?,
+            }
+            self.text(b";\n");
         }
         self.indent -= 1;
         self.line_start();

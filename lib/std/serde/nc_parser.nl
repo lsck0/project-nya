@@ -311,10 +311,10 @@ const Group := enum u8 {
 
 const group_of := fn(operator: Operator) -> Group {
     return switch operator {
-        case .multiply, .divide, .remainder { .multiply }
-        case .add, .subtract { .add }
-        case .less, .less_equal, .greater, .greater_equal { .compare }
-        case _ { .equal }
+        case .multiply, .divide, .remainder: { .multiply };
+        case .add, .subtract: { .add };
+        case .less, .less_equal, .greater, .greater_equal: { .compare };
+        case _: { .equal };
     };
 };
 

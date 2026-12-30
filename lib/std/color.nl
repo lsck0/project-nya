@@ -75,8 +75,8 @@ pub const Hsl := struct {
 /// `hex"#FF8800"`, or with an alpha `hex"FF880080"`, read while compiling.
 pub const hex := fn($digits: String) -> Color {
     return switch Color.from_hex(digits) {
-        case .value(color) { color }
-        case .error(found) { meta.fail_at(digits, found.offset, f"expected {found.expected}") }
+        case .value(color): { color };
+        case .error(found): { meta.fail_at(digits, found.offset, f"expected {found.expected}") };
     };
 };
 

@@ -117,8 +117,8 @@ pub const Host.loopback_v6: Host = .v6(.{ bytes = .{ 0, 0, 0, 0, 0, 0, 0, 0, 0, 
 
 pub const Host.family := fn(host: *Host) -> Family {
     return switch host {
-        case .v4(_) { .v4 }
-        case .v6(_) { .v6 }
+        case .v4(_): { .v4 };
+        case .v6(_): { .v6 };
     };
 };
 
@@ -167,15 +167,15 @@ pub const Host.parse := fn(source: String) -> Result(Host, convert.ParseError) {
 /// Writes the canonical text of RFC 5952, with the zone where there is one.
 pub const Host.format := fn(host: *Host, out: *mut io.Writer, _: text.Options) -> Result(void, error.Error) {
     switch host {
-        case .v4(octets) {
+        case .v4(octets): {
             out.write(f"{octets[0]}.{octets[1]}.{octets[2]}.{octets[3]}")!;
-        }
-        case .v6(.{ bytes, zone }) {
+        };
+        case .v6(.{ bytes, zone }): {
             groups_format(bytes, out)!;
             if zone != 0 {
                 out.write(f"%{zone}")!;
             }
-        }
+        };
     }
 };
 
@@ -187,12 +187,12 @@ pub const Address := struct {
 /// Writes `1.2.3.4:80` or `[::1]:80`.
 pub const Address.format := fn(address: *Address, out: *mut io.Writer, _: text.Options) -> Result(void, error.Error) {
     switch address.host.family() {
-        case .v4 {
+        case .v4: {
             out.write(f"{address.host}:{address.port}")!;
-        }
-        case .v6 {
+        };
+        case .v6: {
             out.write(f"[{address.host}]:{address.port}")!;
-        }
+        };
     }
 };
 
@@ -342,10 +342,10 @@ const groups_format := fn(bytes: *u8[16], out: *mut io.Writer) -> Result(void, e
 
 const hex_digit := fn(byte: u8) -> ?u8 {
     return switch byte {
-        case '0' ..= '9' { byte - '0' }
-        case 'a' ..= 'f' { byte - 'a' + 10 }
-        case 'A' ..= 'F' { byte - 'A' + 10 }
-        case _ { .none }
+        case '0' ..= '9': { byte - '0' };
+        case 'a' ..= 'f': { byte - 'a' + 10 };
+        case 'A' ..= 'F': { byte - 'A' + 10 };
+        case _: { .none };
     };
 };
 
@@ -581,8 +581,8 @@ const Stream.checked := fn(stream: *Stream, operation: Operation, result: Result
 
 const Stream.is_reset := fn(stream: *Stream) -> b8 {
     return switch context.live.read(stream.object) {
-        case .some(resource) { resource.state == meta.enum_value(State.reset) }
-        case .none { false }
+        case .some(resource): { resource.state == meta.enum_value(State.reset) };
+        case .none: { false };
     };
 };
 
@@ -628,8 +628,8 @@ const received_count := fn(object: live.Object, bytes: ?u64) {
 /// Where `socket` is bound, for its name.
 const local_text := fn(socket: Socket) -> String {
     return switch context.network.address(socket) {
-        case .value(local) { f"{local}" }
-        case .error(_) { "?" }
+        case .value(local): { f"{local}" };
+        case .error(_): { "?" };
     };
 };
 
@@ -774,8 +774,8 @@ pub const Listener.accept := fn(
 /// Notes that the system had no socket or no memory for a connection.
 const Listener.shortage_note := fn(listener: *Listener, reason: Error) {
     let was_short := switch context.live.read(listener.object) {
-        case .some(listed) { listed.state != LISTENER_LISTENING }
-        case .none { false }
+        case .some(listed): { listed.state != LISTENER_LISTENING };
+        case .none: { false };
     };
     let state := if reason == .exhausted { LISTENER_EXHAUSTED } else { LISTENER_OUT_OF_MEMORY };
     context.live.state_set(listener.object, state);
@@ -806,8 +806,8 @@ const socket_close := fn(socket: Socket, object: live.Object, site: meta.Locatio
 /// The address a socket is asked to bind.
 const bind_text := fn(host: ?Host, port: u16) -> String {
     return switch host {
-        case .some(named) { f"{Address.{ host = named, port }}" }
-        case .none { f"*:{port}" }
+        case .some(named): { f"{Address.{ host = named, port }}" };
+        case .none: { f"*:{port}" };
     };
 };
 
@@ -1073,12 +1073,12 @@ requires events.count > 0
         let waited := context.network.watcher_wait(watcher.state, events, timeout);
         context.live.state_set(watcher.object, WATCHER_IDLE);
         let count := switch waited {
-            case .value(written) { written }
-            case .error(failure) {
+            case .value(written): { written };
+            case .error(failure): {
                 failure_note(watcher.object, .wait, failure);
                 log.warn("network watcher wait failed", .{ reason = failure });
                 return .error(failure);
-            }
+            };
         };
         context.live.add(watcher.object, if count == 0 { WAITS_EMPTY } else { EVENTS }, math.max(count, 1));
         log.histogram("net.wait_events", count);
@@ -1150,11 +1150,11 @@ pub const Lookup.poll_all := fn(lookup: *Lookup, found: Slice(*mut Address)) -> 
 requires found.count > 0
 {
     let asked := switch lookup.state {
-        case .known(host) {
+        case .known(host): {
             found[0] = .{ host, port = lookup.port };
             return .some(1);
-        }
-        case .asked(asked) { asked }
+        };
+        case .asked(asked): { asked };
     };
     // Only what the system wrote is read, so the array is not made zero first.
     let mut hosts := meta.unwritten(Host[LOOKUP_HOSTS_MAX]);
@@ -1185,15 +1185,15 @@ const lookup_note := fn(object: live.Object, started: time.Duration, answer: Res
     let taken := context.clock.elapsed() - started;
     log.histogram("net.look_up_seconds", taken.seconds());
     switch answer {
-        case .value(host) {
+        case .value(host): {
             context.live.state_set(object, LOOKUP_FOUND);
             log.debug("network name found", .{ name = resource.name(), host, taken });
-        }
-        case .error(failure) {
+        };
+        case .error(failure): {
             context.live.state_set(object, LOOKUP_FAILED);
             failure_note(object, .look_up, failure);
             log.warn("network lookup failed", .{ name = resource.name(), reason = failure, taken });
-        }
+        };
     }
 };
 
@@ -1201,12 +1201,12 @@ const lookup_note := fn(object: live.Object, started: time.Duration, answer: Res
 #resource.Release
 pub const Lookup.close := fn(lookup: *mut Lookup, site: meta.Location = meta.caller()) {
     switch lookup.state {
-        case .known(_) {}
-        case .asked(asked) {
+        case .known(_): {};
+        case .asked(asked): {
             if context.live.close(asked.object, site) {
                 context.network.lookup_close(asked.request);
             }
-        }
+        };
     }
 };
 
@@ -1253,18 +1253,18 @@ pub const Fault.strikes := fn(fault: Fault, operation: Operation, is_datagram: b
     let is_send := operation == .send;
     let is_transfer := is_send or operation == .receive;
     return switch fault {
-        case .lost, .corrupted { is_datagram and is_transfer }
-        case .duplicated, .reordered { is_datagram and is_send }
-        case .delayed, .partitioned { is_send or operation == .connect }
-        case .reset { is_transfer and not is_datagram }
-        case .refused { operation == .connect }
-        case .unreachable { operation == .connect or (is_datagram and is_send) }
-        case .short_send { is_send and not is_datagram }
-        case .short_receive { operation == .receive and not is_datagram }
-        case .blocked { is_transfer or operation == .accept }
-        case .accept_failed { operation == .accept }
-        case .wait_failed, .wait_interrupted { operation == .wait }
-        case .unresolved { operation == .look_up }
+        case .lost, .corrupted: { is_datagram and is_transfer };
+        case .duplicated, .reordered: { is_datagram and is_send };
+        case .delayed, .partitioned: { is_send or operation == .connect };
+        case .reset: { is_transfer and not is_datagram };
+        case .refused: { operation == .connect };
+        case .unreachable: { operation == .connect or (is_datagram and is_send) };
+        case .short_send: { is_send and not is_datagram };
+        case .short_receive: { operation == .receive and not is_datagram };
+        case .blocked: { is_transfer or operation == .accept };
+        case .accept_failed: { operation == .accept };
+        case .wait_failed, .wait_interrupted: { operation == .wait };
+        case .unresolved: { operation == .look_up };
     };
 };
 

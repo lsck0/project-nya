@@ -118,6 +118,9 @@
 (field_rename
   name: (identifier) @variable.member)
 
+(whole_pattern
+  "@" @operator)
+
 (member_expression
   field: (identifier) @variable.member)
 

@@ -5,12 +5,12 @@
 //! ```nya
 //! const Table := enum { chest; gems; };
 //! const LOOT := loot.Book(Item, Table).create(Keyed.from(Table, loot.Table(Item, Table), fn(table) switch table {
-//!     case .chest { .{ entries = .{
+//!     case .chest: { .{ entries = .{
 //!         .{ gives = .item(.gold), is_guaranteed = true, minimum = 10, maximum = 50 },
 //!         .{ gives = .table(.gems), weight = 1.0, pity = 9 },
 //!         .{ gives = .nothing, weight = 9.0 },
-//!     } } }
-//!     case .gems { ... }
+//!     } } };
+//!     case .gems: { ... };
 //! }))!;
 //! let found := LOOT.roll(.chest, &mut misses, context.random, context.temporary)!;
 //! ```
@@ -149,9 +149,9 @@ const reaches_itself := fn(
 limit depth TABLES_MAX + 1
 {
     switch (*visits)[name] {
-        case .open { return true; }
-        case .done { return false; }
-        case .unseen {}
+        case .open: { return true; };
+        case .done: { return false; };
+        case .unseen: {};
     }
     visits[name] = .open;
     for entry in (*tables)[name].entries {
@@ -280,8 +280,8 @@ limit depth 2 * TABLES_MAX
             picked = position;
         } else {
             picked = switch rolling.generator.pick_weighted(weights[0 .. table.entries.count]) {
-                case .value(position) { position }
-                case .error(_) { meta.trap(.unreachable, "`Book.create` checked the weights") }
+                case .value(position): { position };
+                case .error(_): { meta.trap(.unreachable, "`Book.create` checked the weights") };
             };
             reason = .drawn(convert.round_nearest(f32, weights[picked] / total));
         }
@@ -306,16 +306,16 @@ limit depth 2 * TABLES_MAX
     let count := count_draw(rolling.generator, entry.minimum, entry.maximum);
     _ = rolling.picks.push(.{ table = name, entry = convert.exact(u32, position), depth, reason, count })!;
     switch entry.gives {
-        case .nothing {}
-        case .item(item) { rolling.drop_add(item, count)!; }
-        case .table(nested) {
+        case .nothing: {};
+        case .item(item): { rolling.drop_add(item, count)!; };
+        case .table(nested): {
             for repeat in 0 .. count {
                 if repeat > 0 {
                     rolling.pick_spend()!;
                 }
                 rolling.table_roll(nested, depth + 1)!;
             }
-        }
+        };
     }
 };
 
@@ -371,9 +371,9 @@ pub const Pick.format := fn(pick: *Pick($Name), out: *mut io.Writer, _: text.Opt
     }
     out.write(f"{keyed.name_of(pick.table)}[{pick.entry}] x{pick.count}, ")!;
     switch pick.reason {
-        case .guaranteed { out.write("guaranteed")!; }
-        case .pity(misses) { out.write(f"forced after {misses} misses")!; }
-        case .drawn(chance) { out.write(f"drawn at {chance * 100.0:.2}%")!; }
+        case .guaranteed: { out.write("guaranteed")!; };
+        case .pity(misses): { out.write(f"forced after {misses} misses")!; };
+        case .drawn(chance): { out.write(f"drawn at {chance * 100.0:.2}%")!; };
     }
 };
 
@@ -445,9 +445,9 @@ limit depth TABLES_MAX
     }
     for entry in table.entries {
         let single: Yield = switch entry.gives {
-            case .nothing { .{ none = 1.0, mean = 0.0 } }
-            case .item(given) { if given == *item { .{ none = 0.0, mean = 1.0 } } else { .{ none = 1.0, mean = 0.0 } } }
-            case .table(nested) { book.yield_of(nested, item, known) }
+            case .nothing: { .{ none = 1.0, mean = 0.0 } };
+            case .item(given): if given == *item { .{ none = 0.0, mean = 1.0 } } else { .{ none = 1.0, mean = 0.0 } };
+            case .table(nested): { book.yield_of(nested, item, known) };
         };
         let given := single.repeated(entry.minimum, entry.maximum);
         if entry.is_guaranteed {

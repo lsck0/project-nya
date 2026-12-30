@@ -188,8 +188,8 @@ pub const Accepted := union {
 const refused := fn(name: String, failure: Error, message: String, site: meta.Location) -> Error {
     switch failure {
         // An answer a program expects and acts on.
-        case .not_listening { log.debug(message, .{ name, failure }, site); }
-        case _ { log.warn(message, .{ name, failure }, site); }
+        case .not_listening: { log.debug(message, .{ name, failure }, site); };
+        case _: { log.warn(message, .{ name, failure }, site); };
     }
     log.count("interprocess.failures", 1);
     return failure;
@@ -332,12 +332,12 @@ requires options.connections_max > 0 and options.connections_max <= CONNECTIONS_
     let shown := name.text();
     @trace("interprocess.listen") {
         let endpoint := switch context.platform.endpoint(name) {
-            case .value(endpoint) { endpoint }
-            case .error(failure) { return .error(refused(shown, failure, "no place for a local listener", site)); }
+            case .value(endpoint): { endpoint };
+            case .error(failure): { return .error(refused(shown, failure, "no place for a local listener", site)); };
         };
         let handle := switch context.platform.listen(&endpoint) {
-            case .value(handle) { handle }
-            case .error(failure) { return .error(refused(shown, failure, "a local listener did not start", site)); }
+            case .value(handle): { handle };
+            case .error(failure): { return .error(refused(shown, failure, "a local listener did not start", site)); };
         };
         let object := context.live.open(&LISTENER, shown, site);
         context.live.capacity_set(object, LISTENER_CONNECTED, options.connections_max);
@@ -438,20 +438,20 @@ pub const Listener.poll := fn(listener: *mut Listener) -> ?Event {
         // queued until they overflow.
         connection.flush();
         let reason := switch context.platform.receive(connection.handle, connection.received[..]) {
-            case .none { "the peer is gone" }
-            case .some(0) {
+            case .none: { "the peer is gone" };
+            case .some(0): {
                 if now - connection.moved < state.idle_max.or(time.nanoseconds(s64.maximum)) {
                     continue;
                 }
                 "nothing went over it for too long"
-            }
-            case .some(count) {
+            };
+            case .some(count): {
                 connection.moved = now;
                 connection.received_bytes += count;
                 context.live.add(connection.object, CONNECTION_RECEIVED, count);
                 log.count("interprocess.received_bytes", count);
                 return .some(.data(.{ peer, bytes = connection.received[..count] }));
-            }
+            };
         };
         connection_end(state, index, reason);
         connection.stage = .free;
@@ -586,18 +586,18 @@ const Connection.flush := fn(connection: *mut Connection) {
 const accept_pending := fn(state: *mut ListenerState) {
     for _ in 0 .. state.connections_max {
         let accepted := switch context.platform.accept(&state.endpoint, &mut state.handle) {
-            case .connection(accepted) { accepted }
-            case .nobody { return; }
-            case .stranger(user) {
+            case .connection(accepted): { accepted };
+            case .nobody: { return; };
+            case .stranger(user): {
                 log.warn("a program of another user was refused", .{ name = state.name.text(), user });
                 context.live.add(state.object, LISTENER_REFUSED_STRANGER);
                 continue;
-            }
-            case .failed(code) {
+            };
+            case .failed(code): {
                 log.warn("a local connection was not accepted", .{ name = state.name.text(), code });
                 context.live.failed(state.object, "a connection was not accepted");
                 return;
-            }
+            };
         };
         let mut place: ?u64 = .none;
         for index in 0 .. state.connections_max {
@@ -664,8 +664,8 @@ pub const Client.connect := fn(
     site: meta.Location = meta.caller(),
 ) -> Result(Client, Error) {
     return switch context.platform.endpoint(name) {
-        case .value(endpoint) { connect_to(endpoint, timeout, site) }
-        case .error(failure) { .error(refused(name.text(), failure, "no place for a local connection", site)) }
+        case .value(endpoint): { connect_to(endpoint, timeout, site) };
+        case .error(failure): { .error(refused(name.text(), failure, "no place for a local connection", site)) };
     };
 };
 
@@ -694,16 +694,16 @@ const connect_to := fn(endpoint: Endpoint, timeout: time.Duration, site: meta.Lo
         }
     }
     return switch result {
-        case .value(connected) {
+        case .value(connected): {
             let process_id := connected.process_id;
             log.debug("connected to a local program", .{ endpoint = endpoint.text(), process_id }, site);
             let object := context.live.open(&CONNECTION, endpoint.text(), site);
             context.live.set(object, CONNECTION_PROCESS, process_id.or(0));
             .value(.{ endpoint, handle = .some(connected.handle), object })
-        }
-        case .error(failure) {
+        };
+        case .error(failure): {
             .error(refused(endpoint.text(), failure, "no connection to a local program", site))
-        }
+        };
     };
 };
 
@@ -828,8 +828,8 @@ pub const ListError := union {
 /// The names a program of this user listens under now, sorted. What a crash left behind is not among them.
 pub const list := fn(into: Slice(*mut Name)) -> Result(Slice(*mut Name), ListError) {
     let count := switch context.platform.names(into) {
-        case .value(count) { count }
-        case .error(failure) { return .error(.failed(failure)); }
+        case .value(count): { count };
+        case .error(failure): { return .error(.failed(failure)); };
     };
     if count > into.count {
         return .error(.too_many(count));

@@ -174,17 +174,17 @@ const client_bytes_read := fn(opened: s32, into: Slice(*mut u8)) -> Result(u64, 
     // `/proc` gives a page at a time at most, so one read is not always the whole.
     while filled < into.count limit none {
         switch file.read_at(opened, into[filled..], filled) {
-            case .value(count) {
+            case .value(count): {
                 if count == 0 {
                     break;
                 }
                 filled += count;
-            }
-            case .error(.refused(number)) {
+            };
+            case .error(.refused(number)): {
                 if number != code.INTERRUPTED {
                     return .error(.refused(number));
                 }
-            }
+            };
         }
     }
     return filled;

@@ -308,17 +308,17 @@ const host_end := fn(world: *mut worlds.World, number: u32, how: worlds.HostEnd)
         fn[world, taken, number, how]() {
             let host := &mut taken.hosts[number];
             switch how {
-                case .power_lost {
+                case .power_lost: {
                     host.disk.power_lose();
                     taken.wires.power_lose(number);
                     host.clock.started = .{};
                     host.power_losses += 1;
-                }
-                case .left {
+                };
+                case .left: {
                     host.disk.program_end();
                     taken.wires.program_end(number);
                     host.clock.started = world.clocks[number].monotonic();
-                }
+                };
             }
             host.files.restarted();
             host.machine.program_end();
@@ -462,13 +462,13 @@ const Platform.bounded_on := fn(simulated: *mut Platform, number: u32, $body: fn
     own.left_with = .none;
     let is_host_lost := own.is_ending and world.schedule.stopped is .none;
     return switch world.schedule.settle() {
-        case .some(.power_lost) {
+        case .some(.power_lost): {
             simulated.host_cut(0);
             .power_lost
-        }
-        case .some(.exited(exit_code)) { .exited(exit_code) }
-        case .some(.failed(trap)) { .trapped(trap) }
-        case .none {
+        };
+        case .some(.exited(exit_code)): { .exited(exit_code) };
+        case .some(.failed(trap)): { .trapped(trap) };
+        case .none: {
             if let .some(exit_code) := left_with {
                 .exited(exit_code)
             } else if is_host_lost {
@@ -478,7 +478,7 @@ const Platform.bounded_on := fn(simulated: *mut Platform, number: u32, $body: fn
             } else {
                 .returned
             }
-        }
+        };
     };
 };
 
@@ -536,9 +536,9 @@ pub const Platform.run := fn(simulated: *mut Platform, $body: fn() -> $R) -> u8 
             return EXIT_TRAPPED;
         }
         switch ending {
-            case .returned { return exit_code; }
-            case .exited(left) { return left; }
-            case .trapped(trap) {
+            case .returned: { return exit_code; };
+            case .exited(left): { return left; };
+            case .trapped(trap): {
                 log.error(
                     "the simulated program trapped",
                     .{
@@ -551,12 +551,12 @@ pub const Platform.run := fn(simulated: *mut Platform, $body: fn() -> $R) -> u8 
                 );
                 simulated.terminal.state.keep(.error_output, f"{trap.kind}: {trap.message}\n".bytes());
                 return EXIT_TRAPPED;
-            }
-            case .power_lost {
+            };
+            case .power_lost: {
                 simulated.restarts += 1;
                 // Those of this program alone. Every thread has a copy, so what other hosts run keeps its own.
                 globals.put_back();
-            }
+            };
         }
     }
     log.error("the power went at every start", .{ starts = RESTARTS_MAX });

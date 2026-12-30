@@ -100,11 +100,11 @@ const Set.count_out := fn(signals: Set, counts: *Counts) {
 
 pub const Set.has := fn(signals: Set, signal: Signal) -> b8 {
     return switch signal {
-        case .interrupt { signals.interrupt }
-        case .terminate { signals.terminate }
-        case .hangup { signals.hangup }
-        case .suspend { signals.suspend }
-        case .resume { signals.resume }
+        case .interrupt: { signals.interrupt };
+        case .terminate: { signals.terminate };
+        case .hangup: { signals.hangup };
+        case .suspend: { signals.suspend };
+        case .resume: { signals.resume };
     };
 };
 
@@ -161,11 +161,11 @@ pub const Watch.create_behind := fn(
 const take := fn(signals: Set, site: meta.Location) -> Result(u64, platform.Failure) {
     let table := context.platform;
     let handle := switch table.signal_watch(signals) {
-        case .value(handle) { handle }
-        case .error(failure) {
+        case .value(handle): { handle };
+        case .error(failure): {
             log.error("signals cannot be watched", .{ code = failure.code }, site);
             return .error(failure);
-        }
+        };
     };
     signals.count_in(&table.signals_watched);
     return handle;

@@ -316,8 +316,8 @@ const opened_of := fn(base: *mut sqlite.sqlite3_file) -> *mut Opened {
 /// SQLite's code for a write that failed. `std/file` has logged the failure with its path and the system's reason.
 const write_code := fn(problem: *file.Error, otherwise: c_int) -> c_int {
     return switch problem {
-        case .failed(refusal) if refusal.is_full() { sqlite.SQLITE_FULL }
-        case .failed(_), .not_found(_) { otherwise }
+        case .failed(refusal) if refusal.is_full(): { sqlite.SQLITE_FULL };
+        case .failed(_), .not_found(_): { otherwise };
     };
 };
 
@@ -476,9 +476,9 @@ const Store.scratch_open := fn(store: *mut Store, handle: *mut Handle, flags: c_
 const vfs_delete := fn(_: *mut sqlite.sqlite3_vfs, name: *u8, flushes_directory: c_int) -> c_int {
     let path := failure.text_of(name);
     switch file.remove(path) {
-        case .value(_) {}
-        case .error(.not_found(_)) { return sqlite.SQLITE_IOERR_DELETE_NOENT; }
-        case .error(.failed(_)) { return sqlite.SQLITE_IOERR_DELETE; }
+        case .value(_): {};
+        case .error(.not_found(_)): { return sqlite.SQLITE_IOERR_DELETE_NOENT; };
+        case .error(.failed(_)): { return sqlite.SQLITE_IOERR_DELETE; };
     }
     if flushes_directory != 0 and directory_flush(path) is .error(_) {
         return sqlite.SQLITE_IOERR_DIR_FSYNC;
@@ -496,9 +496,9 @@ const vfs_access := fn(_: *mut sqlite.sqlite3_vfs, name: *u8, _: c_int, answer: 
     *answer = 0;
     switch file.information(failure.text_of(name)) {
         // An empty journal is as good as none, and SQLite's own VFS answers the same.
-        case .value(status) { *answer = if status.kind != .file or status.size_bytes > 0 { 1 } else { 0 }; }
-        case .error(.not_found(_)) {}
-        case .error(.failed(_)) { return sqlite.SQLITE_IOERR_ACCESS; }
+        case .value(status): { *answer = if status.kind != .file or status.size_bytes > 0 { 1 } else { 0 }; };
+        case .error(.not_found(_)): {};
+        case .error(.failed(_)): { return sqlite.SQLITE_IOERR_ACCESS; };
     }
     return sqlite.SQLITE_OK;
 };
@@ -707,10 +707,10 @@ const Held := union {
 
 const Opened.holds := fn(opened: *Opened, held: Held) -> b8 {
     return switch held {
-        case .file(.shared) { opened.level != .none }
-        case .file(.exclusive) { opened.level.is_past(.shared) }
-        case .index((place, .shared)) { (opened.index_shared & (1 << place)) != 0 }
-        case .index((place, .exclusive)) { (opened.index_exclusive & (1 << place)) != 0 }
+        case .file(.shared): { opened.level != .none };
+        case .file(.exclusive): { opened.level.is_past(.shared) };
+        case .index((place, .shared)): { (opened.index_shared & (1 << place)) != 0 };
+        case .index((place, .exclusive)): { (opened.index_exclusive & (1 << place)) != 0 };
     };
 };
 
@@ -720,7 +720,7 @@ const Opened.lock_refused := fn(opened: *mut Opened, held: Held) {
         return;
     };
     let is_writer := switch held {
-        case .file(sharing), .index((_, sharing)) { sharing == .exclusive }
+        case .file(sharing), .index((_, sharing)): { sharing == .exclusive };
     };
     caller.blocker = .none;
     let mut next := opened.store.databases;

@@ -880,15 +880,15 @@ const hook_run := fn(run: *mut Run, number: u32, $body: fn()) -> platform.Ending
 /// Records an ending that is a failure.
 const Run.ended := fn(run: *mut Run, ending: platform.Ending, name: String, kind: FailureKind) {
     switch ending {
-        case .returned {}
-        case .trapped(trap) {
+        case .returned: {};
+        case .trapped(trap): {
             // A clause that is checked where it is written traps as `predicate`, R-240.
             let found: FailureKind = if trap.kind == .predicate { .clause } else { kind };
             run.failed(found, name, trap.message, .some(trap));
-        }
-        case .exited(exit_code) { run.failed(.exit, name, f"the program left with {exit_code}"); }
+        };
+        case .exited(exit_code): { run.failed(.exit, name, f"the program left with {exit_code}"); };
         // No fault strikes a check, so it cut the power itself.
-        case .power_lost { run.failed(kind, name, "it cut the power, which is for an action to do"); }
+        case .power_lost: { run.failed(kind, name, "it cut the power, which is for an action to do"); };
     }
 };
 
@@ -1371,7 +1371,7 @@ const literal_write := fn(lines: *mut text.Buffer, value: *$T) -> Result(void, a
         return literal_write(lines, &value.end);
     }
     switch meta.kind(T) {
-        case .struct {
+        case .struct: {
             lines.write(".{ ")!;
             unroll for field in meta.fields(T) {
                 if field.name != "programs" {
@@ -1382,8 +1382,8 @@ const literal_write := fn(lines: *mut text.Buffer, value: *$T) -> Result(void, a
                 }
             }
             lines.write("}")!;
-        }
-        case .array {
+        };
+        case .array: {
             lines.write(".{ ")!;
             for index in 0 .. value.count {
                 let element := value[index];
@@ -1391,8 +1391,8 @@ const literal_write := fn(lines: *mut text.Buffer, value: *$T) -> Result(void, a
                 lines.write(", ")!;
             }
             lines.write("}")!;
-        }
-        case .union {
+        };
+        case .union: {
             lines.write(f".{meta.type_info(T).variants[meta.enum_value(meta.variant(*value))].name}")!;
             unroll for variant in meta.variants(T) {
                 if variant.type != void {
@@ -1403,8 +1403,8 @@ const literal_write := fn(lines: *mut text.Buffer, value: *$T) -> Result(void, a
                     }
                 }
             }
-        }
-        case _ { lines.write(f"{*value}")!; }
+        };
+        case _: { lines.write(f"{*value}")!; };
     }
 };
 

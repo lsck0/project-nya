@@ -180,6 +180,10 @@ impl BodyChecker<'_> {
                 let pointee = self.place_through(place);
                 self.pattern_names_let(self.body.patterns[row as usize], pointee, statements);
             }
+            Pattern::Whole { name, pattern } => {
+                self.pattern_names_let(self.body.patterns[name as usize], place, statements);
+                self.pattern_names_let(self.body.patterns[pattern as usize], place, statements);
+            }
             // The one variant of its union.
             Pattern::Variant { payload: Some(_), .. } => harness::not_supported("P6"),
             Pattern::Any | Pattern::Variant { payload: None, .. } => {}

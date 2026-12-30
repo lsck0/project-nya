@@ -165,10 +165,10 @@ const FORMS: &[Form] = &[
     Form {
         name: "guarded_switch",
         body: "    return switch value {
-        case 0, 1 { 4 }
-        case 2 if value + 1 > 7 { 5 }
-        case _ if value > 60 { 6 }
-        case _ { value }
+        case 0, 1: { 4 };
+        case 2 if value + 1 > 7: { 5 };
+        case _ if value > 60: { 6 };
+        case _: { value };
     };
 ",
         regions: &[RegionKind::Block, RegionKind::Switch, RegionKind::If],
@@ -176,10 +176,10 @@ const FORMS: &[Form] = &[
     Form {
         name: "tuple_switch",
         body: "    return switch (value % 3, value > 4) {
-        case (0, true), (1, false) { 4 }
-        case (2, _) { 5 }
-        case (_, true) { 6 }
-        case (_, false) { value }
+        case (0, true), (1, false): { 4 };
+        case (2, _): { 5 };
+        case (_, true): { 6 };
+        case (_, false): { value };
     };
 ",
         regions: &[RegionKind::Block, RegionKind::Switch, RegionKind::If],
@@ -187,9 +187,9 @@ const FORMS: &[Form] = &[
     Form {
         name: "arm_shared_by_binding_patterns",
         body: "    return switch (value % 3, value % 5) {
-        case (0, other), (other, 0) if other > 1 { other }
-        case (1, 1), (2, 2) { 9 }
-        case (left, right) { left + right }
+        case (0, other), (other, 0) if other > 1: { other };
+        case (1, 1), (2, 2): { 9 };
+        case (left, right): { left + right };
     };
 ",
         regions: &[RegionKind::Block, RegionKind::Switch, RegionKind::If],
@@ -201,9 +201,9 @@ const FORMS: &[Form] = &[
         found = .some(value);
     }
     return switch found {
-        case .some(7) { 1 }
-        case .some(other) { other }
-        case .none { 2 }
+        case .some(7): { 1 };
+        case .some(other): { other };
+        case .none: { 2 };
     };
 ",
         regions: &[RegionKind::Switch, RegionKind::If],

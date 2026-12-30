@@ -38,10 +38,10 @@ const SCHEMES: Scheme[4] = .{ .http, .https, .ws, .wss };
 
 pub const Scheme.name := fn(scheme: Scheme) -> String {
     return switch scheme {
-        case .http { "http" }
-        case .https { "https" }
-        case .ws { "ws" }
-        case .wss { "wss" }
+        case .http: { "http" };
+        case .https: { "https" };
+        case .ws: { "ws" };
+        case .wss: { "wss" };
     };
 };
 
@@ -90,26 +90,26 @@ pub const ParseError := union {
 
 pub const ParseError.unexpected := fn(failure: *ParseError) -> text.Unexpected {
     return switch *failure {
-        case .empty(offset) { .{ offset, expected = "a URL" } }
-        case .too_long(offset) { .{ offset, expected = "the end, a URL holding at most 2048 bytes" } }
-        case .control_character(offset) { .{ offset, expected = "no control character" } }
-        case .space(offset) { .{ offset, expected = "no space, which is written %20" } }
-        case .character(offset) { .{ offset, expected = "a character that may stand unescaped here" } }
-        case .escape_malformed(offset) { .{ offset, expected = "two hexadecimal digits after the %" } }
-        case .scheme_missing(offset) { .{ offset, expected = "a scheme and a colon" } }
-        case .scheme_unknown(offset) { .{ offset, expected = "http, https, ws or wss" } }
-        case .authority_missing(offset) { .{ offset, expected = "// and a host" } }
-        case .host_empty(offset) { .{ offset, expected = "a host" } }
-        case .host_too_long(offset) { .{ offset, expected = "a host of at most 253 characters" } }
-        case .host_malformed(offset) { .{ offset, expected = "labels of letters, digits, - and _, or a dotted quad" } }
-        case .ipv6_malformed(offset) { .{ offset, expected = "an IPv6 address in brackets" } }
-        case .port_malformed(offset) { .{ offset, expected = "a decimal port without leading zeros" } }
-        case .port_out_of_range(offset) { .{ offset, expected = "a port from 1 to 65535" } }
-        case .path_not_absolute(offset) { .{ offset, expected = "a path that starts with /" } }
-        case .path_escaped_slash(offset) { .{ offset, expected = "no escaped / in a path segment" } }
-        case .path_dot_segment(offset) { .{ offset, expected = "a path segment other than . and .." } }
-        case .path_double_slash(offset) { .{ offset, expected = "a single / at the path's start" } }
-        case .path_escaped_unreserved(offset) { .{ offset, expected = "an unescaped letter, digit or one of -._~" } }
+        case .empty(offset): { .{ offset, expected = "a URL" } };
+        case .too_long(offset): { .{ offset, expected = "the end, a URL holding at most 2048 bytes" } };
+        case .control_character(offset): { .{ offset, expected = "no control character" } };
+        case .space(offset): { .{ offset, expected = "no space, which is written %20" } };
+        case .character(offset): { .{ offset, expected = "a character that may stand unescaped here" } };
+        case .escape_malformed(offset): { .{ offset, expected = "two hexadecimal digits after the %" } };
+        case .scheme_missing(offset): { .{ offset, expected = "a scheme and a colon" } };
+        case .scheme_unknown(offset): { .{ offset, expected = "http, https, ws or wss" } };
+        case .authority_missing(offset): { .{ offset, expected = "// and a host" } };
+        case .host_empty(offset): { .{ offset, expected = "a host" } };
+        case .host_too_long(offset): { .{ offset, expected = "a host of at most 253 characters" } };
+        case .host_malformed(offset): .{ offset, expected = "labels of letters, digits, - and _, or a dotted quad" };
+        case .ipv6_malformed(offset): { .{ offset, expected = "an IPv6 address in brackets" } };
+        case .port_malformed(offset): { .{ offset, expected = "a decimal port without leading zeros" } };
+        case .port_out_of_range(offset): { .{ offset, expected = "a port from 1 to 65535" } };
+        case .path_not_absolute(offset): { .{ offset, expected = "a path that starts with /" } };
+        case .path_escaped_slash(offset): { .{ offset, expected = "no escaped / in a path segment" } };
+        case .path_dot_segment(offset): { .{ offset, expected = "a path segment other than . and .." } };
+        case .path_double_slash(offset): { .{ offset, expected = "a single / at the path's start" } };
+        case .path_escaped_unreserved(offset): { .{ offset, expected = "an unescaped letter, digit or one of -._~" } };
     };
 };
 
@@ -610,11 +610,11 @@ pub const query_find := fn(
     };
     let value_start := pair.offset + pair.name.count + 1;
     switch form_decode(memory, pair.value, site) {
-        case .value(decoded) { return .value(.some(decoded)); }
-        case .error(.escape_malformed(at)) { return .error(.escape_malformed(moved(at, value_start))); }
-        case .error(.zero_byte(at)) { return .error(.zero_byte(moved(at, value_start))); }
-        case .error(.invalid_utf8(at)) { return .error(.invalid_utf8(moved(at, value_start))); }
-        case .error(.out_of_memory) { return .error(.out_of_memory); }
+        case .value(decoded): { return .value(.some(decoded)); };
+        case .error(.escape_malformed(at)): { return .error(.escape_malformed(moved(at, value_start))); };
+        case .error(.zero_byte(at)): { return .error(.zero_byte(moved(at, value_start))); };
+        case .error(.invalid_utf8(at)): { return .error(.invalid_utf8(moved(at, value_start))); };
+        case .error(.out_of_memory): { return .error(.out_of_memory); };
     }
 };
 
@@ -649,8 +649,8 @@ const is_unreserved := fn(byte: u8) -> b8 {
 
 const is_sub_delimiter := fn(byte: u8) -> b8 {
     return switch byte {
-        case '!', '$', '&', '\'', '(', ')', '*', '+', ',', ';', '=' { true }
-        case _ { false }
+        case '!', '$', '&', '\'', '(', ')', '*', '+', ',', ';', '=': { true };
+        case _: { false };
     };
 };
 
@@ -662,8 +662,8 @@ const is_path_byte := fn(byte: u8) -> b8 {
 /// The rest of the grammar's alphabet.
 const is_outside_path := fn(byte: u8) -> b8 {
     return switch byte {
-        case '%', '/', '?', '#', '[', ']' { true }
-        case _ { false }
+        case '%', '/', '?', '#', '[', ']': { true };
+        case _: { false };
     };
 };
 

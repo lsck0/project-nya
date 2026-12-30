@@ -197,18 +197,18 @@ const PROBE_BYTES: u64 = 11;
 /// What a call into the disk may fail with, by the manual of Linux and by what its file systems give besides.
 const possible_codes := fn(operation: faults.Operation) -> Slice(*s32) {
     return switch operation {
-        case .file_open { .{ code.DENIED, code.INTERRUPTED, code.NO_SPACE, code.INPUT_OUTPUT } }
-        case .file_read { .{ code.INTERRUPTED, code.INPUT_OUTPUT } }
-        case .file_write { .{ code.INTERRUPTED, code.INPUT_OUTPUT, code.NO_SPACE } }
-        case .file_flush { .{ code.INTERRUPTED, code.INPUT_OUTPUT, code.NO_SPACE } }
-        case .file_close { .{ code.INTERRUPTED, code.INPUT_OUTPUT, code.NO_SPACE } }
-        case .file_truncate { .{ code.INTERRUPTED, code.INPUT_OUTPUT, code.DENIED } }
-        case .file_rename, .file_remove { .{ code.DENIED, code.INPUT_OUTPUT, code.NO_SPACE } }
-        case .file_information { .{ code.DENIED, code.INPUT_OUTPUT } }
-        case .directory_create { .{ code.DENIED, code.INPUT_OUTPUT, code.NO_SPACE } }
-        case .directory_list { .{ code.DENIED, code.INPUT_OUTPUT } }
-        case .directory_flush { .{ code.INPUT_OUTPUT } }
-        case _ { .{} }
+        case .file_open: { .{ code.DENIED, code.INTERRUPTED, code.NO_SPACE, code.INPUT_OUTPUT } };
+        case .file_read: { .{ code.INTERRUPTED, code.INPUT_OUTPUT } };
+        case .file_write: { .{ code.INTERRUPTED, code.INPUT_OUTPUT, code.NO_SPACE } };
+        case .file_flush: { .{ code.INTERRUPTED, code.INPUT_OUTPUT, code.NO_SPACE } };
+        case .file_close: { .{ code.INTERRUPTED, code.INPUT_OUTPUT, code.NO_SPACE } };
+        case .file_truncate: { .{ code.INTERRUPTED, code.INPUT_OUTPUT, code.DENIED } };
+        case .file_rename, .file_remove: { .{ code.DENIED, code.INPUT_OUTPUT, code.NO_SPACE } };
+        case .file_information: { .{ code.DENIED, code.INPUT_OUTPUT } };
+        case .directory_create: { .{ code.DENIED, code.INPUT_OUTPUT, code.NO_SPACE } };
+        case .directory_list: { .{ code.DENIED, code.INPUT_OUTPUT } };
+        case .directory_flush: { .{ code.INPUT_OUTPUT } };
+        case _: { .{} };
     };
 };
 
@@ -274,35 +274,35 @@ const fault_probe := fn(operation: faults.Operation) -> (?s32, b8) {
     };
     let mut opened := found;
     return switch operation {
-        case .file_read {
+        case .file_read: {
             let read := table.read(&mut opened, into[..]);
             (code_of(&read), read.or(1) > 0 and read.or(1) <= PROBE_BYTES)
-        }
-        case .file_write {
+        };
+        case .file_write: {
             let written := table.write(&mut opened, TEXT.bytes());
             (code_of(&written), written.or(1) > 0 and written.or(1) <= PROBE_BYTES)
-        }
-        case .file_flush { (code_of(&table.flush(&mut opened)), true) }
-        case .file_close {
+        };
+        case .file_flush: { (code_of(&table.flush(&mut opened)), true) };
+        case .file_close: {
             let closed := table.close(&mut opened);
             (code_of(&closed), true)
-        }
-        case .file_truncate { (code_of(&table.truncate(&mut opened, 1)), true) }
-        case .file_rename { (code_of(&table.rename("/one", "/two")), true) }
-        case .file_remove { (code_of(&table.remove("/one")), true) }
-        case .file_information { (code_of(&table.information("/one", .{})), true) }
-        case .directory_create { (code_of(&table.directory_create("/made", 0o755)), true) }
-        case .directory_list { (code_of(&table.list("/", context.temporary)), true) }
-        case .directory_flush { (code_of(&table.directory_flush("/")), true) }
-        case _ { unreachable("no code is listed for the call") }
+        };
+        case .file_truncate: { (code_of(&table.truncate(&mut opened, 1)), true) };
+        case .file_rename: { (code_of(&table.rename("/one", "/two")), true) };
+        case .file_remove: { (code_of(&table.remove("/one")), true) };
+        case .file_information: { (code_of(&table.information("/one", .{})), true) };
+        case .directory_create: { (code_of(&table.directory_create("/made", 0o755)), true) };
+        case .directory_list: { (code_of(&table.list("/", context.temporary)), true) };
+        case .directory_flush: { (code_of(&table.directory_flush("/")), true) };
+        case _: { unreachable("no code is listed for the call") };
     };
 };
 
 const code_of := fn(result: *Result($T, file.Error)) -> ?s32 {
     return switch result {
-        case .error(.failed(failure)) { .some(failure.code) }
-        case .error(.not_found(missing)) { .some(missing.code) }
-        case .value(_) { .none }
+        case .error(.failed(failure)): { .some(failure.code) };
+        case .error(.not_found(missing)): { .some(missing.code) };
+        case .value(_): { .none };
     };
 };
 
@@ -378,9 +378,9 @@ const all_of := fn(bytes: Slice(*u8), allowed: Slice(*u8)) -> b8 {
 
 const has_code := fn(result: *Result($T, file.Error), number: s32) -> b8 {
     return switch result {
-        case .error(.failed(failure)) { failure.code == number }
-        case .error(.not_found(missing)) { missing.code == number }
-        case .value(_) { false }
+        case .error(.failed(failure)): { failure.code == number };
+        case .error(.not_found(missing)): { missing.code == number };
+        case .value(_): { false };
     };
 };
 
@@ -575,11 +575,11 @@ const platform_suite := fn(suite: *mut Suite) -> Result(void, error.Error) {
     }
     while waiting_count < waiting.count and full is .none limit iterations 16 {
         switch table.connect(&endpoint) {
-            case .value(connected) {
+            case .value(connected): {
                 waiting[waiting_count] = connected.handle;
                 waiting_count += 1;
-            }
-            case .error(failure) { full = .some(failure); }
+            };
+            case .error(failure): { full = .some(failure); };
         }
     }
     suite.expect(full is .some(.busy), "a listener that does not look is `busy` in the end")!;

@@ -580,7 +580,7 @@ requires bytes.count > 0
     }
     link.budget_fill(now);
     switch channel {
-        case .unreliable {
+        case .unreliable: {
             if link.budget <= 0.0 or link.is_reliable_next {
                 link.period.is_held = true;
                 link.statistics.withheld += 1;
@@ -592,8 +592,8 @@ requires bytes.count > 0
             for index in 0 .. pieces_of(bytes.count) {
                 link.piece_append(line, .unreliable, id, .given(bytes), bytes.count, index, now);
             }
-        }
-        case .reliable {
+        };
+        case .reliable: {
             if link.store_end - link.store_start + bytes.count > link.store.count {
                 return .error(.backed_up);
             }
@@ -613,7 +613,7 @@ requires bytes.count > 0
             link.reliable_next += 1;
             link.pieces_queued = pieces_end;
             _ = link.pending_go_on(line, link.pending.count - 1, now);
-        }
+        };
     }
 };
 
@@ -659,14 +659,14 @@ const Link.piece_append := fn(
     }
     writer.fixed(convert.exact(u16, piece_count));
     switch source {
-        case .given(bytes) { writer.append(bytes[offset .. offset + piece_count]); }
-        case .stored(start) {
+        case .given(bytes): { writer.append(bytes[offset .. offset + piece_count]); };
+        case .stored(start): {
             // As in `store_write`, the piece is one run or two.
             let place := (start + offset) % link.store.count;
             let first := math.min(piece_count, link.store.count - place);
             writer.append(link.store[place .. place + first]);
             writer.append(link.store[0 .. piece_count - first]);
-        }
+        };
     }
     assert not writer.is_full;
     link.outgoing_count = writer.count;
@@ -1111,9 +1111,9 @@ const piece_read := fn(reader: *mut wire.Reader) -> ?Piece {
     let first := reader.byte();
     let is_whole := (first & FLAG_WHOLE) != 0;
     let channel: Channel = switch first & ~FLAG_WHOLE {
-        case 0 { .unreliable }
-        case 1 { .reliable }
-        case _ { return .none; }
+        case 0: { .unreliable };
+        case 1: { .reliable };
+        case _: { return .none; };
     };
     let id := reader.fixed(u16);
     let index := if is_whole { 0 } else { u64.(reader.fixed(u16)) };

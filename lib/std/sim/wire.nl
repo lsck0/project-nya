@@ -532,8 +532,8 @@ const is_any := fn(host: net.Host) -> b8 {
 
 const is_loopback := fn(host: net.Host) -> b8 {
     return switch host {
-        case .v4(bytes) { bytes[0] == 127 }
-        case .v6(_) { host == net.Host.loopback_v6 }
+        case .v4(bytes): { bytes[0] == 127 };
+        case .v6(_): { host == net.Host.loopback_v6 };
     };
 };
 
@@ -737,20 +737,20 @@ const Wires.settle := fn(wires: *mut Wires, socket: *mut Socket) {
             return;
         }
         switch packet.kind {
-            case .connected {
+            case .connected: {
                 socket.is_connected = true;
                 socket.address.host = if is_any(socket.address.host) { packet.from.host } else { socket.address.host };
                 socket.has_subject = false;
-            }
-            case .refused { socket.error = .some(.refused); }
-            case .reset {
+            };
+            case .refused: { socket.error = .some(.refused); };
+            case .reset: {
                 socket.is_reset = true;
                 socket.error = .some(.reset);
                 socket.arriving.clear();
                 return;
-            }
-            case .end { socket.is_ended = true; }
-            case .data { return; }
+            };
+            case .end: { socket.is_ended = true; };
+            case .data: { return; };
         }
         socket.arriving.pop_front();
     }
@@ -807,17 +807,17 @@ const Wires.readiness := fn(wires: *mut Wires, socket: *mut Socket) -> net.Ready
     wires.settle(socket);
     let is_closed := socket.is_reset or socket.error is .some(_) or (socket.is_ended and socket.is_send_closed);
     return switch socket.kind {
-        case .listener {
+        case .listener: {
             .{ readable = socket.waiting.items.count > 0 }
-        }
-        case .datagram { .{ readable = socket.has_arrived(now), writable = true } }
-        case .stream {
+        };
+        case .datagram: { .{ readable = socket.has_arrived(now), writable = true } };
+        case .stream: {
             .{
                 readable = is_closed or socket.is_ended or socket.unread_bytes(now) > 0,
                 writable = is_closed or (socket.is_connected and wires.send_room(socket) > 0),
                 closed = is_closed,
             }
-        }
+        };
     };
 };
 
@@ -903,8 +903,8 @@ const Wires.connect := fn(
 
 const loopback := fn(family: net.Family) -> net.Host {
     return switch family {
-        case .v4 { net.Host.loopback_v4 }
-        case .v6 { net.Host.loopback_v6 }
+        case .v4: { net.Host.loopback_v4 };
+        case .v6: { net.Host.loopback_v6 };
     };
 };
 
@@ -1083,9 +1083,9 @@ const Wires.send_to := fn(
         return .error(.failed(.{ operation = .send, code = MESSAGE_TOO_LONG }));
     }
     switch fault {
-        case .some(.unreachable) { return .error(.unreachable); }
-        case .some(.blocked) { return false; }
-        case _ {}
+        case .some(.unreachable): { return .error(.unreachable); };
+        case .some(.blocked): { return false; };
+        case _: {};
     }
     wires.partition_strike(fault, sender.address.host, to.host);
     sender.sent_bytes += bytes.count;
@@ -1117,9 +1117,9 @@ const Wires.send_to := fn(
     // One that is overtaken is late by more than any other takes.
     let latency_most := convert.saturate(u64, wires.options.latency.end.nanoseconds());
     let delay := switch fault {
-        case .some(.delayed) { wires.world.delay_draw() }
-        case .some(.reordered) { latency_most + wires.world.delay_draw() }
-        case _ { 0 }
+        case .some(.delayed): { wires.world.delay_draw() };
+        case .some(.reordered): { latency_most + wires.world.delay_draw() };
+        case _: { 0 };
     };
     let packet: Packet = .{ kind = .data, from, bytes = kept, arrives = .none };
     wires.deliver(receiver, packet, delay);
@@ -1418,9 +1418,9 @@ const wire_socket_limit_raise := fn(network: *mut net.Network, wanted: u64) -> R
 const Wires.wait_for := fn(wires: *mut Wires, timeout: ?time.Duration, $look: fn() -> u64) -> Result(u64, net.Error) {
     let world := wires.world;
     switch world.cross(.network_wait, "a wait") {
-        case .some(.wait_fails) { return .error(.failed(.{ operation = .wait, code = code.NO_MEMORY })); }
-        case .some(.wait_interrupted) { return 0; }
-        case _ {}
+        case .some(.wait_fails): { return .error(.failed(.{ operation = .wait, code = code.NO_MEMORY })); };
+        case .some(.wait_interrupted): { return 0; };
+        case _: {};
     }
     let end: u64 = if let .some(duration) := timeout {
         math.add_saturate(world.time.elapsed, convert.saturate(u64, duration.nanoseconds()))
@@ -1468,8 +1468,8 @@ const wire_wait := fn(
             for index in 0 .. watches.count {
                 let watch := &mut watches[index];
                 watch.ready = switch wires.socket(watch.socket) {
-                    case .value(socket) { asked_of(wires.readiness(socket), watch.interest) }
-                    case .error(_) { .{ closed = true } }
+                    case .value(socket): { asked_of(wires.readiness(socket), watch.interest) };
+                    case .error(_): { .{ closed = true } };
                 };
                 count += if is_empty(watch.ready) { 0 } else { 1 };
             }

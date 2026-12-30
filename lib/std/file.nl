@@ -151,8 +151,8 @@ pub const Error := union {
 
 pub const Error.reason := fn(refusal: *Error) -> String {
     return switch refusal {
-        case .not_found(missing) { missing.reason() }
-        case .failed(failed) { failed.reason() }
+        case .not_found(missing): { missing.reason() };
+        case .failed(failed): { failed.reason() };
     };
 };
 
@@ -179,35 +179,35 @@ const failure := fn(path: String, operation: Operation, number: s32) -> Error {
 /// `result` of the system as this module's.
 const answer := fn(result: Result($T, code.Refused), path: String, operation: Operation) -> Result(T, Error) {
     return switch result {
-        case .value(value) { .value(value) }
-        case .error(.refused(number)) { .error(failure(path, operation, number)) }
+        case .value(value): { .value(value) };
+        case .error(.refused(number)): { .error(failure(path, operation, number)) };
     };
 };
 
 /// `result` of a push as this module's.
 const pushed := fn(result: Result($T, arena.OutOfMemory), path: String, operation: Operation) -> Result(T, Error) {
     return switch result {
-        case .value(value) { .value(value) }
-        case .error(.out_of_memory) { .error(failure(path, operation, code.NO_MEMORY)) }
+        case .value(value): { .value(value) };
+        case .error(.out_of_memory): { .error(failure(path, operation, code.NO_MEMORY)) };
     };
 };
 
 /// `result` naming `path` in place of the path the call was made with.
 const named := fn(result: Result($T, Error), path: String) -> Result(T, Error) {
     return switch result {
-        case .value(value) { .value(value) }
-        case .error(.not_found(reason)) { .error(failure(path, reason.operation, reason.code)) }
-        case .error(.failed(reason)) {
+        case .value(value): { .value(value) };
+        case .error(.not_found(reason)): { .error(failure(path, reason.operation, reason.code)) };
+        case .error(.failed(reason)): {
             .error(.failed(.{ path, operation = reason.operation, code = reason.code, cause = reason.cause }))
-        }
+        };
     };
 };
 
 /// Whether the name was there already.
 const is_taken := fn(result: *Result($T, Error)) -> b8 {
     return switch result {
-        case .error(.failed(reason)) { code.is_taken(reason.code) }
-        case _ { false }
+        case .error(.failed(reason)): { code.is_taken(reason.code) };
+        case _: { false };
     };
 };
 
@@ -250,11 +250,11 @@ const call_begin := fn(operation: Operation, path: String, object: live.Object =
     context.live.state_set(
         object,
         switch operation {
-            case .read { FILE_READING }
-            case .write { FILE_WRITING }
-            case .flush { FILE_FLUSHING }
-            case .lock { FILE_LOCKING }
-            case _ { FILE_CALLED }
+            case .read: { FILE_READING };
+            case .write: { FILE_WRITING };
+            case .flush: { FILE_FLUSHING };
+            case .lock: { FILE_LOCKING };
+            case _: { FILE_CALLED };
         },
     );
     return .{ operation, path, object, started = context.clock.elapsed() };
@@ -314,15 +314,15 @@ const File.publish := fn(file: *mut File) {
 /// What came of a call: nothing to tell, an ordinary question, an interruption, or a failure to log.
 const Call.result_tell := fn(call: Call, result: *Result($T, Error), waited: time.Duration) {
     switch result {
-        case .value(_) {}
-        case .error(.not_found(missing)) {
+        case .value(_): {};
+        case .error(.not_found(missing)): {
             // Whether a path is there is an ordinary question.
             log.count("file.errors", 1);
             log.debug("file not found", .{ operation = call.operation, path = call.path, code = missing.code });
-        }
-        case .error(.failed(refusal)) {
+        };
+        case .error(.failed(refusal)): {
             call.refused(refusal, waited);
-        }
+        };
     }
 };
 
@@ -475,7 +475,7 @@ pub const Table.restarted := fn(table: *mut Table) {
 /// The table of the machine the program runs on, which a program starts with in `context.files`.
 pub const system := fn() -> Table {
     return switch build.target.os {
-        case .linux, .android {
+        case .linux, .android: {
             .{
                 open = linux_open,
                 close = linux_close,
@@ -508,8 +508,8 @@ pub const system := fn() -> Table {
                 list_kinds = .some(linux_list_kinds),
                 copy_range = .some(linux_copy_range),
             }
-        }
-        case .windows {
+        };
+        case .windows: {
             .{
                 open = windows_open,
                 close = windows_close,
@@ -540,16 +540,16 @@ pub const system := fn() -> Table {
                 directory_flush = windows_directory_flush,
                 list = windows_list,
             }
-        }
-        case .none, .web { unimplemented("this target has no file table") }
+        };
+        case .none, .web: { unimplemented("this target has no file table") };
     };
 };
 
 /// Whether a signal cut the call short, which asks for nothing but the same call again.
 const is_interrupted := fn(result: *Result($T, Error)) -> b8 {
     return switch result {
-        case .error(.failed(reason)) { code.is_interrupted(reason.code) }
-        case _ { false }
+        case .error(.failed(reason)): { code.is_interrupted(reason.code) };
+        case _: { false };
     };
 };
 
@@ -737,13 +737,13 @@ const File.write_whole := fn(file: *mut File, bytes: Slice(*u8), offset: ?u64) -
             continue;
         }
         let taken := switch count {
-            case .value(accepted) { accepted }
-            case .error(reason) {
+            case .value(accepted): { accepted };
+            case .error(reason): {
                 if written > 0 {
                     log.warn("file written in part", .{ path = file.path, written, wanted = bytes.count });
                 }
                 return .error(reason);
-            }
+            };
         };
         file.moved(FILE_WRITTEN, taken);
         // A system that takes nothing and gives no reason would keep this loop here for ever.
@@ -1173,7 +1173,7 @@ const Replacement.open := fn(
     let mut owner: ?Owner = .none;
     let mut owner_old: ?Owner = .none;
     switch information(target, .{}) {
-        case .value(found) {
+        case .value(found): {
             if found.kind == .other {
                 // Asked before the opening too, since opening a pipe waits for whoever reads it.
                 if is_private {
@@ -1193,11 +1193,11 @@ const Replacement.open := fn(
                 permissions = found.permissions;
                 owner = found.owner;
             }
-        }
-        case .error(.not_found(_)) {}
-        case .error(.failed(reason)) {
+        };
+        case .error(.not_found(_)): {};
+        case .error(.failed(reason)): {
             return .error(.failed(reason));
-        }
+        };
     }
 
     leftovers_remove(target, owner_old);
@@ -1375,9 +1375,9 @@ const leftover_remove := fn(path: String, owner: ?Owner) -> b8 {
     // Shared, since a file that may only be read, as the old one may have been, cannot be locked exclusively. Two
     // programs that remove one at once do no harm.
     switch leftover.range_lock_try(REPLACEMENT_LOCK, .shared) {
-        case .value(true) {}
-        case .value(false) { return false; }
-        case .error(_) { return true; }
+        case .value(true): {};
+        case .value(false): { return false; };
+        case .error(_): { return true; };
     }
     // Under the lock, or the writer could take it in between. After a rename the name is gone, and nothing is removed.
     if remove(path) is .value(_) {
@@ -1421,9 +1421,9 @@ const Replacement.owner_keep := fn(
         return;
     }
     let number := switch replacement.file.owner_set(wanted) {
-        case .value(_) { return; }
-        case .error(.not_found(missing)) { missing.code }
-        case .error(.failed(refusal)) { refusal.code }
+        case .value(_): { return; };
+        case .error(.not_found(missing)): { missing.code };
+        case .error(.failed(refusal)): { refusal.code };
     };
     let cause := "its owner and its group cannot be kept, and the write does not take it over";
     log.warn("a file is not replaced", .{ path = replacement.target, cause, wanted, given });
@@ -1433,17 +1433,17 @@ const Replacement.owner_keep := fn(
 /// The file a write to `path` replaces.
 const target_find := fn(path: String) -> Result(String, Error) {
     let found := switch information(path, .{ follows_links = false }) {
-        case .value(status) { status }
-        case .error(_) { return path; }
+        case .value(status): { status };
+        case .error(_): { return path; };
     };
     if found.kind != .link or not found.is_owned {
         return path;
     }
     // A link to nothing is replaced itself.
     return switch absolute(path, context.temporary) {
-        case .value(target) { target }
-        case .error(.not_found(_)) { path }
-        case .error(.failed(reason)) { return .error(.failed(reason)); }
+        case .value(target): { target };
+        case .error(.not_found(_)): { path };
+        case .error(.failed(reason)): { return .error(.failed(reason)); };
     };
 };
 
@@ -1547,9 +1547,9 @@ pub const information := fn(path: String, options: InformationOptions = .{}) -> 
 /// Whether `path` names anything; a link to nothing does not count.
 pub const exists := fn(path: String) -> Result(b8, Error) {
     return switch information(path) {
-        case .value(_) { true }
-        case .error(.not_found(_)) { false }
-        case .error(.failed(reason)) { return .error(.failed(reason)); }
+        case .value(_): { true };
+        case .error(.not_found(_)): { false };
+        case .error(.failed(reason)): { return .error(.failed(reason)); };
     };
 };
 
@@ -1640,8 +1640,8 @@ pub const Entries.next := fn(entries: *mut Entries) -> ?Result(String, NotUtf8) 
 
 const name_read := fn(bytes: Slice(*u8)) -> Result(String, NotUtf8) {
     return switch text.from_utf8(bytes) {
-        case .value(name) { .value(name) }
-        case .error(_) { .error(.{ bytes }) }
+        case .value(name): { .value(name) };
+        case .error(_): { .error(.{ bytes }) };
     };
 };
 
@@ -1713,8 +1713,8 @@ const is_unguarded := fn(path: String, directory: *Information) -> b8 {
             continue;
         }
         let mut probe := switch opened {
-            case .value(made) { made }
-            case .error(_) { return false; }
+            case .value(made): { made };
+            case .error(_): { return false; };
         };
         defer {
             probe.close();
@@ -1745,11 +1745,11 @@ const is_unguarded := fn(path: String, directory: *Information) -> b8 {
 const File.is_unchangeable := fn(file: *mut File, found: u16) -> b8 {
     let wanted := if found == PERMISSIONS_FILE_PRIVATE { PERMISSIONS_DIRECTORY_PRIVATE } else { PERMISSIONS_FILE_PRIVATE };
     switch file.permissions_set(wanted) {
-        case .value(_) {}
-        case .error(.not_found(_)) { return false; }
-        case .error(.failed(refusal)) {
+        case .value(_): {};
+        case .error(.not_found(_)): { return false; };
+        case .error(.failed(refusal)): {
             return refusal.code == code.NOT_PERMITTED or refusal.code == code.NOT_SUPPORTED;
-        }
+        };
     }
     let .value(status) := file.information() else {
         return false;
@@ -1777,12 +1777,12 @@ const is_told := fn(path: String) -> b8 {
     let key := math.max(hash.wyhash(path.bytes()), 1);
     for index in 0 .. UNGUARDED_MAX {
         switch table.unguarded[index].compare_exchange(0, key, .relaxed) {
-            case .value(_) { return false; }
-            case .error(known) {
+            case .value(_): { return false; };
+            case .error(known): {
                 if known == key {
                     return true;
                 }
-            }
+            };
         }
     }
     return false;
@@ -1796,8 +1796,8 @@ const directory_make := fn(path: String, permissions: u16) -> Result(void, Error
 /// Whether the path names nothing, or runs through something that is no directory.
 const is_not_found := fn(result: *Result($T, Error)) -> b8 {
     return switch result {
-        case .error(.not_found(_)) { true }
-        case _ { false }
+        case .error(.not_found(_)): { true };
+        case _: { false };
     };
 };
 
@@ -1903,13 +1903,13 @@ pub const Walk.next := fn(entries: *mut Walk) -> ?Result(Entry, TreeError) {
         return .none;
     };
     let visited := switch item {
-        case .value(found) { found }
-        case .error(reason) { return .some(.error(reason)); }
+        case .value(found): { found };
+        case .error(reason): { return .some(.error(reason)); };
     };
     return .some(
         switch visited.status() {
-            case .value(status) { .value(.{ path = visited.path, information = status, depth = visited.depth }) }
-            case .error(reason) { .error(reason) }
+            case .value(status): { .value(.{ path = visited.path, information = status, depth = visited.depth }) };
+            case .error(reason): { .error(reason) };
         },
     );
 };
@@ -1932,8 +1932,8 @@ pub const Walk.next_visit := fn(entries: *mut Walk) -> ?Result(Visit, TreeError)
     };
     return .some(
         switch item {
-            case .value(found) { .value(.{ path = found.path, kind = found.kind, depth = found.depth }) }
-            case .error(reason) { .error(reason) }
+            case .value(found): { .value(.{ path = found.path, kind = found.kind, depth = found.depth }) };
+            case .error(reason): { .error(reason) };
         },
     );
 };
@@ -1997,8 +1997,8 @@ const Walk.read := fn(
     wants_information: b8,
 ) -> Result(Visited, TreeError) {
     let leaf := switch name_read(listed.name) {
-        case .value(found) { found }
-        case .error(reason) { return .error(.not_utf8(reason)); }
+        case .value(found): { found };
+        case .error(reason): { return .error(.not_utf8(reason)); };
     };
     let path := pushed(paths.join(entries.memory, directory, leaf), directory, .list)!;
     let depth := convert.exact(u32, entries.levels.items.count - 1);
@@ -2071,8 +2071,8 @@ const Sweep.stopped := fn(sweep: *Sweep, reason: TreeError) -> SweepError {
 /// `stopped` for a failure of a single call, and not of the walk.
 const Sweep.stopped_by := fn(sweep: *Sweep, reason: Error) -> SweepError {
     return switch reason {
-        case .not_found(missing) { sweep.stopped(.not_found(missing)) }
-        case .failed(refusal) { sweep.stopped(.failed(refusal)) }
+        case .not_found(missing): { sweep.stopped(.not_found(missing)) };
+        case .failed(refusal): { sweep.stopped(.failed(refusal)) };
     };
 };
 
@@ -2084,10 +2084,10 @@ const text_keep := fn(value: String, memory: *mut arena.Arena) -> String {
 /// `reason` with its path in `memory`, for a failure that outlives the arena it was made in.
 const TreeError.keep := fn(reason: TreeError, memory: *mut arena.Arena) -> TreeError {
     return switch reason {
-        case .not_found(missing) {
+        case .not_found(missing): {
             .not_found(.{ path = text_keep(missing.path, memory), operation = missing.operation, code = missing.code })
-        }
-        case .failed(refusal) {
+        };
+        case .failed(refusal): {
             .failed(
                 .{
                     path = text_keep(refusal.path, memory),
@@ -2096,8 +2096,8 @@ const TreeError.keep := fn(reason: TreeError, memory: *mut arena.Arena) -> TreeE
                     cause = refusal.cause,
                 },
             )
-        }
-        case .not_utf8(name) { .not_utf8(.{ bytes = memory.copy(name.bytes).or(.{}) }) }
+        };
+        case .not_utf8(name): { .not_utf8(.{ bytes = memory.copy(name.bytes).or(.{}) }) };
     };
 };
 
@@ -2126,12 +2126,12 @@ pub const find := fn(
     defer entries.close();
     while let .some(item) := entries.next_visit() limit none {
         let visit := switch item {
-            case .value(there) { there }
-            case .error(.not_found(missing)) {
+            case .value(there): { there };
+            case .error(.not_found(missing)): {
                 log.debug("an entry went while its tree was searched", .{ root = path, path = missing.path });
                 continue;
-            }
-            case .error(reason) { return .error(sweep.stopped_kept(reason, memory)); }
+            };
+            case .error(reason): { return .error(sweep.stopped_kept(reason, memory)); };
         };
         sweep.done(visit.path);
         if visit.kind != .file {
@@ -2229,8 +2229,8 @@ pub const copy_tree := fn(
     defer entries.close();
     while let .some(item) := entries.next() limit none {
         switch item_copy(item, from, to, &mut copying, memory, site) {
-            case .value(path) { sweep.done(path); }
-            case .error(reason) { return .error(sweep.stopped(reason)); }
+            case .value(path): { sweep.done(path); };
+            case .error(reason): { return .error(sweep.stopped(reason)); };
         }
     }
     if options.is_durable {
@@ -2273,17 +2273,17 @@ const entry_copy := fn(
     site: meta.Location,
 ) -> Result(void, Error) {
     switch status.kind {
-        case .file {
+        case .file: {
             file_copy(source, destination, copying.takes_over, copying.durability, site)!;
             if copying.durability == .contents {
                 pushed(copying.parent_note(paths.directory(destination)), destination, .directory_create)!;
             }
             return .value(.{});
-        }
-        case .directory {
+        };
+        case .directory: {
             return directory_copy(destination, status.permissions, copying);
-        }
-        case .link {
+        };
+        case .link: {
             let target := link_read(source, memory)!;
             let created := link_create(destination, target);
             if not is_taken(&created) {
@@ -2291,11 +2291,11 @@ const entry_copy := fn(
             }
             remove(destination)!;
             return link_create(destination, target);
-        }
-        case .other {
+        };
+        case .other: {
             // Reading a pipe or a device may never end, and what it gives is not what it is.
             return .error(failure(source, .open, code.NOT_SUPPORTED));
-        }
+        };
     }
 };
 
@@ -2328,9 +2328,9 @@ const linux_handle := fn(file: *mut File) -> s32 {
 
 const linux_open := fn(_: *mut Table, path: String, options: OpenOptions) -> Result(File, Error) {
     let mut flags := switch options.access {
-        case .read { linux.READ }
-        case .write { linux.WRITE }
-        case .read_write { linux.READ_WRITE }
+        case .read: { linux.READ };
+        case .write: { linux.WRITE };
+        case .read_write: { linux.READ_WRITE };
     };
     if options.creates or options.is_new {
         flags |= linux.CREATE;
@@ -2371,9 +2371,9 @@ const linux_write_at := fn(_: *mut Table, file: *mut File, bytes: Slice(*u8), of
 
 const linux_seek := fn(_: *mut Table, file: *mut File, offset: s64, origin: Origin) -> Result(u64, Error) {
     let number: s32 = switch origin {
-        case .start { 0 }
-        case .current { 1 }
-        case .end { 2 }
+        case .start: { 0 };
+        case .current: { 1 };
+        case .end: { 2 };
     };
     return answer(linux.seek(linux_handle(file), offset, number), file.path, .seek);
 };
@@ -2425,10 +2425,10 @@ const linux_information := fn(_: *mut Table, path: String, options: InformationO
 const linux_status_read := fn(status: linux.Status) -> Information {
     return .{
         kind = switch status.kind {
-            case linux.MODE_REGULAR { .file }
-            case linux.MODE_DIRECTORY { .directory }
-            case linux.MODE_LINK { .link }
-            case _ { .other }
+            case linux.MODE_REGULAR: { .file };
+            case linux.MODE_DIRECTORY: { .directory };
+            case linux.MODE_LINK: { .link };
+            case _: { .other };
         },
         identity = .{ device = status.device, inode = status.inode },
         size_bytes = status.size,
@@ -2596,25 +2596,25 @@ const linux_list_kinds := fn(_: *mut Table, path: String, memory: *mut arena.Are
 /// The kind a directory record names, `.none` where the file system left it out.
 const linux_kind := fn(number: u8) -> ?Kind {
     return switch number {
-        case linux.KIND_UNKNOWN { .none }
-        case linux.KIND_DIRECTORY { .some(.directory) }
-        case linux.KIND_REGULAR { .some(.file) }
-        case linux.KIND_LINK { .some(.link) }
-        case _ { .some(.other) }
+        case linux.KIND_UNKNOWN: { .none };
+        case linux.KIND_DIRECTORY: { .some(.directory) };
+        case linux.KIND_REGULAR: { .some(.file) };
+        case linux.KIND_LINK: { .some(.link) };
+        case _: { .some(.other) };
     };
 };
 
 const linux_copy_range := fn(_: *mut Table, target: *mut File, source: *mut File, count: u64) -> Result(?u64, Error) {
     let copied := answer(linux.range_copy(linux_handle(source), linux_handle(target), count), target.path, .write);
     switch copied {
-        case .value(taken) { return .value(.some(taken)); }
-        case .error(.failed(refusal)) {
+        case .value(taken): { return .value(.some(taken)); };
+        case .error(.failed(refusal)): {
             if linux.range_copy_is_unsupported(refusal.code) {
                 return .value(.none);
             }
             return .error(.failed(refusal));
-        }
-        case .error(reason) { return .error(reason); }
+        };
+        case .error(reason): { return .error(reason); };
     }
 };
 
@@ -2705,9 +2705,9 @@ const windows_seek := fn(_: *mut Table, file: *mut File, offset: s64, origin: Or
         position_resolve(file)!;
     }
     let start := switch origin {
-        case .start { 0 }
-        case .current { file.position }
-        case .end { end }
+        case .start: { 0 };
+        case .current: { file.position };
+        case .end: { end };
     };
     let moved := s128.(start) + s128.(offset);
     let .some(position) := convert.checked(s64, moved) else {
@@ -2786,10 +2786,10 @@ const windows_status_read := fn(status: windows.Status) -> Information {
     }
     return .{
         kind = switch status.kind {
-            case .file { .file }
-            case .directory { .directory }
-            case .link { .link }
-            case .other { .other }
+            case .file: { .file };
+            case .directory: { .directory };
+            case .link: { .link };
+            case .other: { .other };
         },
         identity = .{ device = status.volume, inode = status.index },
         size_bytes = status.size,

@@ -137,15 +137,15 @@ requires into.count >= FEATURES_MAX
 {
     let mut found := Found.{ into };
     switch build.target.arch {
-        case .x86_64 { features_x86(&mut found); }
-        case .aarch64 {
+        case .x86_64: { features_x86(&mut found); };
+        case .aarch64: {
             if build.target.os == .linux or build.target.os == .android {
                 features_arm(&mut found);
             } else {
                 features_built(&mut found);
             }
-        }
-        case .riscv64, .wasm64 { features_built(&mut found); }
+        };
+        case .riscv64, .wasm64: { features_built(&mut found); };
     }
     return found.count;
 };
@@ -334,8 +334,8 @@ const CLOSES_ON_EXECUTE: u64 = 1 << 3;
 const EVENTS: u64[COUNTERS] = .{ 1, 0, 5, 3 };
 
 const CALL_PERF_EVENT_OPEN: s64 = switch build.target.arch {
-    case .x86_64 { 298 }
-    case _ { 241 }
+    case .x86_64: { 298 };
+    case _: { 241 };
 };
 
 @c_import(.{ library = "c", symbol = "syscall" })

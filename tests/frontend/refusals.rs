@@ -157,7 +157,7 @@ fn an_error_is_said_in_place_of_every_form() {
 fn a_crash_behind_a_file_with_errors_comes_after_them() {
     const SWITCHES: &str = "const Choice := union { one: u32; two; };\n\n\
         const size := fn(choice: Choice) -> u32 {\n    switch choice {\n        \
-        case .one(value) { return value; }\n        case .two { return 2; }\n    }\n};\n";
+        case .one(value): { return value; };\n        case .two: { return 2; };\n    }\n};\n";
     let platform = platform_with_std(Seed(0));
     for (name, own, side, errors) in
         [("side", WRONG, SWITCHES, 1), ("early", SWITCHES, WRONG, 1), ("side", SWITCHES, WRONG, 0)]

@@ -112,8 +112,8 @@ const byte_put := fn(code: u64) {
 
 const decimal_put := fn(value: u64) {
     switch value < 10 {
-        case true {}
-        case false { decimal_put(value / 10); }
+        case true: {};
+        case false: { decimal_put(value / 10); };
     }
     byte_put((value % 10) + 48);
 };

@@ -318,12 +318,12 @@ const child_start := fn(
 const Lane.child_follow := fn(lane: *mut Lane, options: *Options) {
     let started := child_start(options, lane.next, lane.step, lane.memory);
     let mut child := switch started {
-        case .value(running) { running }
-        case .error(failure) {
+        case .value(running): { running };
+        case .error(failure): {
             lane.lost_tell(lane.next, f"no test process could be started: {failure.message}");
             lane.next += lane.step;
             return;
-        }
+        };
     };
     // Nothing happens to one that has ended.
     defer child.abandon();
@@ -422,49 +422,49 @@ const Lane.line_read := fn(lane: *mut Lane, bytes: Slice(*u8)) {
         return;
     }
     let is_right := switch word {
-        case "started" { lane.started_read(rest) }
-        case "ended" { lane.ended_read(rest) }
-        case "found" {
+        case "started": { lane.started_read(rest) };
+        case "ended": { lane.ended_read(rest) };
+        case "found": {
             if let .some(open) := &mut lane.open {
                 open.found = .some(lane.kept(rest));
                 true
             } else {
                 false
             }
-        }
-        case "event" {
+        };
+        case "event": {
             if let .some(json) := counted_read(rest) {
                 lane.event_print(json);
                 true
             } else {
                 false
             }
-        }
-        case "hung" {
+        };
+        case "hung": {
             if let .some(open) := &mut lane.open {
                 open.is_hung = true;
                 number_read(rest) == .some(lane.next)
             } else {
                 false
             }
-        }
-        case "log" {
+        };
+        case "log": {
             if let .some(open) := &mut lane.open {
                 _ = open.logs.push(lane.kept(rest));
             }
             true
-        }
-        case "trapped" {
+        };
+        case "trapped": {
             // `std/crash` tells of the first trap alone.
             let is_first := lane.trapped is .none;
             lane.trapped = trap_read(rest);
             is_first and lane.trapped is .some(_)
-        }
-        case "reported" {
+        };
+        case "reported": {
             lane.report_path = .some(lane.kept(rest));
             true
-        }
-        case _ { false }
+        };
+        case _: { false };
     };
     if not is_right {
         let shown := text.truncate(f"{word} {rest}", 100);
@@ -718,13 +718,13 @@ const child_run := fn(options: *Options, entries: Slice(*Entry), first: u32) -> 
                 link.begin(number, entry.timeout);
                 let ran := with context.live = &mut registry { test_run(options, entry, test, link, &mut memory) };
                 let told := switch ran {
-                    case .value(whole) { whole }
-                    case .error(failure) {
+                    case .value(whole): { whole };
+                    case .error(failure): {
                         let mut findings := report.Findings.create(&mut memory);
                         let message := f"the runner failed: {failure.name}: {failure.message}";
                         _ = findings.add(.error, message, .{}, entry.seed);
                         entry.failed(&findings, &mut memory)
-                    }
+                    };
                 };
                 link.end(number, &told);
             }

@@ -88,17 +88,17 @@ const once_begin := fn(
     let connection := connection_of(state)!;
     connection.begin()!;
     switch found_in(connection, exchange, request) {
-        case .value(.none) {
+        case .value(.none): {
             return .value(.none);
-        }
-        case .value(.some(found)) {
+        };
+        case .value(.some(found)): {
             connection.rollback();
             return .value(.some(found));
-        }
-        case .error(failure) {
+        };
+        case .error(failure): {
             connection.rollback();
             return .error(failure);
-        }
+        };
     }
 };
 

@@ -1382,7 +1382,8 @@ impl SignatureReader<'_> {
         }
         // A member of a value is a value of its own, a constant, unless a pattern takes it apart, R-212.
         if walk.steps.len() < spans.path.len() {
-            if self.view.slot(node, 0).is_some_and(|name| self.view.kind(name) == NodeKind::Literal) {
+            let name = self.view.slot(node, 0).map(|name| self.view.kind(name));
+            if matches!(name, Some(NodeKind::Literal | NodeKind::WholePattern)) {
                 harness::not_supported("P6");
             }
             if !matches!(walk.found, Found::Declarations(_)) {
@@ -2360,7 +2361,7 @@ pub(super) fn signature_copy_read<'read>(
         // A function literal's.
         None => kind,
         Some((_, NodeKind::Identifier)) => kind,
-        Some((_, NodeKind::Literal)) if is_alias => kind,
+        Some((_, NodeKind::Literal | NodeKind::WholePattern)) if is_alias => kind,
         Some((name, NodeKind::Member)) => match reader.member_owner_check(declaration, name, kind) {
             kind @ SignatureKind::Function(_) => reader.attached_read(name, attached, kind, None),
             kind => kind,

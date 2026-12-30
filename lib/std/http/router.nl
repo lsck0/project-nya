@@ -30,8 +30,8 @@ const time := scope "std/time";
 /// Whether an answer its route does not state ends the program: where a person watches. Elsewhere it is logged, since a
 /// client could steer a handler there.
 const IS_STRICT: b8 = switch build.mode {
-    case .debug, .test, .fuzz { true }
-    case .dev, .profile, .release, .bench, .coverage { false }
+    case .debug, .test, .fuzz: { true };
+    case .dev, .profile, .release, .bench, .coverage: { false };
 };
 
 pub const RouterOptions := struct {
@@ -219,14 +219,14 @@ pub const Router.find := fn(
 
 const methods_for := fn(method: http.Method) -> Slice(*http.Method) {
     return switch method {
-        case .get { .{ .get } }
-        case .head { .{ .head, .get, .query } }
-        case .query { .{ .query } }
-        case .post { .{ .post } }
-        case .put { .{ .put } }
-        case .patch { .{ .patch } }
-        case .delete { .{ .delete } }
-        case .options { .{ .options } }
+        case .get: { .{ .get } };
+        case .head: { .{ .head, .get, .query } };
+        case .query: { .{ .query } };
+        case .post: { .{ .post } };
+        case .put: { .{ .put } };
+        case .patch: { .{ .patch } };
+        case .delete: { .{ .delete } };
+        case .options: { .{ .options } };
     };
 };
 
@@ -238,8 +238,8 @@ const Admitted := struct {
 /// Answers a request that is whole. The answer stands in `exchange.response`.
 pub const Router.answer := fn(table: *Router, exchange: *mut http.Exchange) -> http.Status {
     return switch table.admit(exchange) {
-        case .some(status) { status }
-        case .none { table.handle(exchange) }
+        case .some(status): { status };
+        case .none: { table.handle(exchange) };
     };
 };
 
@@ -256,16 +256,16 @@ pub const Router.admit := fn(table: *Router, exchange: *mut http.Exchange) -> ?h
 
     let mut parts: String[route.PARTS_MAX] = .{};
     let entry := switch table.find(exchange.request.method, exchange.request.path, &mut parts) {
-        case .entry(entry) { entry }
-        case .other_methods(entries) {
+        case .entry(entry): { entry };
+        case .other_methods(entries): {
             let status := route.refused(exchange, .method_not_allowed, "that path does not answer this method");
             // Behind the refusal, which begins the answer anew.
             allow_put(exchange, entries);
             return .some(finished(status, .none, exchange));
-        }
-        case .none {
+        };
+        case .none: {
             return .some(finished(route.refused(exchange, .not_found, "no route for that path"), .none, exchange));
-        }
+        };
     };
     let information := &entry.information;
     exchange.route = information.path;
@@ -285,11 +285,11 @@ pub const Router.admit := fn(table: *Router, exchange: *mut http.Exchange) -> ?h
 
     let refused := @trace("http.admit") { (entry.call)(entry.position, .admit, exchange) };
     return switch refused {
-        case .some(status) {
+        case .some(status): {
             answer_check(information, status, exchange);
             .some(finished(status, .some(information), exchange))
-        }
-        case .none { .none }
+        };
+        case .none: { .none };
     };
 };
 
@@ -322,7 +322,7 @@ const Router.preflight := fn(table: *Router, exchange: *mut http.Exchange) -> ht
         return cross_origin.preflight(.none, .{}, .none, exchange);
     };
     return switch table.find(method, exchange.request.path, &mut parts) {
-        case .entry(entry) {
+        case .entry(entry): {
             exchange.route = entry.information.path;
             cross_origin.preflight(
                 entry.information.cross_origin,
@@ -330,8 +330,8 @@ const Router.preflight := fn(table: *Router, exchange: *mut http.Exchange) -> ht
                 .some(method),
                 exchange,
             )
-        }
-        case .other_methods(_), .none { cross_origin.preflight(.none, .{}, .some(method), exchange) }
+        };
+        case .other_methods(_), .none: { cross_origin.preflight(.none, .{}, .some(method), exchange) };
     };
 };
 

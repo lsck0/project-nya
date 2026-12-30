@@ -306,45 +306,45 @@ const tokens_read := fn(source: String) -> Result(Slice(*Token), Failure) {
     let mut at: u64 = 0;
     loop limit none {
         let found := switch syntax.token_next(source, at) {
-            case .value(token) { token }
-            case .error(.malformed(wrong)) {
+            case .value(token): { token };
+            case .error(.malformed(wrong)): {
                 return .error(fault(wrong.offset, wrong.message));
-            }
+            };
         };
         let start := found.start;
         let mut token: Token = .{ kind = .symbol, text = source[start .. found.end], start, end = found.end };
         switch found.kind {
-            case .end {
+            case .end: {
                 token.kind = .end;
                 push(&mut tokens, token);
                 return .value(tokens.items);
-            }
-            case .word {
+            };
+            case .word: {
                 token.kind = .word;
-            }
-            case .symbol {}
-            case .blob {
+            };
+            case .symbol: {};
+            case .blob: {
                 token.kind = .blob;
-            }
-            case .number {
+            };
+            case .number: {
                 token.kind = if is_real(token.text) { .real } else { .integer };
-            }
-            case .string {
+            };
+            case .string: {
                 token.kind = .text;
                 token.text = source[start + 1 .. found.end - 1];
-            }
-            case .quoted_name {
+            };
+            case .quoted_name: {
                 if source.bytes()[start] != '"' {
                     return .error(fault(start, "a quoted name stands in `\"`, as standard SQL has it"));
                 }
                 token.kind = .quoted;
                 token.text = source[start + 1 .. found.end - 1];
-            }
-            case .parameter {
+            };
+            case .parameter: {
                 token.kind = .hole;
                 token.index = holes_seen;
                 holes_seen += 1;
-            }
+            };
         }
         push(&mut tokens, token);
         at = token.end;
@@ -1001,23 +1001,23 @@ const Parser.binary_at := fn(parser: *Parser) -> ?(Binary, u8) {
         return .none;
     }
     return switch token.text {
-        case "=", "==" { .some((.equal, LEVEL_EQUALITY)) }
-        case "!=", "<>" { .some((.not_equal, LEVEL_EQUALITY)) }
-        case "<" { .some((.less, LEVEL_COMPARISON)) }
-        case "<=" { .some((.less_equal, LEVEL_COMPARISON)) }
-        case ">" { .some((.greater, LEVEL_COMPARISON)) }
-        case ">=" { .some((.greater_equal, LEVEL_COMPARISON)) }
-        case "&" { .some((.bit_and, 7)) }
-        case "|" { .some((.bit_or, 7)) }
-        case "<<" { .some((.shift_left, 7)) }
-        case ">>" { .some((.shift_right, 7)) }
-        case "+" { .some((.add, 8)) }
-        case "-" { .some((.subtract, 8)) }
-        case "*" { .some((.multiply, 9)) }
-        case "/" { .some((.divide, 9)) }
-        case "%" { .some((.remainder, 9)) }
-        case "||" { .some((.join_text, 10)) }
-        case _ { .none }
+        case "=", "==": { .some((.equal, LEVEL_EQUALITY)) };
+        case "!=", "<>": { .some((.not_equal, LEVEL_EQUALITY)) };
+        case "<": { .some((.less, LEVEL_COMPARISON)) };
+        case "<=": { .some((.less_equal, LEVEL_COMPARISON)) };
+        case ">": { .some((.greater, LEVEL_COMPARISON)) };
+        case ">=": { .some((.greater_equal, LEVEL_COMPARISON)) };
+        case "&": { .some((.bit_and, 7)) };
+        case "|": { .some((.bit_or, 7)) };
+        case "<<": { .some((.shift_left, 7)) };
+        case ">>": { .some((.shift_right, 7)) };
+        case "+": { .some((.add, 8)) };
+        case "-": { .some((.subtract, 8)) };
+        case "*": { .some((.multiply, 9)) };
+        case "/": { .some((.divide, 9)) };
+        case "%": { .some((.remainder, 9)) };
+        case "||": { .some((.join_text, 10)) };
+        case _: { .none };
     };
 };
 
@@ -1042,15 +1042,15 @@ limit depth DEPTH_MAX * 4
         return .value(parser.node(.unary(.{ operator = .logical_not, operand }), start));
     }
     let operator: ?Unary = switch parser.token().kind {
-        case .symbol {
+        case .symbol: {
             switch parser.token().text {
-                case "-" { .some(.negate) }
-                case "+" { .some(.plus) }
-                case "~" { .some(.complement) }
-                case _ { .none }
+                case "-": { .some(.negate) };
+                case "+": { .some(.plus) };
+                case "~": { .some(.complement) };
+                case _: { .none };
             }
-        }
-        case _ { .none }
+        };
+        case _: { .none };
     };
     if let .some(sign) := operator {
         parser.advance();
@@ -1066,12 +1066,12 @@ limit depth DEPTH_MAX
     let token := parser.token();
     let start := token.start;
     let written: ?Form = switch token.kind {
-        case .integer { .some(.integer(token.text)) }
-        case .real { .some(.real(token.text)) }
-        case .blob { .some(.blob) }
-        case .text { .some(.text(token.text)) }
-        case .hole { .some(.hole(token.index)) }
-        case _ { .none }
+        case .integer: { .some(.integer(token.text)) };
+        case .real: { .some(.real(token.text)) };
+        case .blob: { .some(.blob) };
+        case .text: { .some(.text(token.text)) };
+        case .hole: { .some(.hole(token.index)) };
+        case _: { .none };
     };
     if let .some(form) := written {
         parser.advance();

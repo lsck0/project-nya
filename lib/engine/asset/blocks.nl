@@ -30,8 +30,8 @@ pub const Format := enum u8 {
 
 pub const Format.block_bytes := fn(format: Format) -> u64 {
     return switch format {
-        case .bc1 { 8 }
-        case .bc3 { 16 }
+        case .bc1: { 8 };
+        case .bc3: { 16 };
     };
 };
 

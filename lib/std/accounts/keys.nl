@@ -3,8 +3,8 @@
 //! ```nya
 //! let asked := keys.sign_in_begin(&accounts, memory)!;             // its challenge goes to the browser
 //! switch keys.sign_in(&accounts, answer, from, memory)! {
-//!     case .opened(opened) { }
-//!     case _ { }
+//!     case .opened(opened): { };
+//!     case _: { };
 //! }
 //! ```
 //!
@@ -145,17 +145,17 @@ pub const register_begin := fn(
         return .value(.refused(.closed));
     }
     switch account.name_fold(name, memory) {
-        case .value(folded) {
+        case .value(folded): {
             if not options.is_name_allowed(folded) {
                 return .value(.refused(.name_reserved));
             }
-        }
-        case .error(.name_malformed) {
+        };
+        case .error(.name_malformed): {
             return .value(.refused(.name_malformed));
-        }
-        case .error(.out_of_memory) {
+        };
+        case .error(.out_of_memory): {
             return .error(error.create(.out_of_memory, "no memory is left"));
-        }
+        };
     }
     let challenge := challenge_seal(accounts, REGISTER_LABEL, memory)!;
     let mut handle_bytes: u8[account.HANDLE_BYTES] = .{};
@@ -189,13 +189,13 @@ pub const register := fn(
 ) -> Result(Registered, error.Error) {
     let seal_secrets := &accounts.shared.options.secrets;
     let content := switch seal.token_open(seal_secrets, DRAFT_LABEL, draft, context.clock.now(), memory) {
-        case .value(opened) { opened }
-        case .error(.refused), .error(.expired) {
+        case .value(opened): { opened };
+        case .error(.refused), .error(.expired): {
             return .value(.refused);
-        }
-        case .error(.out_of_memory) {
+        };
+        case .error(.out_of_memory): {
             return .error(error.create(.out_of_memory, "no memory is left"));
-        }
+        };
     };
     defer content.wipe();
     let (challenge, rest) := text.cut(text.from_utf8(content.reveal())!, ' ').or(("", ""));
@@ -209,28 +209,28 @@ pub const register := fn(
     let made := accounts.connection.transaction(
         fn[accounts, name, invite, handle, credential, memory]() -> Result(Joined, error.Error) {
             let owner := switch account.register(accounts, .{ name, invite }, .some(handle), memory)! {
-                case .account(row) { row }
-                case .refused(why) {
+                case .account(row): { row };
+                case .refused(why): {
                     return .value(.account_refused(why));
-                }
+                };
             };
             return switch passkey_store(accounts, owner.id, &credential, "")! {
-                case .done(_) { .value(.owner(owner)) }
+                case .done(_): { .value(.owner(owner)) };
                 // An error, so that the account goes with it.
-                case .known, .full, .refused {
+                case .known, .full, .refused: {
                     .error(error.create(.passkey_known, "the new account's passkey belongs to another"))
-                }
+                };
             };
         },
     )!;
     return switch made {
-        case .account_refused(why) { .value(.account_refused(why)) }
-        case .owner(owner) {
+        case .account_refused(why): { .value(.account_refused(why)) };
+        case .owner(owner): {
             switch logins.with_proof(accounts, &owner, PASSKEY_PROOF, from, memory)! {
-                case .opened(opened) { .value(.opened(opened)) }
-                case _ { .value(.refused) }
+                case .opened(opened): { .value(.opened(opened)) };
+                case _: { .value(.refused) };
             }
-        }
+        };
     };
 };
 
@@ -265,10 +265,10 @@ pub const prove_again := fn(
     memory: *mut arena.Arena,
 ) -> Result(logins.Answer, error.Error) {
     let caller := switch sessions.check(accounts, received, memory)! {
-        case .caller(known) { known }
-        case .refused(_) {
+        case .caller(known): { known };
+        case .refused(_): {
             return .value(.refused);
-        }
+        };
     };
     let .some(id) := caller.facts().account else {
         return .value(.refused);
@@ -379,16 +379,16 @@ const sealed_challenge_spend := fn(
 ) -> Result(b8, error.Error) {
     let now := context.clock.now();
     switch seal.token_open(&accounts.shared.options.secrets, label, challenge, now, memory) {
-        case .value(opened) {
+        case .value(opened): {
             opened.wipe();
             return base.spend(accounts, challenge, now + passkey.CHALLENGE_LIFE)!;
-        }
-        case .error(.refused), .error(.expired) {
+        };
+        case .error(.refused), .error(.expired): {
             return false;
-        }
-        case .error(.out_of_memory) {
+        };
+        case .error(.out_of_memory): {
             return .error(error.create(.out_of_memory, "no memory is left"));
-        }
+        };
     }
 };
 
@@ -441,10 +441,10 @@ const credential_or_none := fn(
     checked: Result(passkey.Credential, passkey.Error),
 ) -> Result(?passkey.Credential, error.Error) {
     return switch checked {
-        case .value(credential) { .value(.some(credential)) }
-        case .error(.refused(_)) { .value(.none) }
-        case .error(.unavailable(failure)) { .error(failure) }
-        case .error(.out_of_memory) { .error(.out_of_memory) }
+        case .value(credential): { .value(.some(credential)) };
+        case .error(.refused(_)): { .value(.none) };
+        case .error(.unavailable(failure)): { .error(failure) };
+        case .error(.out_of_memory): { .error(.out_of_memory) };
     };
 };
 
@@ -493,16 +493,16 @@ const assertion_check := fn(
         },
     );
     let proven := switch checked {
-        case .value(made) { made }
-        case .error(.refused(_)) {
+        case .value(made): { made };
+        case .error(.refused(_)): {
             return .value(.none);
-        }
-        case .error(.unavailable(failure)) {
+        };
+        case .error(.unavailable(failure)): {
             return .error(failure);
-        }
-        case .error(.out_of_memory) {
+        };
+        case .error(.out_of_memory): {
             return .error(error.create(.out_of_memory, "no memory is left"));
-        }
+        };
     };
     // Only over the counter that was read, so of two that show one count at once the second is refused.
     let changed := accounts.store.execute(

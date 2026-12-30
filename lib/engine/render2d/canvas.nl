@@ -353,11 +353,11 @@ pub const canvas_of := fn(view: *mut window.Window) -> ?*mut Canvas {
             return .none;
         };
         switch canvas_open(device, view) {
-            case .value(made) {
+            case .value(made): {
                 _ = refusal_forget(view);
                 made
-            }
-            case .error(failure) {
+            };
+            case .error(failure): {
                 let is_told := refusal_forget(view);
                 // There is a place for each window that can be open.
                 _ = context.render2d.refused.push(view.handle);
@@ -365,7 +365,7 @@ pub const canvas_of := fn(view: *mut window.Window) -> ?*mut Canvas {
                     log.error("a window has no canvas", .{ window = view.title(), failure = f"{failure}" });
                 }
                 return .none;
-            }
+            };
         }
     };
     canvas.frame = gpu.frame_of(view);
@@ -1293,10 +1293,10 @@ pub const pipeline_of := fn(device: *mut gpu.Device, shaders: *gpu.Shaders, blen
         return .none;
     }
     let how: gpu.Blend = switch blend {
-        case .alpha { .alpha }
-        case .additive { .additive }
-        case .multiply { .multiply }
-        case .none { .none }
+        case .alpha: { .alpha };
+        case .additive: { .additive };
+        case .multiply: { .multiply };
+        case .none: { .none };
     };
     let .value(pipeline) := device.pipeline_create(shaders, .{ blend = how }) else {
         return .none;

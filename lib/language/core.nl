@@ -298,8 +298,8 @@ requires U: Unsigned;
 pub const (if _ {_}) := fn(condition: b8, $then: meta.Code) -> meta.Code {
     return quote {
         switch $condition {
-            case true { $then }
-            case false {}
+            case true: { $then };
+            case false: {};
         }
     };
 };
@@ -307,8 +307,8 @@ pub const (if _ {_}) := fn(condition: b8, $then: meta.Code) -> meta.Code {
 pub const (if _ {_} else _) := fn(condition: b8, $then: meta.Code, $otherwise: meta.Code) -> meta.Code {
     return quote {
         switch $condition {
-            case true { $then }
-            case false { $otherwise }
+            case true: { $then };
+            case false: { $otherwise };
         }
     };
 };
@@ -317,8 +317,8 @@ pub const (if _ {_} else _) := fn(condition: b8, $then: meta.Code, $otherwise: m
 pub const (if let _ := _ {_}) := fn($binding: meta.Pattern, value: $T, $then: meta.Code) -> meta.Code {
     return quote {
         switch $value {
-            case $binding { $then }
-            case _ {}
+            case $binding: { $then };
+            case _: {};
         }
     };
 };
@@ -331,8 +331,8 @@ pub const (if let _ := _ {_} else _) := fn(
 ) -> meta.Code {
     return quote {
         switch $value {
-            case $binding { $then }
-            case _ { $otherwise }
+            case $binding: { $then };
+            case _: { $otherwise };
         }
     };
 };
@@ -345,8 +345,8 @@ pub const (if let _ := _ and _ {_}) := fn(
 ) -> meta.Code {
     return quote {
         switch $value {
-            case $binding if $guard { $then }
-            case _ {}
+            case $binding if $guard: { $then };
+            case _: {};
         }
     };
 };
@@ -360,8 +360,8 @@ pub const (if let _ := _ and _ {_} else _) := fn(
 ) -> meta.Code {
     return quote {
         switch $value {
-            case $binding if $guard { $then }
-            case _ { $otherwise }
+            case $binding if $guard: { $then };
+            case _: { $otherwise };
         }
     };
 };
@@ -370,8 +370,8 @@ pub const (if let _ := _ and _ {_} else _) := fn(
 pub const (if _ and _ {_}) := fn(condition: b8, $guard: meta.Code, $then: meta.Code) -> meta.Code {
     return quote {
         switch $condition {
-            case true if $guard { $then }
-            case _ {}
+            case true if $guard: { $then };
+            case _: {};
         }
     };
 };
@@ -384,8 +384,8 @@ pub const (if _ and _ {_} else _) := fn(
 ) -> meta.Code {
     return quote {
         switch $condition {
-            case true if $guard { $then }
-            case _ { $otherwise }
+            case true if $guard: { $then };
+            case _: { $otherwise };
         }
     };
 };
@@ -394,8 +394,8 @@ pub const (if _ and _ {_} else _) := fn(
 pub const (let _ := _ else {_}) := fn($binding: meta.Pattern, value: $T, $otherwise: meta.Code) -> meta.Code {
     return quote {
         let $binding := switch $value {
-            case $binding { $binding }
-            case _ { $otherwise }
+            case $binding: { $binding };
+            case _: { $otherwise };
         };
     };
 };
@@ -405,8 +405,8 @@ pub const (while _ {_}) := fn($condition: meta.Code, $body: meta.LoopBody) -> me
     return quote {
         loop limit none {
             switch $condition {
-                case true { $body }
-                case false { break; }
+                case true: { $body };
+                case false: { break; };
             }
         }
     };
@@ -416,8 +416,8 @@ pub const (while _ limit _ {_}) := fn($condition: meta.Code, $bound: meta.Limit,
     return quote {
         loop limit $bound {
             switch $condition {
-                case true { $body }
-                case false { break; }
+                case true: { $body };
+                case false: { break; };
             }
         }
     };
@@ -427,8 +427,8 @@ pub const (while:_ _ {_}) := fn($label: meta.Code, $condition: meta.Code, $body:
     return quote {
         loop:$label limit none {
             switch $condition {
-                case true { $body }
-                case false { break; }
+                case true: { $body };
+                case false: { break; };
             }
         }
     };
@@ -443,8 +443,8 @@ pub const (while:_ _ limit _ {_}) := fn(
     return quote {
         loop:$label limit $bound {
             switch $condition {
-                case true { $body }
-                case false { break; }
+                case true: { $body };
+                case false: { break; };
             }
         }
     };
@@ -454,8 +454,8 @@ pub const (while let _ := _ {_}) := fn($binding: meta.Pattern, $value: meta.Code
     return quote {
         loop limit none {
             switch $value {
-                case $binding { $body }
-                case _ { break; }
+                case $binding: { $body };
+                case _: { break; };
             }
         }
     };
@@ -470,8 +470,8 @@ pub const (while let _ := _ limit _ {_}) := fn(
     return quote {
         loop limit $bound {
             switch $value {
-                case $binding { $body }
-                case _ { break; }
+                case $binding: { $body };
+                case _: { break; };
             }
         }
     };
@@ -486,8 +486,8 @@ pub const (while let _ := _ and _ {_}) := fn(
     return quote {
         loop limit none {
             switch $value {
-                case $binding if $guard { $body }
-                case _ { break; }
+                case $binding if $guard: { $body };
+                case _: { break; };
             }
         }
     };
@@ -503,8 +503,8 @@ pub const (while let _ := _ and _ limit _ {_}) := fn(
     return quote {
         loop limit $bound {
             switch $value {
-                case $binding if $guard { $body }
-                case _ { break; }
+                case $binding if $guard: { $body };
+                case _: { break; };
             }
         }
     };
@@ -514,8 +514,8 @@ pub const (while _ and _ {_}) := fn($condition: meta.Code, $guard: meta.Code, $b
     return quote {
         loop limit none {
             switch $condition {
-                case true if $guard { $body }
-                case _ { break; }
+                case true if $guard: { $body };
+                case _: { break; };
             }
         }
     };
@@ -530,8 +530,8 @@ pub const (while _ and _ limit _ {_}) := fn(
     return quote {
         loop limit $bound {
             switch $condition {
-                case true if $guard { $body }
-                case _ { break; }
+                case true if $guard: { $body };
+                case _: { break; };
             }
         }
     };
@@ -546,8 +546,8 @@ pub const (while:_ _ and _ {_}) := fn(
     return quote {
         loop:$label limit none {
             switch $condition {
-                case true if $guard { $body }
-                case _ { break; }
+                case true if $guard: { $body };
+                case _: { break; };
             }
         }
     };
@@ -563,8 +563,8 @@ pub const (while:_ _ and _ limit _ {_}) := fn(
     return quote {
         loop:$label limit $bound {
             switch $condition {
-                case true if $guard { $body }
-                case _ { break; }
+                case true if $guard: { $body };
+                case _: { break; };
             }
         }
     };
@@ -579,8 +579,8 @@ pub const (while:_ let _ := _ {_}) := fn(
     return quote {
         loop:$label limit none {
             switch $value {
-                case $binding { $body }
-                case _ { break; }
+                case $binding: { $body };
+                case _: { break; };
             }
         }
     };
@@ -596,8 +596,8 @@ pub const (while:_ let _ := _ limit _ {_}) := fn(
     return quote {
         loop:$label limit $bound {
             switch $value {
-                case $binding { $body }
-                case _ { break; }
+                case $binding: { $body };
+                case _: { break; };
             }
         }
     };
@@ -613,8 +613,8 @@ pub const (while:_ let _ := _ and _ {_}) := fn(
     return quote {
         loop:$label limit none {
             switch $value {
-                case $binding if $guard { $body }
-                case _ { break; }
+                case $binding if $guard: { $body };
+                case _: { break; };
             }
         }
     };
@@ -631,8 +631,8 @@ pub const (while:_ let _ := _ and _ limit _ {_}) := fn(
     return quote {
         loop:$label limit $bound {
             switch $value {
-                case $binding if $guard { $body }
-                case _ { break; }
+                case $binding if $guard: { $body };
+                case _: { break; };
             }
         }
     };
@@ -644,8 +644,8 @@ pub const (for _ in _ {_}) := fn($binding: meta.Pattern, walked: $T, $body: meta
         let mut walk := $walked.walk();
         loop limit none {
             switch walk.next() {
-                case .some($binding) { $body }
-                case .none { break; }
+                case .some($binding): { $body };
+                case .none: { break; };
             }
         }
     };
@@ -661,8 +661,8 @@ pub const (for:_ _ in _ {_}) := fn(
         let mut walk := $walked.walk();
         loop:$label limit none {
             switch walk.next() {
-                case .some($binding) { $body }
-                case .none { break; }
+                case .some($binding): { $body };
+                case .none: { break; };
             }
         }
     };
@@ -673,8 +673,8 @@ pub const (for:_ _ in _ {_}) := fn(
 pub const (_ and _) := fn(left: b8, $right: meta.Code) -> meta.Code {
     return quote {
         switch $left {
-            case true { $right }
-            case false { false }
+            case true: { $right };
+            case false: { false };
         }
     };
 };
@@ -683,8 +683,8 @@ pub const (_ and _) := fn(left: b8, $right: meta.Code) -> meta.Code {
 pub const (_ or _) := fn(left: b8, $right: meta.Code) -> meta.Code {
     return quote {
         switch $left {
-            case true { true }
-            case false { $right }
+            case true: { true };
+            case false: { $right };
         }
     };
 };
@@ -693,8 +693,8 @@ pub const (_ or _) := fn(left: b8, $right: meta.Code) -> meta.Code {
 pub const (not _) := fn(value: b8) -> meta.Code {
     return quote {
         switch $value {
-            case true { false }
-            case false { true }
+            case true: { false };
+            case false: { true };
         }
     };
 };
@@ -723,8 +723,8 @@ pub const Branch := union(T: type, R: type) {
 
 pub const Option.(_?) := fn(option: Option($T)) -> Branch(T, void) {
     return switch option {
-        case .some(value) { .proceed(value) }
-        case .none { .stop(.{}) }
+        case .some(value): { .proceed(value) };
+        case .none: { .stop(.{}) };
     };
 };
 
@@ -737,16 +737,16 @@ pub const Result.(_!) := fn(result: Result($T, $E)) -> Branch(T, E)
 requires meta.kind(E) is .union
 {
     return switch result {
-        case .value(value) { .proceed(value) }
-        case .error(failure) { .stop(failure) }
+        case .value(value): { .proceed(value) };
+        case .error(failure): { .stop(failure) };
     };
 };
 
 /// Drops the error.
 pub const Result.(_?) := fn(result: Result($T, $E)) -> Branch(T, void) {
     return switch result {
-        case .value(value) { .proceed(value) }
-        case .error(_) { .stop(.{}) }
+        case .value(value): { .proceed(value) };
+        case .error(_): { .stop(.{}) };
     };
 };
 
@@ -762,22 +762,22 @@ const Fallible.is_failure: fn(value: *Self) -> b8;
 
 pub const Option.is_failure := fn(value: *Option($T)) -> b8 {
     return switch *value {
-        case .none { true }
-        case .some(_) { false }
+        case .none: { true };
+        case .some(_): { false };
     };
 };
 
 pub const Result.is_failure := fn(value: *Result($T, $E)) -> b8 {
     return switch *value {
-        case .value(_) { false }
-        case .error(_) { true }
+        case .value(_): { false };
+        case .error(_): { true };
     };
 };
 
 pub const Branch.is_failure := fn(value: *Branch($T, $R)) -> b8 {
     return switch *value {
-        case .proceed(_) { false }
-        case .stop(_) { true }
+        case .proceed(_): { false };
+        case .stop(_): { true };
     };
 };
 
@@ -839,8 +839,8 @@ const Integer.offset: fn(value: Self) -> u64;
 pub const u64.offset := fn(value: u64) -> u64 { return value; };
 pub const u128.offset := fn(value: u128) -> u64 {
     return switch value > 18446744073709551615 {
-        case true { 18446744073709551615 }
-        case false { u128_low(value) }
+        case true: { 18446744073709551615 };
+        case false: { u128_low(value) };
     };
 };
 pub const s8.offset := fn(value: s8) -> u64 { return s64_bits(s64.(value)); };
@@ -849,13 +849,13 @@ pub const s32.offset := fn(value: s32) -> u64 { return s64_bits(s64.(value)); };
 @intrinsic("s64.convert_wrap.u64") pub const s64.offset: fn(value: s64) -> u64;
 pub const s128.offset := fn(value: s128) -> u64 {
     return switch value < 0 {
-        case true { 18446744073709551615 }
-        case false {
+        case true: { 18446744073709551615 };
+        case false: {
             switch value > 18446744073709551615 {
-                case true { 18446744073709551615 }
-                case false { s128_low(value) }
+                case true: { 18446744073709551615 };
+                case false: { s128_low(value) };
             }
-        }
+        };
     };
 };
 @intrinsic("s64.convert_wrap.u64") const s64_bits: fn(value: s64) -> u64;
@@ -918,8 +918,8 @@ requires I: Integer
 {
     let at := index.offset();
     switch at < count {
-        case true {}
-        case false { meta.trap(.bounds, "index out of bounds"); }
+        case true: {};
+        case false: { meta.trap(.bounds, "index out of bounds"); };
     }
     return at;
 };
@@ -930,8 +930,8 @@ requires I: Integer
 {
     let at := index.offset();
     switch at <= count {
-        case true {}
-        case false { meta.trap(.bounds, "slice out of bounds"); }
+        case true: {};
+        case false: { meta.trap(.bounds, "slice out of bounds"); };
     }
     return at;
 };
@@ -981,8 +981,8 @@ requires T != b1 and I: Integer
 {
     let at := index.offset();
     switch at < count {
-        case true {}
-        case false { meta.trap(.bounds, "index out of bounds"); }
+        case true: {};
+        case false: { meta.trap(.bounds, "index out of bounds"); };
     }
     return meta.element(meta.storage_start(&array.items), at);
 };
@@ -991,8 +991,8 @@ requires T != b1 and I: Integer
 {
     let at := index.offset();
     switch at < count {
-        case true {}
-        case false { meta.trap(.bounds, "index out of bounds"); }
+        case true: {};
+        case false: { meta.trap(.bounds, "index out of bounds"); };
     }
     return meta.element(meta.storage_start(&mut array.items), at);
 };
@@ -1015,8 +1015,8 @@ requires I: Integer
 {
     let at := index.offset();
     switch at < slice.count {
-        case true {}
-        case false { meta.trap(.bounds, "index out of bounds"); }
+        case true: {};
+        case false: { meta.trap(.bounds, "index out of bounds"); };
     }
     return meta.element(slice.start, at);
 };
@@ -1062,8 +1062,8 @@ requires T != b1
 };
 pub const SliceWalk.next := fn(walk: *mut SliceWalk($P)) -> Option(P) {
     switch walk.left {
-        case 0 { return .none; }
-        case _ {}
+        case 0: { return .none; };
+        case _: {};
     }
     let value := walk.at;
     walk.at = meta.element(value, 1);
@@ -1092,8 +1092,8 @@ pub const Range.next := fn(range: *mut Range($T)) -> Option(T)
 requires T: Integer
 {
     switch range.start < range.end {
-        case true {}
-        case false { return .none; }
+        case true: {};
+        case false: { return .none; };
     }
     let value := range.start;
     range.start = value + 1;
@@ -1107,21 +1107,21 @@ const Range.remaining := fn(range: *Range($T)) -> Option(u64)
 requires T: Integer
 {
     switch range.start < range.end {
-        case true {}
-        case false { return .some(0); }
+        case true: {};
+        case false: { return .some(0); };
     }
     switch range.start < T.(0) {
-        case false { return .some((range.end - range.start).offset()); }
-        case true {}
+        case false: { return .some((range.end - range.start).offset()); };
+        case true: {};
     }
     switch meta.size_of(T) > 8 {
-        case true { return .none; }
-        case false {}
+        case true: { return .none; };
+        case false: {};
     }
     let below := offset_magnitude(range.start);
     return switch range.end < T.(0) {
-        case true { .some(below - offset_magnitude(range.end)) }
-        case false { .some(below + range.end.offset()) }
+        case true: { .some(below - offset_magnitude(range.end)) };
+        case false: { .some(below + range.end.offset()) };
     };
 };
 
@@ -1155,13 +1155,13 @@ pub const RangeInclusiveWalk.next := fn(walk: *mut RangeInclusiveWalk($T)) -> Op
 requires T: Integer
 {
     switch walk.done {
-        case true { return .none; }
-        case false {}
+        case true: { return .none; };
+        case false: {};
     }
     let value := walk.at;
     switch value == walk.end {
-        case true { walk.done = true; }
-        case false { walk.at = value + 1; }
+        case true: { walk.done = true; };
+        case false: { walk.at = value + 1; };
     }
     return .some(value);
 };

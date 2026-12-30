@@ -43,8 +43,8 @@ pub const Origin := enum u8 {
 /// Whether whoever asked is somewhere else than at the program.
 pub const Origin.is_remote := fn(origin: Origin) -> b8 {
     return switch origin {
-        case .terminal, .overlay, .script, .binding { false }
-        case .control, .agent, .chat, .plugin { true }
+        case .terminal, .overlay, .script, .binding: { false };
+        case .control, .agent, .chat, .plugin: { true };
     };
 };
 

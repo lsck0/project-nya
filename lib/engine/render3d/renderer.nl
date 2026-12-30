@@ -125,38 +125,38 @@ const shaders_of := fn(step: *Step) -> *gpu.Shaders {
     let recipe := &step.recipe;
     if recipe.is_shadow {
         let pair := switch recipe.source {
-            case .copies { &COPIES_SHADE }
-            case .skinned { &SKINNED_SHADE }
-            case .plants { &PLANTS_SHADE }
-            case _ { &TRIANGLES_SHADE }
+            case .copies: { &COPIES_SHADE };
+            case .skinned: { &SKINNED_SHADE };
+            case .plants: { &PLANTS_SHADE };
+            case _: { &TRIANGLES_SHADE };
         };
         return if recipe.finish == .cutout { &pair.cutout } else { &pair.plain };
     }
     if let .some(own) := step.program {
         switch recipe.source {
-            case .triangles { return &own.triangles; }
-            case .copies { return &own.copies; }
-            case .skinned { return &own.skinned; }
-            case _ {}
+            case .triangles: { return &own.triangles; };
+            case .copies: { return &own.copies; };
+            case .skinned: { return &own.skinned; };
+            case _: {};
         }
     }
     let set := switch recipe.source {
-        case .water { return &WATER; }
-        case .volume { return &VOLUME; }
-        case .sky { return &SKY; }
-        case .triangles { &TRIANGLES }
-        case .copies { &COPIES }
-        case .skinned { &SKINNED }
-        case .plants { &PLANTS }
-        case .blades { &BLADES }
+        case .water: { return &WATER; };
+        case .volume: { return &VOLUME; };
+        case .sky: { return &SKY; };
+        case .triangles: { &TRIANGLES };
+        case .copies: { &COPIES };
+        case .skinned: { &SKINNED };
+        case .plants: { &PLANTS };
+        case .blades: { &BLADES };
     };
     return switch recipe.finish {
-        case .plain { &set.plain }
-        case .textured { &set.textured }
-        case .cutout { &set.cutout }
-        case .decal { &set.decal }
-        case .glass { &set.glass }
-        case .own { &set.plain }
+        case .plain: { &set.plain };
+        case .textured: { &set.textured };
+        case .cutout: { &set.cutout };
+        case .decal: { &set.decal };
+        case .glass: { &set.glass };
+        case .own: { &set.plain };
     };
 };
 
@@ -1168,7 +1168,7 @@ pub const Renderer.pass_draw := fn(
     defer frame.section_set(before);
     renderer.statistics.passes += 1;
     switch pass.kind {
-        case .shadow(cascade) {
+        case .shadow(cascade): {
             let .some(maps) := renderer.maps.target() else {
                 return .value;
             };
@@ -1181,8 +1181,8 @@ pub const Renderer.pass_draw := fn(
             for step in &pass.steps {
                 renderer.step_draw(frame, prepared, step, view_projection, .some(viewport), .none)!;
             }
-        }
-        case .camera {
+        };
+        case .camera: {
             target_open(frame, into);
             let view_projection := prepared.scene.view.view_projection;
             let mut behind: ?*gpu.Target = .none;
@@ -1198,8 +1198,8 @@ pub const Renderer.pass_draw := fn(
                 }
                 renderer.step_draw(frame, prepared, step, view_projection, .none, behind)!;
             }
-        }
-        case .own(draw) { draw(frame, prepared.scene); }
+        };
+        case .own(draw): { draw(frame, prepared.scene); };
     }
     return .value;
 };
@@ -1308,36 +1308,36 @@ const Renderer.step_draw := fn(
     let mut shown := meta.zero(sky.Uniform);
     let mut glass: surfaces.Glass = .{ texel, refraction = 0.0, blur = 0.0 };
     switch recipe.source {
-        case .triangles {
+        case .triangles: {
             draw.vertices = .some(streams.vertices.bound());
             draw.indices = .some(streams.indices.bound());
-        }
-        case .copies { put(&mut vertex_storage, streams.copies.bound()); }
-        case .skinned {
+        };
+        case .copies: { put(&mut vertex_storage, streams.copies.bound()); };
+        case .skinned: {
             put(&mut vertex_storage, streams.poses.bound());
             put(&mut vertex_storage, streams.bones.bound());
-        }
-        case .plants {
+        };
+        case .plants: {
             put(&mut vertex_uniforms, gpu.uniform_bytes(1, &clock));
             put(&mut vertex_storage, streams.plants.bound());
-        }
-        case .blades {
+        };
+        case .blades: {
             put(&mut vertex_uniforms, gpu.uniform_bytes(1, &scene.patches[step.number]));
             put(&mut vertex_storage, step.copies.or(streams.copies.bound()));
             put(&mut vertex_storage, streams.plants.bound());
-        }
-        case .water {
+        };
+        case .water: {
             let pool := &scene.pools[step.number];
             placement = waters.Placement.create(&pool.water, pool.placed.to_matrix(), scene.seconds);
             put(&mut vertex_uniforms, gpu.uniform_of(WATER, .vertex, 1, &placement));
-        }
-        case .volume {
+        };
+        case .volume: {
             march = volumes.March.create(&scene.volumes[step.number], &scene.view);
             march.has_distance = if behind is .some(_) { 1.0 } else { 0.0 };
             put(&mut vertex_uniforms, gpu.uniform_of(VOLUME, .vertex, 1, &march));
             draw.vertices = .some(renderer.box);
-        }
-        case .sky { draw.vertices = .some(renderer.corners); }
+        };
+        case .sky: { draw.vertices = .some(renderer.corners); };
     }
     if let .some(mesh) := step.mesh {
         draw.vertices = .some(renderer.meshes.get(mesh).vertices);

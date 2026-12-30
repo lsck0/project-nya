@@ -5,8 +5,8 @@
 //! const Guard.Check := union { sees_player; health_below: f32; };
 //! const Guard.holds := fn(guard: *Guard, check: *Guard.Check) -> b8 {
 //!     return switch *check {
-//!         case .sees_player { guard.sees_player }
-//!         case .health_below(share) { guard.health < share }
+//!         case .sees_player: { guard.sees_player };
+//!         case .health_below(share): { guard.health < share };
 //!     };
 //! };
 //! ```

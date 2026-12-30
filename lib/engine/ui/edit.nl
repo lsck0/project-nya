@@ -46,16 +46,16 @@ pub const target_of := fn(value: *mut text.Fixed($capacity), bytes_max: u64) -> 
 
 pub const Target.view := fn(target: *Target) -> String {
     return switch target.storage {
-        case .buffer(buffer) { buffer.view() }
-        case .inline(held) { text.from_utf8(held.bytes[..*held.count]).or("") }
+        case .buffer(buffer): { buffer.view() };
+        case .inline(held): { text.from_utf8(held.bytes[..*held.count]).or("") };
     };
 };
 
 /// What its storage takes, whatever more is refused of what is typed: a text that was there once may come back.
 const Target.room := fn(target: *Target) -> u64 {
     return switch target.storage {
-        case .buffer(_) { u64.maximum }
-        case .inline(held) { held.bytes.count }
+        case .buffer(_): { u64.maximum };
+        case .inline(held): { held.bytes.count };
     };
 };
 
@@ -63,7 +63,7 @@ const Target.room := fn(target: *Target) -> u64 {
 const Target.replace := fn(target: *mut Target, range: Range(u64), added: String) -> b8 {
     let rest := target.view().count - range.end;
     switch target.storage {
-        case .buffer(buffer) {
+        case .buffer(buffer): {
             let old := buffer.view();
             // Text added at the end moves nothing: the write reserves first, so a full arena changes nothing.
             if range.start == old.count and range.end == old.count {
@@ -71,14 +71,14 @@ const Target.replace := fn(target: *mut Target, range: Range(u64), added: String
             }
             // The room is made first, so a full arena changes nothing.
             return buffer.splice(range, added) is .value(_);
-        }
-        case .inline(held) {
+        };
+        case .inline(held): {
             let to := range.start + added.count;
             storage.move(held.bytes, range.end .. range.end + rest, to);
             storage.copy(held.bytes[range.start .. to], added.bytes());
             *held.count = to + rest;
             return true;
-        }
+        };
     }
 };
 
@@ -87,16 +87,16 @@ pub const decimals_text := fn(value: f64, decimals: u64) -> String
 requires decimals <= DECIMALS_MAX
 {
     return switch decimals {
-        case 0 { f"{value:.0}" }
-        case 1 { f"{value:.1}" }
-        case 2 { f"{value:.2}" }
-        case 3 { f"{value:.3}" }
-        case 4 { f"{value:.4}" }
-        case 5 { f"{value:.5}" }
-        case 6 { f"{value:.6}" }
-        case 7 { f"{value:.7}" }
-        case 8 { f"{value:.8}" }
-        case _ { f"{value:.9}" }
+        case 0: { f"{value:.0}" };
+        case 1: { f"{value:.1}" };
+        case 2: { f"{value:.2}" };
+        case 3: { f"{value:.3}" };
+        case 4: { f"{value:.4}" };
+        case 5: { f"{value:.5}" };
+        case 6: { f"{value:.6}" };
+        case 7: { f"{value:.7}" };
+        case 8: { f"{value:.8}" };
+        case _: { f"{value:.9}" };
     };
 };
 
@@ -340,7 +340,7 @@ const History.joins := fn(history: *mut History, at: u64, removed: Slice(*u8), a
         return false;
     }
     switch kind {
-        case .typed {
+        case .typed: {
             if removed.count > 0 or at != last.at + last.inserted or added.count == 0 {
                 return false;
             }
@@ -353,8 +353,8 @@ const History.joins := fn(history: *mut History, at: u64, removed: Slice(*u8), a
             history.write(history.used, added.bytes());
             last.inserted += added.count;
             history.used += added.count;
-        }
-        case .erased_back {
+        };
+        case .erased_back: {
             if added.count > 0 or last.inserted > 0 or at + removed.count != last.at {
                 return false;
             }
@@ -364,18 +364,18 @@ const History.joins := fn(history: *mut History, at: u64, removed: Slice(*u8), a
             last.at = at;
             last.removed += removed.count;
             history.used += removed.count;
-        }
-        case .erased_forward {
+        };
+        case .erased_forward: {
             if added.count > 0 or last.inserted > 0 or at != last.at {
                 return false;
             }
             history.write(history.used, removed);
             last.removed += removed.count;
             history.used += removed.count;
-        }
-        case .other {
+        };
+        case .other: {
             return false;
-        }
+        };
     }
     return true;
 };
@@ -462,8 +462,8 @@ pub const one_line := fn(words: String) -> String {
 
 const is_break := fn(character: char) -> b8 {
     return switch character {
-        case '\n', '\r', '\t', '\u{85}', '\u{2028}', '\u{2029}' { true }
-        case _ { false }
+        case '\n', '\r', '\t', '\u{85}', '\u{2028}', '\u{2029}': { true };
+        case _: { false };
     };
 };
 
@@ -486,21 +486,21 @@ pub const Editor.keys_apply := fn(
         let before := target.view().count;
         let is_over := editor.caret != editor.anchor;
         switch *step {
-            case .letters(letters) {
+            case .letters(letters): {
                 let line := one_line(letters);
                 if line != "" {
                     editor.selection_replace(target, line, .typed, not is_masked);
                     has_letters = true;
                 }
-            }
-            case .erased(times) {
+            };
+            case .erased(times): {
                 for _ in 0 .. times {
                     if editor.caret == 0 and editor.anchor == 0 {
                         break;
                     }
                     editor.erase_back(target, is_masked);
                 }
-            }
+            };
         }
         has_typed = has_typed or is_over or target.view().count != before;
     }

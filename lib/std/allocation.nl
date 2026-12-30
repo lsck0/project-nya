@@ -45,8 +45,8 @@ pub const IS_TRACKED: b8 = live.IS_MEASURING or build.mode == .fuzz;
 /// Whether each block of a heap, each arena and heap made or destroyed, and each push past a budget keeps its stack, for
 /// the report of a leak. Without it they keep their place alone. Apart from `error.HAS_STACKS`, so either can be off.
 pub const HAS_STACKS: b8 = switch build.mode {
-    case .debug, .dev, .test, .fuzz { true }
-    case .release, .bench, .profile, .coverage { false }
+    case .debug, .dev, .test, .fuzz: { true };
+    case .release, .bench, .profile, .coverage: { false };
 };
 
 /// Whether `Table.fault` is drawn.
@@ -144,8 +144,8 @@ pub const Tally.format := fn(tally: *Tally, out: *mut io.Writer, options: text.O
 
 const Tally.owner_name := fn(tally: *Tally) -> String {
     return switch tally.owner {
-        case .arena { "arena" }
-        case .heap { "heap" }
+        case .arena: { "arena" };
+        case .heap: { "heap" };
     };
 };
 
@@ -160,12 +160,12 @@ pub const Ranking := enum u8 {
 
 const Tally.by := fn(tally: *Tally, order: Ranking) -> u64 {
     return switch order {
-        case .live_bytes { tally.live_bytes }
-        case .live_count { tally.live_count }
-        case .peak_bytes { tally.peak_bytes }
-        case .total_bytes { tally.total_bytes }
-        case .total_count { tally.total_count }
-        case .refused_count { tally.refused_count }
+        case .live_bytes: { tally.live_bytes };
+        case .live_count: { tally.live_count };
+        case .peak_bytes: { tally.peak_bytes };
+        case .total_bytes: { tally.total_bytes };
+        case .total_count: { tally.total_count };
+        case .refused_count: { tally.refused_count };
     };
 };
 
@@ -335,12 +335,12 @@ const Ledger.claimed_word := fn(ledger: *Ledger, word: u64) -> u64 {
 /// Makes an empty row the one of `key`, and returns the state it was found in.
 const Row.claim := fn(row: *mut Row, key: *Key) -> u32 {
     switch row.state.compare_exchange(ROW_EMPTY, ROW_CLAIMED, .acquire_release, .acquire) {
-        case .value(_) {
+        case .value(_): {
             row.key = *key;
             row.state.store(ROW_READY, .release);
             return ROW_EMPTY;
-        }
-        case .error(actual) { return actual; }
+        };
+        case .error(actual): { return actual; };
     }
 };
 
@@ -375,8 +375,8 @@ const Row.change := fn(row: *Row, change: *Change) {
         let mut peak_bytes := row.peak_bytes.load(.relaxed);
         while live_bytes > peak_bytes limit none {
             switch row.peak_bytes.compare_exchange_weak(peak_bytes, live_bytes, .relaxed) {
-                case .value(_) { break; }
-                case .error(actual) { peak_bytes = actual; }
+                case .value(_): { break; };
+                case .error(actual): { peak_bytes = actual; };
             }
         }
     }
@@ -786,9 +786,9 @@ pub const Leaks.next := fn(leaks: *mut Leaks) -> ?Leak {
             continue;
         }
         let kind: LeakKind = switch leaks.step % 3 {
-            case 0 { .unfreed }
-            case 1 { .undestroyed }
-            case _ { .over_budget }
+            case 0: { .unfreed };
+            case 1: { .undestroyed };
+            case _: { .over_budget };
         };
         leaks.step += 1;
         let tally: *Tally = &leaks.row;
@@ -796,7 +796,7 @@ pub const Leaks.next := fn(leaks: *mut Leaks) -> ?Leak {
         let held_count := tally.live_count + tally.leaked_count;
         let held_bytes := tally.live_bytes + tally.leaked_bytes;
         let (count, bytes) := switch kind {
-            case .unfreed {
+            case .unfreed: {
                 // What an arena holds goes with the arena, which is the leak.
                 if tally.owner == .heap {
                     (
@@ -806,9 +806,9 @@ pub const Leaks.next := fn(leaks: *mut Leaks) -> ?Leak {
                 } else {
                     (u64.(0), u64.(0))
                 }
-            }
-            case .undestroyed { (math.subtract_saturate(tally.open_count, before.open_count), u64.(0)) }
-            case .over_budget { (tally.overrun_count - before.overrun_count, u64.(0)) }
+            };
+            case .undestroyed: { (math.subtract_saturate(tally.open_count, before.open_count), u64.(0)) };
+            case .over_budget: { (tally.overrun_count - before.overrun_count, u64.(0)) };
         };
         if count > 0 {
             return .some(.{ kind, count, bytes, tally = *tally });
@@ -849,11 +849,11 @@ pub const Ledger.leaks_print := fn(ledger: *Ledger, since: ?*Snapshot = .none) -
         let owner := tally.owner_name();
         let name := tally.name.view();
         switch leak.kind {
-            case .unfreed { io.eprintln(
+            case .unfreed: { io.eprintln(
                 f"leak: {leak.bytes} bytes in {leak.count} blocks of {owner} {name} not freed",
-            ); }
-            case .undestroyed { io.eprintln(f"leak: {owner} {name} not destroyed, {leak.count} made here"); }
-            case .over_budget { io.eprintln(f"leak: {owner} {name} pushed past its budget between two resets"); }
+            ); };
+            case .undestroyed: { io.eprintln(f"leak: {owner} {name} not destroyed, {leak.count} made here"); };
+            case .over_budget: { io.eprintln(f"leak: {owner} {name} pushed past its budget between two resets"); };
         }
         place_print(&tally.site, &tally.stack);
     }
@@ -1062,8 +1062,8 @@ const arena_sample := fn(key: u64, readings: Slice(*mut live.Reading)) {
 /// `key` is where the reservation starts, which stands until the object is closed.
 const resident_read := fn(key: u64, readings: Slice(*mut live.Reading)) {
     switch page.resident_bytes(.{ start = raw.at(key), count = readings[RESERVED].value }) {
-        case .value(bytes) { readings[RESIDENT].value = bytes; }
-        case .error(_) { readings[RESIDENT].is_known = false; }
+        case .value(bytes): { readings[RESIDENT].value = bytes; };
+        case .error(_): { readings[RESIDENT].is_known = false; };
     }
 };
 
@@ -1087,8 +1087,8 @@ pub const Listing := struct {
 pub const Listing.open := fn(made: *Made) -> Listing {
     let registry := context.live;
     let kind := switch made.owner {
-        case .arena { &ARENA }
-        case .heap { &HEAP }
+        case .arena: { &ARENA };
+        case .heap: { &HEAP };
     };
     let object := registry.open(kind, made.name, made.site, meta.address(made.reserved.start));
     registry.capacity_set(object, USED, made.capacity_bytes);
@@ -1273,8 +1273,8 @@ const Record.double_release := fn(record: *Record, first: u32, site: meta.Locati
         return;
     };
     let owner := switch record.owner {
-        case .arena { "arena" }
-        case .heap { "heap" }
+        case .arena: { "arena" };
+        case .heap: { "heap" };
     };
     io.eprintln(f"double release: {owner} {record.name.view()}, first released at");
     // Row 0 counts the places that found no row, and no one place.

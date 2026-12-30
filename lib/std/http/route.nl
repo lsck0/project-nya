@@ -190,8 +190,8 @@ pub const refused := fn(
 ) -> http.Status {
     let met: Met(void) = refuse(exchange, status, detail, .{ reason }, site);
     return switch met {
-        case .answered(answered) { answered }
-        case .given(_), .instead(_) { unreachable("a refusal lets nothing pass") }
+        case .answered(answered): { answered };
+        case .given(_), .instead(_): { unreachable("a refusal lets nothing pass") };
     };
 };
 
@@ -244,8 +244,8 @@ pub const is_given_instead := fn(exchange: *http.Exchange, status: http.Status) 
 pub const is_settled := fn(exchange: *http.Exchange, status: http.Status) -> b8 {
     let was_handled := exchange.attached(Routing).map(fn(routing) routing.is_handled).or(false);
     return switch status {
-        case .unauthorized, .forbidden, .request_timeout, .too_early, .too_many_requests { false }
-        case _ { was_handled and status.code() < 500 }
+        case .unauthorized, .forbidden, .request_timeout, .too_early, .too_many_requests: { false };
+        case _: { was_handled and status.code() < 500 };
     };
 };
 
@@ -264,8 +264,8 @@ pub const caller_key := fn(exchange: *http.Exchange) -> String {
         return f"s{exchange.subject}";
     }
     return switch exchange.client {
-        case .some(host) { f"a{host.customer()}" }
-        case .none { "p" }
+        case .some(host): { f"a{host.customer()}" };
+        case .none: { "p" };
     };
 };
 
@@ -300,8 +300,8 @@ pub const is_caller_decided := fn(target: meta.Declaration, Below: type) -> b8 {
 /// The names in the path of the route that `target` is, for the `check` of a requirement's tag, R-175.
 pub const path_names := fn(target: meta.Declaration) -> Slice(*String) {
     return switch meta.tag_find(target, Route) {
-        case .some(route) { names_in(segments_of(route.path)) }
-        case .none { .{} }
+        case .some(route): { names_in(segments_of(route.path)) };
+        case .none: { .{} };
     };
 };
 
@@ -450,8 +450,8 @@ pub const information_of := fn(path: String, statuses: Slice(*http.Status), docu
 /// `auth.SignedIn` for `std.http.auth.signed_in.SignedIn` is its last word: a list of routes is read by people.
 const short_name := fn(symbol: String) -> String {
     return switch text.find_last(symbol, ".") {
-        case .some(at) { symbol[at + 1..] }
-        case .none { symbol }
+        case .some(at): { symbol[at + 1..] };
+        case .none: { symbol };
     };
 };
 
@@ -530,8 +530,8 @@ const identifier_of := fn(method: http.Method, segments: Slice(*Segment)) -> Str
     let mut name := text.Buffer.create(meta.arena());
     for segment in segments {
         let word := switch *segment {
-            case .fixed(word) { word }
-            case .part(part) { part.name }
+            case .fixed(word): { word };
+            case .part(part): { part.name };
         };
         for character in word {
             append(&mut name, if text.is_letter_or_digit(character.value()) { character } else { '_' });
@@ -605,16 +605,16 @@ pub const Information.matches_words := fn(
 /// Whether `word` is what the segment takes, a part's value written to `parts`.
 const segment_meets := fn(segment: *Segment, word: String, parts: *mut String[PARTS_MAX]) -> b8 {
     switch *segment {
-        case .fixed(expected) {
+        case .fixed(expected): {
             return word == expected;
-        }
-        case .part(part) {
+        };
+        case .part(part): {
             if word == "" {
                 return false;
             }
             parts[part.index] = word;
             return true;
-        }
+        };
     }
 };
 
@@ -629,10 +629,10 @@ pub const Information.form_compare := fn(left: *Information, right: *Information
     let shared := math.min(left.segments.count, right.segments.count);
     for index in 0 .. shared {
         let order := switch (left.segments[index], right.segments[index]) {
-            case (.fixed(mine), .fixed(other)) { mine.compare(&other) }
-            case (.fixed(_), .part(_)) { Order.less }
-            case (.part(_), .fixed(_)) { Order.greater }
-            case (.part(_), .part(_)) { Order.equal }
+            case (.fixed(mine), .fixed(other)): { mine.compare(&other) };
+            case (.fixed(_), .part(_)): { Order.less };
+            case (.part(_), .fixed(_)): { Order.greater };
+            case (.part(_), .part(_)): { Order.equal };
         };
         if order != .equal {
             return order;
@@ -658,12 +658,12 @@ pub const Step := union {
 pub const run := fn($target: meta.Declaration, step: Step, exchange: *mut http.Exchange) -> ?http.Status {
     const SPLIT := body_from(target);
     return switch step {
-        case .admit { admit_run(target, 0, SPLIT, exchange) }
-        case .handle {
+        case .admit: { admit_run(target, 0, SPLIT, exchange) };
+        case .handle: {
             let status := tags_run(target, SPLIT, exchange);
             .some(finish_run(target, SPLIT, status, exchange))
-        }
-        case .give_up(status) { .some(finish_run(target, SPLIT, status, exchange)) }
+        };
+        case .give_up(status): { .some(finish_run(target, SPLIT, status, exchange)) };
     };
 };
 
@@ -695,8 +695,8 @@ requires index < split
         return .some(status);
     }
     return switch admit_run(target, index + 1, split, exchange) {
-        case .some(status) { .some(needed.finish(exchange, status)) }
-        case .none { .none }
+        case .some(status): { .some(needed.finish(exchange, status)) };
+        case .none: { .none };
     };
 };
 
@@ -750,8 +750,8 @@ requires index == meta.tags(target).count
     }
     let answered := @trace("http.handler") { handler_run(target, exchange) };
     return switch answered {
-        case .value(status) { status }
-        case .error(failure) { exchange.failed(failure) }
+        case .value(status): { status };
+        case .error(failure): { exchange.failed(failure) };
     };
 };
 
@@ -774,8 +774,8 @@ requires R: Requirement
 {
     let met := @trace("http.requirement") { needed.meet(exchange, taken_for(R.Takes, exchange)) };
     return switch met {
-        case .value(.answered(status)) { .some(status) }
-        case .value(.instead(status)) {
+        case .value(.answered(status)): { .some(status) };
+        case .value(.instead(status)): {
             if R.Given == void and let .some(routing) := exchange.attached(Routing) {
                 routing.instead = .some(.{ status, response = exchange.response });
                 exchange.restart();
@@ -785,16 +785,16 @@ requires R: Requirement
                 let words := "a requirement that gives something answered in the handler's place";
                 .some(needed.finish(exchange, exchange.failed(error.create(.given_missing, words))))
             }
-        }
-        case .value(.given(given)) {
+        };
+        case .value(.given(given)): {
             if given_keep(exchange, given) is .error(_) {
                 let failure := error.create(.out_of_memory, "no memory for what a requirement gives");
                 .some(needed.finish(exchange, exchange.failed(failure)))
             } else {
                 .none
             }
-        }
-        case .error(failure) { .some(exchange.failed(failure)) }
+        };
+        case .error(failure): { .some(exchange.failed(failure)) };
     };
 };
 
@@ -1018,19 +1018,19 @@ requires source_of(target, index) == .given
 /// with everything.
 const query_read := fn(T: type, source: String, exchange: *mut http.Exchange) -> Result(T, error.Error) {
     return switch http.pairs_read(source, exchange.memory, T) {
-        case .value(query) {
+        case .value(query): {
             rules.enforce(&query, .bad_request, exchange)!;
             .value(query)
-        }
-        case .error(.malformed(wrong)) {
+        };
+        case .error(.malformed(wrong)): {
             if wrong.field == "" {
                 return exchange.refuse(.bad_request, f"the query is malformed: {wrong.message}");
             }
             exchange.field_note(wrong.field, wrong.message);
             exchange.refuse(.bad_request, f"the query's `{wrong.field}` {wrong.message}")
-        }
-        case .error(.out_of_memory) { .error(.out_of_memory) }
-        case .error(_) { exchange.refuse(.bad_request, "the query is malformed") }
+        };
+        case .error(.out_of_memory): { .error(.out_of_memory) };
+        case .error(_): { exchange.refuse(.bad_request, "the query is malformed") };
     };
 };
 
@@ -1080,8 +1080,8 @@ const value_read := fn(F: type, source: String) -> Result(F, Unreadable)
 requires F: Parseable and F != String and not (meta.kind(F) is .enum) and not is_float(F)
 {
     return switch F.parse(source) {
-        case .value(value) { .value(value) }
-        case .error(_) { .error(.unreadable) }
+        case .value(value): { .value(value) };
+        case .error(_): { .error(.unreadable) };
     };
 };
 

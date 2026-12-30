@@ -92,20 +92,20 @@ pub const check := fn(rig: Slice(*Hitbox), bones: Bones) -> Result(void, RigErro
     for (place, box) in rig |> iter.enumerate() {
         let turned: f32x3 = .{ box.rotation.pitch, box.rotation.yaw, box.rotation.roll };
         let has_size := switch box.shape {
-            case .box(size) { math.is_finite(size) and size.x > 0.0 and size.y > 0.0 and size.z > 0.0 }
-            case .capsule(capsule) {
+            case .box(size): { math.is_finite(size) and size.x > 0.0 and size.y > 0.0 and size.z > 0.0 };
+            case .capsule(capsule): {
                 math.is_finite(capsule.radius)
                     and math.is_finite(capsule.length)
                     and capsule.radius > 0.0
                     and capsule.length > 0.0
-            }
+            };
         };
         let has_range := switch box.joint {
-            case .ball(ball) { math.is_finite(ball.axis) and math.is_finite(ball.cone) and ball.cone >= 0.0 }
-            case .hinge(hinge) {
+            case .ball(ball): { math.is_finite(ball.axis) and math.is_finite(ball.cone) and ball.cone >= 0.0 };
+            case .hinge(hinge): {
                 math.is_finite(hinge.axis) and math.is_finite(hinge.lower) and math.is_finite(hinge.upper)
-            }
-            case .weld { true }
+            };
+            case .weld: { true };
         };
         if not has_size or not has_range or not math.is_finite(box.offset) or not math.is_finite(turned) {
             return .error(.number_out_of_bounds(place));
@@ -179,10 +179,10 @@ requires options.scale > 0.0 and math.is_finite(options.scale)
     defer(.error) made.destroy(world, site);
     for box in rig {
         let shape: spatial.Shape = switch box.shape {
-            case .box(size) { .box(size * options.scale) }
-            case .capsule(capsule) {
+            case .box(size): { .box(size * options.scale) };
+            case .capsule(capsule): {
                 .capsule(.{ radius = capsule.radius * options.scale, length = capsule.length * options.scale })
-            }
+            };
         };
         let body := world.add(
             .{
@@ -357,20 +357,20 @@ requires not boxes.is_ragdoll and math.is_finite(options.velocity)
         let mut joint: spatial.JointOptions = .{ kind = .weld, anchor = bone.position };
         if upper.bone != limb.bone {
             switch limb.joint {
-                case .ball(ball) {
+                case .ball(ball): {
                     joint.kind = .ball;
                     joint.axis = bone.rotation.rotate(ball.axis);
                     joint.is_limited = ball.cone > 0.0;
                     joint.upper = ball.cone;
-                }
-                case .hinge(hinge) {
+                };
+                case .hinge(hinge): {
                     joint.kind = .hinge;
                     joint.axis = bone.rotation.rotate(hinge.axis);
                     joint.is_limited = hinge.upper > hinge.lower;
                     joint.lower = hinge.lower;
                     joint.upper = hinge.upper;
-                }
-                case .weld {}
+                };
+                case .weld: {};
             }
         }
         limb.held = .some(world.join(upper.body, limb.body, joint, site)!);

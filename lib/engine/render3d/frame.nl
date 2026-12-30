@@ -287,13 +287,13 @@ const Frame.entries_make := fn(
 /// What `passes_seen` passes will take from the item's run: its vertex numbers or its rows.
 const Totals.add_runs := fn(totals: *mut Totals, item: *Item, passes_seen: u64) {
     switch item.body {
-        case .triangles(body) { totals.indices += u64.(body.run.count) * passes_seen; }
-        case .decal(body) { totals.indices += u64.(body.run.count) * passes_seen; }
-        case .copies(body) { totals.rows += u64.(body.run.count) * passes_seen; }
-        case .plants(body) { totals.rows += u64.(body.run.count) * passes_seen; }
-        case .blades(body) { totals.rows += u64.(body.run.count) * passes_seen; }
-        case .skinned(_) { totals.rows += passes_seen; }
-        case _ {}
+        case .triangles(body): { totals.indices += u64.(body.run.count) * passes_seen; };
+        case .decal(body): { totals.indices += u64.(body.run.count) * passes_seen; };
+        case .copies(body): { totals.rows += u64.(body.run.count) * passes_seen; };
+        case .plants(body): { totals.rows += u64.(body.run.count) * passes_seen; };
+        case .blades(body): { totals.rows += u64.(body.run.count) * passes_seen; };
+        case .skinned(_): { totals.rows += passes_seen; };
+        case _: {};
     }
 };
 
@@ -340,10 +340,10 @@ const Frame.entries_add := fn(
     };
     let mut entry: Entry = .{
         stage = switch item.body {
-            case .decal(_) { .decal }
-            case _ {
+            case .decal(_): { .decal };
+            case _: {
                 if item_look.depth == .overlay { .overlay } else if item.is_translucent { .clear } else { .solid }
-            }
+            };
         },
         distance,
         group = 0,
@@ -357,20 +357,20 @@ const Frame.entries_add := fn(
     let keeps_order := entry.stage.keeps_order();
     let source := u64.(meta.enum_value(source_of(item)));
     let mesh := switch item.body {
-        case .copies(body) { .some(body.mesh) }
-        case .skinned(body) { .some(body.mesh) }
-        case .plants(body) { .some(body.mesh) }
-        case .blades(body) { .some(body.mesh) }
-        case .triangles(body) {
+        case .copies(body): { .some(body.mesh) };
+        case .skinned(body): { .some(body.mesh) };
+        case .plants(body): { .some(body.mesh) };
+        case .blades(body): { .some(body.mesh) };
+        case .triangles(body): {
             entry.texture = body.texture;
             ?MeshHandle.none
-        }
-        case .decal(body) {
+        };
+        case .decal(body): {
             entry.texture = .some(body.texture);
             ?MeshHandle.none
-        }
-        case .water(_) { ?MeshHandle.none }
-        case .volume(_) { ?MeshHandle.none }
+        };
+        case .water(_): { ?MeshHandle.none };
+        case .volume(_): { ?MeshHandle.none };
     };
     let .some(drawn) := mesh else {
         entry.group = group_of(source, &mut entry, keeps_order, is_shadow, textures)!;
@@ -430,22 +430,22 @@ const distance_of := fn(scene: *Scene, item: *Item) -> f32 {
     let view := &scene.view;
     let offset := item.sphere.center - view.camera.position;
     return switch view.camera.lens {
-        case .perspective(_) { math.length(offset) }
+        case .perspective(_): { math.length(offset) };
         // What is nearer under parallel rays is so along the view alone.
-        case .orthographic(_) { math.dot(offset, view.basis.forward) }
+        case .orthographic(_): { math.dot(offset, view.basis.forward) };
     };
 };
 
 const source_of := fn(item: *Item) -> Source {
     return switch item.body {
-        case .triangles(_) { .triangles }
-        case .decal(_) { .triangles }
-        case .copies(_) { .copies }
-        case .skinned(_) { .skinned }
-        case .plants(_) { .plants }
-        case .blades(_) { .blades }
-        case .water(_) { .water }
-        case .volume(_) { .volume }
+        case .triangles(_): { .triangles };
+        case .decal(_): { .triangles };
+        case .copies(_): { .copies };
+        case .skinned(_): { .skinned };
+        case .plants(_): { .plants };
+        case .blades(_): { .blades };
+        case .water(_): { .water };
+        case .volume(_): { .volume };
     };
 };
 
@@ -453,10 +453,10 @@ const recipe_of := fn(item: *Item, look: *Look, texture: ?engine_gpu.Texture, is
     let source := source_of(item);
     let is_cutout := look.blend == .cutout and texture is .some(_);
     let finish: Finish = switch item.body {
-        case .decal(_) { .decal }
-        case .water(_) { .own }
-        case .volume(_) { .own }
-        case _ {
+        case .decal(_): { .decal };
+        case .water(_): { .own };
+        case .volume(_): { .own };
+        case _: {
             if is_cutout {
                 .cutout
             } else if is_shadow {
@@ -468,7 +468,7 @@ const recipe_of := fn(item: *Item, look: *Look, texture: ?engine_gpu.Texture, is
             } else {
                 .plain
             }
-        }
+        };
     };
     if is_shadow {
         return .{ source, finish, is_shadow };
@@ -504,14 +504,14 @@ const Frame.step_add := fn(
         let step := &mut pass.steps[pass.steps.items.count - 1];
         step.items += 1;
         switch item.body {
-            case .triangles(body) { step.vertices.count += frame.indices_add(body.run)!.count; }
-            case .decal(body) { step.vertices.count += frame.indices_add(body.run)!.count; }
-            case .copies(body) { step.rows.count += frame.rows_add(body.run)!.count; }
-            case .plants(body) { step.rows.count += frame.rows_add(body.run)!.count; }
-            case .skinned(body) {
+            case .triangles(body): { step.vertices.count += frame.indices_add(body.run)!.count; };
+            case .decal(body): { step.vertices.count += frame.indices_add(body.run)!.count; };
+            case .copies(body): { step.rows.count += frame.rows_add(body.run)!.count; };
+            case .plants(body): { step.rows.count += frame.rows_add(body.run)!.count; };
+            case .skinned(body): {
                 step.rows.count += frame.rows_add(.{ first = body.pose, count = 1 })!.count;
-            }
-            case _ { unreachable; }
+            };
+            case _: { unreachable; };
         }
         return .value;
     }
@@ -527,40 +527,40 @@ const Frame.step_add := fn(
         frame.needs_scene = true;
     }
     switch item.body {
-        case .triangles(body) { step.vertices = frame.indices_add(body.run)!; }
-        case .decal(body) { step.vertices = frame.indices_add(body.run)!; }
-        case .copies(body) {
+        case .triangles(body): { step.vertices = frame.indices_add(body.run)!; };
+        case .decal(body): { step.vertices = frame.indices_add(body.run)!; };
+        case .copies(body): {
             step.mesh = .some(body.mesh);
             step.rows = frame.rows_add(body.run)!;
-        }
-        case .plants(body) {
+        };
+        case .plants(body): {
             step.mesh = .some(body.mesh);
             step.rows = frame.rows_add(body.run)!;
-        }
-        case .skinned(body) {
+        };
+        case .skinned(body): {
             step.mesh = .some(body.mesh);
             step.rows = frame.rows_add(.{ first = body.pose, count = 1 })!;
-        }
-        case .blades(body) {
+        };
+        case .blades(body): {
             step.mesh = .some(body.mesh);
             step.number = body.patch;
             step.copies = body.kept;
             step.rows = frame.rows_add(body.run)!;
-        }
-        case .water(number) {
+        };
+        case .water(number): {
             let pool := &scene.pools[number];
             step.mesh = .some(pool.mesh);
             step.number = number;
             step.vertices.count = scene.mesh_pool.get(pool.mesh).count;
             frame.needs_scene = frame.needs_scene or pool.water.refraction > 0.0 or pool.water.depth_foam > 0.0;
             frame.needs_mirror = frame.needs_mirror or (pool.water.reflection > 0.0 and scene.sky is .some(_));
-        }
-        case .volume(number) {
+        };
+        case .volume(number): {
             step.number = number;
             step.vertices.count = 36;
             step.recipe.is_inside = scene.volumes[number].is_entered(&scene.view);
             frame.needs_scene = true;
-        }
+        };
     }
     if step.vertices.count == 0 {
         if let .some(mesh) := step.mesh {
@@ -581,11 +581,11 @@ const Entry.joins := fn(entry: *Entry, last: *Entry, scene: *Scene) -> b8 {
         return false;
     }
     return switch source {
-        case .triangles { true }
-        case .copies { entry.mesh == last.mesh and entry.part == last.part }
-        case .plants { entry.mesh == last.mesh and entry.part == last.part }
-        case .skinned { entry.mesh == last.mesh and entry.part == last.part }
-        case _ { false }
+        case .triangles: { true };
+        case .copies: { entry.mesh == last.mesh and entry.part == last.part };
+        case .plants: { entry.mesh == last.mesh and entry.part == last.part };
+        case .skinned: { entry.mesh == last.mesh and entry.part == last.part };
+        case _: { false };
     };
 };
 

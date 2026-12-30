@@ -27,9 +27,9 @@ const Corner := struct {
 @shader(.vertex)
 const triangle_vertex := fn(@gpu.vertex_index corner: u32) -> Corner {
     switch corner {
-        case 0 { return Corner.{ position = .{ 0.0, 0.6, 0.0, 1.0 }, color = .{ 1.0, 0.0, 0.0 } }; }
-        case 1 { return Corner.{ position = .{ 0.6, -0.6, 0.0, 1.0 }, color = .{ 0.0, 0.0, 1.0 } }; }
-        case _ { return Corner.{ position = .{ -0.6, -0.6, 0.0, 1.0 }, color = .{ 0.0, 1.0, 0.0 } }; }
+        case 0: { return Corner.{ position = .{ 0.0, 0.6, 0.0, 1.0 }, color = .{ 1.0, 0.0, 0.0 } }; };
+        case 1: { return Corner.{ position = .{ 0.6, -0.6, 0.0, 1.0 }, color = .{ 0.0, 0.0, 1.0 } }; };
+        case _: { return Corner.{ position = .{ -0.6, -0.6, 0.0, 1.0 }, color = .{ 0.0, 1.0, 0.0 } }; };
     }
 };
 
@@ -103,13 +103,13 @@ const events_handle := fn() -> b8 {
     while sdl.SDL_PollEvent(&mut event) limit none {
         // An event is a union of C, whose kinds all begin with the type. The rest is read as the kind it says.
         switch meta.c_union_read(sdl.SDL_QuitEvent, event).type {
-            case .SDL_EVENT_QUIT { return false; }
-            case .SDL_EVENT_KEY_DOWN {
+            case .SDL_EVENT_QUIT: { return false; };
+            case .SDL_EVENT_KEY_DOWN: {
                 if meta.c_union_read(sdl.SDL_KeyboardEvent, event).scancode == .SDL_SCANCODE_ESCAPE {
                     return false;
                 }
-            }
-            case _ {}
+            };
+            case _: {};
         }
     }
     return true;

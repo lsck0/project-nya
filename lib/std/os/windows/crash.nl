@@ -324,14 +324,14 @@ const registers_read := fn(machine: u64) -> crashes.Registers {
 const fault_entry := fn(exception: *Exception) -> s32 {
     let record := exception.record;
     let name := switch record.code {
-        case ACCESS_VIOLATION { "access violation" }
-        case IN_PAGE_ERROR { "a page cannot be read from its file" }
-        case ILLEGAL_INSTRUCTION { "illegal instruction" }
-        case PRIVILEGED_INSTRUCTION { "privileged instruction" }
-        case INTEGER_DIVIDE { "integer division" }
-        case STACK_OVERFLOW { "stack overflow" }
+        case ACCESS_VIOLATION: { "access violation" };
+        case IN_PAGE_ERROR: { "a page cannot be read from its file" };
+        case ILLEGAL_INSTRUCTION: { "illegal instruction" };
+        case PRIVILEGED_INSTRUCTION: { "privileged instruction" };
+        case INTEGER_DIVIDE: { "integer division" };
+        case STACK_OVERFLOW: { "stack overflow" };
         // Anything else belongs to C++ or to the system itself.
-        case _ { return CONTINUE_SEARCH; }
+        case _: { return CONTINUE_SEARCH; };
     };
     // The second parameter of an access violation is the address; elsewhere the instruction is.
     let address := if record.parameters_count >= 2 { record.parameters[1] } else { record.instruction };

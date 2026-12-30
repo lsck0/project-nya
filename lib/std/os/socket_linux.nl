@@ -255,8 +255,8 @@ const done := fn(answer: s32) -> Result(void, s32) {
 /// on another thread inherits the socket, and with it the port.
 const open := fn(family: u16, kind: socket.Kind) -> Result(u64, s32) {
     let number: s32 = switch kind {
-        case .stream { 1 }
-        case .datagram { 2 }
+        case .stream: { 1 };
+        case .datagram: { 2 };
     };
     return counted(socket_open(family, number + FLAGS_NONBLOCKING_AND_CLOSED_ON_EXEC, 0));
 };
@@ -297,9 +297,9 @@ const accept := fn(handle: u64, from: *mut socket.SocketAddress) -> Result(u64, 
     // is there.
     return .error(
         switch code {
-            case CONNECTION_ABORTED, PROTOCOL_ERROR, PROTOCOL_OPTION_MISSING, OPERATION_UNSUPPORTED { TRY_AGAIN }
-            case NETWORK_DOWN, NETWORK_UNREACHABLE, HOST_DOWN, HOST_UNREACHABLE, MACHINE_NOT_ON_NETWORK { TRY_AGAIN }
-            case _ { code }
+            case CONNECTION_ABORTED, PROTOCOL_ERROR, PROTOCOL_OPTION_MISSING, OPERATION_UNSUPPORTED: { TRY_AGAIN };
+            case NETWORK_DOWN, NETWORK_UNREACHABLE, HOST_DOWN, HOST_UNREACHABLE, MACHINE_NOT_ON_NETWORK: { TRY_AGAIN };
+            case _: { code };
         },
     );
 };
@@ -328,11 +328,11 @@ const receive_from := fn(handle: u64, into: Slice(*mut u8), from: *mut socket.So
 
 const set_option := fn(handle: u64, option: socket.Setting, value: s32) -> Result(void, s32) {
     let (level, name): (s32, s32) = switch option {
-        case .v6_only { (LEVEL_IPV6, 26) }
-        case .receive_buffer { (LEVEL_SOCKET, 8) }
-        case .segment { (LEVEL_TCP, 2) }
-        case .no_delay { (LEVEL_TCP, 1) }
-        case .port_at_connect { (LEVEL_IP, 24) }
+        case .v6_only: { (LEVEL_IPV6, 26) };
+        case .receive_buffer: { (LEVEL_SOCKET, 8) };
+        case .segment: { (LEVEL_TCP, 2) };
+        case .no_delay: { (LEVEL_TCP, 1) };
+        case .port_at_connect: { (LEVEL_IP, 24) };
     };
     return done(socket_option_set(descriptor_of(handle), level, name, &value, 4));
 };
@@ -493,14 +493,14 @@ const watcher_open := fn(capacity: u32) -> Result(meta.Any, net.Error) {
         return .error(.out_of_memory);
     };
     switch ring.open(capacity, descriptors_most()) {
-        case .value(opened) {
+        case .value(opened): {
             *watcher = .{ capacity, kept = .ring(opened) };
             return meta.any(watcher);
-        }
-        case .error(.unsupported) { log.info("the system offers no io_uring, a watcher waits through epoll"); }
-        case .error(.exhausted(code)) {
+        };
+        case .error(.unsupported): { log.info("the system offers no io_uring, a watcher waits through epoll"); };
+        case .error(.exhausted(code)): {
             log.warn("the system refused an io_uring for resources, a watcher waits through epoll", .{ code });
-        }
+        };
     }
 
     let descriptor := epoll_open(EPOLL_CLOSED_ON_EXEC);
@@ -525,18 +525,18 @@ const descriptors_most := fn() -> ?u64 {
 const watcher_condition := fn(watcher: meta.Any) -> net.WatcherCondition {
     let state := watcher_from(watcher);
     return switch &state.kept {
-        case .ring(kept) { .{ backend = .io_uring, watched = kept.watched_count(), capacity = state.capacity } }
-        case .epoll(epoll) {
+        case .ring(kept): { .{ backend = .io_uring, watched = kept.watched_count(), capacity = state.capacity } };
+        case .epoll(epoll): {
             .{ backend = .epoll, watched = epoll.count.load(.relaxed), capacity = state.capacity }
-        }
+        };
     };
 };
 
 const watcher_close := fn(watcher: meta.Any) {
     let state := watcher_from(watcher);
     switch &state.kept {
-        case .ring(kept) { kept.close(); }
-        case .epoll(epoll) { descriptor_close(epoll.descriptor); }
+        case .ring(kept): { kept.close(); };
+        case .epoll(epoll): { descriptor_close(epoll.descriptor); };
     }
     watcher_free(state);
 };
@@ -545,8 +545,8 @@ const watcher_watch := fn(watcher: meta.Any, handle: u64, key: u64, interest: ne
     let state := watcher_from(watcher);
     let wanted := bits_of(interest);
     let epoll := switch &state.kept {
-        case .ring(kept) { return kept.watch(handle, key, wanted); }
-        case .epoll(kept) { kept }
+        case .ring(kept): { return kept.watch(handle, key, wanted); };
+        case .epoll(kept): { kept };
     };
 
     let mut event: u32[4] = .{};
@@ -573,13 +573,13 @@ const watcher_watch := fn(watcher: meta.Any, handle: u64, key: u64, interest: ne
 
 const watcher_unwatch := fn(watcher: meta.Any, handle: u64) {
     switch &watcher_from(watcher).kept {
-        case .ring(kept) { kept.unwatch(handle); }
-        case .epoll(epoll) {
+        case .ring(kept): { kept.unwatch(handle); };
+        case .epoll(epoll): {
             // One never watched is refused, and is no matter.
             if epoll_change(epoll.descriptor, EPOLL_REMOVE, descriptor_of(handle), .none) == 0 {
                 epoll.count.subtract(1, .relaxed);
             }
-        }
+        };
     }
 };
 
@@ -589,8 +589,8 @@ const watcher_wait := fn(
     timeout: ?time.Duration,
 ) -> Result(u64, s32) {
     let epoll := switch &watcher_from(watcher).kept {
-        case .ring(kept) { return kept.wait(events, timeout); }
-        case .epoll(kept) { kept }
+        case .ring(kept): { return kept.wait(events, timeout); };
+        case .epoll(kept): { kept };
     };
 
     // The system writes the first `count` events, and the rest of the room is never touched.
@@ -650,10 +650,10 @@ const lookup_error := fn(code: s32) -> net.Error {
     if code == RESOLVER.system {
         let system_code := last_code();
         return switch error_from(.look_up, system_code) {
-            case .exhausted { .exhausted }
-            case .out_of_memory { .out_of_memory }
+            case .exhausted: { .exhausted };
+            case .out_of_memory: { .out_of_memory };
             // `.refused` would speak of the host looked for, and this is the way to the name servers.
-            case _ { .failed(.{ operation = .look_up, code = system_code }) }
+            case _: { .failed(.{ operation = .look_up, code = system_code }) };
         };
     }
     if code == RESOLVER.out_of_memory {
@@ -673,14 +673,14 @@ const is_would_block := fn(code: s32) -> b8 {
 
 const error_from := fn(operation: net.Operation, code: s32) -> net.Error {
     return switch code {
-        case BROKEN_PIPE, NOT_CONNECTED, SHUT_DOWN { .closed }
-        case CONNECTION_RESET { .reset }
-        case CONNECTION_REFUSED { .refused }
-        case ADDRESS_IN_USE { .in_use }
-        case ACCESS_DENIED { .denied }
-        case NETWORK_UNREACHABLE, HOST_UNREACHABLE, FAMILY_UNSUPPORTED { .unreachable }
-        case FILES_OF_SYSTEM, FILES_OF_PROCESS { .exhausted }
-        case OUT_OF_MEMORY, BUFFERS_EXHAUSTED { .out_of_memory }
-        case _ { .failed(.{ operation, code }) }
+        case BROKEN_PIPE, NOT_CONNECTED, SHUT_DOWN: { .closed };
+        case CONNECTION_RESET: { .reset };
+        case CONNECTION_REFUSED: { .refused };
+        case ADDRESS_IN_USE: { .in_use };
+        case ACCESS_DENIED: { .denied };
+        case NETWORK_UNREACHABLE, HOST_UNREACHABLE, FAMILY_UNSUPPORTED: { .unreachable };
+        case FILES_OF_SYSTEM, FILES_OF_PROCESS: { .exhausted };
+        case OUT_OF_MEMORY, BUFFERS_EXHAUSTED: { .out_of_memory };
+        case _: { .failed(.{ operation, code }) };
     };
 };

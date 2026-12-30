@@ -215,12 +215,12 @@ const Blend.walk := fn(blend: *mut Blend, node: Node, weight: f32) {
     let children := data.children.view();
     let mut weights: f32[CHILDREN_MAX] = .{};
     switch data.kind {
-        case .clip(_) { return; }
-        case .line(parameter) { line_weights(children, blend.parameter(parameter), &mut weights); }
-        case .plane(parameters) {
+        case .clip(_): { return; };
+        case .line(parameter): { line_weights(children, blend.parameter(parameter), &mut weights); };
+        case .plane(parameters): {
             let at: f32x2 = .{ blend.parameter(parameters.x), blend.parameter(parameters.y) };
             gradient_band(children, at, &mut weights);
-        }
+        };
     }
     for position in 0 .. children.count {
         blend.walk(children[position].node, weight * weights[position]);

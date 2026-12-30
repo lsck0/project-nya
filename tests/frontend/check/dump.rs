@@ -78,8 +78,8 @@ fn check_dump_names_the_phase_a_body_waits_for() {
 fn check_dump_shows_arms_guards_and_jump_targets() {
     let source = "scope main;\n\nconst f := fn(value: u64) -> u64 {\n    let found: u64 = block:out {\n        \
                   loop limit iterations 3 {\n            switch value {\n                \
-                  case 1, 2 { break out 5; }\n                case n if n > 7 and let 9 := n { continue; }\n                \
-                  case _ { break; }\n            }\n        }\n        6\n    };\n    return found;\n};\n";
+                  case 1, 2: { break out 5; };\n                case n if n > 7 and let 9 := n: { continue; };\n                \
+                  case _: { break; };\n            }\n        }\n        6\n    };\n    return found;\n};\n";
     let platform = platform_with_std(Seed(0));
     let (_, code, events) = check_events(&platform, source.as_bytes(), &["-compiler_dump", "check"]);
     assert_eq!(code, 0, "{events:?}");

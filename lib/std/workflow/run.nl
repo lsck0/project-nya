@@ -81,13 +81,13 @@ pub const Attempt.stop := fn(attempt: *mut Attempt, halt: Halt) -> error.Error {
     }
     let id := s64.(attempt.job.id);
     return switch attempt.halt {
-        case .none, .settled { error.create(.suspended, f"job {id} waits or has ended; pass this error on") }
-        case .lease_lost { error.create(.lease_lost, f"another worker may have job {id}") }
-        case .cancelled { error.create(.cancelled, f"job {id} was cancelled") }
-        case .changed(reason), .replaced(reason) { error.create(.changed, reason) }
-        case .refused(reason) { error.create(.refused, reason) }
-        case .failed(reason) { error.create(.failed, reason) }
-        case .history_ended { error.create(.history_ended, f"the history of run {id} ends here") }
+        case .none, .settled: { error.create(.suspended, f"job {id} waits or has ended; pass this error on") };
+        case .lease_lost: { error.create(.lease_lost, f"another worker may have job {id}") };
+        case .cancelled: { error.create(.cancelled, f"job {id} was cancelled") };
+        case .changed(reason), .replaced(reason): { error.create(.changed, reason) };
+        case .refused(reason): { error.create(.refused, reason) };
+        case .failed(reason): { error.create(.failed, reason) };
+        case .history_ended: { error.create(.history_ended, f"the history of run {id} ends here") };
     };
 };
 
@@ -503,16 +503,16 @@ const Run.step_run := fn(
         },
     )!;
     let value := switch run.body_run(&place, body) {
-        case .value(value) { value }
-        case .error(failure) {
+        case .value(value): { value };
+        case .error(failure): {
             run.step_failed(&mut place, &failure);
             return .error(failure);
-        }
+        };
     };
     let written := switch model.value_write(attempt.memory, value) {
-        case .value(written) { written }
+        case .value(written): { written };
         // The effect is there, and doing it again gives no smaller value.
-        case .error(failure) { return .error(attempt.refuse(f"the value of step `{place.label}`: {failure.message}")); }
+        case .error(failure): return .error(attempt.refuse(f"the value of step `{place.label}`: {failure.message}"));
     };
     connection.transaction(
         fn[run, mut place, written]() -> Result(void, error.Error) {
@@ -969,19 +969,19 @@ const Run.look := fn(
     let store := &run.attempt.queue.store;
     let job := run.attempt.job.id;
     switch wait {
-        case .signal(name) {
+        case .signal(name): {
             let filter := orm.where(SignalRow, .job, .equal, job).where(.name, .equal, *name);
             let .some(signal) := store.workflow_signals.first(run.attempt.memory, filter)! else {
                 return .value(.{});
             };
             return .value(.{ is_met = true, value = signal.value });
-        }
-        case .timer(duration) {
+        };
+        case .timer(duration): {
             let due := queues.later(started, *duration);
             return .value(.{ is_met = due <= now, due });
-        }
-        case .until(due) { return .value(.{ is_met = *due <= now, due = *due }); }
-        case .child(id) {
+        };
+        case .until(due): { return .value(.{ is_met = *due <= now, due = *due }); };
+        case .child(id): {
             // Without the rest of the row: a child that this program cannot read has not ended for it.
             let found := store.first(
                 run.attempt.memory,
@@ -1000,8 +1000,8 @@ const Run.look := fn(
             }
             let value := model.value_get(store, run.attempt.memory, *id, .result)!;
             return .value(.{ is_met = true, failures = if child.is_done { 0 } else { 1 }, value });
-        }
-        case .children {
+        };
+        case .children: {
             let mine := orm.where(JobRow, .parent, .equal, job).where(.id, .greater, job).where(
                 .parent_position,
                 .less,
@@ -1013,7 +1013,7 @@ const Run.look := fn(
             return .value(
                 .{ is_met = true, failures = store.workflow_jobs.count(mine.where(.state, .not_equal, .done))! },
             );
-        }
+        };
     }
 };
 
@@ -1022,9 +1022,9 @@ const waits_kind := fn(waits: Slice(*Wait)) -> Waits {
     let mut kind: ?Waits = .none;
     for wait in waits {
         let own: Waits = switch wait {
-            case .signal(_) { .signal }
-            case .timer(_), .until(_) { .timer }
-            case .child(_), .children { .child }
+            case .signal(_): { .signal };
+            case .timer(_), .until(_): { .timer };
+            case .child(_), .children: { .child };
         };
         // A timeout beside it does not change what is waited for.
         kind = if kind is .none or kind == .some(.timer) or kind == .some(own) {

@@ -64,11 +64,11 @@ pub const Easing.at := fn(easing: Easing, share: f32) -> f32 {
     let t := math.clamp(share, 0.0 ..= 1.0);
     let rest := 1.0 - t;
     return switch easing {
-        case .linear { t }
-        case .quadratic_out { 1.0 - rest * rest }
-        case .cubic_out { 1.0 - rest * rest * rest }
-        case .smooth { t * t * (3.0 - 2.0 * t) }
-        case .back_out { 1.0 - rest * rest * (2.70158 * rest - 1.70158) }
+        case .linear: { t };
+        case .quadratic_out: { 1.0 - rest * rest };
+        case .cubic_out: { 1.0 - rest * rest * rest };
+        case .smooth: { t * t * (3.0 - 2.0 * t) };
+        case .back_out: { 1.0 - rest * rest * (2.70158 * rest - 1.70158) };
     };
 };
 
@@ -289,15 +289,15 @@ pub const Style.with := fn(style: *Style, changes: Slice(*StyleChange)) -> Style
 
 pub const Style.tone := fn(style: *Style, tone: Tone) -> Color {
     return switch tone {
-        case .accent { style.accent }
-        case .red { style.palette.red }
-        case .orange { style.palette.orange }
-        case .yellow { style.palette.yellow }
-        case .green { style.palette.green }
-        case .cyan { style.palette.cyan }
-        case .blue { style.palette.blue }
-        case .violet { style.palette.violet }
-        case .grey { style.palette.grey }
+        case .accent: { style.accent };
+        case .red: { style.palette.red };
+        case .orange: { style.palette.orange };
+        case .yellow: { style.palette.yellow };
+        case .green: { style.palette.green };
+        case .cyan: { style.palette.cyan };
+        case .blue: { style.palette.blue };
+        case .violet: { style.palette.violet };
+        case .grey: { style.palette.grey };
     };
 };
 

@@ -189,10 +189,10 @@ pub const axes := fn(rotation: box2d.b2Rot) -> f32x3x3 {
 
 pub const outline := fn(shape: Shape) -> ?water.Outline {
     return switch shape {
-        case .box(size) { .some(.box(.{ size.x, size.y, 0.0 })) }
-        case .ball(ball) { .some(.ball(.{ radius = ball.radius })) }
-        case .capsule(capsule) { .some(.capsule(.{ radius = capsule.radius, length = capsule.length })) }
-        case .chain(_) { .none }
+        case .box(size): { .some(.box(.{ size.x, size.y, 0.0 })) };
+        case .ball(ball): { .some(.ball(.{ radius = ball.radius })) };
+        case .capsule(capsule): { .some(.capsule(.{ radius = capsule.radius, length = capsule.length })) };
+        case .chain(_): { .none };
     };
 };
 
@@ -343,21 +343,21 @@ const shape_create := fn(body: BodyId, plan: *Plan, units: f32) -> Result(void, 
     // what its shapes had when it began, so `World` makes the contacts of a body anew where it changes that.
     definition.enablePreSolveEvents = plan.is_passable;
     switch plan.shape {
-        case .box(size) {
+        case .box(size): {
             if not terms.is_size(size.x / units) or not terms.is_size(size.y / units) {
                 return .error(.refused(.size_out_of_bounds));
             }
             let box := box2d.b2MakeBox(size.x * 0.5 / units, size.y * 0.5 / units);
             shape_check(box2d.b2CreatePolygonShape(body, &definition, &box))!;
-        }
-        case .ball(ball) {
+        };
+        case .ball(ball): {
             if not terms.is_size(ball.radius * 2.0 / units) {
                 return .error(.refused(.size_out_of_bounds));
             }
             let circle: box2d.b2Circle = .{ center = .{ x = 0.0, y = 0.0 }, radius = ball.radius / units };
             shape_check(box2d.b2CreateCircleShape(body, &definition, &circle))!;
-        }
-        case .capsule(capsule) {
+        };
+        case .capsule(capsule): {
             let thickness := capsule.radius * 2.0 / units;
             let length := capsule.length / units;
             if not (terms.is_size(thickness) and terms.is_size(length) and terms.is_size(length + thickness)) {
@@ -370,10 +370,10 @@ const shape_create := fn(body: BodyId, plan: *Plan, units: f32) -> Result(void, 
                 radius = capsule.radius / units,
             };
             shape_check(box2d.b2CreateCapsuleShape(body, &definition, &upright))!;
-        }
-        case .chain(points) {
+        };
+        case .chain(points): {
             return chain_create(body, plan, points, units);
-        }
+        };
     }
 };
 
@@ -427,9 +427,9 @@ pub const body_destroy := fn(body: BodyId, _: Geometry) {
 
 const kind_native := fn(kind: terms.Kind) -> box2d.b2BodyType {
     return switch kind {
-        case .static { box2d.b2_staticBody }
-        case .kinematic { box2d.b2_kinematicBody }
-        case .dynamic { box2d.b2_dynamicBody }
+        case .static: { box2d.b2_staticBody };
+        case .kinematic: { box2d.b2_kinematicBody };
+        case .dynamic: { box2d.b2_dynamicBody };
     };
 };
 
@@ -564,7 +564,7 @@ pub const joint_create := fn(
     let is_sprung := options.spring_hertz > 0.0;
     let is_driven := options.motor_strength > 0.0;
     switch options.kind {
-        case .hinge {
+        case .hinge: {
             let mut definition := box2d.b2DefaultRevoluteJointDef();
             definition.base = base;
             definition.enableSpring = is_sprung;
@@ -577,8 +577,8 @@ pub const joint_create := fn(
             definition.motorSpeed = options.motor_speed;
             definition.maxMotorTorque = options.motor_strength;
             return box2d.b2CreateRevoluteJoint(world, &definition);
-        }
-        case .slider {
+        };
+        case .slider: {
             let mut definition := box2d.b2DefaultPrismaticJointDef();
             definition.base = base;
             definition.enableSpring = is_sprung;
@@ -591,8 +591,8 @@ pub const joint_create := fn(
             definition.motorSpeed = options.motor_speed / units;
             definition.maxMotorForce = options.motor_strength;
             return box2d.b2CreatePrismaticJoint(world, &definition);
-        }
-        case .distance {
+        };
+        case .distance: {
             let mut definition := box2d.b2DefaultDistanceJointDef();
             definition.base = base;
             definition.length = math.distance(options.anchor, options.anchor_other) / units;
@@ -603,8 +603,8 @@ pub const joint_create := fn(
             definition.minLength = options.lower / units;
             definition.maxLength = options.upper / units;
             return box2d.b2CreateDistanceJoint(world, &definition);
-        }
-        case .weld {
+        };
+        case .weld: {
             let mut definition := box2d.b2DefaultWeldJointDef();
             definition.base = base;
             definition.linearHertz = options.spring_hertz;
@@ -612,10 +612,10 @@ pub const joint_create := fn(
             definition.linearDampingRatio = options.spring_damping;
             definition.angularDampingRatio = options.spring_damping;
             return box2d.b2CreateWeldJoint(world, &definition);
-        }
-        case .ball {
+        };
+        case .ball: {
             return .error(.refused(.not_in_plane));
-        }
+        };
     }
 };
 

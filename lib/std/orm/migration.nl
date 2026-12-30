@@ -373,15 +373,15 @@ const row_any := fn(connection: db.Connection, memory: *mut arena.Arena, table: 
 
 const text_of := fn(value: queries.Value) -> String {
     return switch value {
-        case .text(content) { content }
-        case _ { "" }
+        case .text(content): { content };
+        case _: { "" };
     };
 };
 
 const number_of := fn(value: queries.Value) -> s64 {
     return switch value {
-        case .integer(number) { number }
-        case _ { 0 }
+        case .integer(number): { number };
+        case _: { 0 };
     };
 };
 
@@ -400,8 +400,8 @@ const holds_word := fn(statement: String, word: String) -> b8 {
 /// The next token of a statement SQLite itself keeps, `.none` at its end.
 const token_after := fn(statement: String, at: u64) -> ?queries.syntax.Token {
     return switch queries.syntax.token_next(statement, at) {
-        case .value(token) { if token.kind == .end { .none } else { .some(token) } }
-        case .error(_) { .none }
+        case .value(token): { if token.kind == .end { .none } else { .some(token) } };
+        case .error(_): { .none };
     };
 };
 
@@ -666,17 +666,17 @@ const Planner.table_end := fn(planner: *mut Planner) -> Result(void, arena.OutOf
 
 const action_name := fn(on_delete: model.OnDelete) -> String {
     return switch on_delete {
-        case .refuse { "NO ACTION" }
-        case .cascade { "CASCADE" }
-        case .clear { "SET NULL" }
+        case .refuse: { "NO ACTION" };
+        case .cascade: { "CASCADE" };
+        case .clear: { "SET NULL" };
     };
 };
 
 /// Whether the rows there get a value of an added column, and no null.
 const has_value := fn(column: *model.Column) -> b8 {
     return switch column.default {
-        case .some(default) { not default.is_null() }
-        case .none { false }
+        case .some(default): { not default.is_null() };
+        case .none: { false };
     };
 };
 
@@ -703,18 +703,18 @@ const column_write := fn(
     let column := &table.columns[index];
     builder.write_name(name_checked(column.name))!;
     switch column.class {
-        case .integer {
+        case .integer: {
             builder.write(" integer")!;
-        }
-        case .real {
+        };
+        case .real: {
             builder.write(" real")!;
-        }
-        case .text {
+        };
+        case .text: {
             builder.write(" text")!;
-        }
-        case .blob {
+        };
+        case .blob: {
             builder.write(" blob")!;
-        }
+        };
     }
     if index == table.key {
         // Without `autoincrement` the key of the last row, once deleted, goes to the next one, and whoever still holds
@@ -740,13 +740,13 @@ const column_write := fn(
         builder.write_name(name_checked(reference.column))!;
         builder.write(")")!;
         switch reference.on_delete {
-            case .refuse {}
-            case .cascade {
+            case .refuse: {};
+            case .cascade: {
                 builder.write(" on delete cascade")!;
-            }
-            case .clear {
+            };
+            case .clear: {
                 builder.write(" on delete set null")!;
-            }
+            };
         }
     }
     return rule_write(builder, column);
@@ -768,19 +768,19 @@ const rule_written := fn(memory: *mut arena.Arena, column: *model.Column) -> Res
     let mut builder := queries.Builder.create(memory);
     let name := name_checked(column.name);
     switch column.rule {
-        case .any {
+        case .any: {
             return .value(.none);
-        }
-        case .range(range) {
+        };
+        case .range(range): {
             range_write(&mut builder, name, range.low, range.high)!;
-        }
-        case .character {
+        };
+        case .character: {
             // Between the two lie the surrogates.
             range_write(&mut builder, name, 0, 0xD7FF)!;
             builder.write(" or ")!;
             range_write(&mut builder, name, 0xE000, 0x10FFFF)!;
-        }
-        case .choices(choices) {
+        };
+        case .choices(choices): {
             builder.write_name(name)!;
             builder.write(" in (")!;
             for index in 0 .. choices.count {
@@ -790,7 +790,7 @@ const rule_written := fn(memory: *mut arena.Arena, column: *model.Column) -> Res
                 model.literal_write(&mut builder, .text(choices[index]))!;
             }
             builder.write(")")!;
-        }
+        };
     }
     return .value(.some(builder.finish()));
 };

@@ -107,8 +107,8 @@ fn r050_named_functions_at_file_scope_and_in_a_body_return_only_through_return()
 
 const parity := fn(value: u64) -> u64 {
     return switch (value % 2) == 0 {
-        case true { 0 }
-        case false { 1 }
+        case true: { 0 };
+        case false: { 1 };
     };
 };
 
@@ -202,8 +202,8 @@ fn r050_function_constants_return_only_through_return() {
 
 const parity := fn(value: u64) -> u64 {
     return switch (value % 2) == 0 {
-        case true { 0 }
-        case false { 1 }
+        case true: { 0 };
+        case false: { 1 };
     };
 };
 
@@ -278,8 +278,8 @@ const order_triple := fn(input: u64) -> u64 {
 
 const function_pick := fn(order: u64) -> fn(input: u64) -> u64 {
     return switch order == 12 {
-        case true { order_double }
-        case false { order_triple }
+        case true: { order_double };
+        case false: { order_triple };
     };
 };
 
@@ -335,8 +335,8 @@ const total := fn(readings: *Reading, count: u64) -> u64 {
     let mut index: u64 = 0;
     loop limit iterations count {
         switch index == count {
-            case true { break; }
-            case false {}
+            case true: { break; };
+            case false: {};
         }
         sum = sum + meta.element(readings, index).value;
         index = index + 1;
@@ -445,12 +445,12 @@ fn r284_labelled_block_yields_its_break_or_last_value() {
         let mut index: s32 = 0;
         loop limit iterations 10 {
             switch index == target {
-                case true { break scan index; }
-                case false {}
+                case true: { break scan index; };
+                case false: {};
             }
             switch index == 6 {
-                case true { break; }
-                case false {}
+                case true: { break; };
+                case false: {};
             }
             index = index + 1;
         }
@@ -467,8 +467,8 @@ const main := fn() {
         count = 2;
         {
             switch count == 2 {
-                case true { break skip; }
-                case false {}
+                case true: { break skip; };
+                case false: {};
             }
         }
         count = 5;
@@ -491,19 +491,19 @@ fn r284_break_and_continue_of_a_labelled_loop_act_on_the_loop_they_name() {
     loop:outer limit iterations 3 {
         row = row + 1;
         switch row == 4 {
-            case true { break; }
-            case false {}
+            case true: { break; };
+            case false: {};
         }
         let mut cell: s32 = 0;
         loop limit iterations 10 {
             cell = cell + 1;
             switch cell == 2 {
-                case true { continue outer; }
-                case false {}
+                case true: { continue outer; };
+                case false: {};
             }
             switch cell == 5 {
-                case true { break; }
-                case false {}
+                case true: { break; };
+                case false: {};
             }
             total = total + row;
         }
@@ -516,8 +516,8 @@ fn r284_break_and_continue_of_a_labelled_loop_act_on_the_loop_they_name() {
         loop limit iterations 10 {
             count = count + 1;
             switch count == 7 {
-                case true { break outer; }
-                case false {}
+                case true: { break outer; };
+                case false: {};
             }
         }
     }
@@ -674,12 +674,12 @@ const strchr: fn(text: *u8, character: s32) -> ?*u8;
 
 const found_print := fn(found: ?*u8) {
     switch found {
-        case .some(character) {
+        case .some(character): {
             if *character == 98 {
                 io.println(\"b\");
             }
-        }
-        case .none { io.println(\"none\"); }
+        };
+        case .none: { io.println(\"none\"); };
     }
 };
 
@@ -707,8 +707,8 @@ const dlsym: fn(handle: ?*u8, name: *u8) -> ?c_fn(value: s32) -> s32;
 
 const found_print := fn(found: ?c_fn(value: s32) -> s32) {
     switch found {
-        case .some(_) { io.println(\"some\"); }
-        case .none { io.println(\"none\"); }
+        case .some(_): { io.println(\"some\"); };
+        case .none: { io.println(\"none\"); };
     }
 };
 
@@ -747,8 +747,8 @@ const COMPILED_WALK: Walk = meta.zero(Walk);
 
 const none_print := fn(target: ?*u32) {
     switch target {
-        case .some(_) { io.println(\"some\"); }
-        case .none { io.println(\"none\"); }
+        case .some(_): { io.println(\"some\"); };
+        case .none: { io.println(\"none\"); };
     }
 };
 
@@ -786,9 +786,9 @@ const meta := scope \"std/meta\";
 
 const order_code := fn(order: Order) -> u8 {
     return switch order {
-        case .less { 1 }
-        case .equal { 2 }
-        case .greater { 3 }
+        case .less: { 1 };
+        case .equal: { 2 };
+        case .greater: { 3 };
     };
 };
 
@@ -835,8 +835,8 @@ const Settings := struct {
 
 const limit_print := fn(bound: ?u32) {
     switch bound {
-        case .some(_) { io.println(\"some\"); }
-        case .none { io.println(\"none\"); }
+        case .some(_): { io.println(\"some\"); };
+        case .none: { io.println(\"none\"); };
     }
 };
 
@@ -858,15 +858,15 @@ const fill := fn(memory: *mut arena.Arena) -> Result(void, arena.OutOfMemory) {
 
 const main := fn() {
     switch arena.Arena.create(.{ capacity_bytes = 65536 }) {
-        case .value(created) {
+        case .value(created): {
             let mut memory := created;
             defer memory.destroy();
             switch fill(&mut memory) {
-                case .value(_) { io.println(\"filled\"); }
-                case .error(_) { io.println(\"out of memory\"); }
+                case .value(_): { io.println(\"filled\"); };
+                case .error(_): { io.println(\"out of memory\"); };
             }
-        }
-        case .error(_) { io.println(\"no reservation\"); }
+        };
+        case .error(_): { io.println(\"no reservation\"); };
     }
 };
 ";
@@ -904,15 +904,15 @@ const compare := fn(memory: *mut arena.Arena) -> Result(void, arena.OutOfMemory)
 
 const main := fn() {
     switch arena.Arena.create(.{ capacity_bytes = 65536 }) {
-        case .value(created) {
+        case .value(created): {
             let mut memory := created;
             defer memory.destroy();
             switch compare(&mut memory) {
-                case .value(_) { io.println(\"compared\"); }
-                case .error(_) { io.println(\"out of memory\"); }
+                case .value(_): { io.println(\"compared\"); };
+                case .error(_): { io.println(\"out of memory\"); };
             }
-        }
-        case .error(_) { io.println(\"no reservation\"); }
+        };
+        case .error(_): { io.println(\"no reservation\"); };
     }
 };
 ";
@@ -977,8 +977,8 @@ const main := fn() {
     let mut mode: Mode = .idle;
     let filled := memset(&mut mode, 7, 1);
     switch *filled {
-        case .idle { io.println(\"idle\"); }
-        case .running { io.println(\"running\"); }
+        case .idle: { io.println(\"idle\"); };
+        case .running: { io.println(\"running\"); };
     }
 };
 ";
@@ -1001,8 +1001,8 @@ const main := fn() {
     let mut shape: Shape = .circle(1);
     let filled := memset(&mut shape, 255, meta.size_of(Shape));
     switch *filled {
-        case .circle(_) { io.println(\"circle\"); }
-        case .square(_) { io.println(\"square\"); }
+        case .circle(_): { io.println(\"circle\"); };
+        case .square(_): { io.println(\"square\"); };
     }
 };
 ";
@@ -1102,15 +1102,15 @@ const flag_read := fn(memory: *mut arena.Arena) -> Result(void, arena.OutOfMemor
 
 const main := fn() {
     switch arena.Arena.create(.{ capacity_bytes = 65536 }) {
-        case .value(created) {
+        case .value(created): {
             let mut memory := created;
             defer memory.destroy();
             switch flag_read(&mut memory) {
-                case .value(_) { io.println(\"read\"); }
-                case .error(_) { io.println(\"out of memory\"); }
+                case .value(_): { io.println(\"read\"); };
+                case .error(_): { io.println(\"out of memory\"); };
             }
-        }
-        case .error(_) { io.println(\"no reservation\"); }
+        };
+        case .error(_): { io.println(\"no reservation\"); };
     }
 };
 ";
@@ -1181,15 +1181,15 @@ const c_pointer_read := fn(slot: *mut *u8) -> u8 {
 
 const main := fn() {
     switch calloc(1, 8) {
-        case .some(slot) {
+        case .some(slot): {
             let first: *u8 = &NAME[0];
             let copied := memcpy(slot, &first, 8);
             if c_pointer_read(copied) == 110 {
                 io.println(\"n\");
             }
             free(slot);
-        }
-        case .none { io.println(\"none\"); }
+        };
+        case .none: { io.println(\"none\"); };
     }
 };
 ";
@@ -2251,13 +2251,13 @@ const area := fn(width: u32, height: u32) -> Result(u32, union { overflow; }) {
 
 const report := fn(result: Result(u32, union { overflow; }), expected: u32) {
     switch result {
-        case .value(value) {
+        case .value(value): {
             assert value == expected;
             io.println(\"value\");
-        }
-        case .error(.overflow) {
+        };
+        case .error(.overflow): {
             io.println(\"overflow\");
-        }
+        };
     }
 };
 
@@ -2576,12 +2576,12 @@ const digit_print := fn(value: s32) {
 
 const count_print := fn(count: u64) {
     switch count {
-        case 0 { digit_print(0); }
-        case 1 { digit_print(1); }
-        case 2 { digit_print(2); }
-        case 3 { digit_print(3); }
-        case 4 { digit_print(4); }
-        case _ { digit_print(9); }
+        case 0: { digit_print(0); };
+        case 1: { digit_print(1); };
+        case 2: { digit_print(2); };
+        case 3: { digit_print(3); };
+        case 4: { digit_print(4); };
+        case _: { digit_print(9); };
     }
 };
 
@@ -2816,15 +2816,15 @@ fn r278_the_assignment_shape_takes_only_the_rightmost_index() {
 
 const Inner.(_[_]) := fn(inner: *Inner, index: u64) -> s32 {
     return switch index {
-        case 0 { inner.first }
-        case _ { inner.second }
+        case 0: { inner.first };
+        case _: { inner.second };
     };
 };
 
 const Inner.(_[_] = _) := fn(inner: *mut Inner, index: u64, value: s32) {
     switch index {
-        case 0 { inner.first = value; }
-        case _ { inner.second = value; }
+        case 0: { inner.first = value; };
+        case _: { inner.second = value; };
     }
 };
 
@@ -2835,15 +2835,15 @@ const Outer := struct {
 
 const Outer.(_[_]) := fn(outer: *Outer, index: u64) -> *Inner {
     return switch index {
-        case 0 { &outer.left }
-        case _ { &outer.right }
+        case 0: { &outer.left };
+        case _: { &outer.right };
     };
 };
 
 const Outer.(_[_]) := fn(outer: *mut Outer, index: u64) -> *mut Inner {
     return switch index {
-        case 0 { &mut outer.left }
-        case _ { &mut outer.right }
+        case 0: { &mut outer.left };
+        case _: { &mut outer.right };
     };
 };
 
@@ -3024,8 +3024,8 @@ fn r277_reading_an_unwritten_slot_traps_as_uninitialized() {
 /// the widening to `b8` of R-031, P2's.
 const BIT_PRINT: &str = "const bit_print := fn(bit: b1) {
     switch bit {
-        case true { digit_print(1); }
-        case false { digit_print(0); }
+        case true: { digit_print(1); };
+        case false: { digit_print(0); };
     }
 };
 
@@ -3827,8 +3827,8 @@ const Score := distinct s32 requires value <= 10;
 
 const main := fn() {
     switch convert.checked(Score, abs(-11)) {
-        case .some(score) { io.println("some"); }
-        case .none { io.println("none"); }
+        case .some(score): { io.println("some"); };
+        case .none: { io.println("none"); };
     }
     let six := Score.(abs(-6));
     let seven := Score.(abs(-7));
@@ -3866,12 +3866,12 @@ const main := fn() {
     let four := Score.(Raw.(abs(-4)));
     let six := Score.(Raw.(abs(-6)));
     switch four.doubled() {
-        case .some(eight) { io.println("some"); }
-        case .none { io.println("none"); }
+        case .some(eight): { io.println("some"); };
+        case .none: { io.println("none"); };
     }
     switch six.doubled() {
-        case .some(twelve) { io.println("some"); }
-        case .none { io.println("none"); }
+        case .some(twelve): { io.println("some"); };
+        case .none: { io.println("none"); };
     }
 };
 "#;
@@ -3904,9 +3904,9 @@ const Score := distinct Raw requires value <= 10;
 
 const report := fn(doubled: Result(Score, union { negative; predicate; })) {
     switch doubled {
-        case .value(score) { io.println("value"); }
-        case .error(.negative) { io.println("negative"); }
-        case .error(.predicate) { io.println("predicate"); }
+        case .value(score): { io.println("value"); };
+        case .error(.negative): { io.println("negative"); };
+        case .error(.predicate): { io.println("predicate"); };
     }
 };
 

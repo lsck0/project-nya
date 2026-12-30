@@ -31,11 +31,11 @@ pub const LineError.format := fn(
 ) -> Result(void, error.Error) {
     out.write(
         switch *failure {
-            case .too_long(count) { f"the line has {count} bytes, and {LINE_BYTES_MAX} are the most" }
-            case .too_many_words { f"the line has more than {WORDS_MAX} words" }
-            case .open_quote(at) { f"the quote at byte {at} is never closed" }
-            case .control_character(at) { f"byte {at} is a control character" }
-            case .out_of_memory { "no memory is left to read the line" }
+            case .too_long(count): { f"the line has {count} bytes, and {LINE_BYTES_MAX} are the most" };
+            case .too_many_words: { f"the line has more than {WORDS_MAX} words" };
+            case .open_quote(at): { f"the quote at byte {at} is never closed" };
+            case .control_character(at): { f"byte {at} is a control character" };
+            case .out_of_memory: { "no memory is left to read the line" };
         },
     )!;
 };

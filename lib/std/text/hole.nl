@@ -165,10 +165,10 @@ pub const parts := fn(source: String, hole: Hole) -> Parts {
 
 const alignment_of := fn(byte: u8) -> ?text.Alignment {
     return switch byte {
-        case '<' { .some(.left) }
-        case '>' { .some(.right) }
-        case '^' { .some(.center) }
-        case _ { .none }
+        case '<': { .some(.left) };
+        case '>': { .some(.right) };
+        case '^': { .some(.center) };
+        case _: { .none };
     };
 };
 
@@ -371,14 +371,14 @@ const escape_append := fn(printed: *mut io.Writer, source: String, start: u64, e
         meta.fail_at(source, start, "an escape without its character");
     }
     let plain := switch bytes[start + 1] {
-        case 'n' { "\n" }
-        case 't' { "\t" }
-        case '0' { "\0" }
-        case '\\' { "\\" }
-        case '"' { "\"" }
-        case '\'' { "'" }
-        case 'u' { "" }
-        case _ { meta.fail_at(source, start, "no escape: they are `\\n \\t \\0 \\\\ \\\" \\' \\u{...}`") }
+        case 'n': { "\n" };
+        case 't': { "\t" };
+        case '0': { "\0" };
+        case '\\': { "\\" };
+        case '"': { "\"" };
+        case '\'': { "'" };
+        case 'u': { "" };
+        case _: { meta.fail_at(source, start, "no escape: they are `\\n \\t \\0 \\\\ \\\" \\' \\u{...}`") };
     };
     if plain.count > 0 {
         append(printed, plain);

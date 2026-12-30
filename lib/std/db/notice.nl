@@ -5,9 +5,9 @@
 //! let mut changes := database.subscribe()!;
 //! while let .some(notice) := changes.wait(time.seconds(30)) limit none {
 //!     switch notice {
-//!         case .change(change) { page_refresh(change.table(), change.rowid); }
-//!         case .missed(_) { pages_refresh_all(); }
-//!         case .stopped { break; }
+//!         case .change(change): { page_refresh(change.table(), change.rowid); };
+//!         case .missed(_): { pages_refresh_all(); };
+//!         case .stopped: { break; };
 //!     }
 //! }
 //! ```

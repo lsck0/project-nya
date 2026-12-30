@@ -24,8 +24,8 @@ const time := scope "std/time";
 /// `ServerOptions.trusted_proxies`, and then its clients are counted and not it.
 pub const is_loopback := fn(host: net.Host) -> b8 {
     return switch host.customer() {
-        case .v4(octets) { octets[0] == 127 }
-        case .v6(_) { host == net.Host.loopback_v6 }
+        case .v4(octets): { octets[0] == 127 };
+        case .v6(_): { host == net.Host.loopback_v6 };
     };
 };
 
@@ -196,13 +196,13 @@ pub const Clients.holder_for := fn(clients: *Clients, subject: String, host: ?ne
 
 const network_of := fn(address: net.Host) -> net.Host {
     return switch address {
-        case .v4(_) { address }
-        case .v6(found) {
+        case .v4(_): { address };
+        case .v6(found): {
             let mut bytes := found.bytes;
             bytes[6] = 0;
             bytes[7] = 0;
             .v6(.{ bytes, zone = found.zone })
-        }
+        };
     };
 };
 
@@ -272,8 +272,8 @@ pub const Clients.given_up := fn(
             continue;
         };
         let is_chosen := switch chosen {
-            case .none { true }
-            case .some(before) {
+            case .none: { true };
+            case .some(before): {
                 if reason != before.reason {
                     meta.enum_value(reason) > meta.enum_value(before.reason)
                 } else if count != chosen_count {
@@ -281,7 +281,7 @@ pub const Clients.given_up := fn(
                 } else {
                     known.since < chosen_since
                 }
-            }
+            };
         };
         if is_chosen {
             chosen = .some(.{ index, reason });

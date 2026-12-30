@@ -81,14 +81,14 @@ pub const TimelineProblem.format := fn(
     _: text.Options,
 ) -> Result(void, error.Error) {
     switch *problem {
-        case .no_tracks { out.write("a timeline needs a track")!; }
-        case .empty_track(name) { out.write(f"the track `{name}` has no cues")!; }
-        case .track_twice(name) { out.write(f"two tracks are called `{name}`")!; }
-        case .wait_twice(name) { out.write(f"the track `{name}` waits twice at one time")!; }
-        case .wait_crowded(name) {
+        case .no_tracks: { out.write("a timeline needs a track")!; };
+        case .empty_track(name): { out.write(f"the track `{name}` has no cues")!; };
+        case .track_twice(name): { out.write(f"two tracks are called `{name}`")!; };
+        case .wait_twice(name): { out.write(f"the track `{name}` waits twice at one time")!; };
+        case .wait_crowded(name): {
             out.write(f"with the wait of the track `{name}` more than {HERE_MAX} cues stand at one time")!;
-        }
-        case .out_of_memory { out.write("there is no memory for the timeline")!; }
+        };
+        case .out_of_memory: { out.write("there is no memory for the timeline")!; };
     }
 };
 
@@ -278,8 +278,8 @@ requires seconds >= 0
             let placed := &timeline.cues[reel.next];
             reel.next += 1;
             switch placed.does {
-                case .cue(cue) { play(&cue, false); }
-                case .wait {
+                case .cue(cue): { play(&cue, false); };
+                case .wait: {
                     // At the wait's own time, so what follows keeps its distance however long the player takes.
                     reel.is_waiting = true;
                     reel.seconds = placed.at;
@@ -288,7 +288,7 @@ requires seconds >= 0
                         .{ timeline = timeline.name, track = timeline.tracks[placed.track].name, at = placed.at },
                     );
                     break;
-                }
+                };
             }
         }
         reel.mark = timeline.mark_of(reel);
@@ -357,10 +357,10 @@ pub const Awaited.format := fn(
     _: text.Options,
 ) -> Result(void, error.Error) {
     switch *awaited {
-        case .player(wait) { out.write(f"waits for the player at {wait.at:.2} s, on the track `{wait.track}`")!; }
-        case .cue(next) { out.write(f"waits {next.seconds:.2} s for the next cue, on the track `{next.track}`")!; }
-        case .end(seconds) { out.write(f"waits {seconds:.2} s for its end")!; }
-        case .nothing { out.write("is over")!; }
+        case .player(wait): { out.write(f"waits for the player at {wait.at:.2} s, on the track `{wait.track}`")!; };
+        case .cue(next): { out.write(f"waits {next.seconds:.2} s for the next cue, on the track `{next.track}`")!; };
+        case .end(seconds): { out.write(f"waits {seconds:.2} s for its end")!; };
+        case .nothing: { out.write("is over")!; };
     }
 };
 

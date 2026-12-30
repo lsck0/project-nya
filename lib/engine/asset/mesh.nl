@@ -642,17 +642,17 @@ const Pictures.find := fn(
     };
     let mut texture: ?u32 = .none;
     switch read {
-        case .value(made) {
+        case .value(made): {
             texture = .some(convert.exact(u32, pictures.textures.items.count));
             pictures.textures.push(made)!;
-        }
-        case .error(.out_of_memory) { return .error(.{}); }
-        case .error(reason) {
+        };
+        case .error(.out_of_memory): { return .error(.{}); };
+        case .error(reason): {
             log.warn(
                 "an image of a model could not be read, and what wears it is drawn without",
                 .{ model = loading.path, image = name, path, reason },
             );
-        }
+        };
     }
     pictures.asked.push(.{ content, path, texture })!;
     return .value(texture);

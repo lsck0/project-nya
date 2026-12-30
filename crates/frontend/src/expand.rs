@@ -1212,7 +1212,8 @@ fn stands_in_pattern(
             | NodeKind::Tuple
             | NodeKind::Paren
             | NodeKind::Literal
-            | NodeKind::ItemList => node = around,
+            | NodeKind::ItemList
+            | NodeKind::WholePattern => node = around,
             _ => return false,
         }
     }
@@ -1560,6 +1561,10 @@ fn pattern_names(
             NodeKind::Identifier if is_field || !is_constant(node) => names.push(PatternName { pattern, name: node }),
             // `field as name` binds the name, a constant's or not.
             NodeKind::Rename => names.extend(tree.slot(node, 1).map(|name| PatternName { pattern, name })),
+            NodeKind::WholePattern => {
+                names.extend(tree.slot(node, 0).map(|name| PatternName { pattern, name }));
+                inside.extend(tree.slot(node, 1).map(|pattern| (pattern, false)));
+            }
             // `.variant(pattern)` and `.{ field = pattern, other }`.
             NodeKind::Call | NodeKind::Literal => inside.extend(tree.slot(node, 1).map(|items| (items, false))),
             NodeKind::Chain => {
@@ -4011,49 +4016,49 @@ mod tests {
     #[test]
     fn forms_expand_to_their_core() {
         let cases = [
-            ("if ready { go(); }", "switch ready { case true { go(); } case false {} }"),
+            ("if ready { go(); }", "switch ready { case true: { go(); }; case false: {}; }"),
             (
                 "if a { b(); } else if c { d(); } else { e(); }",
-                "switch a { case true { b(); } case false { switch c { case true { d(); } case false { e(); } } } }",
+                "switch a { case true: { b(); }; case false: { switch c { case true: { d(); }; case false: { e(); }; } }; }",
             ),
             (
                 "if let .some(port) := found and port > 1024 and open { a(); }",
-                "switch found { case .some(port) if port > 1024 and open { a(); } case _ {} }",
+                "switch found { case .some(port) if port > 1024 and open: { a(); }; case _: {}; }",
             ),
             (
                 "if let .some(x) := found and not x { a(); }",
-                "switch found { case .some(x) if switch x { case true { false } case false { true } } { a(); } case _ \
-                 {} }",
+                "switch found { case .some(x) if switch x { case true: { false }; case false: { true }; }: { a(); }; case _: \
+                 {}; }",
             ),
             (
                 "while count < bound { step(); }",
-                "loop limit none { switch count < bound { case true { step(); } case false { break; } } }",
+                "loop limit none { switch count < bound { case true: { step(); }; case false: { break; }; } }",
             ),
             (
                 "while more limit iterations 8 { step(); }",
-                "loop limit iterations 8 { switch more { case true { step(); } case false { break; } } }",
+                "loop limit iterations 8 { switch more { case true: { step(); }; case false: { break; }; } }",
             ),
             (
                 "while more limit none { step(); }",
-                "loop limit none { switch more { case true { step(); } case false { break; } } }",
+                "loop limit none { switch more { case true: { step(); }; case false: { break; }; } }",
             ),
             (
                 "while:retry more { step(); }",
-                "loop:retry limit none { switch more { case true { step(); } case false { break; } } }",
+                "loop:retry limit none { switch more { case true: { step(); }; case false: { break; }; } }",
             ),
             (
                 "while let .some(x) := next() and x > 2 limit iterations 4 { use(x); }",
-                "loop limit iterations 4 { switch next() { case .some(x) if x > 2 { use(x); } case _ { break; } } }",
+                "loop limit iterations 4 { switch next() { case .some(x) if x > 2: { use(x); }; case _: { break; }; } }",
             ),
             (
                 "for value in values { use(value); }",
-                "{ let mut walk := values.walk(); loop limit none { switch walk.next() { case .some(value) { \
-                 use(value); } case .none { break; } } } }",
+                "{ let mut walk := values.walk(); loop limit none { switch walk.next() { case .some(value): { \
+                 use(value); }; case .none: { break; }; } } }",
             ),
             (
                 "for index in 0..n {}",
-                "{ let mut walk := (0 .. n).walk(); loop limit none { switch walk.next() { case .some(index) {} case \
-                 .none { break; } } } }",
+                "{ let mut walk := (0 .. n).walk(); loop limit none { switch walk.next() { case .some(index): {}; case \
+                 .none: { break; }; } } }",
             ),
         ];
         for (source, expected) in cases {
@@ -4066,14 +4071,14 @@ mod tests {
         let cases = [
             (
                 "let .some(v) := choice else { return; }; use(v);",
-                "let v := switch choice { case .some(v) { v } case _ { return; } }; use(v);",
+                "let v := switch choice { case .some(v): { v }; case _: { return; }; }; use(v);",
             ),
             (
                 "let .{ left, right = .some(other) } := pair else { return; };",
-                "let (left, other) := switch pair { case .{ left, right = .some(other) } { (left, other) } case _ { \
-                 return; } };",
+                "let (left, other) := switch pair { case .{ left, right = .some(other) }: { (left, other) }; case _: { \
+                 return; }; };",
             ),
-            ("let .none := choice else { return; };", "switch choice { case .none {} case _ { return; } };"),
+            ("let .none := choice else { return; };", "switch choice { case .none: {}; case _: { return; }; };"),
         ];
         for (source, expected) in cases {
             assert_eq!(core(source), expected, "{source}");
@@ -4083,9 +4088,10 @@ mod tests {
     #[test]
     fn boolean_operators_split_a_flat_chain_loosest_first() {
         let and =
-            |left: &str, right: &str| format!("switch {left} {{ case true {{ {right} }} case false {{ false }} }}");
-        let or = |left: &str, right: &str| format!("switch {left} {{ case true {{ true }} case false {{ {right} }} }}");
-        let not = |value: &str| format!("switch {value} {{ case true {{ false }} case false {{ true }} }}");
+            |left: &str, right: &str| format!("switch {left} {{ case true: {{ {right} }}; case false: {{ false }}; }}");
+        let or =
+            |left: &str, right: &str| format!("switch {left} {{ case true: {{ true }}; case false: {{ {right} }}; }}");
+        let not = |value: &str| format!("switch {value} {{ case true: {{ false }}; case false: {{ true }}; }}");
         let cases = [
             ("a and b", and("a", "b")),
             ("a < 1 or b == c", or("a < 1", "b == c")),
@@ -4224,8 +4230,8 @@ mod tests {
         );
         assert_eq!(
             core("let mut health: u32 = 100 requires not dead and health > 0 and (a or b);"),
-            "let mut health: u32 = 100 requires (switch dead { case true { false } case false { true } }) and health > 0 \
-             and (switch a { case true { true } case false { b } });"
+            "let mut health: u32 = 100 requires (switch dead { case true: { false }; case false: { true }; }) and health > 0 \
+             and (switch a { case true: { true }; case false: { b }; });"
         );
     }
 
@@ -4235,15 +4241,15 @@ mod tests {
             ("T: Formattable", "T: Formattable"),
             ("count > 0 and T: Hashable", "count > 0 and T: Hashable"),
             ("(T: Formattable)", "(T: Formattable)"),
-            ("not T: Formattable", "(switch (T: Formattable) { case true { false } case false { true } })"),
+            ("not T: Formattable", "(switch (T: Formattable) { case true: { false }; case false: { true }; })"),
             (
                 "count > 0 and not T: Formattable and T: Hashable",
-                "count > 0 and (switch (T: Formattable) { case true { false } case false { true } }) and T: Hashable",
+                "count > 0 and (switch (T: Formattable) { case true: { false }; case false: { true }; }) and T: Hashable",
             ),
-            ("(T: Numeric or T == b8)", "(switch (T: Numeric) { case true { true } case false { T == b8 } })"),
+            ("(T: Numeric or T == b8)", "(switch (T: Numeric) { case true: { true }; case false: { T == b8 }; })"),
             (
                 "(T == b8 or T: Ordered + Hashable)",
-                "(switch T == b8 { case true { true } case false { (T: Ordered + Hashable) } })",
+                "(switch T == b8 { case true: { true }; case false: { (T: Ordered + Hashable) }; })",
             ),
         ];
         for (clause, expected) in clauses {
@@ -4256,13 +4262,13 @@ mod tests {
     fn a_limit_clause_keeps_its_own_conjunction() {
         assert_eq!(
             core("while a limit iterations 8 and calls 3 { b(); }"),
-            "loop limit iterations 8 and calls 3 { switch a { case true { b(); } case false { break; } } }"
+            "loop limit iterations 8 and calls 3 { switch a { case true: { b(); }; case false: { break; }; } }"
         );
     }
 
     #[test]
     fn a_form_stands_in_parentheses_where_operands_alone_are_read() {
-        let form = "(switch a { case true { false } case false { true } })";
+        let form = "(switch a { case true: { false }; case false: { true }; })";
         assert_eq!(core("loop limit iterations not a { b(); }"), format!("loop limit iterations {form} {{ b(); }}"));
         assert_eq!(core("let x: not a = 1;"), format!("let x: {form} = 1;"));
         assert_eq!(core("const X := struct { y: not a; };"), format!("const X := struct {{ y: {form}; }};"));
@@ -4277,30 +4283,30 @@ mod tests {
         let cases = [
             (
                 "const LEVEL := 3; let .{ level = LEVEL, port } := found else { return; };",
-                "const LEVEL := 3; let port := switch found { case .{ level = LEVEL, port } { port } case _ { return; } };",
+                "const LEVEL := 3; let port := switch found { case .{ level = LEVEL, port }: { port }; case _: { return; }; };",
             ),
             (
                 "const .{ LEVEL, other as PORT } := scope \"x\"; { let .{ level = LEVEL, port = PORT } := found else { \
                  return; }; }",
-                "const .{ LEVEL, other as PORT } := scope \"x\"; { switch found { case .{ level = LEVEL, port = PORT } {} \
-                 case _ { return; } }; }",
+                "const .{ LEVEL, other as PORT } := scope \"x\"; { switch found { case .{ level = LEVEL, port = PORT }: {}; \
+                 case _: { return; }; }; }",
             ),
             // A bare field name binds that field, and `main` is the file's constant.
             (
                 "let .{ main, level = main, port } := found else { return; };",
-                "let (main, port) := switch found { case .{ main, level = main, port } { (main, port) } case _ { \
-                 return; } };",
+                "let (main, port) := switch found { case .{ main, level = main, port }: { (main, port) }; case _: { \
+                 return; }; };",
             ),
             // A new name binds, one of a constant too.
             (
                 "let .{ level as depth, port as main } := found else { return; };",
-                "let (depth, main) := switch found { case .{ level as depth, port as main } { (depth, main) } case _ { \
-                 return; } };",
+                "let (depth, main) := switch found { case .{ level as depth, port as main }: { (depth, main) }; case _: { \
+                 return; }; };",
             ),
             // One of a block that ended is out of sight.
             (
                 "{ const LEVEL := 3; } let .some(LEVEL) := found else { return; };",
-                "{ const LEVEL := 3; } let LEVEL := switch found { case .some(LEVEL) { LEVEL } case _ { return; } };",
+                "{ const LEVEL := 3; } let LEVEL := switch found { case .some(LEVEL): { LEVEL }; case _: { return; }; };",
             ),
         ];
         for (source, expected) in cases {
@@ -4313,11 +4319,11 @@ mod tests {
         let cases = [
             (
                 "let mut (a, b, _) := pair else { return; };",
-                "let mut (a, b) := switch pair { case (a, b, _) { (a, b) } case _ { return; } };",
+                "let mut (a, b) := switch pair { case (a, b, _): { (a, b) }; case _: { return; }; };",
             ),
             (
                 "let mut .some(a) := found else { return; };",
-                "let mut a := switch found { case .some(a) { a } case _ { return; } };",
+                "let mut a := switch found { case .some(a): { a }; case _: { return; }; };",
             ),
         ];
         for (source, expected) in cases {
@@ -4337,7 +4343,7 @@ mod tests {
     fn a_later_let_of_a_form_is_an_entry_of_its_guard() {
         assert_eq!(
             core("if let .some(x) := a and x > 2 and let .some(y) := f(x) { b(y); }"),
-            "switch a { case .some(x) if x > 2 and let .some(y) := f(x) { b(y); } case _ {} }"
+            "switch a { case .some(x) if x > 2 and let .some(y) := f(x): { b(y); }; case _: {}; }"
         );
     }
 
@@ -4346,23 +4352,23 @@ mod tests {
         let cases = [
             (
                 "if a and let .some(x) := b { c(x); } else { d(); }",
-                "switch a { case true if let .some(x) := b { c(x); } case _ { d(); } }",
+                "switch a { case true if let .some(x) := b: { c(x); }; case _: { d(); }; }",
             ),
             // One arm and one `else`, however many entries.
             (
                 "if a is .some(_) or b { c(); } else if not a and b and let x := c and x > 2 and let y := f(x) { d(y); } \
                  else { e(); }",
-                "switch switch a is .some(_) { case true { true } case false { b } } { case true { c(); } case false { \
-                 switch switch a { case true { false } case false { true } } { case true if b and let x := c and x > 2 \
-                 and let y := f(x) { d(y); } case _ { e(); } } } }",
+                "switch switch a is .some(_) { case true: { true }; case false: { b }; } { case true: { c(); }; case false: { \
+                 switch switch a { case true: { false }; case false: { true }; } { case true if b and let x := c and x > 2 \
+                 and let y := f(x): { d(y); }; case _: { e(); }; } }; }",
             ),
             (
                 "while a and let .some(x) := next() { b(x); }",
-                "loop limit none { switch a { case true if let .some(x) := next() { b(x); } case _ { break; } } }",
+                "loop limit none { switch a { case true if let .some(x) := next(): { b(x); }; case _: { break; }; } }",
             ),
             (
                 "while:x a and let y := b limit iterations 3 { break x; }",
-                "loop:x limit iterations 3 { switch a { case true if let y := b { break x; } case _ { break; } } }",
+                "loop:x limit iterations 3 { switch a { case true if let y := b: { break x; }; case _: { break; }; } }",
             ),
         ];
         for (source, expected) in cases {
@@ -4402,7 +4408,7 @@ mod tests {
     fn a_core_deeper_than_the_parser_reads_keeps_its_text() {
         let text = core(&format!("x = {};", vec!["a"; 300].join(" and ")));
         assert_eq!(text.matches("switch").count(), 299);
-        assert!(text.ends_with("case false { false } };"), "{}", &text[text.len() - 60..]);
+        assert!(text.ends_with("case false: { false }; };"), "{}", &text[text.len() - 60..]);
     }
 
     #[test]
@@ -4476,13 +4482,13 @@ mod tests {
     }
 
     const UNLESS: &str = "const (unless _ {_}) := fn(condition: b8, $body: meta.Code) -> meta.Code {\n    return quote \
-                          {\n        switch $condition {\n            case true {}\n            case false { $body }\n        \
+                          {\n        switch $condition {\n            case true: {};\n            case false: { $body };\n        \
                           }\n    };\n};\n";
 
     #[test]
     fn a_form_of_the_file_expands() {
         let main = format!("{UNLESS}const main := fn() {{ unless ready {{ go(); }} }};\n");
-        project_expands(&main, &[], "{ switch ready { case true {} case false { go(); } } }");
+        project_expands(&main, &[], "{ switch ready { case true: {}; case false: { go(); }; } }");
     }
 
     #[test]
@@ -4493,7 +4499,7 @@ mod tests {
         project_expands(
             main,
             &[("/project/library.nl", &public)],
-            "{ switch ready { case true {} case false { go(); } } }",
+            "{ switch ready { case true: {}; case false: { go(); }; } }",
         );
         let private = library("");
         let (_, diagnostics) = project_core(main, &[("/project/library.nl", &private)]);
@@ -4505,7 +4511,7 @@ mod tests {
         project_expands(
             main,
             &[("/project/library.nl", &library)],
-            "{ switch ready { case true {} case false { go(); } } }",
+            "{ switch ready { case true: {}; case false: { go(); }; } }",
         );
         // An import of an import brings nothing.
         let between = "scope between;\n\npub const library := scope \"library\";\n";
@@ -4599,9 +4605,9 @@ mod tests {
         project_expands(
             main,
             &[],
-            "{ loop limit none { switch switch (switch done { case true { true } case false { late } }) { case true { \
-             false } case false { true } } { case true { switch a { case true { break; } case false {} } } case false { \
-             break; } } } }",
+            "{ loop limit none { switch switch (switch done { case true: { true }; case false: { late }; }) { case true: { \
+             false }; case false: { true }; } { case true: { switch a { case true: { break; }; case false: {}; } }; case false: { \
+             break; }; } } }",
         );
         let (database, file) = project(main, &[]);
         let declaration = *database.file_summary(file).declarations.last().expect("main");
@@ -4704,7 +4710,7 @@ mod tests {
         let cases = [
             ("bind $p to $v;", "{ let a := f(); use(a); }"),
             ("bind $p to $v", "{ let a := f(); use(a); }"),
-            ("try $p from $v;", "{ let a := switch f() { case (a) { a } case _ { return; } }; use(a); }"),
+            ("try $p from $v;", "{ let a := switch f() { case (a): { a }; case _: { return; }; }; use(a); }"),
         ];
         for (quote, expected) in cases {
             let main = used_once("keep _ of _", "$p: meta.Pattern, $v: meta.Code", quote, "keep (a) of f(); use(a);");
@@ -4712,18 +4718,18 @@ mod tests {
         }
         // Where the use is a value, the quote's `;` leaves it none.
         let main = used_once("keep _", "$v: meta.Code", "(if $v { 1 } else { 2 });", "use((keep a));");
-        project_expands(&main, &[], "{ use( ({ (switch a { case true { 1 } case false { 2 } }); }), ); }");
+        project_expands(&main, &[], "{ use( ({ (switch a { case true: { 1 }; case false: { 2 }; }); }), ); }");
     }
 
     #[test]
     fn a_semicolon_still_discards_what_a_form_became() {
-        let discarded = "let x := switch c { case true { switch a { case true { b } case false { false } }; } case false \
-                         { d } };";
+        let discarded = "let x := switch c { case true: { switch a { case true: { b }; case false: { false }; }; }; case false: \
+                         { d }; };";
         assert_eq!(core("let x := if c { a and b; } else { d };"), discarded);
-        assert_eq!(core("let x := if c { a and b } else { d };"), discarded.replacen("} };", "} }", 1));
+        assert_eq!(core("let x := if c { a and b } else { d };"), discarded.replacen("}; }; };", "}; } };", 1));
         assert_eq!(
             core("let y := block:b { a or b; };"),
-            "let y := block:b { switch a { case true { true } case false { b } }; };"
+            "let y := block:b { switch a { case true: { true }; case false: { b }; }; };"
         );
         // The quote's own `;`, whatever the operand's block ends in.
         let main = used_once("quiet {_}", "$b: meta.Code", "$b;", "use((quiet { 3 }));");
@@ -4874,7 +4880,7 @@ mod tests {
         project_expands(
             &main,
             &[],
-            "{ { let condition: b8 = a; switch condition { case true { b(); } case false { c(); } } } }",
+            "{ { let condition: b8 = a; switch condition { case true: { b(); }; case false: { c(); }; } } }",
         );
         let main = format!("{forms}const main := fn() {{ either a {{ b(); }} or_else c; }};\n");
         let (_, diagnostics) = project_core(&main, &[]);
@@ -5037,7 +5043,7 @@ mod tests {
     #[test]
     fn an_eager_operand_runs_before_what_may_leave() {
         // In place where nothing runs before it.
-        let in_place = ["$value", "return $value;", "f($value, 1)", "a + $value", "switch $value { case _ {} }"];
+        let in_place = ["$value", "return $value;", "f($value, 1)", "a + $value", "switch $value { case _: {}; }"];
         // Behind a call, a jump or what may stop the run, once and first.
         let before = [
             "",
@@ -5048,7 +5054,7 @@ mod tests {
             "a.b + $value",
             "a and $value",
             "Price.(a) + $value",
-            "switch a { case true { return; } case _ {} } $value",
+            "switch a { case true: { return; }; case _: {}; } $value",
             "loop limit none { $value; }",
         ];
         for (quotes, is_named) in [(&in_place[..], false), (&before[..], true)] {
@@ -5074,16 +5080,16 @@ mod tests {
         let (text, diagnostics) = project_core(&main, &[]);
         assert_eq!(diagnostics, []);
         let guard =
-            "case .some(x) if switch x { case true { false } case false { true } } and let .some(y) := x and y < 4";
+            "case .some(x) if switch x { case true: { false }; case false: { true }; } and let .some(y) := x and y < 4";
         assert!(text.contains(guard), "{text}");
         // An operand that is no condition of its quote takes no `let`, and its `and`s are the operator.
         let parameters = "$binding: meta.Pattern, value: $T, $guard: meta.Code, $body: meta.Code";
-        let quote = "switch $value { case $binding { use($guard); $body } case _ {} }";
+        let quote = "switch $value { case $binding: { use($guard); $body }; case _: {}; }";
         let form = "when let _ := _ and _ {_}";
         let main = used_once(form, parameters, quote, "when let .some(x) := o() and a and b { go(); }");
         let (text, diagnostics) = project_core(&main, &[]);
         assert_eq!(diagnostics, []);
-        assert!(text.contains("use( switch a { case true { b } case false { false } }, );"), "{text}");
+        assert!(text.contains("use( switch a { case true: { b }; case false: { false }; }, );"), "{text}");
         let main = used_once(form, parameters, quote, "when let .some(x) := o() and let .some(y) := x { go(); }");
         let (_, diagnostics) = project_core(&main, &[]);
         assert_eq!(diagnostics.len(), 1, "{diagnostics:?}");
@@ -5127,12 +5133,12 @@ mod tests {
     #[test]
     fn a_pattern_stands_for_its_names_outside_a_pattern() {
         let expands = |quote: &str, pattern: &str, expected: &str| {
-            let quote = format!("switch $value {{ case $binding {{ {quote} }} case _ {{}} }}");
+            let quote = format!("switch $value {{ case $binding: {{ {quote} }}; case _: {{}}; }}");
             let parameters = "$binding: meta.Pattern, value: $T";
             let main = used_once("take _ from _", parameters, &quote, &format!("take {pattern} from v();"));
             let (text, diagnostics) = project_core(&main, &[]);
             assert_eq!(diagnostics, [], "{quote}");
-            assert!(text.contains(&format!("case {pattern} {{{expected}}}")), "{quote}: {text}");
+            assert!(text.contains(&format!("case {pattern}: {{{expected}}};")), "{quote}: {text}");
         };
         expands("log(); $binding", ".none", " log(); {} ");
         expands("log(); $binding", ".some(x)", " log(); x ");
@@ -5143,7 +5149,7 @@ mod tests {
         expands(
             "let $binding := again() else { return; };",
             ".some(x)",
-            " let x := switch again() { case .some(x) { x } case _ { return; } }; ",
+            " let x := switch again() { case .some(x): { x }; case _: { return; }; }; ",
         );
     }
 

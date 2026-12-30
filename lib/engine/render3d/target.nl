@@ -162,19 +162,19 @@ requires size.x > 0 and size.y > 0
     }
     if kept.target is .none and kept.refusal.is_due() {
         switch create(device, name, size, options) {
-            case .value(target) {
+            case .value(target): {
                 kept.target = .some(target);
                 kept.refusal = .{};
                 kept.changes += 1;
-            }
-            case .error(failure) {
+            };
+            case .error(failure): {
                 if kept.refusal.set() {
                     log.error(
                         "a target was refused, so a 3d scene is drawn without it",
                         .{ target = name, width = size.x, height = size.y, failure = f"{failure}" },
                     );
                 }
-            }
+            };
         }
     }
     return if let .some(target) := &kept.target { .some(target) } else { .none };

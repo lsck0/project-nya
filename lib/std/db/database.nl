@@ -317,8 +317,8 @@ pub const vector_version := fn() -> String {
 
 pub const from_file := fn(problem: file.Error, message: String) -> failure.Error {
     return switch problem {
-        case .not_found(_) { failure.create(sqlite.SQLITE_CANTOPEN, message) }
-        case .failed(_) { failure.create(sqlite.SQLITE_IOERR, message) }
+        case .not_found(_): { failure.create(sqlite.SQLITE_CANTOPEN, message) };
+        case .failed(_): { failure.create(sqlite.SQLITE_IOERR, message) };
     };
 };
 
@@ -361,7 +361,7 @@ pub const files_check := fn(path: String) -> Result(void, failure.Error) {
     for ending in ENDINGS {
         let beside := f"{path}{*ending}";
         switch file.information(beside, .{ follows_links = false }) {
-            case .value(status) if not status.is_owned {
+            case .value(status) if not status.is_owned: {
                 log.error("a database file belongs to another user", .{ path = beside });
                 return .error(
                     failure.create(
@@ -369,11 +369,11 @@ pub const files_check := fn(path: String) -> Result(void, failure.Error) {
                         "a file of the database belongs to another user, in a directory others write to",
                     ),
                 );
-            }
-            case .value(_), .error(.not_found(_)) {}
-            case .error(.failed(_)) {
+            };
+            case .value(_), .error(.not_found(_)): {};
+            case .error(.failed(_)): {
                 return .error(failure.create(sqlite.SQLITE_IOERR, "who owns the database cannot be read"));
-            }
+            };
         }
     }
 };
@@ -459,17 +459,17 @@ const file_settle := fn(held: *mut ?file.File, path: String, sharing: file.Shari
     files_check(path)!;
     let copy := f"{path}{RESTORE_ENDING}";
     switch file.information(copy, .{ follows_links = false }) {
-        case .value(_) {}
-        case .error(.not_found(_)) {
+        case .value(_): {};
+        case .error(.not_found(_)): {
             if sharing == .exclusive {
                 // Left by a crash before the copy had its name, or after the restore was over.
                 marker_remove(path);
             }
             return true;
-        }
-        case .error(.failed(_)) {
+        };
+        case .error(.failed(_)): {
             return .error(failure.create(sqlite.SQLITE_IOERR, "the database's directory cannot be read"));
-        }
+        };
     }
     let wanted := marker_text(copy)!;
     let is_ours := if let .some(words) := wanted { marker_holds(path, words)! } else { false };
@@ -508,11 +508,11 @@ pub const marker_text := fn(copy_path: String) -> Result(?String, failure.Error)
 
 const marker_holds := fn(path: String, words: String) -> Result(b8, failure.Error) {
     let mut opened := switch file.File.open(f"{path}{RESTORE_MARKER_ENDING}") {
-        case .value(found) { found }
-        case .error(.not_found(_)) { return false; }
-        case .error(.failed(_)) {
+        case .value(found): { found };
+        case .error(.not_found(_)): { return false; };
+        case .error(.failed(_)): {
             return .error(failure.create(sqlite.SQLITE_IOERR, "the marker of a restore cannot be read"));
-        }
+        };
     };
     defer opened.close();
     let mut found: u8[MARKER_BYTES_MAX] = .{};
@@ -544,12 +544,12 @@ pub const restore_finish := fn(path: String, held: *mut ?file.File) -> Result(vo
     let mut has_begun := false;
     for ending in .{ "-wal", "-journal", "-shm" } {
         switch file.remove(f"{path}{ending}") {
-            case .value(_) { has_begun = true; }
-            case .error(.not_found(_)) {}
-            case .error(.failed(_)) {
+            case .value(_): { has_begun = true; };
+            case .error(.not_found(_)): {};
+            case .error(.failed(_)): {
                 let reason := failure.create(sqlite.SQLITE_IOERR, "the log of the database that is replaced stays");
                 return .error(.{ reason, has_begun });
-            }
+            };
         }
     }
     directory_flush(path).map_error(fn[has_begun](reason) Unfinished.{ reason, has_begun })!;
@@ -577,13 +577,13 @@ pub const directory_flush := fn(path: String) -> Result(void, failure.Error) {
 /// program keeps to itself. So nothing here would notice, and pages of two states would be read as one.
 const read_only_check := fn(opened: *mut file.File, use: LockUse) -> Result(void, failure.Error) {
     switch use {
-        case .clear {}
-        case .encrypted { return .value; }
-        case .restore {
+        case .clear: {};
+        case .encrypted: { return .value; };
+        case .restore: {
             return .error(
                 failure.create(sqlite.SQLITE_READONLY, "the database may not be written, so not be replaced"),
             );
-        }
+        };
     }
     let mut header: u8[HEADER_WRITTEN_AS + 1] = .{};
     let count := opened.read_at(header[..], 0).map_error(
@@ -642,10 +642,10 @@ pub const key_from_environment := fn(
     let mark := memory.scope_begin();
     defer memory.scope_end(mark);
     let held := switch context.environment.secret(name, memory) {
-        case .value(found) { found }
-        case .error(.missing) { return .error(.missing); }
-        case .error(.too_long), .error(.invalid_utf8(_)) { return .error(.malformed); }
-        case .error(.out_of_memory), .error(.not_found(_)), .error(.failed(_)) { return .error(.unreadable); }
+        case .value(found): { found };
+        case .error(.missing): { return .error(.missing); };
+        case .error(.too_long), .error(.invalid_utf8(_)): { return .error(.malformed); };
+        case .error(.out_of_memory), .error(.not_found(_)), .error(.failed(_)): { return .error(.unreadable); };
     };
     let digits := held.text.bytes();
     // The copy is this function's own, and the arena would keep it.

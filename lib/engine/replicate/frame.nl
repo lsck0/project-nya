@@ -116,10 +116,10 @@ pub const mask_of := fn(E: type, relation: Relation) -> u64 {
     let mut mask: u64 = 0;
     for index in 0 .. columns_of(E).count {
         let is_seen := switch columns_of(E)[index].sent.to {
-            case .everyone { true }
-            case .owner { relation == .owner }
-            case .team { relation != .other }
-            case .others { relation != .owner }
+            case .everyone: { true };
+            case .owner: { relation == .owner };
+            case .team: { relation != .other };
+            case .others: { relation != .owner };
         };
         if is_seen {
             mask = mask | (1 << index);

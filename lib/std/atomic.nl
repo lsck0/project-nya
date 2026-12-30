@@ -31,13 +31,13 @@ const Change := enum u8 {
 
 /// The widest value every target of R-012 compares and exchanges without a lock.
 const WIDTH_BYTES_MAX: u64 = switch build.target.arch {
-    case .x86_64, .aarch64 { 16 }
-    case _ { 8 }
+    case .x86_64, .aarch64: { 16 };
+    case _: { 8 };
 };
 
 const CROSSES: b8 = switch build.mode {
-    case .test, .fuzz { true }
-    case _ { false }
+    case .test, .fuzz: { true };
+    case _: { false };
 };
 
 @intrinsic("atomic.load", .{ effect = true })
@@ -192,9 +192,9 @@ pub const fence := fn($ordering: Ordering) {
 /// The strongest ordering a failed exchange, which only reads, can have beside `success`.
 const strongest_failure := fn(success: Ordering) -> Ordering {
     return switch success {
-        case .relaxed, .release { .relaxed }
-        case .acquire, .acquire_release { .acquire }
-        case .sequential { .sequential }
+        case .relaxed, .release: { .relaxed };
+        case .acquire, .acquire_release: { .acquire };
+        case .sequential: { .sequential };
     };
 };
 

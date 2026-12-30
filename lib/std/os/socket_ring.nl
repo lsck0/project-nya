@@ -273,8 +273,8 @@ pub const open := fn(capacity: u32, descriptors_most: ?u64) -> Result(Ring, Open
     if opened < 0 {
         let code := linux.last_code();
         let is_exhausted := switch code {
-            case linux.OUT_OF_MEMORY, linux.TRY_AGAIN, linux.FILES_OF_SYSTEM, linux.FILES_OF_PROCESS { true }
-            case _ { false }
+            case linux.OUT_OF_MEMORY, linux.TRY_AGAIN, linux.FILES_OF_SYSTEM, linux.FILES_OF_PROCESS: { true };
+            case _: { false };
         };
         return .error(if is_exhausted { .exhausted(code) } else { .unsupported });
     }
@@ -441,8 +441,8 @@ pub const Ring.wait := fn(ring: *Ring, events: Slice(*mut net.Event), timeout: ?
     );
     // The timeout, a signal and a full completion ring all end the wait with what has arrived.
     let is_ended := switch code {
-        case 0, TIMED_OUT, linux.INTERRUPTED, BUSY, linux.TRY_AGAIN { true }
-        case _ { false }
+        case 0, TIMED_OUT, linux.INTERRUPTED, BUSY, linux.TRY_AGAIN: { true };
+        case _: { false };
     };
     if count == 0 and not is_ended {
         return .error(code);

@@ -20,11 +20,11 @@
 //!
 //! const main := fn(builder: *mut build.Builder) {
 //!     switch command_line.parse(builder, Words).kind {
-//!         case .debug {}
-//!         case .nightly {
+//!         case .debug: {};
+//!         case .nightly: {
 //!             build.settings(builder, .{ mode = .some(.release) });
 //!             build.fuzz(builder, .{ duration = .some(time.seconds(3600)) });
-//!         }
+//!         };
 //!     }
 //!     let game := build.add_executable(builder, .{ name = "game", root = "src/main.nl" });
 //!     build.grant(builder, "src/game", .{ "std/file" });

@@ -302,8 +302,8 @@ const prepare := fn(handle: u64) -> Result(u64, s32) {
 
 const open := fn(family: u16, kind: socket.Kind) -> Result(u64, s32) {
     let number: s32 = switch kind {
-        case .stream { 1 }
-        case .datagram { 2 }
+        case .stream: { 1 };
+        case .datagram: { 2 };
     };
     let handle := prepare(socket_open(family, number, 0))!;
     if kind == .datagram {
@@ -378,12 +378,12 @@ const receive_from := fn(handle: u64, into: Slice(*mut u8), from: *mut socket.So
 
 const set_option := fn(handle: u64, option: socket.Setting, value: s32) -> Result(void, s32) {
     let (level, name): (s32, s32) = switch option {
-        case .v6_only { (LEVEL_IPV6, 27) }
-        case .receive_buffer { (LEVEL_SOCKET, OPTION_RECEIVE_BUFFER) }
-        case .segment { (LEVEL_TCP, 4) }
-        case .no_delay { (LEVEL_TCP, 1) }
+        case .v6_only: { (LEVEL_IPV6, 27) };
+        case .receive_buffer: { (LEVEL_SOCKET, OPTION_RECEIVE_BUFFER) };
+        case .segment: { (LEVEL_TCP, 4) };
+        case .no_delay: { (LEVEL_TCP, 1) };
         // Windows takes the port at `bind` and knows no other way.
-        case .port_at_connect { return .value(.{}); }
+        case .port_at_connect: { return .value(.{}); };
     };
     return done(socket_option_set(handle, level, name, &value, 4));
 };
@@ -831,14 +831,14 @@ const is_would_block := fn(code: s32) -> b8 {
 
 const error_from := fn(operation: net.Operation, code: s32) -> net.Error {
     return switch code {
-        case NOT_CONNECTED, SHUT_DOWN { .closed }
-        case CONNECTION_RESET, CONNECTION_ABORTED { .reset }
-        case CONNECTION_REFUSED { .refused }
+        case NOT_CONNECTED, SHUT_DOWN: { .closed };
+        case CONNECTION_RESET, CONNECTION_ABORTED: { .reset };
+        case CONNECTION_REFUSED: { .refused };
         // Windows forbids a port another process holds exclusively, so its refusal means taken.
-        case ADDRESS_IN_USE, ACCESS_DENIED { .in_use }
-        case NETWORK_UNREACHABLE, HOST_UNREACHABLE, FAMILY_UNSUPPORTED { .unreachable }
-        case SOCKETS_EXHAUSTED { .exhausted }
-        case OUT_OF_MEMORY, BUFFERS_EXHAUSTED { .out_of_memory }
-        case _ { .failed(.{ operation, code }) }
+        case ADDRESS_IN_USE, ACCESS_DENIED: { .in_use };
+        case NETWORK_UNREACHABLE, HOST_UNREACHABLE, FAMILY_UNSUPPORTED: { .unreachable };
+        case SOCKETS_EXHAUSTED: { .exhausted };
+        case OUT_OF_MEMORY, BUFFERS_EXHAUSTED: { .out_of_memory };
+        case _: { .failed(.{ operation, code }) };
     };
 };

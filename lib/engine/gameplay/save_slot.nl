@@ -268,17 +268,17 @@ pub const Slots.read := fn(
     let mut filled := *game;
     let mut read: Read = .{ meta = .{} };
     switch slots.meta_in(whole, parts, name, memory) {
-        case .value(found) { read.meta = found; }
-        case .error(.corrupt(corrupt)) {
+        case .value(found): { read.meta = found; };
+        case .error(.corrupt(corrupt)): {
             log.warn("a save has lost its meta, the game in it is read", .{ slot = name, cause = corrupt.cause });
-        }
-        case .error(.out_of_memory) { return .error(.out_of_memory); }
+        };
+        case .error(.out_of_memory): { return .error(.out_of_memory); };
     }
     unroll for field in meta.fields(Game) {
         let part := part_read(field.type, whole, parts, field.name, &mut skipped, memory);
         switch part {
-            case .value(value) { meta.field_set(&mut filled, field, value); }
-            case .error(.corrupt(corrupt)) {
+            case .value(value): { meta.field_set(&mut filled, field, value); };
+            case .error(.corrupt(corrupt)): {
                 if meta.tag_find(field, Optional) is .none {
                     return .error(.corrupt(corrupt));
                 }
@@ -287,8 +287,8 @@ pub const Slots.read := fn(
                     .{ slot = name, part = field.name, cause = corrupt.cause },
                 );
                 read.kept += 1;
-            }
-            case .error(.out_of_memory) { return .error(.out_of_memory); }
+            };
+            case .error(.out_of_memory): { return .error(.out_of_memory); };
         }
     }
     skipped_log(name, &skipped);
@@ -400,16 +400,16 @@ const part_read := fn(
     memory: *mut arena.Arena,
 ) -> Result(T, union { corrupt: Corrupt; out_of_memory; }) {
     let document := switch part_find(whole, parts, name) {
-        case .value(found) { found }
-        case .error(.missing) { return .error(.corrupt(.{ part = name, cause = .missing })); }
-        case .error(.damaged) { return .error(.corrupt(.{ part = name, cause = .damaged })); }
+        case .value(found): { found };
+        case .error(.missing): { return .error(.corrupt(.{ part = name, cause = .missing })); };
+        case .error(.damaged): { return .error(.corrupt(.{ part = name, cause = .damaged })); };
     };
     let mut own := list.DynamicArray(serde.Error).create(memory);
     let mut own_more: u64 = 0;
     let options: serde.NsOptions = .{ skipped = .some(&mut own), skipped_more = .some(&mut own_more) };
     let mut value := switch serde.ns_parse(T, document, memory, name, options) {
-        case .value(read) { read }
-        case .error(cause) { return .error(.corrupt(.{ part = name, cause = .unreadable(cause) })); }
+        case .value(read): { read };
+        case .error(cause): { return .error(.corrupt(.{ part = name, cause = .unreadable(cause) })); };
     };
     if let .some(flaw) := flaw_in(&mut value) {
         let why := flaw.copy(memory).or("no memory is left to say why");
@@ -440,30 +440,30 @@ limit depth serde.DEPTH_MAX + 1
         );
     }
     switch meta.kind(T) {
-        case .struct, .tuple {
+        case .struct, .tuple: {
             unroll for field in meta.fields(T) {
                 if contains_verify(field.type, depth - 1) {
                     return true;
                 }
             }
             return false;
-        }
-        case .union {
+        };
+        case .union: {
             unroll for variant in meta.variants(T) {
                 if variant.type != void and contains_verify(variant.type, depth - 1) {
                     return true;
                 }
             }
             return false;
-        }
-        case .pointer {
+        };
+        case .pointer: {
             let .some(pointer) := meta.pointer(T) else {
                 return true;
             };
             return contains_verify(pointer.target, depth - 1);
-        }
-        case .array { return true; }
-        case _ { return false; }
+        };
+        case .array: { return true; };
+        case _: { return false; };
     }
 };
 
@@ -502,14 +502,14 @@ limit depth 2 * serde.DEPTH_MAX
         return .none;
     }
     switch meta.kind(T) {
-        case .struct, .tuple {
+        case .struct, .tuple: {
             unroll for field in meta.fields(T) {
                 if let .some(flaw) := flaw_in(meta.field_pointer(held, field)) {
                     return .some(flaw);
                 }
             }
-        }
-        case .union {
+        };
+        case .union: {
             unroll for variant in meta.variants(T) {
                 if variant.type != void {
                     if let .some(payload) := meta.variant_get(held, variant) {
@@ -518,19 +518,19 @@ limit depth 2 * serde.DEPTH_MAX
                     }
                 }
             }
-        }
-        case .pointer {
+        };
+        case .pointer: {
             let mut inner := **held;
             return flaw_in(&mut inner);
-        }
-        case .array {
+        };
+        case .array: {
             for index in 0 .. T.count {
                 if let .some(flaw) := flaw_in(&mut (*held)[index]) {
                     return .some(flaw);
                 }
             }
-        }
-        case _ {}
+        };
+        case _: {};
     }
     return .none;
 };
@@ -540,8 +540,8 @@ limit depth 2 * serde.DEPTH_MAX
 {
     // Numbers attach nothing, and a document may hold millions of them.
     let is_number := switch meta.kind(T) {
-        case .integer, .float, .boolean, .vector { true }
-        case _ { false }
+        case .integer, .float, .boolean, .vector: { true };
+        case _: { false };
     };
     if is_number {
         return .none;
@@ -580,10 +580,10 @@ const Slots.meta_in := fn(
 ) -> Result(Meta, union { corrupt: Corrupt; out_of_memory; }) {
     let mut skipped: Skipped = .{ names = .create(memory) };
     return switch part_read(Meta, whole, parts, META_PART, &mut skipped, memory) {
-        case .value(read) { .value(read) }
-        case .error(failure) {
+        case .value(read): { .value(read) };
+        case .error(failure): {
             if let .some(read) := slots.sidecar_read(name, memory)! { .value(read) } else { .error(failure) }
-        }
+        };
     };
 };
 
@@ -650,9 +650,9 @@ pub const Slots.list := fn(
     memory: *mut arena.Arena,
 ) -> Result(Slice(*Listed), union { failed: file.Failure; out_of_memory; }) {
     let directory := switch file.Directory.open(slots.directory, memory) {
-        case .value(opened) { opened }
-        case .error(.not_found(_)) { return .value(.{}); }
-        case .error(.failed(failure)) { return .error(.failed(failure)); }
+        case .value(opened): { opened };
+        case .error(.not_found(_)): { return .value(.{}); };
+        case .error(.failed(failure)): { return .error(.failed(failure)); };
     };
     let found := memory.push_slice(Listed, directory.names.count)!;
     let scratch := arena.scratch(memory);
@@ -673,16 +673,16 @@ pub const Slots.list := fn(
         let mark := scratch.scope_begin();
         defer scratch.scope_end(mark);
         switch slots.meta_read(name, scratch) {
-            case .value(read) {
+            case .value(read): {
                 let mut kept := read;
                 kept.place = read.place.copy(memory)!;
                 found[count] = .{ name, meta = kept };
                 count += 1;
-            }
-            case .error(failure) { log.warn(
+            };
+            case .error(failure): { log.warn(
                 "a save slot is left out, its meta cannot be read",
                 .{ slot = name, failure },
-            ); }
+            ); };
         }
     }
     slice.sort_by(found[..count], is_before);
@@ -711,9 +711,9 @@ const Slots.directory_read := fn(
     memory: *mut arena.Arena,
 ) -> Result(file.Directory, union { failed: file.Failure; out_of_memory; }) {
     return switch file.Directory.open(slots.directory, memory) {
-        case .value(opened) { .value(opened) }
-        case .error(.not_found(_)) { .value(.{ path = slots.directory, names = .{} }) }
-        case .error(.failed(failure)) { .error(.failed(failure)) }
+        case .value(opened): { .value(opened) };
+        case .error(.not_found(_)): { .value(.{ path = slots.directory, names = .{} }) };
+        case .error(.failed(failure)): { .error(.failed(failure)) };
     };
 };
 
@@ -815,20 +815,20 @@ requires keep >= 1 and keep <= AUTOSAVES_MAX
             continue;
         }
         switch slots.meta_read(name, context.temporary) {
-            case .value(there) {
+            case .value(there): {
                 let number := there.autosave_number;
                 number_last = math.max(number_last, number);
                 let is_older := if let .some(other) := oldest { number < other.number } else { true };
                 if is_older {
                     oldest = .some(.{ index, number });
                 }
-            }
-            case .error(failure) {
+            };
+            case .error(failure): {
                 log.warn("an autosave cannot be read", .{ slot = name, failure });
                 if let .corrupt(corrupt) := failure and (corrupt.cause is .damaged or corrupt.cause is .missing) {
                     damaged = .some(damaged.or(index));
                 }
-            }
+            };
         }
     }
     let target := if let .some(index) := empty {

@@ -234,14 +234,14 @@ const claim := fn(hand: *Hand) -> Result(Claim, error.Error) {
     loop limit iterations SWEEP_ROWS {
         // Without the write lock first, so threads with nothing to do hold nobody up.
         let id := switch turn_find(&hand.queue.store, hand.options, context.clock.now())! {
-            case .later(first) { return .value(.idle(first)); }
-            case .now(id) { id }
+            case .later(first): { return .value(.idle(first)); };
+            case .now(id): { id };
         };
         switch claim_try(hand, id)! {
-            case .idle(first) { return .value(.idle(first)); }
-            case .taken(row) { return .value(.taken(row)); }
+            case .idle(first): { return .value(.idle(first)); };
+            case .taken(row): { return .value(.taken(row)); };
             // Its time ran out since the sweep.
-            case .ends(id) { row_sweep(hand.queue, id, queues.settle)!; }
+            case .ends(id): { row_sweep(hand.queue, id, queues.settle)!; };
         }
     }
     return .value(.idle(context.clock.now()));
@@ -298,18 +298,18 @@ const claim_try := fn(hand: *Hand, hint: JobId) -> Result(Tried, error.Error) {
                 let turn := turn_confirm(store, hand.options, hinted, now)!;
                 hinted = .none;
                 let id := switch turn {
-                    case .later(first) { return .value(.idle(first)); }
-                    case .now(id) { id }
+                    case .later(first): { return .value(.idle(first)); };
+                    case .now(id): { id };
                 };
                 let mut row := switch model.job_get(store, hand.memory, id) {
-                    case .value(row) { row }
-                    case .error(failure) {
+                    case .value(row): { row };
+                    case .error(failure): {
                         if model.is_database_lost(&failure) {
                             return .error(failure);
                         }
                         set_aside(store, id, failure.message)!;
                         continue;
-                    }
+                    };
                 };
                 if row.is_cancel_asked or row.deadline.or(model.FAR) <= now {
                     return .value(.ends(id));
@@ -366,8 +366,8 @@ const claim_try := fn(hand: *Hand, hint: JobId) -> Result(Tried, error.Error) {
 /// to run it.
 const span_of := fn(row: *JobRow) -> trace.Parent {
     return switch trace.Parent.parse(row.trace) {
-        case .value(parent) { parent.child() }
-        case .error(_) { trace.Parent.create() }
+        case .value(parent): { parent.child() };
+        case .error(_): { trace.Parent.create() };
     };
 };
 
@@ -438,13 +438,13 @@ const attempt_run := fn(hand: *Hand, row: JobRow) -> Result(void, error.Error) {
 
     let started := context.clock.elapsed();
     let mut run := switch run_read(hand, row) {
-        case .value(run) { run }
-        case .error(failure) {
+        case .value(run): { run };
+        case .error(failure): {
             if model.is_database_lost(&failure) {
                 return .error(failure);
             }
             return attempt_aside(hand, &row, f"what is recorded of it: {failure.message}");
-        }
+        };
     };
     context.live.set(object, 1, run.records.count);
     with context.tracing.parent = .some(parent) {
@@ -512,7 +512,7 @@ const outcome_write := fn(
             fn[run, kind, result, ran]() -> Result(b8, error.Error) { return outcome_put(run, kind, result, ran); },
         );
         switch written {
-            case .value(is_held) {
+            case .value(is_held): {
                 if not is_held {
                     log.count("workflow.lease_lost", 1);
                     log.warn(
@@ -521,13 +521,13 @@ const outcome_write := fn(
                     );
                 }
                 return .value(.{});
-            }
-            case .error(failure) {
+            };
+            case .error(failure): {
                 if failure.name != "busy" or tries == OUTCOME_TRIES {
                     return .error(failure);
                 }
                 tries += 1;
-            }
+            };
         }
     }
 };
@@ -552,17 +552,17 @@ const outcome_put := fn(
     let mut row := model.job_get(store, context.temporary, id)!;
     let reason := switch run.attempt.halt {
         // What went wrong first, whatever the function made of it.
-        case .failed(said) { said }
-        case .lease_lost { "lease_lost" }
-        case _ {
+        case .failed(said): { said };
+        case .lease_lost: { "lease_lost" };
+        case _: {
             switch result {
-                case .value(_) { "" }
-                case .error(failure) { f"{failure.name}: {failure.message}" }
+                case .value(_): { "" };
+                case .error(failure): { f"{failure.name}: {failure.message}" };
             }
-        }
+        };
     };
     switch run.attempt.halt {
-        case .none {
+        case .none: {
             if let .value(value) := result {
                 if run.position < run.records.count {
                     let next := &run.records[run.position];
@@ -577,25 +577,25 @@ const outcome_put := fn(
                 queues.end(store, &mut row, .done, "", now)!;
                 return .value(true);
             }
-        }
-        case .changed(difference) {
+        };
+        case .changed(difference): {
             changed_put(store, &mut row, difference, ran, now)!;
             return .value(true);
-        }
-        case .refused(refusal) {
+        };
+        case .refused(refusal): {
             queues.failure_put(store, &mut row, refusal, ran)!;
             queues.end(store, &mut row, .dead, refusal, now)!;
             return .value(true);
-        }
-        case .cancelled {
+        };
+        case .cancelled: {
             queues.end(store, &mut row, .cancelled, f"{row.last_error}", now)!;
             return .value(true);
-        }
+        };
         // A lost lease that is held after all was a failure to renew it.
-        case .failed(_), .lease_lost {}
-        case .settled, .replaced(_), .history_ended {
+        case .failed(_), .lease_lost: {};
+        case .settled, .replaced(_), .history_ended: {
             unreachable("the first returned above, and a replay writes no outcome");
-        }
+        };
     }
     queues.failure_put(store, &mut row, reason, ran)!;
     if is_cancel_asked {
@@ -848,8 +848,8 @@ const next_due := fn(hand: *Hand, idle: ?time.Instant) -> Result(time.Instant, e
         next = first;
     } else {
         switch turn_find(store, hand.options, now)! {
-            case .now(_) { return .value(now); }
-            case .later(first) { next = first; }
+            case .now(_): { return .value(now); };
+            case .later(first): { next = first; };
         }
     }
     if lapsed_read(hand, now)!.count > 0 {
@@ -971,8 +971,8 @@ const run_next := fn(hand: *Hand) -> Result(Ran, error.Error) {
     defer context.temporary.scope_end(mark);
     sweep(hand)!;
     let row := switch claim(hand)! {
-        case .idle(first) { return .value(.idle(first)); }
-        case .taken(row) { row }
+        case .idle(first): { return .value(.idle(first)); };
+        case .taken(row): { row };
     };
     if let .some(crew) := hand.crew {
         crew.take(hand.index, &row);
@@ -993,8 +993,8 @@ pub const run_next_here := fn(queue: *queues.Queue, options: *RunOptions) -> Res
     defer memory.destroy();
     let holder := arena.print(&mut memory, f"process {context.environment.process_id}, {context.thread.name}")!;
     return switch run_next(&.{ queue, options, holder, memory = &mut memory })! {
-        case .job(id) { .value(.some(id)) }
-        case .idle(_) { .value(.none) }
+        case .job(id): { .value(.some(id)) };
+        case .idle(_): { .value(.none) };
     };
 };
 
@@ -1083,11 +1083,11 @@ requires options.threads > 0 and options.threads <= THREADS_MAX
     }
     let mut memory := arena.Arena.create(.{ name = "worker", capacity_bytes = CONNECTION_BYTES_MAX }, site)!;
     let shared := switch memory.push_uninitialized(Shared, 1) {
-        case .value(room) { room.start }
-        case .error(failure) {
+        case .value(room): { room.start };
+        case .error(failure): {
             memory.destroy();
             return .error(failure);
-        }
+        };
     };
     // Moved into its own memory, from where alone it is used and destroyed.
     let guard := thread.Lock.create("worker's jobs", site);
@@ -1251,14 +1251,14 @@ const leases_keep := fn(shared: *mut Shared, object: live.Object) -> Result(void
                 let mark := context.temporary.scope_begin();
                 defer context.temporary.scope_end(mark);
                 let next := switch crew.renew(&queue.store) {
-                    case .value(next) { next }
-                    case .error(failure) {
+                    case .value(next): { next };
+                    case .error(failure): {
                         if failure.name != "busy" {
                             return .error(failure);
                         }
                         log.warn("the database is busy, and leases are renewed later", .{ failure });
                         .some(RENEWAL_WAIT)
-                    }
+                    };
                 };
                 let timeout := next.map(fn(left) convert.saturate(u64, left.nanoseconds()));
                 _ = context.threads.wait(&crew.turn, turn, timeout);
@@ -1342,20 +1342,20 @@ const jobs_run := fn(shared: *mut Shared, index: u64, object: live.Object) -> Re
                 context.live.state_set(object, WORKING);
                 let mut idle: ?time.Instant = .none;
                 switch run_next(&hand) {
-                    case .value(.job(_)) {
+                    case .value(.job(_)): {
                         work.reset();
                         context.live.add(object, ATTEMPTS);
                         continue;
-                    }
-                    case .value(.idle(first)) { idle = .some(first); }
-                    case .error(failure) {
+                    };
+                    case .value(.idle(first)): { idle = .some(first); };
+                    case .error(failure): {
                         // Another thread holds the database for longer than `busy_timeout`. The connection is as good as
                         // before.
                         if failure.name != "busy" {
                             return .error(failure);
                         }
                         log.warn("the database is busy, and a worker looks again", .{ failure });
-                    }
+                    };
                 }
                 work.reset();
                 context.live.state_set(object, WAITING);
@@ -1395,12 +1395,12 @@ const changes_wait := fn(changes: *mut db.Subscription, longest: time.Duration) 
     let end := context.clock.elapsed() + longest;
     loop limit none {
         let is_ours := switch changes.wait(end - context.clock.elapsed()) {
-            case .none, .some(.stopped) { return false; }
-            case .some(.missed(_)) { true }
-            case .some(.change(change)) {
+            case .none, .some(.stopped): { return false; };
+            case .some(.missed(_)): { true };
+            case .some(.change(change)): {
                 let table := change.table();
                 table == "workflow_jobs" or table == "workflow_kinds" or table == "workflow_schedules"
-            }
+            };
         };
         if is_ours {
             // One look answers all that came with it.

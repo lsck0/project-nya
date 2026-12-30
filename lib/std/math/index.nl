@@ -882,13 +882,13 @@ pub const Mask := fn(V: type) -> type
 requires V: Vector
 {
     return switch lanes_counted(meta.zero(V)) {
-        case 2 { b8x2 }
-        case 3 { b8x3 }
-        case 4 { b8x4 }
-        case 8 { b8x8 }
-        case 16 { b8x16 }
-        case 32 { b8x32 }
-        case _ { b8x64 }
+        case 2: { b8x2 };
+        case 3: { b8x3 };
+        case 4: { b8x4 };
+        case 8: { b8x8 };
+        case 16: { b8x16 };
+        case 32: { b8x32 };
+        case _: { b8x64 };
     };
 };
 

@@ -2061,7 +2061,7 @@ const main := fn(builder: *mut build.Builder) {
     let mut checked_count: u64 = 0;
     for message in build.messages(builder, game) {
         switch message {
-            case .checked {
+            case .checked: {
                 checked_count = checked_count + 1;
                 if checked_count == 1 {
                     let known := meta.tagged(systems.System);
@@ -2069,8 +2069,8 @@ const main := fn(builder: *mut build.Builder) {
                 } else if checked_count == 2 {
                     build.add_scope(builder, "generated/late", meta.scope_make(.{ ("late_tick", late_tick) }));
                 }
-            }
-            case _ {}
+            };
+            case _: {};
         }
     }
 };

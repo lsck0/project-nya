@@ -319,11 +319,11 @@ pub const begin := fn(options: Options = .{}, site: meta.Location = meta.caller(
     // Before any module starts a thread, which would take the signals from it.
     if app.signals is .none {
         app.signals = switch signal.Watch.create(.{}) {
-            case .value(watch) { .some(watch) }
-            case .error(refusal) {
+            case .value(watch): { .some(watch) };
+            case .error(refusal): {
                 log.warn("the program ends at once on a signal", .{ code = refusal.code });
                 .none
-            }
+            };
         };
     }
     saves.start(app.app_id);
@@ -370,8 +370,8 @@ const phase_enter := fn(app: *mut App, phase: Phase) -> Result(void, Error) {
     app.opened = .some(phase);
     return schedule.phase_open(phase, app.options.is_headless).map_error(
         fn(refusal) switch refusal {
-            case .failed(told) { Error.start_failed(.{ system = told.system, cause = told.cause }) }
-            case .needs_missing(told) { Error.needs_missing(.{ system = told.system, facility = told.facility }) }
+            case .failed(told): { Error.start_failed(.{ system = told.system, cause = told.cause }) };
+            case .needs_missing(told): { Error.needs_missing(.{ system = told.system, facility = told.facility }) };
         },
     );
 };
@@ -621,9 +621,9 @@ pub const events_deliver := fn() {
         }
         while let .some(said) := session.said_next() limit none {
             switch said {
-                case .happened(happened) { event_pass(happened); }
-                case .suspended { suspend_now(); }
-                case .resumed { resume_now(); }
+                case .happened(happened): { event_pass(happened); };
+                case .suspended: { suspend_now(); };
+                case .resumed: { resume_now(); };
             }
         }
         event.deliver();
@@ -652,24 +652,24 @@ const replay_heard := fn(happened: *event.Event) {
 pub const event_settle := fn(happened: *mut event.Event) {
     let app := &context.app;
     switch happened.kind {
-        case .quit_requested {
+        case .quit_requested: {
             if not happened.is_handled {
                 quit();
             }
-        }
-        case .window_close_requested {
+        };
+        case .window_close_requested: {
             if not happened.is_handled and let .some(wanted) := happened.window and
                 let .some(view) := window.get(wanted) {
                     view.close();
                 }
-        }
-        case .window_opened, .window_closed {
+        };
+        case .window_opened, .window_closed: {
             facility_set(.window, window.count() > 0);
             if app.options.quits_with_last_window and happened.kind is .window_closed and window.count() == 0 {
                 quit();
             }
-        }
-        case _ {}
+        };
+        case _: {};
     }
 };
 

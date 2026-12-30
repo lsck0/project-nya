@@ -114,9 +114,9 @@ fn an_optional_pointer_is_its_pointer_while_compiling() {
          const last: Chain = .{ value = 3, next = .none };\n\n\
          const head: Chain = .{ value = 4, next = &last };\n\n\
          const next_value := fn(chain: *Chain) -> u32 {\n    \
-         return switch chain.next {\n        case .some(next) { next.value }\n        case .none { 0 }\n    };\n};\n\n\
-         const depth := fn(target: ??*u32) -> u32 {\n    return switch target {\n        case .none { 7 }\n        \
-         case .some(inner) { switch inner { case .none { 8 } case .some(pointer) { *pointer } } }\n    };\n};\n\n\
+         return switch chain.next {\n        case .some(next): { next.value };\n        case .none: { 0 };\n    };\n};\n\n\
+         const depth := fn(target: ??*u32) -> u32 {\n    return switch target {\n        case .none: { 7 };\n        \
+         case .some(inner): { switch inner { case .none: { 8 }; case .some(pointer): { *pointer }; } };\n    };\n};\n\n\
          const nine: u32 = 9;\n\n\
          const found: u32[5] = .{\n    next_value(&head), next_value(&last), depth(.none), depth(.some(.none)),\n    \
          depth(.some(&nine)),\n};\n",

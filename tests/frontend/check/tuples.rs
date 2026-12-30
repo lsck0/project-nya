@@ -111,46 +111,50 @@ fn a_tuple_converts_part_by_part() {
 #[test]
 fn patterns_nest_through_tuples_payloads_and_pointers() {
     for body in [
-        "switch cell { case .left((a, b)), .right((a, b)) { let read: u32 = a; } case .empty {} }",
-        "switch &cell { case .left((a, _)), .right((a, _)) { let read: *u32 = a; } case .empty {} }",
-        "switch pair { case (1, _) {} case (a, 2) { let read: u32 = a; } case _ {} }",
-        "switch (cell, flag) { case (.left((1, b)), true) if b > 3 {} case (_, on) {} }",
+        "switch cell { case .left((a, b)), .right((a, b)): { let read: u32 = a; }; case .empty: {}; }",
+        "switch &cell { case .left((a, _)), .right((a, _)): { let read: *u32 = a; }; case .empty: {}; }",
+        "switch pair { case (1, _): {}; case (a, 2): { let read: u32 = a; }; case _: {}; }",
+        "switch (cell, flag) { case (.left((1, b)), true) if b > 3: {}; case (_, on): {}; }",
         "if let .left((a, 3)) := cell and let (b, _) := pair and a == b {}",
-        "switch &named { case .held(count), .count(count) { let read: *u32 = count; } case .inner(.empty) {} case _ {} }",
+        "switch &named { case .held(count), .count(count): { let read: *u32 = count; }; case .inner(.empty): {}; case _: {}; }",
     ] {
         checks(body);
     }
     for (body, what) in [
-        ("switch cell { case .left((a, b)), .right((b, a)) {} case .empty {} }", "this pattern binds `a` as `u8`"),
-        ("switch cell { case .left((a, b)), .right((a, c)) {} case .empty {} }", "binds `c` and not `b`"),
-        ("switch cell { case .left((a, b)), .right((a, _)) {} case .empty {} }", "binds no `b`"),
-        ("switch cell { case .left((_, a)), .right((b, a)) {} case .empty {} }", "binds `b`, which another"),
-        ("switch cell { case .left((a, b, c)) { a; } case _ {} }", "has 2 parts, and this pattern 3"),
-        ("switch cell { case .left(a, b) { a; } case _ {} }", "carries one payload"),
-        ("switch cell { case .empty(a) { a; } case _ {} }", "carries no payload"),
-        ("switch cell { case .none((a, b)) { a; } case _ {} }", "has no variant `none`"),
-        ("switch cell { case bounds() {} case _ {} }", "a pattern is no call"),
-        ("switch named { case .count(.empty) {} case _ {} }", "`u32` has no variant `empty`"),
-        ("let held := &pair; switch &held { case (a, b) { a; } case _ {} }", "looks through one pointer"),
+        ("switch cell { case .left((a, b)), .right((b, a)): {}; case .empty: {}; }", "this pattern binds `a` as `u8`"),
+        ("switch cell { case .left((a, b)), .right((a, c)): {}; case .empty: {}; }", "binds `c` and not `b`"),
+        ("switch cell { case .left((a, b)), .right((a, _)): {}; case .empty: {}; }", "binds no `b`"),
+        ("switch cell { case .left((_, a)), .right((b, a)): {}; case .empty: {}; }", "binds `b`, which another"),
+        ("switch cell { case .left((a, b, c)): { a; }; case _: {}; }", "has 2 parts, and this pattern 3"),
+        ("switch cell { case .left(a, b): { a; }; case _: {}; }", "carries one payload"),
+        ("switch cell { case .empty(a): { a; }; case _: {}; }", "carries no payload"),
+        ("switch cell { case .none((a, b)): { a; }; case _: {}; }", "has no variant `none`"),
+        ("switch cell { case bounds(): {}; case _: {}; }", "a pattern is no call"),
+        ("switch named { case .count(.empty): {}; case _: {}; }", "`u32` has no variant `empty`"),
+        ("let held := &pair; switch &held { case (a, b): { a; }; case _: {}; }", "looks through one pointer"),
     ] {
         one_error(body, "N0037", what);
     }
-    one_error("switch pair { case (a, a) {} }", "N0030", "`a` is bound twice");
-    one_error("switch named { case .count(a), .inner(.left((a, a))) {} case _ {} }", "N0030", "`a` is bound twice");
+    one_error("switch pair { case (a, a): {}; }", "N0030", "`a` is bound twice");
+    one_error("switch named { case .count(a), .inner(.left((a, a))): {}; case _: {}; }", "N0030", "`a` is bound twice");
 }
 
 /// Coverage goes through the parts, several arms taking together what none takes alone, R-046.
 #[test]
 fn a_switch_covers_a_tuple_part_by_part() {
-    checks("switch cell { case .left((a, b)) {} case .right(_) {} case .empty {} }");
-    checks("switch (flag, flag) { case (true, _) {} case (_, true) {} case (false, false) {} }");
+    checks("switch cell { case .left((a, b)): {}; case .right(_): {}; case .empty: {}; }");
+    checks("switch (flag, flag) { case (true, _): {}; case (_, true): {}; case (false, false): {}; }");
     for (body, code, what) in [
-        ("switch pair { case (a, b) {} case _ {} }", "N0036", "the arms before this `case`"),
-        ("switch (flag, flag) { case (_, true) {} case (_, false) {} case (true, _) {} }", "N0036", "the arms before"),
-        ("switch pair { case (a, b) if flag {} }", "N0035", "takes `(0, 0)`"),
-        ("switch pair { case (0, 0), (1, _) {} case (_, 1) {} }", "N0035", "takes `(0, 2)`"),
-        ("switch cell { case .left((a, b)) {} case .empty {} }", "N0035", "takes `.right((0, 0))`"),
-        ("switch (flag, flag) { case (true, _) {} case (_, true) {} }", "N0035", "takes `(false, false)`"),
+        ("switch pair { case (a, b): {}; case _: {}; }", "N0036", "the arms before this `case`"),
+        (
+            "switch (flag, flag) { case (_, true): {}; case (_, false): {}; case (true, _): {}; }",
+            "N0036",
+            "the arms before",
+        ),
+        ("switch pair { case (a, b) if flag: {}; }", "N0035", "takes `(0, 0)`"),
+        ("switch pair { case (0, 0), (1, _): {}; case (_, 1): {}; }", "N0035", "takes `(0, 2)`"),
+        ("switch cell { case .left((a, b)): {}; case .empty: {}; }", "N0035", "takes `.right((0, 0))`"),
+        ("switch (flag, flag) { case (true, _): {}; case (_, true): {}; }", "N0035", "takes `(false, false)`"),
     ] {
         one_error(body, code, what);
     }
@@ -165,7 +169,7 @@ fn columns_switch(columns: usize, arms: &[Vec<(usize, bool)>], guard: &str, last
         for &(column, wanted) in arm {
             parts[column] = if wanted { "true" } else { "false" };
         }
-        text.push_str(&format!(" case ({}){guard} {{}}", parts.join(", ")));
+        text.push_str(&format!(" case ({}){guard}: {{}};", parts.join(", ")));
     }
     format!("{text}{last} }}")
 }
@@ -179,7 +183,7 @@ fn a_switch_over_thirty_columns_is_inside_the_coverage_budget() {
     checks(&columns_switch(COLUMNS, &[each_set.clone(), all_clear].concat(), "", ""));
     let missing = format!("takes `({})`", vec!["false"; COLUMNS].join(", "));
     one_error(&columns_switch(COLUMNS, &each_set, "", ""), "N0035", &missing);
-    checks(&columns_switch(COLUMNS, &each_set, " if flag", " case _ {}"));
+    checks(&columns_switch(COLUMNS, &each_set, " if flag", " case _: {};"));
     one_error(&columns_switch(COLUMNS, &each_set, " if flag", ""), "N0035", &missing);
 }
 

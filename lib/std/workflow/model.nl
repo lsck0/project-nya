@@ -48,8 +48,8 @@ pub const State := enum u8 {
 
 pub const State.is_final := fn(state: State) -> b8 {
     return switch state {
-        case .done, .dead, .expired, .cancelled { true }
-        case .pending, .running, .changed, .undoing { false }
+        case .done, .dead, .expired, .cancelled: { true };
+        case .pending, .running, .changed, .undoing: { false };
     };
 };
 
@@ -70,16 +70,16 @@ pub const Waits := enum u8 {
 /// Behind a job's state, in a list a person reads.
 pub const Waits.words := fn(waits: Waits) -> String {
     return switch waits {
-        case .nothing { "waits for nothing" }
-        case .turn { "waits for a free worker" }
-        case .delay { "waits for its time" }
-        case .retry { "waits to try again" }
-        case .timer { "waits for a timer" }
-        case .signal { "waits for a signal" }
-        case .child { "waits for a child" }
-        case .several { "waits for several things" }
-        case .undo { "waits for an undo" }
-        case .person { "waits for a person" }
+        case .nothing: { "waits for nothing" };
+        case .turn: { "waits for a free worker" };
+        case .delay: { "waits for its time" };
+        case .retry: { "waits to try again" };
+        case .timer: { "waits for a timer" };
+        case .signal: { "waits for a signal" };
+        case .child: { "waits for a child" };
+        case .several: { "waits for several things" };
+        case .undo: { "waits for an undo" };
+        case .person: { "waits for a person" };
     };
 };
 
@@ -411,13 +411,13 @@ pub const id_of := fn(number: s64) -> JobId {
 /// The job, or an error that names it.
 pub const job_get := fn(store: *Store, memory: *mut arena.Arena, id: JobId) -> Result(JobRow, error.Error) {
     return switch store.workflow_jobs.find(memory, id) {
-        case .value(.some(row)) { .value(row) }
-        case .value(.none) { .error(error.create(.missing, f"no row {s64.(id)} in workflow_jobs")) }
-        case .error(.unreadable(place)) {
+        case .value(.some(row)): { .value(row) };
+        case .value(.none): { .error(error.create(.missing, f"no row {s64.(id)} in workflow_jobs")) };
+        case .error(.unreadable(place)): {
             let where := f"row {s64.(id)} of workflow_jobs";
             .error(error.create(.unreadable, f"{where} holds in `{place.column}` what this program cannot read"))
-        }
-        case .error(failure) { .error(failure) }
+        };
+        case .error(failure): { .error(failure) };
     };
 };
 

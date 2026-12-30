@@ -127,9 +127,9 @@ pub const settle := fn(
         return;
     }
     let mut moment: u64 = switch keeps {
-        case .nothing { 0 }
-        case .all { count }
-        case .until, .some { world.jitter.below(count + 1) }
+        case .nothing: { 0 };
+        case .all: { count };
+        case .until, .some: { world.jitter.below(count + 1) };
     };
     for (write, index) in pending.items {
         if write.is_early {
@@ -195,10 +195,10 @@ pub const settle := fn(
             sector.has_block = true;
             sector.states += 1;
             let is_taken := switch keeps {
-                case .nothing { false }
-                case .all { true }
-                case .until { index < moment }
-                case .some { world.jitter.below(sector.states + 1) == 0 }
+                case .nothing: { false };
+                case .all: { true };
+                case .until: { index < moment };
+                case .some: { world.jitter.below(sector.states + 1) == 0 };
             };
             if is_taken or write.is_early {
                 sector.read(&seen, place);

@@ -134,28 +134,28 @@ const to_byte := fn(value: f32) -> u8 {
 /// one, so a gray stays as it is.
 const seen_by := fn(vision: Vision) -> f32x3x3 {
     return switch vision {
-        case .full { math.identity(f32x3x3) }
-        case .protanopia {
+        case .full: { math.identity(f32x3x3) };
+        case .protanopia: {
             .{
                 .{ 0.152286, 0.114503, -0.003882 },
                 .{ 1.052583, 0.786281, -0.048116 },
                 .{ -0.204868, 0.099216, 1.051998 },
             }
-        }
-        case .deuteranopia {
+        };
+        case .deuteranopia: {
             .{
                 .{ 0.367322, 0.280085, -0.011820 },
                 .{ 0.860646, 0.672501, 0.042940 },
                 .{ -0.227968, 0.047413, 0.968881 },
             }
-        }
-        case .tritanopia {
+        };
+        case .tritanopia: {
             .{
                 .{ 1.255528, -0.078411, 0.004733 },
                 .{ -0.076749, 0.930809, 0.691367 },
                 .{ -0.178779, 0.147602, 0.303900 },
             }
-        }
+        };
     };
 };
 
@@ -164,9 +164,9 @@ const seen_by := fn(vision: Vision) -> f32x3x3 {
 /// moving into blue would add what the viewer cannot see.
 const moved_for := fn(vision: Vision) -> f32x3x3 {
     return switch vision {
-        case .full { .{} }
-        case .protanopia, .deuteranopia { .{ .{ 0.0, 0.7, 0.7 }, .{ 0.0, 1.0, 0.0 }, .{ 0.0, 0.0, 1.0 } } }
-        case .tritanopia { .{ .{ 1.0, 0.0, 0.0 }, .{ 0.0, 1.0, 0.0 }, .{ 0.7, 0.7, 0.0 } } }
+        case .full: { .{} };
+        case .protanopia, .deuteranopia: { .{ .{ 0.0, 0.7, 0.7 }, .{ 0.0, 1.0, 0.0 }, .{ 0.0, 0.0, 1.0 } } };
+        case .tritanopia: { .{ .{ 1.0, 0.0, 0.0 }, .{ 0.0, 1.0, 0.0 }, .{ 0.7, 0.7, 0.0 } } };
     };
 };
 
@@ -334,17 +334,17 @@ pub const Lut.needs_file := fn(_: *Lut.Facts) -> b8 {
 
 const parse_words := fn(reason: ParseError) -> String {
     return switch reason {
-        case .out_of_memory { "the table does not fit its memory" }
-        case .malformed(fault) {
+        case .out_of_memory: { "the table does not fit its memory" };
+        case .malformed(fault): {
             if fault.line == 0 { fault.reason } else { f"line {fault.line}: {fault.reason}" }
-        }
+        };
     };
 };
 
 pub const Lut.check := fn(content: Slice(*u8), _: *LutOptions) -> Result(Lut.Facts, String) {
     return switch parse(content, meta.arena()) {
-        case .value(table) { .value(.{ table }) }
-        case .error(reason) { .error(parse_words(reason)) }
+        case .value(table): { .value(.{ table }) };
+        case .error(reason): { .error(parse_words(reason)) };
     };
 };
 
@@ -357,8 +357,8 @@ pub const Lut.decode := fn(
         known.table
     } else {
         switch parse(loading.bytes, loading.memory) {
-            case .value(read) { read }
-            case .error(reason) { return .error(loading.malformed(parse_words(reason))); }
+            case .value(read): { read };
+            case .error(reason): { return .error(loading.malformed(parse_words(reason))); };
         }
     };
     let composed := compose(table, options.fade, options.vision, loading.memory, loading.jobs)!;

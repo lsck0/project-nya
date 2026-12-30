@@ -41,15 +41,15 @@ pub const debug_write := fn(out: *mut io.Writer, item: *$T, limits: Limits = .{}
         return locals_write(out, &item.values, limits);
     }
     return switch meta.kind(T) {
-        case .struct { fields_write(out, item, limits) }
-        case .tuple { tuple_write(out, item, limits) }
-        case .union { variant_write(out, item, limits) }
-        case .enum { enum_write(out, item) }
-        case .array { elements_write(out, item, limits) }
-        case .distinct { distinct_write(out, item, meta.part_types(T)[0], limits) }
-        case .pointer { pointer_write(out, *item) }
+        case .struct: { fields_write(out, item, limits) };
+        case .tuple: { tuple_write(out, item, limits) };
+        case .union: { variant_write(out, item, limits) };
+        case .enum: { enum_write(out, item) };
+        case .array: { elements_write(out, item, limits) };
+        case .distinct: { distinct_write(out, item, meta.part_types(T)[0], limits) };
+        case .pointer: { pointer_write(out, *item) };
         // A number, a boolean or a vector writes itself, as in a hole with no options.
-        case _ { item.format(out, .{}) }
+        case _: { item.format(out, .{}) };
     };
 };
 
@@ -112,17 +112,17 @@ const escaped_write := fn(out: *mut io.Writer, character: char, quote_mark: char
         return out.write(character);
     }
     return switch character {
-        case '\n' { out.write("\\n") }
-        case '\t' { out.write("\\t") }
-        case '\0' { out.write("\\0") }
-        case _ {
+        case '\n': { out.write("\\n") };
+        case '\t': { out.write("\\t") };
+        case '\0': { out.write("\\0") };
+        case _: {
             if not text.is_unprintable(scalar) {
                 return out.write(character);
             }
             out.write("\\u{")!;
             scalar.format(out, .{ form = .hexadecimal })!;
             out.write('}')
-        }
+        };
     };
 };
 

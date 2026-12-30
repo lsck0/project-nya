@@ -43,17 +43,17 @@ pub const Mismatch.format := fn(
     _: text.Options,
 ) -> Result(void, error.Error) {
     switch *mismatch {
-        case .missing(entry) {
+        case .missing(entry): {
             out.write(f"the host needs the {entry.kind} `{shown(entry.name)}` {shown(entry.version)}")!;
-        }
-        case .extra(entry) { out.write(f"the host does not have the {entry.kind} `{shown(entry.name)}`")!; }
-        case .version(both) {
+        };
+        case .extra(entry): { out.write(f"the host does not have the {entry.kind} `{shown(entry.name)}`")!; };
+        case .version(both): {
             out.write(f"the {both.host.kind} `{shown(both.host.name)}` is {shown(both.host.version)} at the host")!;
             out.write(f" and {shown(both.player.version)} here")!;
-        }
-        case .content(entry) {
+        };
+        case .content(entry): {
             out.write(f"the {entry.kind} `{shown(entry.name)}` {shown(entry.version)} has other contents")!;
-        }
+        };
     }
 };
 

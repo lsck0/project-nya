@@ -54,8 +54,8 @@ pub const SchemaOptions := struct {
 /// union.
 const is_definition := fn(T: type) -> b8 {
     return switch shape_of(T) {
-        case .structure, .alternatives, .enumeration { true }
-        case _ { false }
+        case .structure, .alternatives, .enumeration: { true };
+        case _: { false };
     };
 };
 
@@ -257,30 +257,30 @@ const bound_of := fn(N: type, $entry: meta.Expression) -> ?(String, String) {
             return .none;
         } else if IS_NUMBER and meta.is_name(SIDE, "value") {
             let keyword: ?String = switch OPERATOR {
-                case .less { .some("exclusiveMaximum") }
-                case .less_equal { .some("maximum") }
-                case .greater { .some("exclusiveMinimum") }
-                case .greater_equal { .some("minimum") }
-                case _ { .none }
+                case .less: { .some("exclusiveMaximum") };
+                case .less_equal: { .some("maximum") };
+                case .greater: { .some("exclusiveMinimum") };
+                case .greater_equal: { .some("minimum") };
+                case _: { .none };
             };
             return .some((keyword?, f"{meta.constant(N, LIMIT)}"));
         } else if meta.source(SIDE) == "value.count" {
             let (least, most): (?String, ?String) = switch SHAPE {
-                case .list, .set { (.some("minItems"), .some("maxItems")) }
-                case .map { (.some("minProperties"), .some("maxProperties")) }
+                case .list, .set: { (.some("minItems"), .some("maxItems")) };
+                case .map: { (.some("minProperties"), .some("maxProperties")) };
                 // It counts bytes, and `maxLength` characters.
-                case .string { (.some("description"), .some("description")) }
-                case _ { (.none, .none) }
+                case .string: { (.some("description"), .some("description")) };
+                case _: { (.none, .none) };
             };
             let count := meta.constant(u64, LIMIT);
             return switch OPERATOR {
-                case .less { if count > 0 { .some((most?, count_words(SHAPE, "most", count - 1))) } else { .none } }
-                case .less_equal { .some((most?, count_words(SHAPE, "most", count))) }
-                case .greater { if count < u64.maximum { .some(
+                case .less: { if count > 0 { .some((most?, count_words(SHAPE, "most", count - 1))) } else { .none } };
+                case .less_equal: { .some((most?, count_words(SHAPE, "most", count))) };
+                case .greater: { if count < u64.maximum { .some(
                     (least?, count_words(SHAPE, "least", count + 1)),
-                ) } else { .none } }
-                case .greater_equal { .some((least?, count_words(SHAPE, "least", count))) }
-                case _ { .none }
+                ) } else { .none } };
+                case .greater_equal: { .some((least?, count_words(SHAPE, "least", count))) };
+                case _: { .none };
             };
         } else {
             return .none;
@@ -295,11 +295,11 @@ const count_words := fn(shape: Shape, side: String, count: u64) -> String {
 
 const flipped := fn(operator: meta.Operator) -> meta.Operator {
     return switch operator {
-        case .less { .greater }
-        case .less_equal { .greater_equal }
-        case .greater { .less }
-        case .greater_equal { .less_equal }
-        case _ { operator }
+        case .less: { .greater };
+        case .less_equal: { .greater_equal };
+        case .greater: { .less };
+        case .greater_equal: { .less_equal };
+        case _: { operator };
     };
 };
 

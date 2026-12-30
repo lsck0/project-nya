@@ -599,21 +599,21 @@ const Sample := union {
 
 const sample_of := fn(n: u32) -> Sample {
     return switch n {
-        case 0 { .empty }
-        case 9 { .bound(n) }
-        case _ { .count(n) }
+        case 0: { .empty };
+        case 9: { .bound(n) };
+        case _: { .count(n) };
     };
 };
 
 const guarded := fn(n: u32) -> u32 {
     let mut sample := sample_of(n);
     return switch sample {
-        case .count(count) if count > 3 { 100 }
-        case .count(count) if let whole := count and whole > 1 { whole * 10 }
-        case .count(count) { count }
-        case .bound(bound) if let .count(other) := sample_of(bound) { other }
-        case .bound(bound) { bound * 2 }
-        case .empty { 0 }
+        case .count(count) if count > 3: { 100 };
+        case .count(count) if let whole := count and whole > 1: { whole * 10 };
+        case .count(count): { count };
+        case .bound(bound) if let .count(other) := sample_of(bound): { other };
+        case .bound(bound): { bound * 2 };
+        case .empty: { 0 };
     };
 };
 
@@ -628,8 +628,8 @@ const Dead := union {
 
 const never_built := fn(dead: Dead, n: u32) -> u32 {
     return switch n {
-        case 0 if let .never(value) := dead { 1 }
-        case _ { 2 }
+        case 0 if let .never(value) := dead: { 1 };
+        case _: { 2 };
     };
 };
 
@@ -638,9 +638,9 @@ const repeated := fn(n: u32) -> u32 {
     let mut left := n;
     loop {
         switch left {
-            case 0 { return 5; }
-            case _ if let .bound(other) := sample_of(1) { return other; }
-            case _ { left = left - 1; }
+            case 0: { return 5; };
+            case _ if let .bound(other) := sample_of(1): { return other; };
+            case _: { left = left - 1; };
         }
     }
 };
@@ -648,10 +648,10 @@ const repeated := fn(n: u32) -> u32 {
 const overwritten := fn(n: u32) -> u32 {
     let mut value := n;
     return switch value {
-        case 0 { 50 }
-        case _ if clear(&mut value) { 60 }
-        case 7 { 70 }
-        case _ { value }
+        case 0: { 50 };
+        case _ if clear(&mut value): { 60 };
+        case 7: { 70 };
+        case _: { value };
     };
 };
 ";
@@ -1021,15 +1021,15 @@ const packed := fn(n: u32) -> u32 {
         items = meta.storage_literal(meta.storage(b1, 3), .{ true, false, true })
     });
     switch flags[n] {
-        case true { flags[n] = false; }
-        case false { flags[n] = true; }
+        case true: { flags[n] = false; };
+        case false: { flags[n] = true; };
     }
     let mut bits: u32 = 0;
     for index in 0..3 {
         bits *= 2;
         switch flags[index] {
-            case true { bits += 1; }
-            case false {}
+            case true: { bits += 1; };
+            case false: {};
         }
     }
     return bits;
@@ -1039,12 +1039,12 @@ const guarded := fn(n: u32) -> u32 {
     let mut seen := n;
     let sample: Sample = if n < 5 { .count(n) } else { .pair(.{ first = n, second = 2 }) };
     return switch sample {
-        case .count(count) if count > 3 { 100 }
-        case .count(count) if let whole := count and whole > 1 { seen = whole; seen * 10 }
-        case .count(count) { count }
-        case .pair(pair) if pair.first == LIMIT { pair.second }
-        case .pair(pair) { pair.first * pair.second }
-        case .empty { 0 }
+        case .count(count) if count > 3: { 100 };
+        case .count(count) if let whole := count and whole > 1: { seen = whole; seen * 10 };
+        case .count(count): { count };
+        case .pair(pair) if pair.first == LIMIT: { pair.second };
+        case .pair(pair): { pair.first * pair.second };
+        case .empty: { 0 };
     };
 };
 

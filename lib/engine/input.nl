@@ -641,14 +641,14 @@ const reading_at := fn(edges: *pads.Edges($COUNT), index: u64) -> Reading {
 
 const binding_read := fn(state: *State, view: *View, by: Player, binding: *Binding) -> Reading {
     return switch *binding {
-        case .key(key) { reading_at(&view.keys, meta.enum_value(key)) }
-        case .place(place) { reading_at(&view.places, meta.enum_value(place)) }
-        case .chord(chord) {
+        case .key(key): { reading_at(&view.keys, meta.enum_value(key)) };
+        case .place(place): { reading_at(&view.places, meta.enum_value(place)) };
+        case .chord(chord): {
             let index := meta.enum_value(chord.key);
             if chord.matches(view.pressed_with[index]) { reading_at(&view.keys, index) } else { .{} }
-        }
-        case .mouse(button) { reading_at(&view.mouse, meta.enum_value(button)) }
-        case .button(button) {
+        };
+        case .mouse(button): { reading_at(&view.mouse, meta.enum_value(button)) };
+        case .button(button): {
             let mut reading: Reading = .{};
             for slot in state.program.gamepads {
                 if let .some(pad) := &slot and is_theirs(state, pad, by) {
@@ -656,8 +656,8 @@ const binding_read := fn(state: *State, view: *View, by: Player, binding: *Bindi
                 }
             }
             reading
-        }
-        case .axis(bound) {
+        };
+        case .axis(bound): {
             let mut reading: Reading = .{};
             for slot in state.program.gamepads {
                 if let .some(pad) := &slot and is_theirs(state, pad, by) {
@@ -665,14 +665,14 @@ const binding_read := fn(state: *State, view: *View, by: Player, binding: *Bindi
                 }
             }
             reading
-        }
-        case .touch(bound) {
+        };
+        case .touch(bound): {
             let mut reading: Reading = .{};
             for touch in view.touches.view() {
                 reading.join(touch_read(touch, bound));
             }
             reading
-        }
+        };
     };
 };
 
@@ -827,8 +827,8 @@ const Record.add := fn(game: *mut Record, now: *Record, is_still: b8, object: li
     }
     for edit in now.edits.view() {
         switch *edit {
-            case .letters(words) { game.typed_add(words, object, CONTROLS_GAME_DROPPED); }
-            case .erased(times) { game.erased_add(times, object, CONTROLS_GAME_ERASURES_DROPPED); }
+            case .letters(words): { game.typed_add(words, object, CONTROLS_GAME_DROPPED); };
+            case .erased(times): { game.erased_add(times, object, CONTROLS_GAME_ERASURES_DROPPED); };
         }
     }
 };
@@ -1344,39 +1344,39 @@ pub const event_apply := fn(happened: *event.Event) {
     }
     offer(state, happened);
     switch happened.kind {
-        case .mouse_moved(_), .mouse_down(_) { state.mouse_window = happened.window; }
-        case .mouse_wheel(wheel) { state.wheel_frame += finite(wheel.amount); }
-        case .text_typed(words) { state.program.typed_add(words, state.object, CONTROLS_DROPPED); }
-        case .key_down(stroke) {
+        case .mouse_moved(_), .mouse_down(_): { state.mouse_window = happened.window; };
+        case .mouse_wheel(wheel): { state.wheel_frame += finite(wheel.amount); };
+        case .text_typed(words): { state.program.typed_add(words, state.object, CONTROLS_DROPPED); };
+        case .key_down(stroke): {
             if stroke.key == .backspace and not stroke.is_repeat and not has_command(stroke.modifiers) {
                 state.program.erased_add(1, state.object, CONTROLS_ERASURES_DROPPED);
             }
-        }
-        case .text_composed(composition) {
+        };
+        case .text_composed(composition): {
             composition_set(state, composition.text, composition.start, composition.count);
-        }
-        case .gamepad_added(_), .gamepad_removed, .gamepad_down(_), .gamepad_up(_), .gamepad_axis(_) {
+        };
+        case .gamepad_added(_), .gamepad_removed, .gamepad_down(_), .gamepad_up(_), .gamepad_axis(_): {
             if let .some(source) := happened.source {
                 gamepad_apply(state, source, &happened.kind);
             }
-        }
+        };
         // The system throws an open composition away with the focus, and not every one says so.
-        case .window_focus_lost { composition_set(state, "", 0, 0); }
-        case .window_closed {
+        case .window_focus_lost: { composition_set(state, "", 0, 0); };
+        case .window_closed: {
             if let .some(typing) := state.typing and happened.window == .some(typing.view) {
                 text_end();
             }
-        }
-        case _ {}
+        };
+        case _: {};
     }
 };
 
 /// Whether a person did something with the device; a stick that trembles is no such thing.
 const is_use := fn(kind: *event.Kind) -> b8 {
     return switch *kind {
-        case .key_down(_), .mouse_down(_), .mouse_moved(_), .mouse_wheel(_), .finger_down(_), .gamepad_down(_) { true }
-        case .gamepad_axis(moved) { math.abs(moved.value) > AXIS_OFFER }
-        case _ { false }
+        case .key_down(_), .mouse_down(_), .mouse_moved(_), .mouse_wheel(_), .finger_down(_), .gamepad_down(_): true;
+        case .gamepad_axis(moved): { math.abs(moved.value) > AXIS_OFFER };
+        case _: { false };
     };
 };
 
@@ -1438,7 +1438,7 @@ const has_command := fn(held_keys: Modifiers) -> b8 {
 const view_apply := fn(view: *mut View, happened: *event.Event) {
     view.is_used = true;
     switch happened.kind {
-        case .key_down(stroke) {
+        case .key_down(stroke): {
             // The system knows the locks and AltGr, which the keys pressed do not tell.
             view.modifiers = stroke.modifiers;
             if stroke.key != .unknown {
@@ -1451,22 +1451,22 @@ const view_apply := fn(view: *mut View, happened: *event.Event) {
             if stroke.place != .unknown {
                 view.places.press(meta.enum_value(stroke.place));
             }
-        }
-        case .key_up(stroke) {
+        };
+        case .key_up(stroke): {
             view.modifiers = stroke.modifiers;
             view.keys.release(meta.enum_value(stroke.key));
             view.places.release(meta.enum_value(stroke.place));
-        }
-        case .mouse_moved(motion) {
+        };
+        case .mouse_moved(motion): {
             if math.is_finite(motion.position) {
                 view.mouse_position = motion.position;
             }
             view.mouse_delta += finite(motion.delta);
-        }
-        case .mouse_down(press) { view.mouse.press(meta.enum_value(press.button)); }
-        case .mouse_up(press) { view.mouse.release(meta.enum_value(press.button)); }
-        case .mouse_wheel(wheel) { view.wheel += finite(wheel.amount); }
-        case .finger_down(finger) {
+        };
+        case .mouse_down(press): { view.mouse.press(meta.enum_value(press.button)); };
+        case .mouse_up(press): { view.mouse.release(meta.enum_value(press.button)); };
+        case .mouse_wheel(wheel): { view.wheel += finite(wheel.amount); };
+        case .finger_down(finger): {
             // An eleventh finger is not seen.
             _ = view.touches.push(
                 .{
@@ -1477,25 +1477,25 @@ const view_apply := fn(view: *mut View, happened: *event.Event) {
                     window_size = math.max(finger.window_size, .{ 1.0, 1.0 }),
                 },
             );
-        }
-        case .finger_moved(finger) {
+        };
+        case .finger_moved(finger): {
             if let .some(touch) := touch_down(view, finger.finger) {
                 touch.position = finger.position;
             }
-        }
-        case .finger_up(finger) {
+        };
+        case .finger_up(finger): {
             if let .some(touch) := touch_down(view, finger.finger) {
                 touch.position = finger.position;
                 touch.is_down = false;
                 touch.is_released = true;
             }
-        }
+        };
         // Without a release, so that a gesture of the system's never fires the button it began on.
-        case .finger_cancelled(finger) {
+        case .finger_cancelled(finger): {
             let gone := finger.finger;
             view.touches.retain(fn[gone](touch) touch.finger != gone or not touch.is_down);
-        }
-        case _ {}
+        };
+        case _: {};
     }
 };
 
@@ -1548,16 +1548,16 @@ const gamepad_apply := fn(state: *mut State, source: Source, kind: *event.Kind) 
         return;
     }
     switch *kind {
-        case .gamepad_down(button) { pad.buttons.press(meta.enum_value(button)); }
-        case .gamepad_up(button) { pad.buttons.release(meta.enum_value(button)); }
-        case .gamepad_axis(moved) { pad.axis_moved(moved.axis, math.clamp(moved.value, -1.0 ..= 1.0)); }
-        case .gamepad_removed {
+        case .gamepad_down(button): { pad.buttons.press(meta.enum_value(button)); };
+        case .gamepad_up(button): { pad.buttons.release(meta.enum_value(button)); };
+        case .gamepad_axis(moved): { pad.axis_moved(moved.axis, math.clamp(moved.value, -1.0 ..= 1.0)); };
+        case .gamepad_removed: {
             // Its player keeps it until the tick ends, or would not hear that its buttons were let go.
             pad.leave();
             let identity := pad.identity;
             seat_keep(state, .{ id = source.id, identity, player = source_player(source) });
-        }
-        case _ {}
+        };
+        case _: {};
     }
 };
 
@@ -1651,26 +1651,26 @@ const is_modifier := fn(key: Key) -> b8 {
 /// A modifier alone is offered as it goes up again, since until then it may be the start of a chord.
 const offer := fn(state: *mut State, happened: *event.Event) {
     let offered: ?Binding = switch happened.kind {
-        case .key_down(stroke) {
+        case .key_down(stroke): {
             if stroke.key == .unknown or stroke.is_repeat or is_modifier(stroke.key) {
                 .none
             } else {
                 .some(chord_of(stroke))
             }
-        }
-        case .key_up(stroke) {
+        };
+        case .key_up(stroke): {
             if is_modifier(stroke.key) { .some(.key(stroke.key)) } else { .none }
-        }
-        case .mouse_down(press) { .some(.mouse(press.button)) }
-        case .gamepad_down(button) { .some(.button(button)) }
-        case .gamepad_axis(moved) {
+        };
+        case .mouse_down(press): { .some(.mouse(press.button)) };
+        case .gamepad_down(button): { .some(.button(button)) };
+        case .gamepad_axis(moved): {
             if math.abs(moved.value) > AXIS_OFFER {
                 .some(.axis(.{ axis = moved.axis, threshold = math.copy_sign(AXIS_OFFER, moved.value) }))
             } else {
                 .none
             }
-        }
-        case _ { .none }
+        };
+        case _: { .none };
     };
     if offered is .some(_) {
         state.offered = offered;

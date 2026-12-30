@@ -230,13 +230,13 @@ const trip_take := fn(exchange: *mut Exchange, came_by: String) -> Result(?Trip,
     answers.cookie_drop(exchange, TRIP_COOKIE)!;
     let seal_secrets := &accounts().shared.options.secrets;
     let content := switch seal.token_open(seal_secrets, TRIP_LABEL, held.reveal(), exchange.now, memory) {
-        case .value(opened) { opened }
-        case .error(.refused), .error(.expired) {
+        case .value(opened): { opened };
+        case .error(.refused), .error(.expired): {
             return .value(.none);
-        }
-        case .error(.out_of_memory) {
+        };
+        case .error(.out_of_memory): {
             return .error(error.create(.out_of_memory, "no memory is left"));
-        }
+        };
     };
     defer content.wipe();
     let (name, after_name) := text.cut(text.from_utf8(content.reveal())!, ' ').or(("", ""));
@@ -318,11 +318,11 @@ const callback := fn(exchange: *mut Exchange, provider: String) -> Result(http.S
         trip.provider.finish(trip.provider.state, &returned, memory)
     };
     let found := switch answered {
-        case .value(found) { found }
-        case .error(failure) {
+        case .value(found): { found };
+        case .error(failure): {
             log.warn("a provider could not be asked", .{ provider = trip.provider.name, failure });
             return exchange.problem(.bad_gateway, "the other service did not answer, try again");
-        }
+        };
     };
     let .some(subject) := found else {
         log.info("a provider refused", .{ provider = trip.provider.name });
@@ -360,9 +360,9 @@ const link_finish := fn(
         return .unauthorized;
     };
     return switch done {
-        case .done { .no_content }
-        case .taken, .full { .conflict }
-        case .malformed { .unauthorized }
+        case .done: { .no_content };
+        case .taken, .full: { .conflict };
+        case .malformed: { .unauthorized };
     };
 };
 
@@ -373,28 +373,28 @@ const sign_in_finish := fn(
 ) -> Result(http.Status, error.Error) {
     let from := answers.from_of(exchange, .some(trip.device))!;
     let answer := switch identity.sign_in(accounts(), claim, .none, from, exchange.memory)! {
-        case .answer(made) { made }
-        case .unknown { return .forbidden; }
-        case .account_refused(_), .claim_malformed { return .unauthorized; }
+        case .answer(made): { made };
+        case .unknown: { return .forbidden; };
+        case .account_refused(_), .claim_malformed: { return .unauthorized; };
     };
     switch answer {
-        case .opened(opened) {
+        case .opened(opened): {
             // Its cookie did not come along, so `session_swap` cannot see it.
             if let .some(before) := trip.asking {
                 _ = session.end(accounts(), .some(before.account), before.account, before.session)!;
             }
             answers.session_swap(exchange, accounts(), &opened)!;
             return .ok;
-        }
-        case .second_factor(pending) {
+        };
+        case .second_factor(pending): {
             exchange.response.cookie_set(
                 answers.cookie(answers.PENDING_COOKIE, pending.reveal(), login.PENDING_LIFE)!,
             )!;
             return .accepted;
-        }
-        case .refused, .busy, .wait(_), .work_needed(_), .mailed_code(_) {
+        };
+        case .refused, .busy, .wait(_), .work_needed(_), .mailed_code(_): {
             return .unauthorized;
-        }
+        };
     }
 };
 
@@ -452,8 +452,8 @@ const identity_remove := fn(
         return answers.signed_out(exchange);
     };
     return switch unlinked {
-        case .done { .no_content }
-        case .missing { exchange.problem(.not_found, "you have no such identity") }
-        case .last { exchange.problem(.conflict, "it is the only way into your account") }
+        case .done: { .no_content };
+        case .missing: { exchange.problem(.not_found, "you have no such identity") };
+        case .last: { exchange.problem(.conflict, "it is the only way into your account") };
     };
 };

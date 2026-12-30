@@ -214,8 +214,8 @@ pub const Tilemap.frame_of := fn(map: *Tilemap, tile: u32, seconds: f32) -> ?u32
 /// Where a cell's corner is, and with a fraction a place inside of it.
 pub const Tilemap.to_world := fn(map: *Tilemap, at: f32x2) -> f32x2 {
     let tiles := switch map.orientation {
-        case .straight { at }
-        case .diagonal { f32x2.{ at.x - at.y, at.x + at.y } * 0.5 }
+        case .straight: { at };
+        case .diagonal: { f32x2.{ at.x - at.y, at.x + at.y } * 0.5 };
     };
     return map.origin + tiles * map.tile;
 };
@@ -224,8 +224,8 @@ pub const Tilemap.to_world := fn(map: *Tilemap, at: f32x2) -> f32x2 {
 pub const Tilemap.to_grid := fn(map: *Tilemap, world: f32x2) -> f32x2 {
     let at := (world - map.origin) / map.tile;
     return switch map.orientation {
-        case .straight { at }
-        case .diagonal { f32x2.{ at.y + at.x, at.y - at.x } }
+        case .straight: { at };
+        case .diagonal: { f32x2.{ at.y + at.x, at.y - at.x } };
     };
 };
 

@@ -162,13 +162,13 @@ const Walker.enter := fn(walker: *mut Walker, value: *$T) -> Result(void, arena.
         return walker.run(*value);
     }
     switch meta.kind(T) {
-        case .struct, .tuple {
+        case .struct, .tuple: {
             unroll for field in meta.fields(T) {
                 let part := meta.field_get(*value, field);
                 walker.enter(&part)!;
             }
-        }
-        case .union {
+        };
+        case .union: {
             walker.hasher.write_word(convert.truncate(u64, meta.enum_value(meta.variant(*value))));
             unroll for variant in meta.variants(T) {
                 if variant.type != void {
@@ -177,20 +177,20 @@ const Walker.enter := fn(walker: *mut Walker, value: *$T) -> Result(void, arena.
                     }
                 }
             }
-        }
-        case .array {
+        };
+        case .array: {
             return walker.run(value[..]);
-        }
-        case .distinct {
+        };
+        case .distinct: {
             let base := meta.part_types(T)[0].(*value);
             walker.enter(&base)!;
-        }
-        case .pointer { walker.follow(*value)!; }
-        case .enum { walker.hasher.write_word(convert.truncate(u64, meta.enum_value(*value))); }
-        case .boolean { walker.hasher.write_word(if *value { 1 } else { 0 }); }
-        case .float { walker.hasher.write_word(convert.bits(convert.round_nearest(f64, *value))); }
-        case .integer { walker.integer(*value); }
-        case _ { walker.leaf(value); }
+        };
+        case .pointer: { walker.follow(*value)!; };
+        case .enum: { walker.hasher.write_word(convert.truncate(u64, meta.enum_value(*value))); };
+        case .boolean: { walker.hasher.write_word(if *value { 1 } else { 0 }); };
+        case .float: { walker.hasher.write_word(convert.bits(convert.round_nearest(f64, *value))); };
+        case .integer: { walker.integer(*value); };
+        case _: { walker.leaf(value); };
     }
 };
 

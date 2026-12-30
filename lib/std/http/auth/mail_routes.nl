@@ -71,13 +71,13 @@ const email_change := fn(
         return answers.signed_out(exchange);
     };
     let letter := switch confirming {
-        case .letter(made) { made }
-        case .malformed {
+        case .letter(made): { made };
+        case .malformed: {
             return answers.settle(exchange, step, exchange.invalid("email", "this is no email address"))!;
-        }
-        case .wait(left) {
+        };
+        case .wait(left): {
             return answers.wait(exchange, left)!;
-        }
+        };
     };
     if not mailer().letter(&letter) {
         return answers.busy(exchange)!;
@@ -120,11 +120,11 @@ const email_confirm := fn(
         return answers.signed_out(exchange);
     };
     return switch confirmed {
-        case .done(_) { answers.settle(exchange, step, .no_content)! }
-        case .taken {
+        case .done(_): { answers.settle(exchange, step, .no_content)! };
+        case .taken: {
             answers.refuse(exchange, step, .conflict, "another account has this address", "the address is taken")!
-        }
-        case .refused { answers.refuse(exchange, step, .gone, "this link no longer works", "no such live link")! }
+        };
+        case .refused: { answers.refuse(exchange, step, .gone, "this link no longer works", "no such live link")! };
     };
 };
 
@@ -164,8 +164,8 @@ const password_reset := fn(exchange: *mut Exchange, sent: ResetRequest) -> Resul
     let step := step_of("reset", sent.landing);
     let typed := password.Typed.(sent.password);
     return switch link.reset(accounts(), sent.token, typed, exchange.memory)! {
-        case .done(_) { answers.settle(exchange, step, .no_content)! }
-        case .password_refused(why) { answers.account_refused(exchange, step, why)! }
-        case .refused { answers.refuse(exchange, step, .gone, "this link no longer works", "no such live link")! }
+        case .done(_): { answers.settle(exchange, step, .no_content)! };
+        case .password_refused(why): { answers.account_refused(exchange, step, why)! };
+        case .refused: { answers.refuse(exchange, step, .gone, "this link no longer works", "no such live link")! };
     };
 };

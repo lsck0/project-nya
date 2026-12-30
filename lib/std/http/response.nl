@@ -217,15 +217,15 @@ const SECURITY_HEADERS: SecurityHeader[9] = .{
 
 const SecurityHeaders.is_written := fn(security: *SecurityHeaders, field: meta.Field(SecurityHeaders)) -> b8 {
     return switch field {
-        case .content_security_policy { security.content_security_policy }
-        case .content_type_options { security.content_type_options }
-        case .referrer_policy { security.referrer_policy }
-        case .opener_policy { security.opener_policy }
-        case .embedder_policy { security.embedder_policy }
-        case .resource_policy { security.resource_policy }
-        case .permissions_policy { security.permissions_policy }
-        case .frame_options { security.frame_options }
-        case .strict_transport_security { security.strict_transport_security }
+        case .content_security_policy: { security.content_security_policy };
+        case .content_type_options: { security.content_type_options };
+        case .referrer_policy: { security.referrer_policy };
+        case .opener_policy: { security.opener_policy };
+        case .embedder_policy: { security.embedder_policy };
+        case .resource_policy: { security.resource_policy };
+        case .permissions_policy: { security.permissions_policy };
+        case .frame_options: { security.frame_options };
+        case .strict_transport_security: { security.strict_transport_security };
     };
 };
 

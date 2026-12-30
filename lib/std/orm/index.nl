@@ -193,9 +193,9 @@ const key_value := fn(row: *$M) -> KeyOf(M) {
 /// Whether the program left the key out, 0 or the empty text.
 const is_key_empty := fn(key: *$K) -> b8 {
     return switch model.value_write(key) {
-        case .value(.integer(number)) { number == 0 }
-        case .value(.text(name)) { name.count == 0 }
-        case _ { false }
+        case .value(.integer(number)): { number == 0 };
+        case .value(.text(name)): { name.count == 0 };
+        case _: { false };
     };
 };
 
@@ -233,15 +233,15 @@ const row_read := fn(Row: type, row: db.Row, place: u64, memory: *mut arena.Aren
             continue;
         }
         switch model.value_read(field.type, row.value(position), memory) {
-            case .value(value) {
+            case .value(value): {
                 meta.field_set(&mut parts, meta.fields(PARTS)[index], value);
-            }
-            case .error(.out_of_memory) {
+            };
+            case .error(.out_of_memory): {
                 return .error(.out_of_memory);
-            }
-            case .error(.mismatch) {
+            };
+            case .error(.mismatch): {
                 return row_refused(Row, row, place, field.name, memory);
-            }
+            };
         }
         position += 1;
     }
@@ -264,8 +264,8 @@ const row_refused := fn(
     if let .some(position) := KEY {
         refused.table = model.table_name_of(Row);
         let value := switch row.value(position) {
-            case .text(name) { queries.Value.text(name.copy(memory)!) }
-            case other { other }
+            case .text(name): { queries.Value.text(name.copy(memory)!) };
+            case other: { other };
         };
         refused.key = .some(.{ value, is_secret = model.is_key_secret(Row) });
     }
@@ -704,8 +704,8 @@ pub const Table.delete_where := fn(table: Table($M), filter: Filter(M)) -> Resul
 const Filter.is_narrow := fn(filter: *Filter($M)) -> b8 {
     for condition in filter.conditions {
         let is_open := switch condition.demand {
-            case .test(tested) { tested.test == .contains and is_part_empty(tested.value.value) }
-            case .is_none(_), .among(_) { false }
+            case .test(tested): { tested.test == .contains and is_part_empty(tested.value.value) };
+            case .is_none(_), .among(_): { false };
         };
         if not is_open {
             return true;
@@ -716,9 +716,9 @@ const Filter.is_narrow := fn(filter: *Filter($M)) -> b8 {
 
 const is_part_empty := fn(value: queries.Value) -> b8 {
     return switch value {
-        case .text(part) { part.count == 0 }
-        case .blob(part) { part.count == 0 }
-        case _ { false }
+        case .text(part): { part.count == 0 };
+        case .blob(part): { part.count == 0 };
+        case _: { false };
     };
 };
 
@@ -855,7 +855,7 @@ pub const where := fn(M: type, $field: meta.Field(M), $how: Test, value: ValueOf
     return every(M).where(field, how, value);
 };
 
-/// A program that picks the test while it runs calls this once for each, `switch how { case .less { ... } ... }`.
+/// A program that picks the test while it runs calls this once for each, `switch how { case .less: { ... }; ... }`.
 pub const Filter.where := fn(
     filter: Filter($M),
     $field: meta.Field(M),
@@ -871,8 +871,8 @@ requires meta.require(
     return filter.condition_add(
         field,
         switch given {
-            case .value(held) { .value(.test(.{ test = how, value = held })) }
-            case .error(failure) { .error(failure) }
+            case .value(held): { .value(.test(.{ test = how, value = held })) };
+            case .error(failure): { .error(failure) };
         },
     );
 };
@@ -880,12 +880,12 @@ requires meta.require(
 const is_test_of := fn(F: type, how: Test) -> b8 {
     let is_enum := meta.kind(F) is .enum;
     return switch how {
-        case .equal, .not_equal { true }
-        case .less, .less_equal, .greater, .greater_equal { not is_enum }
-        case .contains {
+        case .equal, .not_equal: { true };
+        case .less, .less_equal, .greater, .greater_equal: { not is_enum };
+        case .contains: {
             let class := model.class_of(F).or(.integer);
             not is_enum and (class == .text or class == .blob)
-        }
+        };
     };
 };
 
@@ -940,16 +940,16 @@ const Filter.condition_add := fn(
         return next;
     }
     switch demand {
-        case .value(held) {
+        case .value(held): {
             if let .error(_) := next.conditions.push(
                 .{ column = queries.name(field_at(M, field).name), demand = held },
             ) {
                 next.failure = .some(.too_many);
             }
-        }
-        case .error(failure) {
+        };
+        case .error(failure): {
             next.failure = .some(failure);
-        }
+        };
     }
     return next;
 };
@@ -992,7 +992,7 @@ const Filter.conditions_write := fn(filter: *Filter($M), builder: *mut queries.B
             builder.write(" and ")!;
         }
         switch condition.demand {
-            case .test(tested) {
+            case .test(tested): {
                 if tested.test == .contains {
                     builder.write("instr(")!;
                     builder.write_name(condition.column)!;
@@ -1003,36 +1003,36 @@ const Filter.conditions_write := fn(filter: *Filter($M), builder: *mut queries.B
                 }
                 builder.write_name(condition.column)!;
                 switch tested.test {
-                    case .equal, .contains {
+                    case .equal, .contains: {
                         builder.write(" = ")!;
-                    }
-                    case .not_equal {
+                    };
+                    case .not_equal: {
                         builder.write(" <> ")!;
-                    }
-                    case .less {
+                    };
+                    case .less: {
                         builder.write(" < ")!;
-                    }
-                    case .less_equal {
+                    };
+                    case .less_equal: {
                         builder.write(" <= ")!;
-                    }
-                    case .greater {
+                    };
+                    case .greater: {
                         builder.write(" > ")!;
-                    }
-                    case .greater_equal {
+                    };
+                    case .greater_equal: {
                         builder.write(" >= ")!;
-                    }
+                    };
                 }
                 builder.bind_parameter(tested.value)!;
-            }
-            case .is_none(is_none) {
+            };
+            case .is_none(is_none): {
                 builder.write_name(condition.column)!;
                 if *is_none {
                     builder.write(" is null")!;
                 } else {
                     builder.write(" is not null")!;
                 }
-            }
-            case .among(values) {
+            };
+            case .among(values): {
                 builder.write_name(condition.column)!;
                 builder.write(" in (")!;
                 for (position, value) in *values |> iter.enumerate() {
@@ -1042,7 +1042,7 @@ const Filter.conditions_write := fn(filter: *Filter($M), builder: *mut queries.B
                     builder.bind_parameter(*value)!;
                 }
                 builder.write(")")!;
-            }
+            };
         }
     }
 };
@@ -1155,15 +1155,15 @@ pub const Table.select_readable := fn(
         false,
         fn[mut rows, mut refused, memory](row: db.Row, place: u64) -> Result(void, Error) {
             switch row_read(M, row, place, memory) {
-                case .value(made) {
+                case .value(made): {
                     rows.push(made)!;
-                }
-                case .error(.unreadable(at)) {
+                };
+                case .error(.unreadable(at)): {
                     refused.push(at)!;
-                }
-                case .error(failure) {
+                };
+                case .error(failure): {
                     return .error(failure);
-                }
+                };
             }
         },
     );
@@ -1551,20 +1551,20 @@ pub const upkeep_run := fn(
         },
     );
     switch ran {
-        case .value(count) {
+        case .value(count): {
             if count > 0 {
                 log.info("migrated", .{ steps = count });
             }
-        }
-        case .error(.blocked(reason)) {
+        };
+        case .error(.blocked(reason)): {
             return .error(.drifted(reason));
-        }
-        case .error(.orphaned(row)) {
+        };
+        case .error(.orphaned(row)): {
             return .error(.orphaned(row));
-        }
-        case .error(.failed(failed)) {
+        };
+        case .error(.failed(failed)): {
             log.warn("a migration failed and was undone", .{ step = failed.step, reason = f"{failed.reason}" });
             return .error(failed.reason);
-        }
+        };
     }
 };

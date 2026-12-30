@@ -87,10 +87,12 @@ fn conditions_and_lets_hold_in_order_up_to_the_first_that_fails() {
 
 #[test]
 fn a_constant_in_a_pattern_is_compared_and_a_name_is_bound() {
-    let cases: [(&str, &[i64]); 3] = [
-        ("use(switch 3 { case LEVEL { 1 } case _ { 2 } });", &[1]),
-        ("use(switch 4 { case LEVEL { 1 } case other { other } });", &[4]),
-        ("switch 4 { case x if x < 3 { use(1); } case x { use(x + 1); } }", &[5]),
+    let cases: [(&str, &[i64]); 5] = [
+        ("use(switch 3 { case LEVEL: { 1 }; case _: { 2 }; });", &[1]),
+        ("use(switch 4 { case LEVEL: { 1 }; case other: { other }; });", &[4]),
+        ("use(switch 4 { case LEVEL: 1; case other: other; });", &[4]),
+        ("switch 3 { case whole @ LEVEL: use(whole + 1); case _: {}; }", &[4]),
+        ("switch 4 { case x if x < 3: { use(1); }; case x: { use(x + 1); }; }", &[5]),
     ];
     for (body, expected) in cases {
         assert_eq!(used(body), (expected.to_vec(), Stop::Return(Value::Unit)), "{body}");

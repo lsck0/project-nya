@@ -660,13 +660,13 @@ pub const Steering := struct {
 pub const Steering.add := fn(steering: *mut Steering, result: *Result(Avoidance, AvoidError)) {
     steering.agents += 1;
     switch *result {
-        case .value(avoidance) {
+        case .value(avoidance): {
             steering.crowded += if avoidance.is_crowded { 1 } else { 0 };
             steering.walled += if avoidance.walls_count > 0 { 1 } else { 0 };
             steering.walls_most = math.max(steering.walls_most, avoidance.walls_count);
             steering.neighbours_most = math.max(steering.neighbours_most, avoidance.neighbours_count);
-        }
-        case .error(_) { steering.refused += 1; }
+        };
+        case .error(_): { steering.refused += 1; };
     }
 };
 

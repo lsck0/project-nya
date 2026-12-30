@@ -66,20 +66,20 @@ pub const Phase.is_opening := fn(phase: Phase) -> b8 {
 /// The phase that undoes this one.
 pub const Phase.closing := fn(phase: Phase) -> ?Phase {
     return switch phase {
-        case .device_open { .some(.device_close) }
-        case .asset_open { .some(.asset_close) }
-        case .start { .some(.stop) }
-        case _ { .none }
+        case .device_open: { .some(.device_close) };
+        case .asset_open: { .some(.asset_close) };
+        case .start: { .some(.stop) };
+        case _: { .none };
     };
 };
 
 /// The phase that this one undoes.
 pub const Phase.opening := fn(phase: Phase) -> ?Phase {
     return switch phase {
-        case .device_close { .some(.device_open) }
-        case .asset_close { .some(.asset_open) }
-        case .stop { .some(.start) }
-        case _ { .none }
+        case .device_close: { .some(.device_open) };
+        case .asset_close: { .some(.asset_open) };
+        case .stop: { .some(.start) };
+        case _: { .none };
     };
 };
 
@@ -168,10 +168,10 @@ pub const System.check := fn(system: *System, target: meta.Declaration) -> Slice
 
 const parameters_of := fn(phase: Phase) -> Slice(*type) {
     return switch phase {
-        case .device_open, .asset_open, .start, .stop, .asset_close, .device_close { .{} }
-        case .tick { .{ app.Tick } }
-        case .draw { .{ *mut window.Window, app.Frame } }
-        case .frame, .draw_begin, .draw_end, .frame_end { .{ app.Frame } }
+        case .device_open, .asset_open, .start, .stop, .asset_close, .device_close: { .{} };
+        case .tick: { .{ app.Tick } };
+        case .draw: { .{ *mut window.Window, app.Frame } };
+        case .frame, .draw_begin, .draw_end, .frame_end: { .{ app.Frame } };
     };
 };
 
@@ -506,12 +506,12 @@ const rows_set := fn(fresh: Slice(*SystemRow)) -> Result(void, SystemError) {
             }
         }
         let order := switch ordered(links.items, memory) {
-            case .value(order) { order }
-            case .error(.cycle(circle)) {
+            case .value(order): { order };
+            case .error(.cycle(circle)): {
                 log.error("systems wait for each other", .{ phase = *phase, way = circle.way });
                 return .error(.cycle(arena.print(context.allocator, circle.way)!));
-            }
-            case .error(.out_of_memory) { return .error(.out_of_memory); }
+            };
+            case .error(.out_of_memory): { return .error(.out_of_memory); };
         };
         let mut modules := map.Map(String, b8).create(memory);
         for position in order {
@@ -605,19 +605,19 @@ pub const memory_set := fn(memory: *mut arena.Arena) -> Result(void, arena.OutOf
 const change_apply := fn(wanted: Change) -> Result(void, SystemError) {
     let schedule := held();
     switch wanted {
-        case .system(asked) {
+        case .system(asked): {
             let row := row_find(asked.name).or_error(.unknown_system(asked.name))!;
             row.is_enabled = asked.is_enabled;
             log.debug("system set", .{ system = row.name, is_enabled = asked.is_enabled });
-        }
-        case .group(asked) {
+        };
+        case .group(asked): {
             schedule.groups_off.retain(fn[asked](name) *name != asked.name);
             if not asked.is_enabled {
                 _ = schedule.groups_off.push(asked.name)!;
             }
             log.debug("group set", .{ group = asked.name, is_enabled = asked.is_enabled });
-        }
-        case .replace(asked) {
+        };
+        case .replace(asked): {
             let row := row_find(asked.name).or_error(.unknown_system(asked.name))!;
             if asked.function is .none and row.tagged is .none {
                 return .error(.unknown_system(asked.name));
@@ -625,9 +625,9 @@ const change_apply := fn(wanted: Change) -> Result(void, SystemError) {
             row.function = asked.function;
             row.is_replaced = asked.function is .some(_);
             log.info("system replaced", .{ system = row.name, is_replaced = row.is_replaced });
-        }
-        case .add(new) { row_add(new)!; }
-        case .remove(name) { row_remove(name)!; }
+        };
+        case .add(new): { row_add(new)!; };
+        case .remove(name): { row_remove(name)!; };
     }
 };
 
@@ -831,11 +831,11 @@ requires phase.is_opening()
             continue;
         }
         switch row_run(row, &moment) {
-            case .value {
+            case .value: {
                 context.app.facilities = context.app.facilities | row.tag.provides;
                 log.debug("started", .{ system = row.name, took = row.total });
-            }
-            case .error(cause) {
+            };
+            case .error(cause): {
                 row.state = .failed(
                     arena.print(schedule.rows.allocator.or(context.allocator), f"{cause}").or(
                         "no memory for the reason",
@@ -846,7 +846,7 @@ requires phase.is_opening()
                     return .error(.failed(.{ system = row.name, cause }));
                 }
                 log.warn("started without a system", .{ system = row.name, cause }, row.site);
-            }
+            };
         }
     }
 };

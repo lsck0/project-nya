@@ -101,21 +101,21 @@ const written_type := fn(T: type, is_part_secret: b8 = false) -> Written {
     let is_secret := is_part_secret or secrecy_of(T) == .secret;
     loop limit iterations CALLS_MAX {
         switch shape_of(held) {
-            case .pointer, .distinct_value, .written {
+            case .pointer, .distinct_value, .written: {
                 held = element_of(held);
-            }
-            case .text, .raw {
+            };
+            case .text, .raw: {
                 return .{ type = String, is_secret };
-            }
-            case .list, .set {
+            };
+            case .list, .set: {
                 return .{ type = Slice(*element_of(held)), is_secret };
-            }
-            case .map {
+            };
+            case .map: {
                 return .{ type = Slice(*(meta.argument_types(held)[0], meta.argument_types(held)[1])), is_secret };
-            }
-            case _ {
+            };
+            case _: {
                 return .{ type = held, is_secret };
-            }
+            };
         }
     }
 };
@@ -140,26 +140,26 @@ limit depth CALLS_MAX
     _ = kept(found.push(written));
     let Stored := written.type;
     switch shape_of(Stored) {
-        case .list, .array, .optional {
+        case .list, .array, .optional: {
             written_reach(found, element_of(Stored));
-        }
-        case .structure, .tuple {
+        };
+        case .structure, .tuple: {
             for field in meta.fields(Stored) {
                 written_reach(found, field.type);
             }
-        }
-        case .alternatives {
+        };
+        case .alternatives: {
             for variant in meta.variants(Stored) {
                 if variant.type != void {
                     written_reach(found, variant.type, part_secrecy(*variant) == .secret);
                 }
             }
-        }
-        case .flags {
+        };
+        case .flags: {
             written_reach(found, flags_integer(Stored));
             written_reach(found, element_of(Stored));
-        }
-        case _ {}
+        };
+        case _: {};
     }
 };
 
@@ -169,10 +169,10 @@ pub const enum_integer := fn(E: type) -> type {
 
 const flags_integer := fn(T: type) -> type {
     return switch meta.type_info(T).size {
-        case 1 { u8 }
-        case 2 { u16 }
-        case 4 { u32 }
-        case _ { u64 }
+        case 1: { u8 };
+        case 2: { u16 };
+        case 4: { u32 };
+        case _: { u64 };
     };
 };
 
@@ -193,38 +193,38 @@ const schema_write := fn(T: type) -> Slice(*u8) {
         let Stored := entry.type;
         let secret_bit := if entry.is_secret { SECRET_BIT } else { 0 };
         let kind: EntryKind = switch shape_of(Stored) {
-            case .string { .string }
-            case .list { .list }
-            case .array { .array }
-            case .optional { .optional }
-            case .structure, .tuple { .structure }
-            case .enumeration { .enumeration }
-            case .alternatives { .alternatives }
-            case .flags { .flags }
-            case _ { .scalar }
+            case .string: { .string };
+            case .list: { .list };
+            case .array: { .array };
+            case .optional: { .optional };
+            case .structure, .tuple: { .structure };
+            case .enumeration: { .enumeration };
+            case .alternatives: { .alternatives };
+            case .flags: { .flags };
+            case _: { .scalar };
         };
         _ = kept(out.push(meta.enum_value(kind) | secret_bit));
         switch kind {
-            case .scalar {
+            case .scalar: {
                 name_push(&mut out, type_words(Stored));
-            }
-            case .string {}
-            case .list, .optional {
+            };
+            case .string: {};
+            case .list, .optional: {
                 type_push(&mut out, written, element_of(Stored));
-            }
-            case .array {
+            };
+            case .array: {
                 _ = kept(number_push(&mut out, convert.exact(u32, array_count(Stored))));
                 type_push(&mut out, written, element_of(Stored));
-            }
-            case .structure {
+            };
+            case .structure: {
                 _ = kept(number_push(&mut out, convert.exact(u16, meta.fields(Stored).count)));
                 for field in meta.fields(Stored) {
                     name_push(&mut out, field.name);
                     type_push(&mut out, written, field.type);
                     _ = kept(out.push(if part_secrecy(*field) == .secret { 1 } else { 0 }));
                 }
-            }
-            case .enumeration {
+            };
+            case .enumeration: {
                 // Its name and not its number, since the width of the values that follow depends on it.
                 name_push(&mut out, type_words(enum_integer(Stored)));
                 _ = kept(number_push(&mut out, convert.exact(u16, meta.values(Stored).count)));
@@ -233,8 +233,8 @@ const schema_write := fn(T: type) -> Slice(*u8) {
                     name_push(&mut out, names[index]);
                     _ = kept(number_push(&mut out, meta.enum_value(*value)));
                 }
-            }
-            case .alternatives {
+            };
+            case .alternatives: {
                 _ = kept(number_push(&mut out, convert.exact(u16, meta.variants(Stored).count)));
                 for variant in meta.variants(Stored) {
                     name_push(&mut out, variant.name);
@@ -244,11 +244,11 @@ const schema_write := fn(T: type) -> Slice(*u8) {
                         type_push(&mut out, written, variant.type, part_secrecy(*variant) == .secret);
                     }
                 }
-            }
-            case .flags {
+            };
+            case .flags: {
                 type_push(&mut out, written, flags_integer(Stored));
                 type_push(&mut out, written, element_of(Stored));
-            }
+            };
         }
     }
     return out.items;
@@ -342,28 +342,28 @@ pub const schema_read := fn(input: *mut Input, end: u64) -> Result(Slice(*Entry)
     }
     for entry in entries.items {
         let is_whole := switch entry.kind {
-            case .list, .array, .optional { takes_bytes(&entries.items[entry.element]) }
-            case .structure, .alternatives {
+            case .list, .array, .optional: { takes_bytes(&entries.items[entry.element]) };
+            case .structure, .alternatives: {
                 entry.parts
                     |> iter.all(
                         fn[entries](part) part.number == PAYLOAD_NONE or takes_bytes(&entries.items[part.number]),
                     )
-            }
-            case _ { true }
+            };
+            case _: { true };
         };
         if not is_whole {
             let failure := input.failure_at(start, "parts that take bytes", "a type that takes none");
             return .error(input.stop(.corrupt(failure)));
         }
         let is_sound := switch entry.kind {
-            case .scalar, .string, .optional, .list, .array, .structure, .alternatives { true }
-            case .enumeration { entry.scalar < INTEGERS }
-            case .flags {
+            case .scalar, .string, .optional, .list, .array, .structure, .alternatives: { true };
+            case .enumeration: { entry.scalar < INTEGERS };
+            case .flags: {
                 let names := &entries.items[entry.names];
                 let integer := &entries.items[entry.element];
                 let is_integer := integer.kind == .scalar and integer.scalar < INTEGERS;
                 is_integer and names.kind == .enumeration and names.parts.count <= SCALAR_BYTES[integer.scalar] * 8
-            }
+            };
         };
         if not is_sound {
             return .error(input.stop_syntax("enums over integers, and flags within one", "a schema of no type"));
@@ -381,22 +381,22 @@ const entry_read := fn(input: *mut Input, types_count: u16) -> Result(Entry, Sto
     };
     let mut entry: Entry = .{ kind, is_secret = (byte & SECRET_BIT) != 0 };
     switch kind {
-        case .string {}
-        case .scalar {
+        case .string: {};
+        case .scalar: {
             entry.scalar = scalar_take(input)!;
-        }
-        case .list, .optional {
+        };
+        case .list, .optional: {
             entry.element = type_take(input, types_count)!;
-        }
-        case .array {
+        };
+        case .array: {
             entry.count = input.number_take(u32)!;
             entry.element = type_take(input, types_count)!;
-        }
-        case .flags {
+        };
+        case .flags: {
             entry.element = type_take(input, types_count)!;
             entry.names = type_take(input, types_count)!;
-        }
-        case .structure, .enumeration, .alternatives {
+        };
+        case .structure, .enumeration, .alternatives: {
             if kind == .enumeration {
                 entry.scalar = scalar_take(input)!;
             }
@@ -428,7 +428,7 @@ const entry_read := fn(input: *mut Input, types_count: u16) -> Result(Entry, Sto
             if kind == .enumeration {
                 entry.by_value = values_sort(input, parts.items)!;
             }
-        }
+        };
     }
     return .value(entry);
 };
@@ -474,19 +474,19 @@ pub const encoded_bytes_min := fn(T: type) -> u64
 limit depth CALLS_MAX
 {
     return switch shape_of(T) {
-        case .boolean, .optional { 1 }
-        case .integer, .float, .enumeration, .flags { meta.type_info(T).size }
-        case .character, .string, .text, .raw, .list, .set, .map { 4 }
-        case .pointer, .distinct_value, .written { encoded_bytes_min(element_of(T)) }
-        case .array { math.max(array_count(T), 1) * encoded_bytes_min(element_of(T)) }
-        case .structure, .tuple {
+        case .boolean, .optional: { 1 };
+        case .integer, .float, .enumeration, .flags: { meta.type_info(T).size };
+        case .character, .string, .text, .raw, .list, .set, .map: { 4 };
+        case .pointer, .distinct_value, .written: { encoded_bytes_min(element_of(T)) };
+        case .array: { math.max(array_count(T), 1) * encoded_bytes_min(element_of(T)) };
+        case .structure, .tuple: {
             let mut bytes: u64 = 0;
             for field in meta.fields(T) {
                 bytes += encoded_bytes_min(field.type);
             }
             math.max(bytes, 1)
-        }
-        case _ { 2 }
+        };
+        case _: { 2 };
     };
 };
 
@@ -513,9 +513,9 @@ const scalar_bytes := fn() -> u64[SCALARS.count] {
 
 const takes_bytes := fn(entry: *Entry) -> b8 {
     return switch entry.kind {
-        case .structure { entry.parts.count > 0 }
-        case .array { entry.count > 0 }
-        case _ { true }
+        case .structure: { entry.parts.count > 0 };
+        case .array: { entry.count > 0 };
+        case _: { true };
     };
 };
 
@@ -596,35 +596,35 @@ pub const entry_words := fn(entries: Slice(*Entry), number: u16) -> String {
     for _ in 0 .. ENTRY_WORDS_DEPTH {
         let entry := &entries[held];
         switch entry.kind {
-            case .list {
+            case .list: {
                 _ = out.write("Slice(*");
                 suffix = f"){suffix}";
                 held = entry.element;
-            }
-            case .array {
+            };
+            case .array: {
                 suffix = f"[{entry.count}]{suffix}";
                 held = entry.element;
-            }
-            case .optional {
+            };
+            case .optional: {
                 _ = out.write("?");
                 held = entry.element;
-            }
-            case .flags {
+            };
+            case .flags: {
                 _ = out.write("flags(");
                 suffix = f"){suffix}";
                 held = entry.names;
-            }
-            case .scalar {
+            };
+            case .scalar: {
                 return f"{out.view()}{SCALAR_NAMES[entry.scalar]}{suffix}";
-            }
-            case .string {
+            };
+            case .string: {
                 return f"{out.view()}String{suffix}";
-            }
-            case .structure, .enumeration, .alternatives {
+            };
+            case .structure, .enumeration, .alternatives: {
                 let word: String = switch entry.kind {
-                    case .structure { "struct" }
-                    case .enumeration { "enum" }
-                    case _ { "union" }
+                    case .structure: { "struct" };
+                    case .enumeration: { "enum" };
+                    case _: { "union" };
                 };
                 _ = out.write(word);
                 _ = out.write(" { ");
@@ -634,7 +634,7 @@ pub const entry_words := fn(entries: Slice(*Entry), number: u16) -> String {
                 }
                 let rest := if entry.parts.count > ENTRY_WORDS_PARTS { ", ..." } else { "" };
                 return f"{out.view()}{rest} }{suffix}";
-            }
+            };
         }
     }
     return f"{out.view()}...{suffix}";
@@ -774,9 +774,9 @@ pub const Comparison.note := fn(
     return .error(
         comparison.input.stop(
             switch outcome {
-                case .refuses_unknown { .unknown_field(failure) }
-                case .refuses_missing { .missing_field(failure) }
-                case _ { .type_differs(failure) }
+                case .refuses_unknown: { .unknown_field(failure) };
+                case .refuses_missing: { .missing_field(failure) };
+                case _: { .type_differs(failure) };
             },
         ),
     );
@@ -787,31 +787,31 @@ const Comparison.pair_compare := fn(comparison: *mut Comparison, index: u64) -> 
     let theirs := &comparison.file[pair.file];
     let ours := &comparison.own.entries[pair.own];
     let is_as_large := switch ours.kind {
-        case .scalar { theirs.scalar == ours.scalar }
-        case .array { theirs.count == ours.count }
-        case _ { true }
+        case .scalar: { theirs.scalar == ours.scalar };
+        case .array: { theirs.count == ours.count };
+        case _: { true };
     };
     if theirs.kind != ours.kind or not is_as_large {
         let in_file := entry_words(comparison.file, pair.file);
         return comparison.note(.refuses_type, index, "", in_file, comparison.own.words[pair.own], "refused");
     }
     switch ours.kind {
-        case .scalar, .string {}
-        case .list, .array {
+        case .scalar, .string: {};
+        case .list, .array: {
             comparison.reach(.{ file = theirs.element, own = ours.element, above = .some(index), name = "[]" })!;
-        }
-        case .optional {
+        };
+        case .optional: {
             comparison.reach(.{ file = theirs.element, own = ours.element, above = .some(index) })!;
-        }
-        case .flags {
+        };
+        case .flags: {
             comparison.reach(.{ file = theirs.names, own = ours.names, above = .some(index) })!;
-        }
-        case .structure {
+        };
+        case .structure: {
             comparison.fields_compare(index, pair, theirs, ours)!;
-        }
-        case .enumeration, .alternatives {
+        };
+        case .enumeration, .alternatives: {
             comparison.names_compare(index, theirs, ours)!;
-        }
+        };
     }
 };
 
@@ -915,11 +915,11 @@ requires T: Serializable
     let mut input: Input = .{ memory = context.temporary, bytes, source };
     let before := *out;
     return switch difference_write(T, &mut input, out) {
-        case .value(count) { .value(count) }
-        case .error(stopped) {
+        case .value(count): { .value(count) };
+        case .error(stopped): {
             output_restore(out, before);
             .error(input.error(stopped))
-        }
+        };
     };
 };
 

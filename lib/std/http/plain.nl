@@ -102,12 +102,12 @@ const plain_transfer := fn(
             return .error(.destination_refused);
         }
         let mut stream := switch exchange.connect(found[..allowed_count]) {
-            case .value(stream) { stream }
+            case .value(stream): { stream };
             // As with curl: what kept the call from its server may be the address that was not tried.
-            case .error(.unreachable) {
+            case .error(.unreachable): {
                 return .error(if allowed_count < found_count { .destination_refused } else { .unreachable });
-            }
-            case .error(failure) { return .error(failure); }
+            };
+            case .error(failure): { return .error(failure); };
         };
         defer stream.close();
         exchange.timing.connected = exchange.passed();
@@ -117,16 +117,16 @@ const plain_transfer := fn(
 
 const connect_failure := fn(failure: net.Error) -> TransferError {
     return switch failure {
-        case .out_of_memory { .out_of_memory }
-        case .unresolved, .name_invalid { .unresolved }
-        case .unsupported { .unsupported }
-        case .closed, .reset, .refused, .in_use, .denied, .unreachable, .full, .exhausted, .failed(_) { .unreachable }
+        case .out_of_memory: { .out_of_memory };
+        case .unresolved, .name_invalid: { .unresolved };
+        case .unsupported: { .unsupported };
+        case .closed, .reset, .refused, .in_use, .denied, .unreachable, .full, .exhausted, .failed(_): { .unreachable };
     };
 };
 
 const talk_failure := fn(failure: net.Error) -> TransferError {
     return switch failure {
-        case .out_of_memory { .out_of_memory }
+        case .out_of_memory: { .out_of_memory };
         case .closed,
             .reset,
             .refused,
@@ -138,7 +138,7 @@ const talk_failure := fn(failure: net.Error) -> TransferError {
             .full,
             .exhausted,
             .unsupported,
-            .failed(_) { .cut_short }
+            .failed(_): { .cut_short };
     };
 };
 
@@ -230,29 +230,29 @@ const Exchange.connect := fn(
         let mut last_failure: TransferError = .unreachable;
         loop limit none {
             let rest := switch exchange.rest() {
-                case .value(rest) { rest }
-                case .error(failure) {
+                case .value(rest): { rest };
+                case .error(failure): {
                     for index in 0 .. begun {
                         if attempts[index].stream is .some(_) {
                             attempt_log(ordered[index], "no answer in time");
                         }
                     }
                     return .error(failure);
-                }
+                };
             };
             let now := context.clock.elapsed();
             if begun < addresses.count and (under_way == 0 or now >= next_at) {
                 switch net.Stream.connect(ordered[begun], .{ name = "http client" }) {
-                    case .value(stream) {
+                    case .value(stream): {
                         attempts[begun].stream = .some(stream);
                         under_way += 1;
                         next_at = now + ATTEMPT_PAUSE;
-                    }
-                    case .error(failure) {
+                    };
+                    case .error(failure): {
                         attempt_log(ordered[begun], f"{failure}");
                         last_failure = connect_failure(failure);
                         next_at = now;
-                    }
+                    };
                 }
                 begun += 1;
                 continue;
@@ -278,12 +278,12 @@ const Exchange.connect := fn(
                     continue;
                 };
                 switch stream.connected() {
-                    case .value(true) {
+                    case .value(true): {
                         attempts[index].stream = .none;
                         return .value(stream);
-                    }
-                    case .value(false) {}
-                    case .error(failure) {
+                    };
+                    case .value(false): {};
+                    case .error(failure): {
                         attempt_log(ordered[index], f"{failure}");
                         last_failure = connect_failure(failure);
                         let mut failed := stream;
@@ -291,7 +291,7 @@ const Exchange.connect := fn(
                         attempts[index].stream = .none;
                         under_way -= 1;
                         next_at = now;
-                    }
+                    };
                 }
             }
         }
@@ -402,9 +402,9 @@ const Exchange.talk := fn(exchange: *mut Exchange, stream: *net.Stream) -> Resul
         if is_sending and ready.writable {
             let part := if sent < head.count { head[sent..] } else { body[(sent - head.count)..] };
             switch stream.send(part) {
-                case .value(taken) { sent += taken.or(0); }
+                case .value(taken): { sent += taken.or(0); };
                 // It may have answered before it closed, so the answer is still read.
-                case .error(_) { is_sending = false; }
+                case .error(_): { is_sending = false; };
             }
             is_sending = is_sending and sent < sent_max;
         }
@@ -415,15 +415,15 @@ const Exchange.talk := fn(exchange: *mut Exchange, stream: *net.Stream) -> Resul
         let room := received.room(exchange.memory, received_max)!;
         let mut has_ended := false;
         switch stream.receive(room) {
-            case .value(.some(count)) {
+            case .value(.some(count)): {
                 if received.count == 0 {
                     exchange.timing.first_byte = exchange.passed();
                 }
                 received.count += count;
-            }
-            case .value(.none) { continue; }
-            case .error(.closed) { has_ended = true; }
-            case .error(_) { return .error(.cut_short); }
+            };
+            case .value(.none): { continue; };
+            case .error(.closed): { has_ended = true; };
+            case .error(_): { return .error(.cut_short); };
         }
         if let .some(reply) := parser.parse(received.storage[..received.count], has_ended)! {
             exchange.timing.finished = exchange.passed();
@@ -477,12 +477,12 @@ const ReplyParser := struct {
 
 const kept := fn(result: Result($T, wire.ParseError)) -> Result(T, TransferError) {
     return switch result {
-        case .value(value) { .value(value) }
-        case .error(.out_of_memory) { .error(.out_of_memory) }
-        case .error(.refused(refusal)) {
+        case .value(value): { .value(value) };
+        case .error(.out_of_memory): { .error(.out_of_memory) };
+        case .error(.refused(refusal)): {
             log.warn("http answer refused", .{ reason = refusal.rule.text(), offset = refusal.offset });
             .error(if refusal.rule == .body_too_large { .too_large } else { .malformed(refusal) })
-        }
+        };
     };
 };
 
@@ -584,23 +584,23 @@ const ReplyParser.body_read := fn(
 ) -> Result(?Slice(*u8), TransferError) {
     let unread := bytes[parser.start..];
     switch &mut parser.framing {
-        case .length(length) {
+        case .length(length): {
             if *length > parser.wanted.body_bytes_max {
                 return .error(.too_large);
             }
             return .value(if unread.count >= *length { .some(unread[..*length]) } else { .none });
-        }
-        case .chunked(chunks) {
+        };
+        case .chunked(chunks): {
             if not kept(chunks.scan(unread))! {
                 return .value(.none);
             }
             return .value(.some(kept(chunks.join(parser.memory, unread))!));
-        }
-        case .connection {
+        };
+        case .connection: {
             if unread.count > parser.wanted.body_bytes_max {
                 return .error(.too_large);
             }
             return .value(if has_ended { .some(unread) } else { .none });
-        }
+        };
     }
 };

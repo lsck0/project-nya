@@ -239,24 +239,24 @@ pub const account_refused := fn(
     why: account.Refusal,
 ) -> Result(http.Status, error.Error) {
     let status := switch why {
-        case .closed {
+        case .closed: {
             return refuse(exchange, step, .forbidden, "no accounts are made here", "registration is closed")!;
-        }
-        case .busy {
+        };
+        case .busy: {
             return busy(exchange)!;
-        }
-        case .name_taken {
+        };
+        case .name_taken: {
             exchange.field_note("name", "someone has this name");
             exchange.problem(.conflict, "someone has this name")
-        }
-        case .name_malformed {
+        };
+        case .name_malformed: {
             exchange.invalid("name", "1 to 63 letters, digits, dots, dashes and underscores")
-        }
-        case .name_reserved { exchange.invalid("name", "this name is kept for the service") }
-        case .password_too_short { exchange.invalid("password", "at least 12 characters") }
-        case .password_too_long { exchange.invalid("password", "at most 1024 bytes") }
-        case .password_common { exchange.invalid("password", "this password is on lists of common ones") }
-        case .invite_refused { exchange.invalid("invite", "this invite is unknown, used or too old") }
+        };
+        case .name_reserved: { exchange.invalid("name", "this name is kept for the service") };
+        case .password_too_short: { exchange.invalid("password", "at least 12 characters") };
+        case .password_too_long: { exchange.invalid("password", "at most 1024 bytes") };
+        case .password_common: { exchange.invalid("password", "this password is on lists of common ones") };
+        case .invite_refused: { exchange.invalid("invite", "this invite is unknown, used or too old") };
     };
     return settle(exchange, step, status)!;
 };

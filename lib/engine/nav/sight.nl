@@ -161,10 +161,10 @@ const Quadrant.cell := fn(quadrant: Quadrant, origin: Cell, depth: s64, column: 
     let x := s64.(origin.x);
     let y := s64.(origin.y);
     return switch quadrant {
-        case .north { cell_make(x + column, y - depth) }
-        case .east { cell_make(x + depth, y + column) }
-        case .south { cell_make(x + column, y + depth) }
-        case .west { cell_make(x - depth, y + column) }
+        case .north: { cell_make(x + column, y - depth) };
+        case .east: { cell_make(x + depth, y + column) };
+        case .south: { cell_make(x + column, y + depth) };
+        case .west: { cell_make(x - depth, y + column) };
     };
 };
 

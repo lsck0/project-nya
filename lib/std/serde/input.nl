@@ -581,12 +581,12 @@ pub const Input.recover := fn(input: *mut Input, stopped: Stopped, mark: Mark) -
     // A declaration of an `.nc` file that failed before leaves no failure: it is in the list already.
     if let .some(failure) := input.failure {
         switch failure {
-            case .type_differs(_), .value_refused(_), .redacted(_), .cycle(_), .unknown_name(_) {
+            case .type_differs(_), .value_refused(_), .redacted(_), .cycle(_), .unknown_name(_): {
                 input.refuse(failure)!;
-            }
-            case _ {
+            };
+            case _: {
                 return .error(stopped);
-            }
+            };
         }
     }
     input.failure = .none;
@@ -669,12 +669,12 @@ pub const read_finish := fn(T: type, form: String, input: *mut Input, read: Resu
     log.count("serde.read.bytes", input.bytes.count);
     log.count("serde.read.values", input.values);
     let stopped: Stopped = switch read {
-        case .value(.some(value)) {
+        case .value(.some(value)): {
             return .value(value);
-        }
+        };
         // Only behind an error that `check` noted, and every caller with a list of those asks it first.
-        case .value(.none) { input.stop_value(type_words(T), "a value with an error in it") }
-        case .error(met) { met }
+        case .value(.none): { input.stop_value(type_words(T), "a value with an error in it") };
+        case .error(met): { met };
     };
     let failure := input.error(stopped);
     log.count("serde.read.refused", 1);
@@ -872,11 +872,11 @@ pub const Input.quoted_read := fn(input: *mut Input, escapes: Escapes) -> Result
         }
         let run_bytes := input.bytes[start .. input.position];
         let run := switch text.from_utf8(run_bytes) {
-            case .value(run) { run }
-            case .error(.invalid_utf8(at)) {
+            case .value(run): { run };
+            case .error(.invalid_utf8(at)): {
                 input.position = start + at;
                 return .error(input.stop_syntax("UTF-8", input.front_words()));
-            }
+            };
         };
         let byte := input.front();
         let is_brace := byte == '{' and text.starts_with(input.bytes[input.position..], "{{".bytes());
@@ -926,25 +926,25 @@ const Input.escape_read := fn(input: *mut Input, escapes: Escapes) -> Result(cha
     }
     let read: ?char = if is_json {
         switch escape {
-            case '"' { .some('"') }
-            case '\\' { .some('\\') }
-            case '/' { .some('/') }
-            case 'b' { .some('\u{8}') }
-            case 'f' { .some('\u{C}') }
-            case 'n' { .some('\n') }
-            case 'r' { .some('\u{D}') }
-            case 't' { .some('\t') }
-            case _ { .none }
+            case '"': { .some('"') };
+            case '\\': { .some('\\') };
+            case '/': { .some('/') };
+            case 'b': { .some('\u{8}') };
+            case 'f': { .some('\u{C}') };
+            case 'n': { .some('\n') };
+            case 'r': { .some('\u{D}') };
+            case 't': { .some('\t') };
+            case _: { .none };
         }
     } else {
         switch escape {
-            case 'n' { .some('\n') }
-            case 't' { .some('\t') }
-            case '0' { .some('\0') }
-            case '\\' { .some('\\') }
-            case '"' { .some('"') }
-            case '\'' { .some('\'') }
-            case _ { .none }
+            case 'n': { .some('\n') };
+            case 't': { .some('\t') };
+            case '0': { .some('\0') };
+            case '\\': { .some('\\') };
+            case '"': { .some('"') };
+            case '\'': { .some('\'') };
+            case _: { .none };
         }
     };
     let .some(character) := read else {
@@ -1068,10 +1068,10 @@ pub const Input.string_take := fn(input: *mut Input) -> Result(String, Stopped) 
     let count := input.count_take()!;
     let start := input.position;
     return switch text.from_utf8(input.take(count, "text")!) {
-        case .value(held) { .value(held) }
-        case .error(.invalid_utf8(at)) {
+        case .value(held): { .value(held) };
+        case .error(.invalid_utf8(at)): {
             input.position = start + at;
             .error(input.stop_syntax("UTF-8", "another byte"))
-        }
+        };
     };
 };

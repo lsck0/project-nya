@@ -104,8 +104,8 @@ requires view_count <= VIEWS_MAX
 
 const Tiles.pane := fn(tiles: *mut Tiles, node: u64) -> *mut Pane {
     return switch &mut tiles.nodes[node].kind {
-        case .pane(pane) { pane }
-        case _ { unreachable("the node is a pane") }
+        case .pane(pane): { pane };
+        case _: { unreachable("the node is a pane") };
     };
 };
 
@@ -379,8 +379,8 @@ limit depth DEPTH_MAX + 2
     }
     seen[index] = true;
     switch tiles.nodes[index].kind {
-        case .free { return .some("a link leads to no node"); }
-        case .pane(pane) {
+        case .free: { return .some("a link leads to no node"); };
+        case .pane(pane): {
             if pane.tabs.count == 0 and index != u64.(tiles.root) {
                 return .some("a pane beside others is empty");
             }
@@ -396,8 +396,8 @@ limit depth DEPTH_MAX + 2
                 }
                 open[u64.(tab)] = true;
             }
-        }
-        case .fork(fork) {
+        };
+        case .fork(fork): {
             if depth == DEPTH_MAX {
                 return .some("its splits nest too deep");
             }
@@ -412,7 +412,7 @@ limit depth DEPTH_MAX + 2
                     return .some(problem);
                 }
             }
-        }
+        };
     }
     return .none;
 };
@@ -461,8 +461,8 @@ const Tiles.node_write := fn(
 limit depth DEPTH_MAX + 1
 {
     switch tiles.nodes[index].kind {
-        case .free {}
-        case .fork(fork) {
+        case .free: {};
+        case .fork(fork): {
             written.write(if fork.way == .row { "row(" } else { "column(" })!;
             written.write(f"{fork.share:.3}")!;
             written.write(", ")!;
@@ -470,8 +470,8 @@ limit depth DEPTH_MAX + 1
             written.write(", ")!;
             tiles.node_write(u64.(fork.children[1]), names, written)!;
             written.write(")")!;
-        }
-        case .pane(pane) {
+        };
+        case .pane(pane): {
             written.write("pane(")!;
             for place in 0 .. pane.tabs.count {
                 if place > 0 {
@@ -483,7 +483,7 @@ limit depth DEPTH_MAX + 1
                 }
             }
             written.write(")")!;
-        }
+        };
     }
 };
 
@@ -681,15 +681,15 @@ requires names.count == u64.(tiles.view_count) and (tiles.problem() is .none)
     interface.tile(tiles, names, &census, start, &mut ask, body);
     interface.panel_end();
     switch ask {
-        case .nothing {}
-        case .close(view) { tiles.tab_remove(view); }
-        case .add(added) { tiles.tab_add(added.pane, added.view); }
-        case .maximize(pane) { tiles.maximize_set(pane); }
-        case .split(split) {
+        case .nothing: {};
+        case .close(view): { tiles.tab_remove(view); };
+        case .add(added): { tiles.tab_add(added.pane, added.view); };
+        case .maximize(pane): { tiles.maximize_set(pane); };
+        case .split(split): {
             // The button is only there where there is room.
             let is_split := tiles.split(split.pane, split.way, split.view) is .value(_);
             assert is_split;
-        }
+        };
     }
 };
 

@@ -78,8 +78,8 @@ requires T: Serializable and has_json_keys(T)
     let last := if not is_text {
         let mut reader: BinaryReader = .{ input };
         switch binary_read(T, &mut reader) {
-            case .value(_) { .none }
-            case .error(stopped) { .some(reader.input.error(stopped)) }
+            case .value(_): { .none };
+            case .error(stopped): { .some(reader.input.error(stopped)) };
         }
     } else if text.starts_with(bytes, NS_MAGIC.bytes()) {
         text_check(T, NsReader.{ input })
@@ -95,8 +95,8 @@ requires T: Serializable and has_json_keys(T)
 const text_check := fn(T: type, start: $R) -> ?Error {
     let mut reader := start;
     return switch document_read(T, &mut reader) {
-        case .value(_) { .none }
-        case .error(stopped) { .some(reader.input.error(stopped)) }
+        case .value(_): { .none };
+        case .error(stopped): { .some(reader.input.error(stopped)) };
     };
 };
 
@@ -194,32 +194,32 @@ const entry_describe := fn(
     out.write(f"// {number}: ")!;
     out.write(if entry.is_secret { "#secret " } else { "" })!;
     switch entry.kind {
-        case .scalar {
+        case .scalar: {
             out.write(SCALAR_NAMES[entry.scalar])!;
-        }
-        case .string {
+        };
+        case .string: {
             out.write("String")!;
-        }
-        case .list {
+        };
+        case .list: {
             out.write(f"Slice of {entry.element}, {entry_words(entries, entry.element)}")!;
-        }
-        case .array {
+        };
+        case .array: {
             out.write(f"array of {entry.count} of {entry.element}, {entry_words(entries, entry.element)}")!;
-        }
-        case .optional {
+        };
+        case .optional: {
             out.write(f"option of {entry.element}, {entry_words(entries, entry.element)}")!;
-        }
-        case .flags {
+        };
+        case .flags: {
             out.write(f"flags of {entry.names} in {entry.element}")!;
-        }
-        case .enumeration {
+        };
+        case .enumeration: {
             out.write(f"enum {SCALAR_NAMES[entry.scalar]} {{")!;
             for part in entry.parts {
                 out.write(f" {part.name} = {integer_words(part.value, entry.scalar)};")!;
             }
             out.write(" }")!;
-        }
-        case .structure, .alternatives {
+        };
+        case .structure, .alternatives: {
             out.write(if entry.kind == .structure { "struct {" } else { "union {" })!;
             for part in entry.parts {
                 out.write(f" {part.name}")!;
@@ -229,7 +229,7 @@ const entry_describe := fn(
                 out.write(if part.is_secret { " #secret;" } else { ";" })!;
             }
             out.write(" }")!;
-        }
+        };
     }
     out.write("\n")!;
 };
@@ -271,11 +271,11 @@ const is_entry_ambiguous := fn(reader: *mut BinaryReader, number: u16) -> b8 {
         entry = &reader.entries[entry.element];
     }
     let taken := switch entry.kind {
-        case .enumeration { entry_value_take(input, entry) }
-        case .alternatives { entry_variant_take(input, entry) }
-        case _ {
+        case .enumeration: { entry_value_take(input, entry) };
+        case .alternatives: { entry_variant_take(input, entry) };
+        case _: {
             return false;
-        }
+        };
     };
     // What is wrong here is told where it is read.
     input.failure = .none;
@@ -315,13 +315,13 @@ limit depth CALLS_MAX
     }
     let above := input.path;
     switch entry.kind {
-        case .scalar {
+        case .scalar: {
             scalar_dump(writer, input, entry.scalar)!;
-        }
-        case .string {
+        };
+        case .string: {
             writer.string_write(input.string_take()!)!;
-        }
-        case .list, .array {
+        };
+        case .list, .array: {
             let element := &entries[entry.element];
             let is_tall := element.kind == .structure and not is_tuple_entry(element);
             let mut container := writer.list_open(if is_tall { .tall } else { .inline })!;
@@ -332,8 +332,8 @@ limit depth CALLS_MAX
                 entry_dump(writer, reader, entry.element, false, &inner)!;
             }
             writer.list_close(&mut container)!;
-        }
-        case .optional {
+        };
+        case .optional: {
             if not boolean_take(input)! {
                 return writer.none_write();
             }
@@ -341,8 +341,8 @@ limit depth CALLS_MAX
             writer.some_open(is_shown)!;
             entry_dump(writer, reader, entry.element, false, step)!;
             writer.some_close(is_shown)!;
-        }
-        case .structure {
+        };
+        case .structure: {
             let has_names := not is_tuple_entry(entry);
             let mut container := writer.list_open(if has_names { .inline } else { .tuple })!;
             for part in entry.parts {
@@ -355,11 +355,11 @@ limit depth CALLS_MAX
                 entry_dump(writer, reader, part.number, part.is_secret, &inner)!;
             }
             writer.list_close(&mut container)!;
-        }
-        case .enumeration {
+        };
+        case .enumeration: {
             writer.name_write(entry_value_take(input, entry)!.name)!;
-        }
-        case .alternatives {
+        };
+        case .alternatives: {
             let part := entry_variant_take(input, entry)!;
             if part.number == PAYLOAD_NONE {
                 return writer.name_write(part.name);
@@ -368,8 +368,8 @@ limit depth CALLS_MAX
             writer.variant_open(part.name)!;
             entry_dump(writer, reader, part.number, part.is_secret, &inner)!;
             writer.variant_close()!;
-        }
-        case .flags {
+        };
+        case .flags: {
             let bits := entry_flags_take(reader, entry)!;
             let mut container := writer.list_open(.inline)!;
             for (position, part) in entries[entry.names].parts |> iter.enumerate() {
@@ -379,7 +379,7 @@ limit depth CALLS_MAX
                 }
             }
             writer.list_close(&mut container)!;
-        }
+        };
     }
 };
 

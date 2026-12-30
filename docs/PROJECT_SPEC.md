@@ -11264,3 +11264,73 @@ Requirement ids point to where the rule lives now.
   budgets, allows. The fixes of `nya bind` stand in `clang.cpp`, where alone clang's tokens and types are seen, and
   bring the crate to 6,138 lines and the binder to 1,508. Linking measures 868 and has the most room. Rejected: a raise
   of 2%, 117 and 30 lines, which is not enough for the crate.
+- 2026-12-30, the `:` behind a `case` and `name @ pattern` are built, both decided on 2026-12-26, R-046, R-212, R-276.
+  The hand parser, the checker with its coverage, both lowerings, the interpreter, the tree-sitter grammar, `nya
+  format`, `nya fix`, the language server and the generators take the new form alone. `nya fix` rewrote 365 `.nl` files
+  of the repository, 6,185 arms, by the `:` and the `;` alone, and 900 arms in the blocks of `tests/golden/language.md`
+  follow. Nine arms of `lib/` that hold one value or statement grew past 120 columns by them and lost their braces, and
+  `nya format` broke the lines of `lib/engine/story/quest.nl` anew. Decided by the agent, under the principles of R-046,
+  R-141, R-212 and R-004: a missing `:` and a missing `;` of one arm are one error with both edits; the `:` is `certain`
+  wherever a body starts behind the pattern, and where none does the error has no `certain` fix; an arm with nothing
+  behind its `:` is an error whose `certain` fix writes `{}`; the one statement of a body may be a declaration or a
+  `defer`, whose `;` is the arm's; `nya fix` keeps the braces of a block that holds one value, since both forms are
+  legal; `nya format` puts the body on the line of its `case`; `a @ b @ .ok(_)` names a value twice, since `b @ .ok(_)`
+  is a pattern; over `_` as the name the `certain` fix leaves the pattern, and after `is` it takes the name away. No
+  mark stands in a pattern, so an `@` behind a pattern's name is the whole's with or without a space behind it, which
+  `nya format` writes. In a compile time run a name for the whole stands where a pattern one level deep does, and what
+  is deeper waits for P6 as every nested pattern there does. COMPILER_SPEC, Line budgets: 600 lines go to
+  `component.syntax`, now 6,600, and 100 to `component.generator`, now 12,321, out of the 3,000 of
+  `component.diagnostics`, which counts 1,062, at an unchanged total. An `=` behind a `let`
+  and its `and` in a condition is read as the assignment it is and is the checker's one error, R-269, where the hand
+  parser and the grammar told it apart before. Rejected: folding `{ value }` into `value` in the sweep, since `lib/` was
+  to change by this syntax alone. These gate tests ask what they asked, in the new form, and are hashed again: of
+  `tests/backend/c_import.rs` `r057_c_import_symbol_names_another_and_scalar_calls_match_c`; of `tests/backend/lower.rs`
+  `r050_function_constants_return_only_through_return`,
+  `r050_named_functions_at_file_scope_and_in_a_body_return_only_through_return`,
+  `r154_inherited_function_returning_a_result_gives_the_predicate_error_never_a_trap`,
+  `r154_inherited_function_returning_an_option_gives_none_never_a_trap`,
+  `r154_predicate_checked_at_run_time_and_on_inherited_results`, `r247_meta_element_steps_whole_elements`,
+  `r278_the_assignment_shape_takes_only_the_rightmost_index`,
+  `r284_break_and_continue_of_a_labelled_loop_act_on_the_loop_they_name`,
+  `r284_labelled_block_yields_its_break_or_last_value`, `r326_evaluation_order_golden`; of `tests/cli/commands.rs`
+  `r107_from_utf8_and_from_c_validate_at_run_time`, `r107_text_buffer_copy_lossy_and_c_string_write_into_an_arena`,
+  `r107_text_cut_splits_at_the_first_separator`, `r107_text_views_at_run_time`,
+  `r108_char_walk_skips_surrogates_and_from_checks_the_scalar_range`, `r111_string_switch_matches_by_bytes`,
+  `r112_join_writes_the_parts_into_an_arena`; of `tests/frontend/build_loop.rs`
+  `r078_builder_requests_are_carried_out_after_main_returns_in_order`,
+  `r197_build_nl_reads_the_mode_of_the_program_it_builds_as_builder_mode`,
+  `r243_build_loop_adds_a_constructed_scope_the_program_imports`; of `tests/frontend/check.rs`
+  `r028_fields_read_anywhere_and_write_only_through_mut`, `r037_enum_values_number_from_zero_and_convert_both_ways`,
+  `r046_an_arm_unreachable_in_a_copy_checked_per_instance_never_errors`, `r046_arms_are_tried_in_order`,
+  `r046_coverage_leaves_out_built_noreturn_payloads_and_judges_reachability_at_the_definition`,
+  `r046_switch_over_a_closed_enum_union_or_b8_covers_every_value_through_nested_patterns`,
+  `r046_switch_over_an_open_enum_integer_char_or_string_ends_in_exactly_one_case_underscore`,
+  `r046_the_first_matching_arm_runs_alone_and_no_arm_falls_through`, `r050_a_body_returns_only_through_return`,
+  `r060_a_payload_holding_noreturn_by_value_needs_no_arm_and_noreturn_array_of_zero_does`,
+  `r110_equality_over_strings_pointers_and_floats_and_none_over_slices`,
+  `r111_switch_over_string_takes_literal_cases_and_a_catch_all`,
+  `r112_strings_have_no_concatenation_operator_and_join_into_an_arena`, `r120_implicit_variant_wraps_at_every_site`,
+  `r120_one_of_builds_a_union_of_implicit_variants_named_by_type`,
+  `r120_wrap_chains_outer_first_and_type_parameters_bind_through_the_payload`,
+  `r197_a_dead_switch_arm_is_checked_and_runs_nothing`,
+  `r211_payload_is_any_type_and_meta_variant_names_the_current_one`, `r212_a_guard_is_ignored_by_the_coverage_check`,
+  `r212_a_pointer_payload_binds_as_itself_through_a_pointer_never_as_a_pointer_to_a_pointer`,
+  `r212_a_range_excludes_its_end_and_an_inclusive_range_holds_it`, `r212_a_slice_is_never_taken_apart_by_a_pattern`,
+  `r212_alternatives_bind_only_names_both_bind_each_of_one_type_and_mutability`,
+  `r212_constant_patterns_match_by_value_and_any_other_constant_offers_a_guard`,
+  `r212_patterns_stand_in_if_let_while_let_for_let_else_and_is`,
+  `r212_ranges_match_integer_and_character_constants_and_no_float_is_a_pattern`,
+  `r212_variant_struct_scope_and_tuple_patterns_bind_names`, `r214_type_holds_itself_through_a_pointer_or_a_slice`,
+  `r215_generic_and_empty_unions`, `r253_switch_over_an_error_union_names_every_variant_and_an_error_arm_covers_all`,
+  `r284_labelled_block_breaks_and_values_check`,
+  `r284_loop_label_stands_before_the_limit_and_break_and_continue_name_it`; of `tests/frontend/diagnostic.rs`
+  `r143_exhaustiveness_error_shows_the_path_that_breaks_it`; of `tests/frontend/expand.rs`
+  `r101_and_or_run_their_right_operand_only_when_needed`,
+  `r275_if_let_and_lowers_to_one_guarded_arm_whose_top_level_and_stays_core`,
+  `r276_a_guard_is_ignored_by_the_coverage_check`, `r276_a_guard_that_is_not_a_condition_is_an_error`; of
+  `tests/frontend/format.rs` `r004_format_writes_the_one_fixed_style`; of `tests/frontend/resolve.rs`
+  `r278_an_index_returning_a_value_is_no_place`; of `tests/frontend/syntax.rs`
+  `r027_declarations_and_statements_end_with_semicolon_unless_a_block_ends_them`,
+  `r257_a_dot_spaced_on_its_left_starts_an_operand_and_a_touching_one_is_member_access`; of `tests/lsp/hints.rs`
+  `r437_patterns_and_loops_show_the_types_of_their_names`; of `tests/shaders.rs`
+  `r090_each_region_is_one_spirv_construct_with_its_merge_block`.

@@ -61,7 +61,7 @@ fn an_index_that_ended_at_a_refused_call_is_one_error() {
         "unknown(); 0",
         "let held := unknown(); 0",
         "{ unknown(); 0 }",
-        "switch 1 { case 1 { unknown(); 0 } case _ { return; } }",
+        "switch 1 { case 1: { unknown(); 0 }; case _: { return; }; }",
     ];
     let reading = |block| format!("    let values: s32[4] = numbers(); let read := values[{{ {block} }}];");
     let statements = refused.map(reading);
@@ -74,10 +74,10 @@ fn an_index_that_ended_at_a_refused_call_is_one_error() {
 #[test]
 fn a_refused_call_on_one_path_hides_no_missing_return_of_another() {
     let bodies = [
-        "switch given { case 1 { unknown(); } case _ {} }",
-        "switch given { case 1 { let held := unknown(); } case _ {} } let after: u8 = 2;",
-        "loop limit none { switch given { case 1 { break; } case _ { unknown(); } } }",
-        "let held: b8 = switch given { case 1 { unknown(); true } case _ { true } };",
+        "switch given { case 1: { unknown(); }; case _: {}; }",
+        "switch given { case 1: { let held := unknown(); }; case _: {}; } let after: u8 = 2;",
+        "loop limit none { switch given { case 1: { break; }; case _: { unknown(); }; } }",
+        "let held: b8 = switch given { case 1: { unknown(); true }; case _: { true }; };",
     ];
     let platform = platform_with_std(Seed(0));
     for body in bodies {
@@ -94,10 +94,10 @@ fn a_switch_covers_every_value_once() {
     assert_refused(
         "",
         &[
-            ("N0035", "    let one: b8 = true; switch one { case true {} }"),
-            ("N0035", "    let one: u8 = 1; switch one { case 0 {} case 1 {} }"),
-            ("N0036", "    let one: u8 = 1; switch one { case 0 {} case 0 {} case _ {} }"),
-            ("N0035", "    let mut range := (0..4).walk(); switch range.next() { case .some(value) {} }"),
+            ("N0035", "    let one: b8 = true; switch one { case true: {}; }"),
+            ("N0035", "    let one: u8 = 1; switch one { case 0: {}; case 1: {}; }"),
+            ("N0036", "    let one: u8 = 1; switch one { case 0: {}; case 0: {}; case _: {}; }"),
+            ("N0035", "    let mut range := (0..4).walk(); switch range.next() { case .some(value): {}; }"),
         ],
     );
 }

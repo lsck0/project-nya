@@ -180,8 +180,8 @@ pub const Listener.relative := fn(listener: *Listener, frame: *Frame, point: f32
 pub const PlaneListener.relative := fn(listener: *PlaneListener, point: f32x2) -> f32x3 {
     let offset := (point - listener.position) / listener.reference_distance;
     return switch listener.plane {
-        case .side { .{ offset.x, -offset.y, 0.0 } }
-        case .top_down { .{ offset.x, 0.0, offset.y } }
+        case .side: { .{ offset.x, -offset.y, 0.0 } };
+        case .top_down: { .{ offset.x, 0.0, offset.y } };
     };
 };
 

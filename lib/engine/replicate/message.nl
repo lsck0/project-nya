@@ -75,10 +75,10 @@ pub const Refusal.format := fn(
     options: text.Options,
 ) -> Result(void, error.Error) {
     switch *refusal {
-        case .version(both) { out.write(f"the host speaks version {both.host}, and this is {both.player}")!; }
-        case .schema { out.write("the host runs another build of the game")!; }
-        case .contents(mismatch) { mismatch.format(out, options)!; }
-        case .full { out.write("the host is full")!; }
+        case .version(both): { out.write(f"the host speaks version {both.host}, and this is {both.player}")!; };
+        case .schema: { out.write("the host runs another build of the game")!; };
+        case .contents(mismatch): { mismatch.format(out, options)!; };
+        case .full: { out.write("the host is full")!; };
     }
 };
 
@@ -179,25 +179,25 @@ limit depth 32
         return;
     }
     switch meta.kind(T) {
-        case .struct, .tuple {
+        case .struct, .tuple: {
             for field in meta.fields(T) {
                 hasher.write(field.name.bytes());
                 type_write(hasher, field.type);
             }
-        }
-        case .union {
+        };
+        case .union: {
             for variant in meta.variants(T) {
                 hasher.write(variant.name.bytes());
                 if variant.type != void {
                     type_write(hasher, variant.type);
                 }
             }
-        }
-        case .enum { hasher.write_word(meta.values(T).count); }
-        case .array, .vector, .distinct {
+        };
+        case .enum: { hasher.write_word(meta.values(T).count); };
+        case .array, .vector, .distinct: {
             hasher.write_word(meta.size_of(T));
             type_write(hasher, meta.part_types(T)[0]);
-        }
-        case _ { hasher.write_word(meta.size_of(T)); }
+        };
+        case _: { hasher.write_word(meta.size_of(T)); };
     }
 };

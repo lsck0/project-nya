@@ -721,8 +721,8 @@ const Pool.slot_take := fn(pool: *mut Pool) -> ?u32 {
         }
         let next := pool.slots[index].free_next.load(.relaxed);
         switch pool.free_first.compare_exchange_weak(head, free_head_made(head, next), .acquire_release) {
-            case .value(_) { break; }
-            case .error(newer) { head = newer; }
+            case .value(_): { break; };
+            case .error(newer): { head = newer; };
         }
     }
     pool.unfinished.add(1, .relaxed);
@@ -743,8 +743,8 @@ const Pool.slot_return := fn(pool: *mut Pool, index: u32) {
     loop limit none {
         slot.free_next.store(convert.truncate(u32, head), .relaxed);
         switch pool.free_first.compare_exchange_weak(head, free_head_made(head, index), .acquire_release) {
-            case .value(_) { break; }
-            case .error(newer) { head = newer; }
+            case .value(_): { break; };
+            case .error(newer): { head = newer; };
         }
     }
 };
@@ -1539,13 +1539,13 @@ const Pool.leads_to := fn(pool: *Pool, number: u64, sought: u64) -> b8 {
         let job := &pool.slots[at & JOBS_MAX];
         // Each word is read before the state is looked at once more, so that it is this job's.
         switch pool.state_of(at) {
-            case RUNNING {
+            case RUNNING: {
                 let awaited := job.waits_for.load(.sequential);
                 if awaited != 0 and pool.state_of(at) == RUNNING {
                     chain.add(awaited);
                 }
-            }
-            case PENDING {
+            };
+            case PENDING: {
                 for place in 0 .. job.after_count.load(.relaxed) {
                     let blocker := job.after[place].load(.relaxed);
                     if pool.state_of(at) == PENDING and pool.state_of(blocker) != FREE {
@@ -1555,8 +1555,8 @@ const Pool.leads_to := fn(pool: *Pool, number: u64, sought: u64) -> b8 {
                 if let .some(creator) := pool.held_by(at) {
                     chain.add(creator);
                 }
-            }
-            case _ {}
+            };
+            case _: {};
         }
     }
     return false;
@@ -1565,15 +1565,15 @@ const Pool.leads_to := fn(pool: *Pool, number: u64, sought: u64) -> b8 {
 /// What a job waits for now, the first of several.
 const Pool.next_awaited := fn(pool: *Pool, number: u64) -> ?u64 {
     return switch pool.state_of(number) {
-        case RUNNING {
+        case RUNNING: {
             let next := pool.slots[number & JOBS_MAX].waits_for.load(.sequential);
             if next != 0 { .some(next) } else { .none }
-        }
-        case PENDING {
+        };
+        case PENDING: {
             let blocker := pool.blocker_best(number);
             if blocker is .some(_) { blocker } else { pool.held_by(number) }
-        }
-        case _ { .none }
+        };
+        case _: { .none };
     };
 };
 
@@ -1905,8 +1905,8 @@ const Pool.seats_take := fn(pool: *mut Pool, wanted: u32, owner: u64) -> Result(
             return .error(.too_few_workers(.{ wanted, free }));
         }
         switch pool.seats.compare_exchange_weak(found, found + wanted, .sequential) {
-            case .value(_) { break; }
-            case .error(newer) { found = newer; }
+            case .value(_): { break; };
+            case .error(newer): { found = newer; };
         }
     }
     if owner == 0 {
@@ -2145,12 +2145,12 @@ const Pool.site_add := fn(pool: *mut Pool, site: meta.Location, busy: u64, queue
         let mut found := count.hash.load(.acquire);
         if found == 0 {
             switch count.hash.compare_exchange(0, hashed, .acquire_release) {
-                case .value(_) {
+                case .value(_): {
                     count.site = site;
                     count.is_named.store(true, .release);
                     found = hashed;
-                }
-                case .error(other) { found = other; }
+                };
+                case .error(other): { found = other; };
             }
         }
         if found == hashed {
@@ -2184,8 +2184,8 @@ const raise := fn(most: *atomic.Atomic(u64), value: u64) {
     let mut found := most.load(.relaxed);
     while value > found limit none {
         switch most.compare_exchange_weak(found, value, .relaxed) {
-            case .value(_) { return; }
-            case .error(newer) { found = newer; }
+            case .value(_): { return; };
+            case .error(newer): { found = newer; };
         }
     }
 };
@@ -2286,10 +2286,10 @@ pub const Pool.job_read := fn(pool: *Pool, ticket: Ticket) -> ?JobState {
     slot.guard.acquire();
     defer slot.guard.release();
     let state: State = switch pool.state_of(number) {
-        case PENDING { .pending }
-        case QUEUED { .queued }
-        case RUNNING { .running }
-        case _ { return .none; }
+        case PENDING: { .pending };
+        case QUEUED: { .queued };
+        case RUNNING: { .running };
+        case _: { return .none; };
     };
     let moment := now();
     return .some(

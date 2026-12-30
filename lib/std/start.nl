@@ -86,10 +86,10 @@ const entry := fn(argument_count: c_int, arguments: *?*u8) -> c_int {
         linux.signals_prepare();
     }
     let begun := switch process_make(convert.exact(u64, argument_count), arguments) {
-        case .value(made) { made }
-        case .error(.out_of_memory) { refuse("the system gives this program no memory", STATUS_NO_START) }
-        case .error(.not_utf8(0)) { refuse("the name this program was started under is not UTF-8", STATUS_USAGE) }
-        case .error(.not_utf8(index)) { refuse_argument(index) }
+        case .value(made): { made };
+        case .error(.out_of_memory): { refuse("the system gives this program no memory", STATUS_NO_START) };
+        case .error(.not_utf8(0)): { refuse("the name this program was started under is not UTF-8", STATUS_USAGE) };
+        case .error(.not_utf8(index)): { refuse_argument(index) };
     };
     return c.callback(run, &begun.context)(begun);
 };
@@ -189,8 +189,8 @@ const environment_read := fn(
     arguments: *?*u8,
 ) -> Result(environment.Environment, StartError) {
     let given := switch build.target.os {
-        case .windows { windows.arguments(memory)! }
-        case _ { arguments_read(memory, argument_count, arguments)! }
+        case .windows: { windows.arguments(memory)! };
+        case _: { arguments_read(memory, argument_count, arguments)! };
     };
     let mut path: u8[PATH_BYTES_MAX] = .{};
     let executable := path_copy(
@@ -216,8 +216,8 @@ const environment_read := fn(
     let called := if given.count > 0 { given[0] } else { "" };
     let variables: environment.VariablesRead = switch build.target.os {
         // Half a pair of UTF-16 becomes U+FFFD there, so none is lost.
-        case .windows { .{ kept = windows.variables(memory)!, lost = .{} } }
-        case _ { environment.variables_read(memory, linux.variables())! }
+        case .windows: { .{ kept = windows.variables(memory)!, lost = .{} } };
+        case _: { environment.variables_read(memory, linux.variables())! };
     };
     return .value(
         .{
@@ -293,16 +293,16 @@ const process_open := fn(begun: *mut Process) {
     // A test or a simulation states its seed instead. On a system without randomness every run would have one seed, and
     // so give the same ids, and no key could be made at all.
     switch random.create_from_entropy() {
-        case .value(seeded) { context.random = seeded; }
-        case .error(_) { refuse("the system gives no randomness", STATUS_NO_START); }
+        case .value(seeded): { context.random = seeded; };
+        case .error(_): { refuse("the system gives no randomness", STATUS_NO_START); };
     }
     let mut drawn: u64[2] = .{};
     switch context.entropy.fill(meta.bytes_mut(&mut drawn)) {
-        case .value(_) { context.hash_key = (drawn[0], drawn[1]); }
-        case .error(failure) {
+        case .value(_): { context.hash_key = (drawn[0], drawn[1]); };
+        case .error(failure): {
             context.hash_key = hash_key_guess();
             log.warn("the keys of maps are hashed under a key that may be guessed", .{ failure });
-        }
+        };
     }
     // Never the value, which may be a secret, as may an entry without a name.
     for name in begun.environment.variables_lost {
@@ -334,9 +334,9 @@ const root := fn(mode: build.Mode) -> noreturn {
     startup();
     context.live.opened_before_main = context.live.opened_count;
     let status := switch mode {
-        case .test, .fuzz, .coverage { status_of(runner.main()) }
-        case .bench { status_of(benchmark.main()) }
-        case _ { main_run(PROGRAM) }
+        case .test, .fuzz, .coverage: { status_of(runner.main()) };
+        case .bench: { status_of(benchmark.main()) };
+        case _: { main_run(PROGRAM) };
     };
     leave(status);
 };
@@ -369,8 +369,8 @@ const status_of := fn(answer: Result(void, $E)) -> u8 {
 const status_of := fn(answer: Result(process.Exit, $E)) -> u8 {
     let told := fn[answer]() -> Result(process.Exit, error.Error) { answer! };
     return switch told() {
-        case .value(status) { lost_or(u8.(status)) }
-        case .error(failure) { failed(&failure) }
+        case .value(status): { lost_or(u8.(status)) };
+        case .error(failure): { failed(&failure) };
     };
 };
 

@@ -152,16 +152,16 @@ const texture_ready := fn(
         return false;
     };
     return switch device.texture(texture).state {
-        case .ready { true }
-        case .reserved {
+        case .ready: { true };
+        case .reserved: {
             canvas.drop(what, .texture_loading, site);
             false
-        }
-        case .failed {
+        };
+        case .failed: {
             canvas.drop(what, .texture_failed, site);
             missing_draw(canvas.view, area, site);
             false
-        }
+        };
     };
 };
 
@@ -285,12 +285,12 @@ pub const image := fn(
         return;
     };
     switch context.assets.shown(wanted, site) {
-        case .ready(texture) { image_draw(canvas, texture, &options, site); }
-        case .loading { canvas.drop("image", .texture_loading, site); }
-        case .failed(_) {
+        case .ready(texture): { image_draw(canvas, texture, &options, site); };
+        case .loading: { canvas.drop("image", .texture_loading, site); };
+        case .failed(_): {
             canvas.drop("image", .texture_failed, site);
             missing_draw(view, options.area.or(.{}), site);
-        }
+        };
     }
 };
 
@@ -346,9 +346,9 @@ pub const fit_place := fn(area: Rect, size: f32x2, fit: Fit) -> (Rect, Rect) {
     let across := area.width / size.x;
     let down := area.height / size.y;
     let scale := switch fit {
-        case .stretch { return .{ area, whole }; }
-        case .contain { math.min(across, down) }
-        case .cover {
+        case .stretch: { return .{ area, whole }; };
+        case .contain: { math.min(across, down) };
+        case .cover: {
             // The area's shape cut out of the middle.
             let scale := math.max(across, down);
             if not (scale > 0.0) {
@@ -362,8 +362,8 @@ pub const fit_place := fn(area: Rect, size: f32x2, fit: Fit) -> (Rect, Rect) {
                 height = seen.y,
             };
             return .{ area, cut };
-        }
-        case .none { 1.0 }
+        };
+        case .none: { 1.0 };
     };
     let drawn := size * scale;
     let place: Rect = .{

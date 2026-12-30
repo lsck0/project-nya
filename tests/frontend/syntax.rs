@@ -119,8 +119,8 @@ const geometry := scope "geometry";
 const main := fn() {
     let mut count: u32 = 0;
     switch count == LIMIT {
-        case true {}
-        case false {}
+        case true: {};
+        case false: {};
     }
     loop limit iterations 3 {
         break;
@@ -512,8 +512,8 @@ fn r257_a_dot_spaced_on_its_left_starts_an_operand_and_a_touching_one_is_member_
     let platform = platform_with_std(Seed(0));
     let source = "scope main;\n\nconst Clock := struct { ticks: u32; };\n\n\
 const value := fn(maybe: Option(u32)) -> u32 {\n    let start: Clock = .{ ticks = 1 };\n    \
-let mut result: u32 = start.ticks;\n    switch maybe {\n        case .some(inner) { result = inner; }\n        \
-case .none { result = start.ticks; }\n    }\n    return result;\n};\n";
+let mut result: u32 = start.ticks;\n    switch maybe {\n        case .some(inner): { result = inner; };\n        \
+case .none: { result = start.ticks; };\n    }\n    return result;\n};\n";
     let (_, code, diagnostics) = check_run(&platform, source.as_bytes());
     assert_eq!(
         (code, diagnostics.len()),
@@ -591,11 +591,11 @@ const Shape := union {
 
 const Shape.kind_name := fn(shape: Shape) -> String {
     return switch shape {
-        case .circle(.{ radius }) if radius < 1 { "dot" }
-        case .circle(_) { "circle" }
-        case .rectangle(.{ width, height }) if width == height { "square" }
-        case .rectangle(_), .triangle(_) { "polygon" }
-        case .point { "point" }
+        case .circle(.{ radius }) if radius < 1: { "dot" };
+        case .circle(_): { "circle" };
+        case .rectangle(.{ width, height }) if width == height: { "square" };
+        case .rectangle(_), .triangle(_): { "polygon" };
+        case .point: { "point" };
     };
 };
 "#,
@@ -610,8 +610,8 @@ pub const type.(?_) := fn(T: type) -> type {
 
 pub const Option.(_?) := fn(option: Option($T)) -> Branch(T, void) {
     return switch option {
-        case .some(value) { .proceed(value) }
-        case .none { .stop(.{}) }
+        case .some(value): { .proceed(value) };
+        case .none: { .stop(.{}) };
     };
 };
 
@@ -691,17 +691,17 @@ const threads_tour := fn() -> Result(void, error.Error) {
 
 const cycles_read := fn() -> u64 {
     return switch build.target.arch {
-        case .x86_64 {
+        case .x86_64: {
             let (low, high) := asm(.x86_64)[out low: u32 = eax, out high: u32 = edx] { "rdtsc" };
             let high_wide: u64 = high;
             (high_wide << 32) | low
-        }
-        case .aarch64 {
+        };
+        case .aarch64: {
             asm(.aarch64)[out ticks: u64 = x0] { "mrs x0, cntvct_el0" }
-        }
-        case _ {
+        };
+        case _: {
                         context.profiler.now()
-        }
+        };
     };
 };
 "#,
@@ -709,10 +709,10 @@ const cycles_read := fn() -> u64 {
 limit depth TREE_DEPTH_MAX
 {
     return switch *expr {
-        case .number(value) { value }
-        case .negate(inner) { -inner.evaluate() }
-        case .add(.{ left, right }) { left.evaluate() + right.evaluate() }
-        case .multiply(.{ left, right }) { left.evaluate() * right.evaluate() }
+        case .number(value): { value };
+        case .negate(inner): { -inner.evaluate() };
+        case .add(.{ left, right }): { left.evaluate() + right.evaluate() };
+        case .multiply(.{ left, right }): { left.evaluate() * right.evaluate() };
     };
 };
 
@@ -798,8 +798,8 @@ pub const (for _ in _ {_}) := fn($binding: meta.Pattern, walked: $T, $body: meta
         let mut walk := $walked.walk();
         loop limit none {
             switch walk.next() {
-                case .some($binding) { $body }
-                case .none { break; }
+                case .some($binding): { $body };
+                case .none: { break; };
             }
         }
     };
@@ -853,13 +853,13 @@ board[.{ row = 1, column = 2 }] = .wall;
 pub const (if _ {_} else _) := fn(condition: b8, $then: meta.Code, $otherwise: meta.Code) -> meta.Code
 requires (otherwise.kind == .block or otherwise.word == "if")
 {
-    return quote { switch $condition { case true { $then } case false { $otherwise } } };
+    return quote { switch $condition { case true: { $then }; case false: { $otherwise }; } };
 };
 
 // The right side is lazy, so it runs only when the left is true.
 @precedence(.and)
 pub const (_ and _) := fn(left: b8, $right: meta.Code) -> meta.Code {
-    return quote { switch $left { case true { $right } case false { false } } };
+    return quote { switch $left { case true: { $right }; case false: { false }; } };
 };
 "#,
     r#"// Trimmed from `language/core`.
@@ -960,8 +960,8 @@ const main := fn(builder: *mut build.Builder) {
     build.grant(builder, "src/simulation", .{});
     for message in build.messages(builder, game) {
         switch message {
-            case .linked(artifact) { build.copy_file(builder, artifact.path, "dist/game"); }
-            case _ {}
+            case .linked(artifact): { build.copy_file(builder, artifact.path, "dist/game"); };
+            case _: {};
         }
     }
 };
@@ -994,15 +994,15 @@ const mailbox_is_a_bounded_queue := fn(operations: Operation[OPERATIONS]) {
     let mut model_count: u64 = 0;
     for operation in operations {
         switch operation {
-            case .push(message) {
+            case .push(message): {
                 let is_pushed := queue.push(message) is .value(_);
                 assert is_pushed == (model_count < MAILBOX_CAPACITY);
                 if is_pushed {
                     model[model_head + model_count] = message;
                     model_count += 1;
                 }
-            }
-            case .pop {
+            };
+            case .pop: {
                 if let .some(message) := queue.pop() {
                     assert message == model[model_head];
                     model_head += 1;
@@ -1010,7 +1010,7 @@ const mailbox_is_a_bounded_queue := fn(operations: Operation[OPERATIONS]) {
                 } else {
                     assert model_count == 0;
                 }
-            }
+            };
         }
         assert queue.count == model_count;
     }
@@ -1355,7 +1355,7 @@ fn parse_refuses_another_value_s_fields_in_a_struct_literal() {
     let ranges = b"scope main;\nconst f := fn() { let ends: RangeTo(u64)[2] = .{ ..3, ..count }; };\n";
     assert!(parse(ranges, FileId(0), "main").diagnostics.is_empty(), "positional items are ranges, R-278");
     for pattern in [".{ x = 3, .. }", ".{ x = 3, .., }", ".{ .., x = 3 }", ".{ .. }", ".some(.{ x = 3, .. })"] {
-        for statement in [format!("switch p {{ case {pattern} {{ }} }}"), format!("if let {pattern} := p {{ }}")] {
+        for statement in [format!("switch p {{ case {pattern}: {{ }}; }}"), format!("if let {pattern} := p {{ }}")] {
             let source = format!("scope main;\nconst f := fn(p: Point) {{ {statement} }};\n");
             let tree = parse(source.as_bytes(), FileId(0), "main");
             assert!(
@@ -1511,7 +1511,7 @@ fn parse_reports_every_semicolon_after_a_block_and_the_errors_inside_it() {
         ("if a { }$ else if b { }$ else { c(); }", "if a { } else if b { } else { c(); }"),
         ("if a { }\n$ go();", "if a { }\n go();"),
         ("{ }$ go();", "{ } go();"),
-        ("switch x { case _ { } }$ go();", "switch x { case _ { } } go();"),
+        ("switch x { case _: { }; }$ go();", "switch x { case _: { }; } go();"),
         ("loop { break; }$ go();", "loop { break; } go();"),
         ("block:done { break done; }$ go();", "block:done { break done; } go();"),
         ("[x] { go(); }$ go();", "[x] { go(); } go();"),
@@ -1758,9 +1758,9 @@ const PATTERN_PLACES: &[&str] = &[
     "let mut {} := size;",
     "let {} := size else { return; };",
     "const {} := geometry;",
-    "switch shape { case {} { } case .point { } }",
-    "switch shape { case .circle({}), .disc({}) { } case .point { } }",
-    "switch shape { case .some(entry) if let {} := port.entry and ready { } case _ { } }",
+    "switch shape { case {}: { }; case .point: { }; }",
+    "switch shape { case .circle({}), .disc({}): { }; case .point: { }; }",
+    "switch shape { case .some(entry) if let {} := port.entry and ready: { }; case _: { }; }",
     "if let {} := next() { }",
     "while let {} := next() { }",
     "for {} in sizes { }",
@@ -1801,12 +1801,12 @@ const .{ println as say, HOME } := scope "std/io";
 const main := fn() {
     const near: u32 = 1;
     switch point {
-        case .{ x = 3, y = _ } { }
-        case .{ x = LIMIT, y = near } { }
-        case .{ x = HOME, y = depth } { }
-        case .{ x = 0..LIMIT, y = .open(name) } { }
-        case .{ x = (left, right), y = geometry.ORIGIN } { }
-        case .{ x = true, y = -1 } { }
+        case .{ x = 3, y = _ }: { };
+        case .{ x = LIMIT, y = near }: { };
+        case .{ x = HOME, y = depth }: { };
+        case .{ x = 0..LIMIT, y = .open(name) }: { };
+        case .{ x = (left, right), y = geometry.ORIGIN }: { };
+        case .{ x = true, y = -1 }: { };
     }
     let built := Point.{ x = near, y = other };
     let moved := move(.{ x = other, y = other });
@@ -1819,7 +1819,7 @@ const main := fn() {
 fn a_constant_matches_after_the_equal_sign_only_where_it_is_seen() {
     let source = "scope main;\n\nconst io := scope \"std/io\";\n\nconst Point := struct { x: u32; };\n\n\
                   const first := fn() {\n    const near: u32 = 1;\n};\n\nconst second := fn(point: Point) {\n    \
-                  switch point { case .{ x = near } { } }\n    const .{ println = near } := io;\n};\n";
+                  switch point { case .{ x = near }: { }; }\n    const .{ println = near } := io;\n};\n";
     // `near` is `first`'s constant, and `second`'s only once its own pattern binds it, which no `=` does.
     let fixed = pattern_names_fixed(source);
     assert!(fixed.contains("const .{ println as near } := io;"), "{fixed}");
@@ -1893,14 +1893,14 @@ fn a_compile_time_name_after_the_equal_sign_gets_a_suggested_fix() {
         diagnostics.iter().map(|diagnostic| diagnostic.edits[0].applicability).collect::<Vec<_>>()
     };
     let (certain, suggested) = (Applicability::Certain, Applicability::Suggested);
-    assert_eq!(applicabilities("switch p { case .{ x = count, .. } { } }"), [suggested]);
-    assert_eq!(applicabilities("unroll for i in 0..3 { switch p { case .{ x = i, .. } { } } }"), [suggested]);
-    assert_eq!(applicabilities("unroll for i in 0..3 { } switch p { case .{ x = i, .. } { } }"), [certain]);
+    assert_eq!(applicabilities("switch p { case .{ x = count, .. }: { }; }"), [suggested]);
+    assert_eq!(applicabilities("unroll for i in 0..3 { switch p { case .{ x = i, .. }: { }; } }"), [suggested]);
+    assert_eq!(applicabilities("unroll for i in 0..3 { } switch p { case .{ x = i, .. }: { }; }"), [certain]);
     for declaration in [
-        "const f := fn(s: *mut Stack($T, $capacity), p: P) { switch p { case .{ x = capacity, .. } { } } };",
+        "const f := fn(s: *mut Stack($T, $capacity), p: P) { switch p { case .{ x = capacity, .. }: { }; } };",
         "const f := fn(s: Array($T, $n)) -> b8 { return s is .{ len = n }; };",
         "const S := struct(count: u64) { x: u32; } requires q is .{ a = count };",
-        "const S := struct(count: u64) { x: u32 = switch q { case .{ a = count } { 1 } case _ { 2 } }; };",
+        "const S := struct(count: u64) { x: u32 = switch q { case .{ a = count }: { 1 }; case _: { 2 }; }; };",
         "const U := union(count: u64) { x: u32; } requires q is .{ a = count };",
         "const D := distinct(minimum: P) P requires value is .{ a = minimum };",
     ] {
@@ -1908,6 +1908,112 @@ fn a_compile_time_name_after_the_equal_sign_gets_a_suggested_fix() {
         assert_eq!(diagnostics.len(), 1, "{declaration}: {diagnostics:?}");
         assert_eq!(diagnostics[0].edits[0].applicability, suggested, "{declaration}");
     }
-    assert_eq!(applicabilities("const g := fn(s: Array($T, $n)) { }; switch p { case .{ x = n, .. } { } }"), [certain]);
-    assert_eq!(applicabilities("for i in 0..3 { switch p { case .{ x = i, .. } { } } }"), [certain]);
+    assert_eq!(
+        applicabilities("const g := fn(s: Array($T, $n)) { }; switch p { case .{ x = n, .. }: { }; }"),
+        [certain]
+    );
+    assert_eq!(applicabilities("for i in 0..3 { switch p { case .{ x = i, .. }: { }; } }"), [certain]);
+}
+
+/// `statements` as the body of `main`'s only function.
+fn body_of_main(statements: &str) -> String {
+    format!("scope main;\n\nconst main := fn() {{\n    {statements}\n}};\n")
+}
+
+#[test]
+fn r046_an_arm_is_a_pattern_a_colon_one_body_and_a_semicolon() {
+    for arms in [
+        "case 0: 1; case _: 2;",
+        "case 0: return; case 1: break; case _: {};",
+        "case 0: x = 1; case 1: go(); case _: { 2 };",
+        "case 0: if a { b } else { c }; case _: switch y { case _: 1; };",
+        "case 0 if a and let .some(b) := c: b; case 1, 2 ..= 4: .{ d = 1 };",
+        "case 0: defer go(); case _: loop { break; };",
+        "case true: \"a\"; case _: { go(); };",
+    ] {
+        let source = body_of_main(&format!("switch x {{ {arms} }}"));
+        let tree = parse(source.as_bytes(), FileId(0), "main");
+        assert_eq!(tree.diagnostics.len(), 0, "{arms}: {:?}", tree.diagnostics);
+        assert_eq!(print(&tree, source.as_bytes()).as_deref(), Ok(source.as_bytes()), "{arms}");
+    }
+}
+
+/// A missing `:` or `;` is one error, and both of one arm are one, R-046, R-141.
+#[test]
+fn r046_a_missing_colon_or_semicolon_is_one_error_with_a_certain_fix() {
+    for (written, errors, fixed) in [
+        ("case 1 { a(); } case _ {}", 2, "case 1: { a(); }; case _: {};"),
+        ("case 1 if b { a(); } case _: {};", 1, "case 1 if b: { a(); }; case _: {};"),
+        ("case 1: { a(); } case _: {};", 1, "case 1: { a(); }; case _: {};"),
+        ("case 1: return case _: {};", 1, "case 1: return; case _: {};"),
+        ("case 1: break case 2: continue case _: {};", 2, "case 1: break; case 2: continue; case _: {};"),
+        ("case 1 return; case _: {};", 1, "case 1: return; case _: {};"),
+        ("case 1: a() case _: b()", 2, "case 1: a(); case _: b();"),
+        ("case 1:; case _: {};", 1, "case 1: {}; case _: {};"),
+        ("case 1: case _: {};", 1, "case 1: {}; case _: {};"),
+    ] {
+        let source = body_of_main(&format!("switch x {{ {written} }}"));
+        let tree = parse(source.as_bytes(), FileId(0), "main");
+        assert_eq!(tree.diagnostics.len(), errors, "{written}: {:?}", tree.diagnostics);
+        assert!(tree.diagnostics.iter().all(|diagnostic| diagnostic.code == Code::UnexpectedToken), "{written}");
+        let applied = certain_edits_apply(source.as_bytes(), &tree);
+        assert_eq!(String::from_utf8_lossy(&applied), body_of_main(&format!("switch x {{ {fixed} }}")), "{written}");
+    }
+    // What is no pattern is one error, and its arm goes on behind it.
+    for arm in ["[first, ..]: first", "+: { a(); }", "{ a(); }", "]: 1", "\"a\", [b]: 2"] {
+        let source = body_of_main(&format!("switch x {{ case {arm}; case _: {{}}; }}"));
+        assert_eq!(problems(source.as_bytes()).len(), 1, "{arm}");
+    }
+    // What stands behind the pattern starts no body, so where the arm goes on is not known.
+    let source = body_of_main("switch x { case 1; case _: {}; }");
+    let found = problems(source.as_bytes());
+    assert_eq!(found.len(), 1, "{found:?}");
+    assert!(found[0].2.iter().all(|edit| edit.0 != Applicability::Certain), "{found:?}");
+}
+
+#[test]
+fn r212_a_name_for_the_whole_stands_wherever_a_pattern_does() {
+    for statement in [
+        "switch x { case whole @ .ok(value): {}; case whole @ .a(b), whole @ .c(b): {}; }",
+        "switch x { case .some(whole @ .{ width, .. }): {}; case low @ 0 .. 3: {}; case _: {}; }",
+        "switch x { case .{ state = whole @ .open(name) }: {}; case (pair @ (a, b), 1): {}; }",
+        "let whole @ .{ width, height } := size;",
+        "let whole @ .ok(value) := found else { return; };",
+        "if let whole @ .some(value) := found { }",
+        "while let whole @ .some(value) := found { }",
+        "for whole @ (a, b) in pairs { }",
+    ] {
+        assert_eq!(pattern_name_errors(&body_of_main(statement)), [], "{statement}");
+    }
+}
+
+#[test]
+fn r212_a_name_for_the_whole_over_every_value_is_the_one_name() {
+    for (written, fixed) in [
+        ("switch x { case whole @ _: {}; }", "switch x { case whole: {}; }"),
+        ("switch x { case whole @ other: {}; }", "switch x { case whole: {}; }"),
+        ("switch x { case _ @ .ok(a): {}; case _: {}; }", "switch x { case .ok(a): {}; case _: {}; }"),
+        ("let found := x is whole @ .ok(_);", "let found := x is .ok(_);"),
+    ] {
+        let source = body_of_main(written);
+        let tree = parse(source.as_bytes(), FileId(0), "main");
+        let names = pattern_names_check(&tree, source.as_bytes(), FileId(0));
+        let found: Vec<&Diagnostic> = tree.diagnostics.iter().chain(&names).collect();
+        assert_eq!(found.len(), 1, "{written}: {found:?}");
+        assert_eq!(found[0].code, Code::PatternNameInvalid, "{written}");
+        assert!(found[0].edits.iter().all(|edit| edit.applicability == Applicability::Certain), "{written}");
+        let applied = edits_applied(source.as_bytes(), found[0].edits.clone());
+        assert_eq!(String::from_utf8_lossy(&applied), body_of_main(fixed), "{written}");
+    }
+    // A constant is matched, so the name beside it says something new.
+    let source = "scope main;\n\nconst LIMIT := 3;\n\nconst main := fn() {\n    switch x { case at @ LIMIT: {}; case _: {}; }\n};\n";
+    assert_eq!(pattern_name_errors(source), []);
+}
+
+/// No mark stands in a pattern, so an `@` behind a name is the whole's, with or without a space, R-073, R-212.
+#[test]
+fn r212_a_mark_is_no_name_for_the_whole() {
+    let source = body_of_main("switch x { case a @ .b: {}; case c @(1, 2): {}; case d@ 3: {}; case e @true: {}; }");
+    assert_eq!(pattern_name_errors(&source), []);
+    assert_ne!(pattern_name_errors(&body_of_main("switch x { case @inline: {}; }")), []);
 }

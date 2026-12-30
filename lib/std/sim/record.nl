@@ -357,8 +357,8 @@ const recorded := fn(T: type, $field: meta.Field(T)) -> field.type {
                 link.log.add(name, asked);
                 let result := call(inner, ..arguments);
                 switch result {
-                    case .value(handle) { link.log.started_put(handle, arguments.0.index); }
-                    case .error(.refused(number)) { link.log.add(START_REFUSED, convert.truncate(u64, number)); }
+                    case .value(handle): { link.log.started_put(handle, arguments.0.index); };
+                    case .error(.refused(number)): { link.log.add(START_REFUSED, convert.truncate(u64, number)); };
                 }
                 return result;
             }
@@ -398,10 +398,10 @@ const replayed := fn(T: type, $field: meta.Field(T)) -> field.type {
                 let kind := arguments.0.kind;
                 let mut decision: thread.Decision = .proceeds;
                 switch kind {
-                    case .lock { _ = link.log.turn_await(name); }
-                    case .attempt { decision = link.log.attempted(name); }
-                    case .locked, .refused { _ = link.log.take(name, meta.enum_value(kind)); }
-                    case _ {}
+                    case .lock: { _ = link.log.turn_await(name); };
+                    case .attempt: { decision = link.log.attempted(name); };
+                    case .locked, .refused: { _ = link.log.take(name, meta.enum_value(kind)); };
+                    case _: {};
                 }
                 let answered := call(inner, ..arguments);
                 return if decision == .proceeds { answered } else { decision };
@@ -414,12 +414,12 @@ const replayed := fn(T: type, $field: meta.Field(T)) -> field.type {
                 }
                 let result := call(inner, ..arguments);
                 switch result {
-                    case .value(handle) { link.log.started_put(handle, arguments.0.index); }
-                    case .error(.refused(number)) {
+                    case .value(handle): { link.log.started_put(handle, arguments.0.index); };
+                    case .error(.refused(number)): {
                         link.log.stop(
                             f"the replay cannot go on: thread {arguments.0.name} started in the recording, and the system refuses it now, code {number}",
                         );
-                    }
+                    };
                 }
                 return result;
             }
@@ -442,8 +442,8 @@ const replayed := fn(T: type, $field: meta.Field(T)) -> field.type {
             };
             // The names of a platform may be more than there was room for, and it says how many.
             let result := switch reader.answer(meta.result(field.type), &arguments, T == platforms.Table) {
-                case .value(answered) { answered }
-                case .error(broken) { link.log.broken_end(broken, name); }
+                case .value(answered): { answered };
+                case .error(broken): { link.log.broken_end(broken, name); };
             };
             if digests.is_clock_read(T, field.name) {
                 link.log.clock_saw(result);
@@ -558,10 +558,10 @@ const Log.broken_end := fn(history: *mut Log, broken: Broken, name: String) -> n
     let path := history.path.or("in memory");
     history.stop(
         switch broken {
-            case .damaged(offset), .cut(offset) {
+            case .damaged(offset), .cut(offset): {
                 f"the recording {path} is damaged at byte {offset}, read for {name}"
-            }
-            case .out_of_memory { f"no memory is left for the recording {path}, read for {name}" }
+            };
+            case .out_of_memory: { f"no memory is left for the recording {path}, read for {name}" };
         },
     );
 };
@@ -938,34 +938,34 @@ const Writer.value := fn(writer: *mut Writer, value: *$T) {
         return;
     }
     switch meta.kind(T) {
-        case .struct, .tuple {
+        case .struct, .tuple: {
             unroll for field in meta.fields(T) {
                 let part := meta.field_get(*value, field);
                 writer.value(&part);
             }
-        }
-        case .union {
+        };
+        case .union: {
             writer.word(convert.truncate(u64, meta.enum_value(meta.variant(*value))));
             unroll for variant in meta.variants(T) {
                 if let .some(payload) := meta.variant_get(value, variant) {
                     writer.value(payload);
                 }
             }
-        }
-        case .array {
+        };
+        case .array: {
             let elements := (*value)[..];
             writer.value(&elements);
-        }
-        case .distinct {
+        };
+        case .distinct: {
             let base := meta.part_types(T)[0].(*value);
             writer.value(&base);
-        }
-        case .pointer { writer.value(*value); }
-        case .enum { writer.word(convert.truncate(u64, meta.enum_value(*value))); }
-        case .boolean { writer.word(if *value { 1 } else { 0 }); }
-        case .float { writer.word(convert.bits(convert.round_nearest(f64, *value))); }
-        case .integer { writer.integer(*value); }
-        case _ { unimplemented("a value of this type in a table"); }
+        };
+        case .pointer: { writer.value(*value); };
+        case .enum: { writer.word(convert.truncate(u64, meta.enum_value(*value))); };
+        case .boolean: { writer.word(if *value { 1 } else { 0 }); };
+        case .float: { writer.word(convert.bits(convert.round_nearest(f64, *value))); };
+        case .integer: { writer.integer(*value); };
+        case _: { unimplemented("a value of this type in a table"); };
     }
 };
 
@@ -1084,8 +1084,8 @@ const Reader.integer := fn(reader: *mut Reader, T: type) -> Result(T, Broken) {
 
 const target_of := fn(P: type) -> type {
     return switch meta.kind(P) {
-        case .pointer(pointer) { pointer.target }
-        case _ { void }
+        case .pointer(pointer): { pointer.target };
+        case _: { void };
     };
 };
 
@@ -1133,15 +1133,15 @@ const Reader.value := fn(reader: *mut Reader, T: type) -> Result(T, Broken) {
         return .value(kept);
     }
     switch meta.kind(T) {
-        case .struct, .tuple {
+        case .struct, .tuple: {
             const Made := made_of(T);
             let mut parts := meta.unwritten(Made);
             unroll for field in meta.fields(Made) {
                 meta.field_set(&mut parts, field, reader.value(field.type)!);
             }
             return reader.sound(convert.checked(T, parts));
-        }
-        case .union {
+        };
+        case .union: {
             const Made := made_of(T);
             let began := reader.damaged();
             let number := reader.word()!;
@@ -1152,8 +1152,8 @@ const Reader.value := fn(reader: *mut Reader, T: type) -> Result(T, Broken) {
                 }
             }
             return .error(began);
-        }
-        case .array(array) {
+        };
+        case .array(array): {
             let began := reader.damaged();
             let count := reader.count()!;
             if count != array.count {
@@ -1164,14 +1164,14 @@ const Reader.value := fn(reader: *mut Reader, T: type) -> Result(T, Broken) {
                 value[index] = reader.value(array.element)!;
             }
             return .value(value);
-        }
-        case .distinct { return reader.sound(convert.checked(T, reader.value(meta.part_types(T)[0])!)); }
-        case .pointer(pointer) {
+        };
+        case .distinct: { return reader.sound(convert.checked(T, reader.value(meta.part_types(T)[0])!)); };
+        case .pointer(pointer): {
             let target := reader.memory.push_uninitialized(pointer.target, 1)!.start;
             *target = reader.value(pointer.target)!;
             return .value(target);
-        }
-        case .enum {
+        };
+        case .enum: {
             let began := reader.damaged();
             let written := reader.word()!;
             for named in meta.values(T) {
@@ -1180,18 +1180,18 @@ const Reader.value := fn(reader: *mut Reader, T: type) -> Result(T, Broken) {
                 }
             }
             return .error(began);
-        }
-        case .boolean {
+        };
+        case .boolean: {
             let began := reader.damaged();
             return switch reader.word()! {
-                case 0 { .value(false) }
-                case 1 { .value(true) }
-                case _ { .error(began) }
+                case 0: { .value(false) };
+                case 1: { .value(true) };
+                case _: { .error(began) };
             };
-        }
-        case .float { return .value(convert.round_nearest(T, convert.from_bits(f64, reader.word()!))); }
-        case .integer { return reader.integer(T); }
-        case _ { unimplemented("a value of this type in a table"); }
+        };
+        case .float: { return .value(convert.round_nearest(T, convert.from_bits(f64, reader.word()!))); };
+        case .integer: { return reader.integer(T); };
+        case _: { unimplemented("a value of this type in a table"); };
     }
 };
 
@@ -1257,7 +1257,7 @@ const Reader.into := fn(reader: *mut Reader, target: *mut $T) -> Result(void, Br
         return;
     }
     switch meta.kind(T) {
-        case .struct {
+        case .struct: {
             if meta.generic(T) == Slice {
                 *target = reader.value(T)!;
                 return;
@@ -1270,8 +1270,8 @@ const Reader.into := fn(reader: *mut Reader, target: *mut $T) -> Result(void, Br
                 meta.field_set(&mut parts, field, part);
             }
             *target = reader.sound(convert.checked(T, parts))!;
-        }
-        case _ { *target = reader.value(T)!; }
+        };
+        case _: { *target = reader.value(T)!; };
     }
 };
 
@@ -1456,15 +1456,15 @@ pub const replay_start := fn(path: String) -> Result(void, ReplayError) {
     from += header.count;
     while from < bytes.count limit none {
         let part := switch part_read(bytes, from) {
-            case .value(read) { read }
-            case .error(.cut(offset)) {
+            case .value(read): { read };
+            case .error(.cut(offset)): {
                 log.warn(
                     "the end of the recording is missing or was not written whole",
                     .{ path, offset, crossings = recording.entries.items.count },
                 );
                 break;
-            }
-            case .error(broken) { return .error(replay_error(broken)); }
+            };
+            case .error(broken): { return .error(replay_error(broken)); };
         };
         reader.bytes = part;
         reader.start = from + PART_HEAD_BYTES;
@@ -1502,8 +1502,8 @@ pub const replay_start := fn(path: String) -> Result(void, ReplayError) {
 
 const replay_error := fn(broken: Broken) -> ReplayError {
     return switch broken {
-        case .damaged(offset), .cut(offset) { .damaged(offset) }
-        case .out_of_memory { .out_of_memory }
+        case .damaged(offset), .cut(offset): { .damaged(offset) };
+        case .out_of_memory: { .out_of_memory };
     };
 };
 

@@ -120,21 +120,21 @@ pub const read := fn(
         found = context.platform.secret_read(key, bytes);
     }
     return switch found {
-        case .error(failure) { .error(refused(key, failure)) }
-        case .value(.none) { .error(.not_found) }
-        case .value(.some(count)) {
+        case .error(failure): { .error(refused(key, failure)) };
+        case .value(.none): { .error(.not_found) };
+        case .value(.some(count)): {
             if count > SECRET_BYTES_MAX {
                 return .error(.invalid_secret(count));
             }
             switch text.from_utf8(bytes[..count]) {
-                case .value(whole) { .value(.{ text = whole }) }
-                case .error(_) {
+                case .value(whole): { .value(.{ text = whole }) };
+                case .error(_): {
                     // Nobody will take it out of the caller's memory.
                     secrets.wipe(bytes);
                     .error(.not_utf8)
-                }
+                };
             }
-        }
+        };
     };
 };
 

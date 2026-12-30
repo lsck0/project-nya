@@ -149,8 +149,8 @@ pub const Visibility.crossed := fn(
     }
     // What is taken and given back is so by exchanges that cross on their own.
     let is_memory := switch crossing.kind {
-        case .load, .store, .change, .compare_exchange, .compare_exchange_weak { true }
-        case .fence, .lock, .attempt, .locked, .refused, .unlock { false }
+        case .load, .store, .change, .compare_exchange, .compare_exchange_weak: { true };
+        case .fence, .lock, .attempt, .locked, .refused, .unlock: { false };
     };
     if crossing.address == 0 or not is_memory {
         return false;

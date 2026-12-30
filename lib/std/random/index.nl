@@ -86,12 +86,12 @@ pub const Seed.parse := fn(written: String) -> Result(Seed, text.Unexpected) {
     let mut seed: Seed = .{ words = .{ 0, 0, 0, 0 } };
     let .some(digits) := text.strip_prefix(written, "0x") else {
         return switch u64.parse(written) {
-            case .value(word) { .value(.{ words = .{ word, 0, 0, 0 } }) }
-            case .error(.invalid(offset)) { .error(.{ offset, expected = "a digit" }) }
-            case .error(.empty) { .error(.{ offset = 0, expected = "a number, or 0x and hexadecimal digits" }) }
-            case .error(.overflow) { .error(
+            case .value(word): { .value(.{ words = .{ word, 0, 0, 0 } }) };
+            case .error(.invalid(offset)): { .error(.{ offset, expected = "a digit" }) };
+            case .error(.empty): { .error(.{ offset = 0, expected = "a number, or 0x and hexadecimal digits" }) };
+            case .error(.overflow): { .error(
                 .{ offset = 0, expected = "a number below 2^64, or 0x before the digits" },
-            ) }
+            ) };
         };
     };
     if digits.count == 0 or digits.count > SEED_DIGITS_MAX {
@@ -161,8 +161,8 @@ requires K: Hashable
     let seed_words: u64[KEY_WORDS] = .{ words[8], words[9], words[10], words[11] };
     let named := name.or(generator.name);
     return switch generator.source {
-        case .chacha8(_) { create(.{ seed_words, name = named }) }
-        case .nyangine(_) { create_nyangine(.{ seed_words, name = named }) }
+        case .chacha8(_): { create(.{ seed_words, name = named }) };
+        case .nyangine(_): { create_nyangine(.{ seed_words, name = named }) };
     };
 };
 
@@ -186,12 +186,12 @@ pub const Generator.state := fn(generator: *Generator) -> State {
         seed = generator.seed,
         draws = generator.draws,
         position = switch generator.source {
-            case .chacha8(source) {
+            case .chacha8(source): {
                 // A generator that has drawn nothing is at the start of its first block.
                 let cursor := if source.cursor == WORDS_UNFILLED { 0 } else { source.cursor };
                 .chacha8(.{ key = source.key, block_index = source.block_index, cursor })
-            }
-            case .nyangine(source) { .nyangine(source) }
+            };
+            case .nyangine(source): { .nyangine(source) };
         },
     };
 };
@@ -201,7 +201,7 @@ pub const Generator.state := fn(generator: *Generator) -> State {
 /// Fails on a position no generator reaches, which a state read from a file may hold.
 pub const Generator.restore := fn(generator: *mut Generator, state: State) -> Result(void, union { invalid_state; }) {
     let source: Source = switch state.position {
-        case .chacha8(position) {
+        case .chacha8(position): {
             if position.block_index >= BLOCKS_PER_KEY or position.cursor > words_in(position.block_index) {
                 return .error(.invalid_state);
             }
@@ -213,8 +213,8 @@ pub const Generator.restore := fn(generator: *mut Generator, state: State) -> Re
                     words = chacha8_block(position.key, position.block_index),
                 },
             )
-        }
-        case .nyangine(position) { .nyangine(position) }
+        };
+        case .nyangine(position): { .nyangine(position) };
     };
     generator.seed = state.seed;
     generator.draws = state.draws;
@@ -244,12 +244,12 @@ pub const Generator.format := fn(
     let seed := generator.seed;
     out.write(generator.name)!;
     switch generator.source {
-        case .chacha8(_) {
+        case .chacha8(_): {
             out.write(f" seed {Seed.{ words = seed }}")!;
-        }
-        case .nyangine(_) {
+        };
+        case .nyangine(_): {
             out.write(f" nyangine seed 0x{seed[0]:0>16x}{seed[1]:0>16x}{seed[2]:0>16x}{seed[3]:0>16x}")!;
-        }
+        };
     }
     out.write(f", {generator.draws} draws")!;
 };
@@ -275,7 +275,7 @@ const Generator.count := fn(generator: *mut Generator, words: u64) {
 const Generator.word := fn(generator: *mut Generator) -> u64 {
     generator.count(1);
     return switch &mut generator.source {
-        case .chacha8(source) {
+        case .chacha8(source): {
             if source.cursor >= words_in(source.block_index) {
                 if source.cursor == WORDS_UNFILLED {
                     source.fill();
@@ -287,8 +287,8 @@ const Generator.word := fn(generator: *mut Generator) -> u64 {
             let word := source.words[source.cursor];
             source.cursor += 1;
             word
-        }
-        case .nyangine(source) { source.next() }
+        };
+        case .nyangine(source): { source.next() };
     };
 };
 
@@ -524,12 +524,12 @@ pub const WeightedTable.create := fn(
 requires T: Float
 {
     let total := switch weights_total(weights) {
-        case .value(summed) { summed }
-        case .error(invalid) { return .error(.weights(invalid)); }
+        case .value(summed): { summed };
+        case .error(invalid): { return .error(.weights(invalid)); };
     };
     let sums := switch memory.push_uninitialized(f64, weights.count, site) {
-        case .value(pushed) { pushed }
-        case .error(.out_of_memory) { return .error(.out_of_memory); }
+        case .value(pushed): { pushed };
+        case .error(.out_of_memory): { return .error(.out_of_memory); };
     };
     let mut reached: f64 = 0.0;
     let mut last: u64 = 0;
@@ -588,34 +588,34 @@ pub const DistributionError := union {
 /// Whether `sample` can draw from it. One read from a file is checked with this first; `sample` traps on the rest.
 pub const Distribution.check := fn(distribution: Distribution) -> Result(void, DistributionError) {
     switch distribution {
-        case .uniform(range) {
+        case .uniform(range): {
             if not math.is_finite(range.maximum - range.minimum) {
                 return .error(.not_finite);
             }
             if range.minimum > range.maximum {
                 return .error(.inverted);
             }
-        }
-        case .normal(bell) {
+        };
+        case .normal(bell): {
             if not math.is_finite(bell.mean) or not math.is_finite(bell.deviation) {
                 return .error(.not_finite);
             }
             if bell.deviation <= 0.0 {
                 return .error(.not_positive);
             }
-        }
-        case .exponential(waiting) { mean_check(waiting.mean)!; }
-        case .poisson(events) { mean_check(events.mean)!; }
-        case .binomial(tries) {
+        };
+        case .exponential(waiting): { mean_check(waiting.mean)!; };
+        case .poisson(events): { mean_check(events.mean)!; };
+        case .binomial(tries): {
             if not (tries.probability >= 0.0 and tries.probability <= 1.0) {
                 return .error(.not_a_probability);
             }
-        }
-        case .geometric(tries) {
+        };
+        case .geometric(tries): {
             if not (tries.probability > 0.0 and tries.probability <= 1.0) {
                 return .error(.not_a_probability);
             }
-        }
+        };
     }
 };
 
@@ -634,21 +634,21 @@ pub const Generator.sample := fn(generator: *mut Generator, distribution: Distri
 requires distribution.check() is .value
 {
     return switch distribution {
-        case .uniform(range) { range.minimum + generator.closed() * (range.maximum - range.minimum) }
+        case .uniform(range): { range.minimum + generator.closed() * (range.maximum - range.minimum) };
         // Box and Muller's, whose second draw is not kept: a kept one would be state no seed shows.
-        case .normal(bell) {
+        case .normal(bell): {
             let radius := math.sqrt(-2.0 * math.ln(generator.open()));
             radius * math.cos(math.tau * generator.closed()) * bell.deviation + bell.mean
-        }
-        case .exponential(waiting) {
+        };
+        case .exponential(waiting): {
             let wait := -math.ln(1.0 - generator.open());
             let rate := 1.0 / waiting.mean;
             // The rate is the C's way, and infinite for a mean next to zero.
             if math.is_finite(rate) { wait / rate } else { wait * waiting.mean }
-        }
-        case .poisson(events) { generator.poisson(events.mean) }
-        case .binomial(tries) { generator.binomial(tries.count, tries.probability) }
-        case .geometric(tries) { generator.tries_until(tries.probability) }
+        };
+        case .poisson(events): { generator.poisson(events.mean) };
+        case .binomial(tries): { generator.binomial(tries.count, tries.probability) };
+        case .geometric(tries): { generator.tries_until(tries.probability) };
     };
 };
 

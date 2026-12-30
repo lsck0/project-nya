@@ -581,8 +581,8 @@ const main := fn(builder: *mut build.Builder) {
     let game := build.add_executable(builder, .{ name = "game", root = "src/main.nl" });
     for message in build.messages(builder, game) {
         switch message {
-            case .linked(artifact) { build.copy_file(builder, artifact.path, "dist/game"); }
-            case _ {}
+            case .linked(artifact): { build.copy_file(builder, artifact.path, "dist/game"); };
+            case _: {};
         }
     }
 };
@@ -618,9 +618,9 @@ const main := fn(builder: *mut build.Builder) {
     let wanted: build.Subscription = .{ kinds = .{ .checked, .linked } };
     for message in build.messages(builder, game, wanted) {
         switch message {
-            case .checked {}
-            case .linked(artifact) { build.copy_file(builder, artifact.path, "dist/game"); }
-            case _ {}
+            case .checked: {};
+            case .linked(artifact): { build.copy_file(builder, artifact.path, "dist/game"); };
+            case _: {};
         }
     }
 };
@@ -656,12 +656,12 @@ const main := fn(builder: *mut build.Builder) {
     let wanted: build.Subscription = .{ kinds = .{ .file } };
     for message in build.messages(builder, game, wanted) {
         switch message {
-            case .file(file) {
+            case .file(file): {
                 if text.ends_with(file.path, "src/main.nl") {
                     build.report(builder, meta.Diagnostic.error(file.span, "edited by hand"));
                 }
-            }
-            case _ {}
+            };
+            case _: {};
         }
     }
 };
@@ -993,8 +993,8 @@ const lift := fn(M: fn(T: type) -> type, A: type) -> type {
 const main := fn() {
     let bound: lift(Option, u32) = 3;
     switch bound {
-        case .some(value) { io.println(f"some {value}"); }
-        case .none { io.println("none"); }
+        case .some(value): { io.println(f"some {value}"); };
+        case .none: { io.println("none"); };
     }
 };
 ```
@@ -1267,8 +1267,8 @@ const Validated := union(T: type) {
 
 const Validated.(_!) := fn(checked: Validated($T)) -> Branch(T, String) {
     return switch checked {
-        case .valid(value) { .proceed(value) }
-        case .invalid(reason) { .stop(reason) }
+        case .valid(value): { .proceed(value) };
+        case .invalid(reason): { .stop(reason) };
     };
 };
 
@@ -1289,8 +1289,8 @@ const ages_sum := fn(first: u32, second: u32) -> Validated(u32) {
 
 const report := fn(checked: Validated(u32)) {
     switch checked {
-        case .valid(total) { io.println(f"sum {total}"); }
-        case .invalid(reason) { io.println(f"invalid: {reason}"); }
+        case .valid(total): { io.println(f"sum {total}"); };
+        case .invalid(reason): { io.println(f"invalid: {reason}"); };
     }
 };
 
@@ -1393,8 +1393,8 @@ const total := fn(key: u32) -> Result(u32, union { missing; }) {
 
 const report := fn(key: u32) {
     switch total(key) {
-        case .value(sum) { io.println(f"total {sum}"); }
-        case .error(_) { io.println("missing"); }
+        case .value(sum): { io.println(f"total {sum}"); };
+        case .error(_): { io.println("missing"); };
     }
 };
 
@@ -2794,8 +2794,8 @@ const check_slot := fn(slot: u32) -> Result(void, union { out_of_range; }) {
 
 const report := fn(slot: u32) {
     switch check_slot(slot) {
-        case .value(_) { io.println("success"); }
-        case .error(_) { io.println("failure"); }
+        case .value(_): { io.println("success"); };
+        case .error(_): { io.println("failure"); };
     }
 };
 
@@ -2855,19 +2855,19 @@ const Direction := enum u8 {
 
 const Direction.turn_right := fn(direction: Direction) -> Direction {
     return switch direction {
-        case .north { .east }
-        case .east { .south }
-        case .south { .west }
-        case .west { .north }
+        case .north: { .east };
+        case .east: { .south };
+        case .south: { .west };
+        case .west: { .north };
     };
 };
 
 const Direction.label := fn(direction: Direction) -> String {
     return switch direction {
-        case .north { "north" }
-        case .east { "east" }
-        case .south { "south" }
-        case .west { "west" }
+        case .north: { "north" };
+        case .east: { "east" };
+        case .south: { "south" };
+        case .west: { "west" };
     };
 };
 
@@ -2921,8 +2921,8 @@ const Node := struct {
 
 const describe := fn(parent: ?*Node) -> String {
     return switch parent {
-        case .some(node) { node.label }
-        case .none { "root" }
+        case .some(node): { node.label };
+        case .none: { "root" };
     };
 };
 
@@ -2955,8 +2955,8 @@ const io := scope "std/io";
 
 const describe := fn(bound: ?u32) {
     switch bound {
-        case .some(value) { io.println(f"some {value}"); }
-        case .none { io.println("none"); }
+        case .some(value): { io.println(f"some {value}"); };
+        case .none: { io.println("none"); };
     }
 };
 
@@ -3240,8 +3240,8 @@ const main := fn() {
     };
     for item in haul[..] {
         switch pack.add(item) {
-            case .value(_) { io.println(f"took {item.name}"); }
-            case .error(.too_heavy(weight)) { io.println(f"left {item.name} ({weight} kg)"); }
+            case .value(_): { io.println(f"took {item.name}"); };
+            case .error(.too_heavy(weight)): { io.println(f"left {item.name} ({weight} kg)"); };
         }
     }
     _ = pack.add("map", 1);
@@ -3392,7 +3392,7 @@ const main := fn(builder: *mut build.Builder) {
     let game := build.add_executable(builder, .{ name = "game", root = "src/main.nl" });
     for message in build.messages(builder, game) {
         switch message {
-            case _ {}
+            case _: {};
         }
     }
     build.grant(builder, "src/main.nl", .{ "std/terminal" });
@@ -6357,9 +6357,9 @@ const main := fn() {
     let order: Order = .greater;
     io.println(name);
     switch order {
-        case .less { io.println("less"); }
-        case .equal { io.println("equal"); }
-        case .greater { io.println("greater"); }
+        case .less: { io.println("less"); };
+        case .equal: { io.println("equal"); };
+        case .greater: { io.println("greater"); };
     }
 };
 ```
@@ -7907,8 +7907,8 @@ const Direction := union {
 
 const Direction.flip := fn(direction: Direction) -> Direction {
     return switch direction {
-        case .north { .south }
-        case .south { .north }
+        case .north: { .south };
+        case .south: { .north };
     }
 };
 
@@ -7942,12 +7942,12 @@ const Signal := union {
 const main := fn() {
     let signal: Signal = .moved;
     switch signal {
-        case .idle {
+        case .idle: {
             io.println("idle");
-        }
-        case .moved {
+        };
+        case .moved: {
             io.println("moved");
-        }
+        };
     }
     loop limit none {
         io.println("loop");
@@ -8123,17 +8123,17 @@ const build := scope "std/build";
 
 const cycles_read := fn() -> u64 {
     return switch build.target.arch {
-        case .x86_64 {
+        case .x86_64: {
             let (low, high) := asm(.x86_64)[out low: u32 = eax, out high: u32 = edx] { "rdtsc" };
             let high_wide: u64 = high;
             (high_wide << 32) | low
-        }
-        case .aarch64 {
+        };
+        case .aarch64: {
             asm(.aarch64)[out ticks: u64 = x0] { "mrs x0, cntvct_el0" }
-        }
-        case _ {
+        };
+        case _: {
             context.profiler.now()
-        }
+        };
     };
 };
 
@@ -8161,15 +8161,15 @@ const build := scope "std/build";
 const fence := fn() -> b8 {
     let mut fenced: b8 = false;
     switch build.target.arch {
-        case .x86_64 {
+        case .x86_64: {
             asm(.x86_64)[clobber memory] { "mfence" }
             fenced = true;
-        }
-        case .aarch64 {
+        };
+        case .aarch64: {
             asm(.aarch64)[clobber memory] { "dmb ish" }
             fenced = true;
-        }
-        case _ {}
+        };
+        case _: {};
     }
     return fenced;
 };
@@ -8272,8 +8272,8 @@ const Shape := union(T: type) {
 
 const area := fn(shape: Shape(u32)) -> u32 {
     return switch shape {
-        case .circle(radius) { 3 * radius * radius }
-        case .square(side) { side * side }
+        case .circle(radius): { 3 * radius * radius };
+        case .square(side): { side * side };
     };
 };
 
@@ -9052,10 +9052,10 @@ const Choice := union {
 const describe := fn(choice: Choice) -> String {
     let word: String = block:pick {
         switch choice {
-            case .early {
+            case .early: {
                 break pick "early";
-            }
-            case .late {}
+            };
+            case .late: {};
         }
         "late"
     };
@@ -9095,10 +9095,10 @@ const run_checks := fn(mode: Mode) {
     block:checks {
         io.println("check one");
         switch mode {
-            case .quick {
+            case .quick: {
                 break checks;
-            }
-            case .full {}
+            };
+            case .full: {};
         }
         io.println("check two");
     }
@@ -9138,19 +9138,19 @@ const main := fn() {
         row = row + 1;
         loop limit iterations 10 {
             switch row == 1 {
-                case true { continue rows; }
-                case false {}
+                case true: { continue rows; };
+                case false: {};
             }
             switch row == 2 {
-                case true { break; }
-                case false { break rows; }
+                case true: { break; };
+                case false: { break rows; };
             }
         }
         io.println("row 2 ends its inner loop alone");
     }
     switch row == 3 {
-        case true { io.println("left at row 3"); }
-        case false { io.println("left elsewhere"); }
+        case true: { io.println("left at row 3"); };
+        case false: { io.println("left elsewhere"); };
     }
 };
 ```
@@ -9199,12 +9199,12 @@ const first_even := fn(bound: u32) -> u32 {
         loop {
             candidate = candidate + 1;
             switch candidate % 2 == 0 {
-                case true { break search candidate; }
-                case false {}
+                case true: { break search candidate; };
+                case false: {};
             }
             switch candidate > bound {
-                case true { break search 0; }
-                case false {}
+                case true: { break search 0; };
+                case false: {};
             }
         }
     };
@@ -9719,12 +9719,12 @@ const build := scope "std/build";
 
 const fence := fn() -> void {
     return switch build.target.arch {
-        case .x86_64 {
+        case .x86_64: {
             asm(.x86_64)[clobber memory] { "mfence" }
-        }
-        case _ {
+        };
+        case _: {
             .{}
-        }
+        };
     };
 };
 
@@ -11277,28 +11277,28 @@ const main := fn() {
     let a: u8 = 200;
     let b: u8 = 100;
     switch math.add_checked(a, b) {
-        case .value(sum) {
+        case .value(sum): {
             io.println(f"sum {sum}");
-        }
-        case .error(.overflow) {
+        };
+        case .error(.overflow): {
             io.println("add overflows");
-        }
+        };
     }
     switch math.sub_checked(a, b) {
-        case .value(difference) {
+        case .value(difference): {
             io.println(f"difference {difference}");
-        }
-        case .error(.overflow) {
+        };
+        case .error(.overflow): {
             io.println("sub overflows");
-        }
+        };
     }
     switch math.sub_checked(b, a) {
-        case .value(difference) {
+        case .value(difference): {
             io.println(f"difference {difference}");
-        }
-        case .error(.overflow) {
+        };
+        case .error(.overflow): {
             io.println("sub overflows");
-        }
+        };
     }
 };
 ```
@@ -11328,12 +11328,12 @@ const area := fn(width: u32, height: u32) -> Result(u32, union { overflow; }) {
 
 const report := fn(width: u32, height: u32) {
     switch area(width, height) {
-        case .value(value) {
+        case .value(value): {
             io.println(f"area {value}");
-        }
-        case .error(.overflow) {
+        };
+        case .error(.overflow): {
             io.println("too large");
-        }
+        };
     }
 };
 
@@ -13848,9 +13848,9 @@ const Opcode := enum open u32 {
 
 const describe := fn(opcode: Opcode) -> String {
     return switch opcode {
-        case .nop { "nop" }
-        case .halt { "halt" }
-        case _ { "unknown" }
+        case .nop: { "nop" };
+        case .halt: { "halt" };
+        case _: { "unknown" };
     };
 };
 
@@ -13938,10 +13938,10 @@ const DIRECTION_COUNT := meta.values(Direction).count;
 
 const name_of := fn(direction: Direction) -> String {
     return switch direction {
-        case .north { "north" }
-        case .east { "east" }
-        case .south { "south" }
-        case .west { "west" }
+        case .north: { "north" };
+        case .east: { "east" };
+        case .south: { "south" };
+        case .west: { "west" };
     };
 };
 
@@ -14074,11 +14074,11 @@ const Shape := union {
 
 const Shape.kind_name := fn(shape: Shape) -> String {
     return switch shape {
-        case .circle(.{ radius }) if radius < 1 { "dot" }
-        case .circle(_) { "circle" }
-        case .rectangle(.{ width, height }) if width == height { "square" }
-        case .rectangle(_), .triangle(_) { "polygon" }
-        case .point { "point" }
+        case .circle(.{ radius }) if radius < 1: { "dot" };
+        case .circle(_): { "circle" };
+        case .rectangle(.{ width, height }) if width == height: { "square" };
+        case .rectangle(_), .triangle(_): { "polygon" };
+        case .point: { "point" };
     };
 };
 
@@ -14171,20 +14171,20 @@ const parse_digit := fn(byte: u8) -> Result(u8, union { not_a_digit; }) {
 
 const main := fn() {
     switch halve(8) {
-        case .some(half) { assert half == 4; io.println("8 halves"); }
-        case .none { io.println("8 is odd"); }
+        case .some(half): { assert half == 4; io.println("8 halves"); };
+        case .none: { io.println("8 is odd"); };
     }
     switch halve(7) {
-        case .some(_) { io.println("7 halves"); }
-        case .none { io.println("7 is odd"); }
+        case .some(_): { io.println("7 halves"); };
+        case .none: { io.println("7 is odd"); };
     }
     switch parse_digit(55) {
-        case .value(digit) { assert digit == 7; io.println("digit"); }
-        case .error(.not_a_digit) { io.println("not a digit"); }
+        case .value(digit): { assert digit == 7; io.println("digit"); };
+        case .error(.not_a_digit): { io.println("not a digit"); };
     }
     switch parse_digit(65) {
-        case .value(_) { io.println("digit"); }
-        case .error(.not_a_digit) { io.println("not a digit"); }
+        case .value(_): { io.println("digit"); };
+        case .error(.not_a_digit): { io.println("not a digit"); };
     }
 };
 ```
@@ -14242,9 +14242,9 @@ const Either := union(L: type, R: type) {
 
 const describe := fn(value: Either(u32, String)) -> String {
     return switch value {
-        case .left(number) if number > 9 { "big number" }
-        case .left(_) { "small number" }
-        case .right(name) { name }
+        case .left(number) if number > 9: { "big number" };
+        case .left(_): { "small number" };
+        case .right(name): { name };
     };
 };
 
@@ -14285,9 +14285,9 @@ const main := fn() {
     let value := always()!;
     assert value == 7;
     switch always() {
-        case .value(again) {
+        case .value(again): {
             assert again == 7;
-        }
+        };
     }
     io.println("ok");
 };
@@ -14321,10 +14321,10 @@ const finish := fn() -> Outcome {
 
 const main := fn() {
     switch finish() {
-        case .done(count) {
+        case .done(count): {
             assert count == 3;
             io.println("done");
-        }
+        };
     }
 };
 ```
@@ -14355,8 +14355,8 @@ const finish := fn() -> Outcome {
 
 const main := fn() {
     switch finish() {
-        case .done(_) {}
-        case .never(_) {}
+        case .done(_): {};
+        case .never(_): {};
     }
 };
 ```
@@ -14380,8 +14380,8 @@ const io := scope "std/io";
 
 const unwrap_or := fn(result: Result(u32, $E), fallback: u32) -> u32 {
     return switch result {
-        case .value(value) { value }
-        case .error(_) { fallback }
+        case .value(value): { value };
+        case .error(_): { fallback };
     };
 };
 
@@ -14430,10 +14430,10 @@ const Expr := union {
 
 const evaluate := fn(expr: *Expr) -> f64 {
     return switch expr {
-        case .number(value) { value }
-        case .negate(inner) { -evaluate(inner) }
-        case .add(.{ left, right }) { evaluate(left) + evaluate(right) }
-        case .multiply(.{ left, right }) { evaluate(left) * evaluate(right) }
+        case .number(value): { value };
+        case .negate(inner): { -evaluate(inner) };
+        case .add(.{ left, right }): { evaluate(left) + evaluate(right) };
+        case .multiply(.{ left, right }): { evaluate(left) * evaluate(right) };
     };
 };
 
@@ -14879,9 +14879,9 @@ const load := fn(found: b8) -> Result(u32, union { missing; denied; }) {
 
 const report := fn(result: Result(u32, union { denied; missing; })) {
     switch result {
-        case .value(_) { io.println("loaded"); }
-        case .error(.missing) { io.println("missing"); }
-        case .error(.denied) { io.println("denied"); }
+        case .value(_): { io.println("loaded"); };
+        case .error(.missing): { io.println("missing"); };
+        case .error(.denied): { io.println("denied"); };
     }
 };
 
@@ -15027,10 +15027,10 @@ const SCORE_MAX: u8 = 10;
 
 const score_grade := fn(score: u8) -> String {
     return switch score {
-        case 0 { "none" }
-        case 1..5 { "low" }
-        case 5..=SCORE_MAX { "high" }
-        case _ { "out of range" }
+        case 0: { "none" };
+        case 1..5: { "low" };
+        case 5..=SCORE_MAX: { "high" };
+        case _: { "out of range" };
     };
 };
 
@@ -15072,20 +15072,20 @@ const QUIT := "quit";
 
 const classify := fn(character: char) -> String {
     return switch character {
-        case 'a'..='z' { "lower" }
-        case 'A'..='Z' { "upper" }
-        case '0'..='9' { "digit" }
-        case ' ' { "space" }
-        case _ { "other" }
+        case 'a'..='z': { "lower" };
+        case 'A'..='Z': { "upper" };
+        case '0'..='9': { "digit" };
+        case ' ': { "space" };
+        case _: { "other" };
     };
 };
 
 const command_of := fn(word: String) -> u8 {
     return switch word {
-        case "north" { 1 }
-        case "south" { 2 }
-        case QUIT { 9 }
-        case _ { 0 }
+        case "north": { 1 };
+        case "south": { 2 };
+        case QUIT: { 9 };
+        case _: { 0 };
     };
 };
 
@@ -15127,8 +15127,8 @@ const ORIGIN: Point = .{ x = 0, y = 0 };
 
 const describe := fn(point: Point) -> String {
     return switch point {
-        case ORIGIN { "origin" }
-        case _ { "elsewhere" }
+        case ORIGIN: { "origin" };
+        case _: { "elsewhere" };
     };
 };
 
@@ -15157,16 +15157,16 @@ const ORIGIN: Point = .{ x = 0, y = 0 };
 
 const describe := fn(point: Point) -> String {
     return switch point {
-        case p if p == ORIGIN { "origin" }
-        case _ { "elsewhere" }
+        case p if p == ORIGIN: { "origin" };
+        case _: { "elsewhere" };
     };
 };
 
 const sign_name := fn(value: f32) -> String {
     return switch value {
-        case v if v == 0.0 { "zero" }
-        case v if v < 0.0 { "negative" }
-        case _ { "positive" }
+        case v if v == 0.0: { "zero" };
+        case v if v < 0.0: { "negative" };
+        case _: { "positive" };
     };
 };
 
@@ -15205,15 +15205,15 @@ scope main;
 
 const sign_name := fn(value: f32) -> String {
     return switch value {
-        case 0.0 { "zero" }
-        case _ { "nonzero" }
+        case 0.0: { "zero" };
+        case _: { "nonzero" };
     };
 };
 
 const unit_name := fn(value: f64) -> String {
     return switch value {
-        case 0.0..1.0 { "unit" }
-        case _ { "outside" }
+        case 0.0..1.0: { "unit" };
+        case _: { "outside" };
     };
 };
 
@@ -15246,10 +15246,10 @@ const Entity := struct {
 
 const status := fn(entity: Entity) -> String {
     return switch entity {
-        case .{ health = 0, .. } { "dead" }
-        case .{ health, armor = 0, .. } if health < 10 { "fragile" }
-        case .{ name as label, health, armor } if health > 100 and armor > 0 { label }
-        case _ { "fine" }
+        case .{ health = 0, .. }: { "dead" };
+        case .{ health, armor = 0, .. } if health < 10: { "fragile" };
+        case .{ name as label, health, armor } if health > 100 and armor > 0: { label };
+        case _: { "fine" };
     };
 };
 
@@ -15291,8 +15291,8 @@ const Entity := struct {
 
 const status := fn(entity: Entity) -> String {
     return switch entity {
-        case .{ health = 0 } { "dead" }
-        case _ { "alive" }
+        case .{ health = 0 }: { "dead" };
+        case _: { "alive" };
     };
 };
 
@@ -15324,8 +15324,8 @@ const Reading := union {
 
 const raw := fn(reading: Reading) -> s32 {
     return switch reading {
-        case .celsius(value), .kelvin(value) { value }
-        case .missing { 0 }
+        case .celsius(value), .kelvin(value): { value };
+        case .missing: { 0 };
     };
 };
 
@@ -15362,7 +15362,7 @@ const Reading := union {
 
 const describe := fn(reading: Reading) -> u8 {
     return switch reading {
-        case .celsius(value), .label(value) { 1 }
+        case .celsius(value), .label(value): { 1 };
     };
 };
 
@@ -15391,7 +15391,7 @@ const Reference := union {
 
 const value_of := fn(reference: Reference) -> u32 {
     return switch reference {
-        case .read(pointer), .write(pointer) { *pointer }
+        case .read(pointer), .write(pointer): { *pointer };
     };
 };
 
@@ -15420,7 +15420,7 @@ const Reading := union {
 
 const raw := fn(reading: Reading) -> s32 {
     return switch reading {
-        case .celsius(value), .missing { value }
+        case .celsius(value), .missing: { value };
     };
 };
 
@@ -15431,7 +15431,7 @@ exit: 1
 stdout:
 stderr:
 diagnostics:
-- error main.nl:10:42
+- error main.nl:10:43
 ```
 
 ### Tuple patterns
@@ -15446,10 +15446,10 @@ const io := scope "std/io";
 
 const place := fn(x: s32, y: s32) -> String {
     return switch (x, y) {
-        case (0, 0) { "origin" }
-        case (0, _) { "on the y axis" }
-        case (_, 0) { "on the x axis" }
-        case _ { "in the plane" }
+        case (0, 0): { "origin" };
+        case (0, _): { "on the y axis" };
+        case (_, 0): { "on the x axis" };
+        case _: { "in the plane" };
     };
 };
 
@@ -15675,14 +15675,14 @@ const Shape := union {
 const main := fn() {
     let mut wheel: Shape = .circle(.{ radius = 2 });
     switch &mut wheel {
-        case .circle(circle) {
+        case .circle(circle): {
             circle.radius *= 2;
-        }
-        case _ {}
+        };
+        case _: {};
     }
     switch wheel {
-        case .circle(.{ radius }) if radius == 4.0 { io.println("radius 4"); }
-        case _ { io.println("other"); }
+        case .circle(.{ radius }) if radius == 4.0: { io.println("radius 4"); };
+        case _: { io.println("other"); };
     }
 };
 ```
@@ -15711,9 +15711,9 @@ const Expr := union {
 
 const describe := fn(expr: *Expr) -> String {
     return switch expr {
-        case .negate(.negate(_)) { "double negation" }
-        case .negate(.number(_)) { "negative literal" }
-        case .number(_) { "literal" }
+        case .negate(.negate(_)): { "double negation" };
+        case .negate(.number(_)): { "negative literal" };
+        case .number(_): { "literal" };
     };
 };
 
@@ -15781,8 +15781,8 @@ const io := scope "std/io";
 const classify := fn(value: s32) -> String {
     let span := 10..20;
     return switch value {
-        case n if n in span { "in span" }
-        case _ { "outside" }
+        case n if n in span: { "in span" };
+        case _: { "outside" };
     };
 };
 
@@ -15881,9 +15881,9 @@ const Direction := enum u8 { north; east; south; west; };
 
 const turn := fn(direction: Direction) -> Direction {
     return switch direction {
-        case .north { .east }
-        case .east { .south }
-        case .south { .west }
+        case .north: { .east };
+        case .east: { .south };
+        case .south: { .west };
     };
 };
 
@@ -15909,17 +15909,17 @@ const Direction := enum u8 { north; east; };
 
 const name_of := fn(direction: Direction) -> String {
     return switch direction {
-        case .north { "north" }
-        case .east { "east" }
-        case .north { "again" }
+        case .north: { "north" };
+        case .east: { "east" };
+        case .north: { "again" };
     };
 };
 
 const size_of_count := fn(count: u8) -> String {
     return switch count {
-        case 1..5 { "few" }
-        case 3 { "three" }
-        case _ { "other" }
+        case 1..5: { "few" };
+        case 3: { "three" };
+        case _: { "other" };
     };
 };
 
@@ -15944,8 +15944,8 @@ scope main;
 
 const half_name := fn(count: u8) -> String {
     return switch count {
-        case 0..=127 { "low" }
-        case 128..=255 { "high" }
+        case 0..=127: { "low" };
+        case 128..=255: { "high" };
     };
 };
 
@@ -15969,9 +15969,9 @@ scope main;
 
 const half_name := fn(count: u8) -> String {
     return switch count {
-        case 0..=127 { "low" }
-        case 128..=255 { "high" }
-        case _ { "never" }
+        case 0..=127: { "low" };
+        case 128..=255: { "high" };
+        case _: { "never" };
     };
 };
 
@@ -15996,9 +15996,9 @@ scope main;
 
 const name_of := fn(count: u32) -> String {
     return switch count {
-        case 0 { "zero" }
-        case _ { "some" }
-        case _ { "more" }
+        case 0: { "zero" };
+        case _: { "some" };
+        case _: { "more" };
     };
 };
 
@@ -16022,7 +16022,7 @@ scope main;
 
 const name_of := fn(count: u32) -> String {
     return switch count {
-        case 0 { "zero" }
+        case 0: { "zero" };
         default { "some" }
     };
 };
@@ -16049,8 +16049,8 @@ const io := scope "std/io";
 
 const label := fn(open: b8) -> String {
     return switch open {
-        case true { "open" }
-        case false { "closed" }
+        case true: { "open" };
+        case false: { "closed" };
     };
 };
 
@@ -16080,10 +16080,10 @@ const Direction := enum u8 { north; east; south; west; };
 
 const name_of := fn(direction: ?Direction) -> String {
     return switch direction {
-        case .some(.north) { "north" }
-        case .some(.east) { "east" }
-        case .some(.south) { "south" }
-        case .none { "nowhere" }
+        case .some(.north): { "north" };
+        case .some(.east): { "east" };
+        case .some(.south): { "south" };
+        case .none: { "nowhere" };
     };
 };
 
@@ -16107,8 +16107,8 @@ scope main;
 
 const name_of := fn(found: ?u32) -> String {
     return switch found {
-        case .some(v) if v > 3 { "many" }
-        case .none { "none" }
+        case .some(v) if v > 3: { "many" };
+        case .none: { "none" };
     };
 };
 
@@ -16134,9 +16134,9 @@ const io := scope "std/io";
 
 const size_name := fn(count: u32) -> String {
     return switch count {
-        case n if n > 5 { "big" }
-        case 7 { "seven" }
-        case _ { "small" }
+        case n if n > 5: { "big" };
+        case 7: { "seven" };
+        case _: { "small" };
     };
 };
 
@@ -16169,15 +16169,15 @@ const Opcode := enum open u8 {
 
 const opcode_name := fn(opcode: Opcode) -> String {
     return switch opcode {
-        case .nop { "nop" }
-        case .halt { "halt" }
+        case .nop: { "nop" };
+        case .halt: { "halt" };
     };
 };
 
 const command_of := fn(word: String) -> u8 {
     return switch word {
-        case "north" { 1 }
-        case "south" { 2 }
+        case "north": { 1 };
+        case "south": { 2 };
     };
 };
 
@@ -16209,9 +16209,9 @@ const Service := struct {
 
 const describe := fn(found: ?Service) -> String {
     return switch found {
-        case .some(entry) if let .some(port) := entry.port and port > 1024 { "user service" }
-        case .some(_) { "system service" }
-        case .none { "nothing" }
+        case .some(entry) if let .some(port) := entry.port and port > 1024: { "user service" };
+        case .some(_): { "system service" };
+        case .none: { "nothing" };
     };
 };
 
@@ -16380,17 +16380,17 @@ const Rarity := enum u8 {
 
 const Rarity.multiplier := fn(rarity: Rarity) -> u32 {
     return switch rarity {
-        case .common { 1 }
-        case .rare { 5 }
-        case .legendary { 50 }
+        case .common: { 1 };
+        case .rare: { 5 };
+        case .legendary: { 50 };
     };
 };
 
 const Rarity.label := fn(rarity: Rarity) -> String {
     return switch rarity {
-        case .common { "common" }
-        case .rare { "rare" }
-        case .legendary { "legendary" }
+        case .common: { "common" };
+        case .rare: { "rare" };
+        case .legendary: { "legendary" };
     };
 };
 
@@ -16415,12 +16415,12 @@ const stock_value := fn(items: Slice(*Item)) -> Result(u64, union { overflow; })
 
 const report := fn(items: Slice(*Item)) {
     switch stock_value(items) {
-        case .value(total) {
+        case .value(total): {
             io.println(f"stock value: {total}");
-        }
-        case .error(.overflow) {
+        };
+        case .error(.overflow): {
             io.println("stock value overflows");
-        }
+        };
     }
 };
 
@@ -16764,8 +16764,8 @@ const Validated := union(T: type) {
 
 const Validated.(_!) := fn(checked: Validated($T)) -> Branch(T, String) {
     return switch checked {
-        case .valid(value) { .proceed(value) }
-        case .invalid(reason) { .stop(reason) }
+        case .valid(value): { .proceed(value) };
+        case .invalid(reason): { .stop(reason) };
     };
 };
 
@@ -16789,8 +16789,8 @@ const ages_sum := fn(first: u32, second: u32) -> Validated(u32) {
 
 const show := fn(checked: Validated(u32)) {
     switch checked {
-        case .valid(total) { io.println(f"sum {total}"); }
-        case .invalid(reason) { io.println(f"invalid: {reason}"); }
+        case .valid(total): { io.println(f"sum {total}"); };
+        case .invalid(reason): { io.println(f"invalid: {reason}"); };
     }
 };
 
@@ -16828,8 +16828,8 @@ const Validated := union(T: type) {
 
 const Validated.(_!) := fn(checked: Validated($T)) -> Branch(T, String) {
     return switch checked {
-        case .valid(value) { .proceed(value) }
-        case .invalid(reason) { .stop(reason) }
+        case .valid(value): { .proceed(value) };
+        case .invalid(reason): { .stop(reason) };
     };
 };
 
@@ -16862,9 +16862,9 @@ const ticket := fn(age: ?u32) -> Outcome(u32) {
 
 const show := fn(outcome: Outcome(u32)) {
     switch outcome {
-        case .done(price) { io.println(f"price {price}"); }
-        case .skipped { io.println("skipped"); }
-        case .refused(reason) { io.println(f"refused: {reason}"); }
+        case .done(price): { io.println(f"price {price}"); };
+        case .skipped: { io.println("skipped"); };
+        case .refused(reason): { io.println(f"refused: {reason}"); };
     }
 };
 
@@ -16900,8 +16900,8 @@ const Validated := union(T: type) {
 
 const Validated.(_!) := fn(checked: Validated($T)) -> Branch(T, String) {
     return switch checked {
-        case .valid(value) { .proceed(value) }
-        case .invalid(reason) { .stop(reason) }
+        case .valid(value): { .proceed(value) };
+        case .invalid(reason): { .stop(reason) };
     };
 };
 
@@ -17152,8 +17152,8 @@ const io := scope "std/io";
 
 const describe := fn(value: ?u32) {
     switch value {
-        case .some(number) { io.println(f"some {number}"); }
-        case .none { io.println("none"); }
+        case .some(number): { io.println(f"some {number}"); };
+        case .none: { io.println("none"); };
     }
 };
 
@@ -17226,8 +17226,8 @@ const main := fn() {
     let long: Option(u32) = short;
     let back: ?u32 = long;
     switch back {
-        case .some(number) { io.println(f"same {number}"); }
-        case .none { io.println("lost"); }
+        case .some(number): { io.println(f"same {number}"); };
+        case .none: { io.println("lost"); };
     }
 };
 ```
@@ -17600,8 +17600,8 @@ const bump := fn(start: u32) -> ?u32 {
 
 const show := fn(result: ?u32) {
     switch result {
-        case .some(value) { io.println(f"{value}"); }
-        case .none { io.println("none"); }
+        case .some(value): { io.println(f"{value}"); };
+        case .none: { io.println("none"); };
     }
 };
 
@@ -17701,9 +17701,9 @@ const io := scope "std/io";
 
 const port_of := fn(name: String) -> ?u32 {
     return switch name {
-        case "http" { 80 }
-        case "https" { 443 }
-        case _ { .none }
+        case "http": { 80 };
+        case "https": { 443 };
+        case _: { .none };
     };
 };
 
@@ -17713,8 +17713,8 @@ const port_required := fn(name: String) -> Result(u32, union { missing; }) {
 
 const show := fn(name: String) {
     switch port_required(name) {
-        case .value(port) { io.println(f"{name} {port}"); }
-        case .error(.missing) { io.println(f"{name} missing"); }
+        case .value(port): { io.println(f"{name} {port}"); };
+        case .error(.missing): { io.println(f"{name} missing"); };
     }
 };
 
@@ -17813,8 +17813,8 @@ const door_lookup := fn(room: u32) -> Lookup(u32) {
 
 const show := fn(lookup: Lookup(u32)) {
     switch lookup {
-        case .found(door) { io.println(f"found {door}"); }
-        case .missing { io.println("missing"); }
+        case .found(door): { io.println(f"found {door}"); };
+        case .missing: { io.println("missing"); };
     }
 };
 
@@ -17864,9 +17864,9 @@ const number_parse := fn(digits: String) -> Result(u32, union { empty; not_a_dig
 
 const report := fn(digits: String) {
     switch number_parse(digits) {
-        case .value(number) { io.println(f"value {number}"); }
-        case .error(.empty) { io.println("empty"); }
-        case .error(.not_a_digit(byte)) { io.println(f"not a digit {byte}"); }
+        case .value(number): { io.println(f"value {number}"); };
+        case .error(.empty): { io.println("empty"); };
+        case .error(.not_a_digit(byte)): { io.println(f"not a digit {byte}"); };
     }
 };
 
@@ -17954,8 +17954,8 @@ const take := fn(bag: *mut Bag) -> Result(void, union { empty; }) {
 
 const try_take := fn(bag: *mut Bag) {
     switch take(bag) {
-        case .value(_) { io.println("took one"); }
-        case .error(.empty) { io.println("bag empty"); }
+        case .value(_): { io.println("took one"); };
+        case .error(.empty): { io.println("bag empty"); };
     }
 };
 
@@ -17997,8 +17997,8 @@ const halve_logged := fn(value: u32) -> Result(u32, union { odd: u32; }) {
 
 const main := fn() {
     switch halve_logged(9) {
-        case .value(half) { io.println(f"half {half}"); }
-        case .error(.odd(odd)) { io.println(f"odd {odd}"); }
+        case .value(half): { io.println(f"half {half}"); };
+        case .error(.odd(odd)): { io.println(f"odd {odd}"); };
     }
 };
 ```
@@ -18112,9 +18112,9 @@ const area_of := fn(width: String, height: String) -> Result(u32, union { empty;
 
 const show := fn(width: String, height: String) {
     switch area_of(width, height) {
-        case .value(area) { io.println(f"area {area}"); }
-        case .error(.empty) { io.println("empty"); }
-        case .error(.not_a_digit(byte)) { io.println(f"not a digit {byte}"); }
+        case .value(area): { io.println(f"area {area}"); };
+        case .error(.empty): { io.println("empty"); };
+        case .error(.not_a_digit(byte)): { io.println(f"not a digit {byte}"); };
     }
 };
 
@@ -18159,8 +18159,8 @@ const load := fn(value: u32) -> Result(u32, union { odd: u32; }) {
 
 const show := fn(value: u32) {
     switch load(value) {
-        case .value(half) { io.println(f"got {half}"); }
-        case .error(.odd(odd)) { io.println(f"failed on {odd}"); }
+        case .value(half): { io.println(f"got {half}"); };
+        case .error(.odd(odd)): { io.println(f"failed on {odd}"); };
     }
 };
 
@@ -18351,9 +18351,9 @@ const classify := fn(flag: u32) -> Result(u32, union { beta; alpha; }) {
 
 const show := fn(result: Result(u32, union { alpha; beta; })) {
     switch result {
-        case .value(flag) { io.println(f"flag {flag}"); }
-        case .error(.alpha) { io.println("alpha"); }
-        case .error(.beta) { io.println("beta"); }
+        case .value(flag): { io.println(f"flag {flag}"); };
+        case .error(.alpha): { io.println("alpha"); };
+        case .error(.beta): { io.println("beta"); };
     }
 };
 
@@ -18402,9 +18402,9 @@ const bytes_total := fn(first: String, second: String) -> Result(u32, union { em
 
 const show := fn(first: String, second: String) {
     switch bytes_total(first, second) {
-        case .value(total) { io.println(f"total {total}"); }
-        case .error(.empty) { io.println("empty"); }
-        case .error(.too_large) { io.println("too large"); }
+        case .value(total): { io.println(f"total {total}"); };
+        case .error(.empty): { io.println("empty"); };
+        case .error(.too_large): { io.println("too large"); };
     }
 };
 
@@ -18480,16 +18480,16 @@ const open_door := fn(code: u32) -> Result(u32, union { locked; jammed; }) {
 
 const enter := fn(code: u32) -> Result(u32, union { locked; }) {
     switch open_door(code) {
-        case .value(door) { return door; }
-        case .error(.jammed) { return 99; }
-        case .error(.locked) { return .error(.locked); }
+        case .value(door): { return door; };
+        case .error(.jammed): { return 99; };
+        case .error(.locked): { return .error(.locked); };
     }
 };
 
 const show := fn(code: u32) {
     switch enter(code) {
-        case .value(door) { io.println(f"door {door}"); }
-        case .error(.locked) { io.println("locked"); }
+        case .value(door): { io.println(f"door {door}"); };
+        case .error(.locked): { io.println("locked"); };
     }
 };
 
@@ -18530,8 +18530,8 @@ const open_door := fn(code: u32) -> Result(u32, union { locked; jammed; }) {
 
 const main := fn() {
     switch open_door(3) {
-        case .value(door) { io.println(f"door {door}"); }
-        case .error(.locked) { io.println("locked"); }
+        case .value(door): { io.println(f"door {door}"); };
+        case .error(.locked): { io.println("locked"); };
     }
 };
 ```
@@ -18553,8 +18553,8 @@ const io := scope "std/io";
 
 const describe := fn(failure: union { locked; jammed; }) -> String {
     return switch failure {
-        case .locked { "locked" }
-        case _ { "other" }
+        case .locked: { "locked" };
+        case _: { "other" };
     };
 };
 
@@ -18592,13 +18592,13 @@ const open_door := fn(code: u32) -> Result(u32, union { locked; jammed; }) {
 
 const show := fn(code: u32) {
     switch open_door(code) {
-        case .value(door) { io.println(f"door {door}"); }
-        case .error(failure) {
+        case .value(door): { io.println(f"door {door}"); };
+        case .error(failure): {
             switch failure {
-                case .locked { io.println("failed: locked"); }
-                case .jammed { io.println("failed: jammed"); }
+                case .locked: { io.println("failed: locked"); };
+                case .jammed: { io.println("failed: jammed"); };
             }
-        }
+        };
     }
 };
 
@@ -18639,9 +18639,9 @@ const shelf_take := fn(slot: u32) -> Result(u32, _) {
 
 const show := fn(slot: u32) {
     switch shelf_take(slot) {
-        case .value(item) { io.println(f"item {item}"); }
-        case .error(.empty_slot) { io.println("empty slot"); }
-        case .error(.out_of_reach) { io.println("out of reach"); }
+        case .value(item): { io.println(f"item {item}"); };
+        case .error(.empty_slot): { io.println("empty slot"); };
+        case .error(.out_of_reach): { io.println("out of reach"); };
     }
 };
 
@@ -18687,9 +18687,9 @@ const pair_take := fn(first: u32, second: u32) -> Result(u32, union { empty_slot
 
 const show := fn(first: u32, second: u32) {
     switch pair_take(first, second) {
-        case .value(total) { io.println(f"total {total}"); }
-        case .error(.empty_slot) { io.println("empty slot"); }
-        case .error(.too_heavy) { io.println("too heavy"); }
+        case .value(total): { io.println(f"total {total}"); };
+        case .error(.empty_slot): { io.println("empty slot"); };
+        case .error(.too_heavy): { io.println("too heavy"); };
     }
 };
 
@@ -18815,8 +18815,8 @@ const fetch_reported := fn(shelf: u32) -> Result(u32, error.Error) {
 
 const show := fn(shelf: u32) {
     switch fetch_reported(shelf) {
-        case .value(item) { io.println(f"item {item}"); }
-        case .error(_) { io.println("failed"); }
+        case .value(item): { io.println(f"item {item}"); };
+        case .error(_): { io.println("failed"); };
     }
 };
 
@@ -18890,8 +18890,8 @@ const box_open := fn(shelf: u32) -> Result(u32, error.Error) {
 
 const show := fn(shelf: u32) {
     switch box_open(shelf) {
-        case .value(content) { io.println(f"content {content}"); }
-        case .error(_) { io.println("no box"); }
+        case .value(content): { io.println(f"content {content}"); };
+        case .error(_): { io.println("no box"); };
     }
 };
 
@@ -18928,8 +18928,8 @@ const box_open := fn(shelf: u32) -> Result(u32, error.Error) {
 
 const main := fn() {
     switch box_open(0) {
-        case .value(content) { io.println(f"content {content}"); }
-        case .error(failure) { io.println(f"{failure.message}"); }
+        case .value(content): { io.println(f"content {content}"); };
+        case .error(failure): { io.println(f"{failure.message}"); };
     }
 };
 ```
@@ -18968,8 +18968,8 @@ const open_reported := fn(code: u32) -> Result(u32, error.Error) {
 
 const show := fn(code: u32) {
     switch open_reported(code) {
-        case .value(door) { io.println(f"door {door}"); }
-        case .error(_) { io.println("reported"); }
+        case .value(door): { io.println(f"door {door}"); };
+        case .error(_): { io.println("reported"); };
     }
 };
 
@@ -19265,9 +19265,9 @@ const Light := union {
 
 const action_of := fn(light: Light) -> String {
     return switch light {
-        case .red { "stop" }
-        case .amber { "wait" }
-        case .green { "go" }
+        case .red: { "stop" };
+        case .amber: { "wait" };
+        case .green: { "go" };
     };
 };
 
@@ -19305,9 +19305,9 @@ const Light := union {
 const verdict := fn(light: Light) -> String {
     let word := block:decided {
         switch light {
-            case .red { break decided "halt"; }
-            case .amber {}
-            case .green {}
+            case .red: { break decided "halt"; };
+            case .amber: {};
+            case .green: {};
         }
         "pass"
     };
@@ -19639,9 +19639,9 @@ const step := fn(value: u32) -> Branch(u32, String) {
 
 const order_name := fn(order: Order) -> String {
     return switch order {
-        case .less { "less" }
-        case .equal { "equal" }
-        case .greater { "greater" }
+        case .less: { "less" };
+        case .equal: { "equal" };
+        case .greater: { "greater" };
     };
 };
 
@@ -19649,12 +19649,12 @@ const main := fn() {
     io.println(order_name(compare_numbers(2, 9)));
     io.println(order_name(compare_numbers(9, 9)));
     switch step(4) {
-        case .proceed(next) { io.println(f"proceed {next}"); }
-        case .stop(reason) { io.println(f"stop {reason}"); }
+        case .proceed(next): { io.println(f"proceed {next}"); };
+        case .stop(reason): { io.println(f"stop {reason}"); };
     }
     switch step(40) {
-        case .proceed(next) { io.println(f"proceed {next}"); }
-        case .stop(reason) { io.println(f"stop {reason}"); }
+        case .proceed(next): { io.println(f"proceed {next}"); };
+        case .stop(reason): { io.println(f"stop {reason}"); };
     }
 };
 ```
@@ -19954,8 +19954,8 @@ const Lookup := union(T: type) {
 
 const Lookup.(_!) := fn(lookup: Lookup($T)) -> Branch(T, Missing) {
     return switch lookup {
-        case .found(value) { .proceed(value) }
-        case .absent(missing) { .stop(missing) }
+        case .found(value): { .proceed(value) };
+        case .absent(missing): { .stop(missing) };
     };
 };
 
@@ -19983,8 +19983,8 @@ const total := fn(key: u32) -> Checked(u32) {
 
 const show := fn(checked: Checked(u32)) {
     switch checked {
-        case .valid(value) { io.println(f"valid {value}"); }
-        case .invalid(reason) { io.println(f"invalid: {reason}"); }
+        case .valid(value): { io.println(f"valid {value}"); };
+        case .invalid(reason): { io.println(f"invalid: {reason}"); };
     }
 };
 
@@ -20065,8 +20065,8 @@ const io := scope "std/io";
 const main := fn() {
     let held: ?Result(u32, _) = .none;
     switch held {
-        case .some(_) { io.println("held"); }
-        case .none { io.println("empty"); }
+        case .some(_): { io.println("held"); };
+        case .none: { io.println("empty"); };
     }
 };
 ```
@@ -21421,9 +21421,9 @@ const io := scope "std/io";
 
 const order_name := fn(order: Order) -> String {
     return switch order {
-        case .less { "less" }
-        case .equal { "equal" }
-        case .greater { "greater" }
+        case .less: { "less" };
+        case .equal: { "equal" };
+        case .greater: { "greater" };
     };
 };
 
@@ -23293,8 +23293,8 @@ const main := fn() {
     let seven: Result(u8, DigitError) = digit(55);
     let letter: Result(u8, DigitError) = digit(65);
     switch letter {
-        case .value(value) { io.println(f"digit {value}"); }
-        case .error(.not_a_digit(byte)) { io.println(f"not a digit: {byte}"); }
+        case .value(value): { io.println(f"digit {value}"); };
+        case .error(.not_a_digit(byte)): { io.println(f"not a digit: {byte}"); };
     }
     io.println(f"{seven.or(0)}");
 };
@@ -23441,10 +23441,10 @@ const io := scope "std/io";
 
 const report := fn(text: String) {
     switch u16.parse(text) {
-        case .value(value) { io.println(f"value {value}"); }
-        case .error(.empty) { io.println("empty"); }
-        case .error(.invalid(offset)) { io.println(f"invalid at {offset}"); }
-        case .error(.overflow) { io.println("overflow"); }
+        case .value(value): { io.println(f"value {value}"); };
+        case .error(.empty): { io.println("empty"); };
+        case .error(.invalid(offset)): { io.println(f"invalid at {offset}"); };
+        case .error(.overflow): { io.println("overflow"); };
     }
 };
 
@@ -23572,9 +23572,9 @@ const Toggle := enum u8 {
 const Toggle.parse := fn(text: String) -> Result(Toggle, union { unknown; }) {
     let mut toggle: Toggle = .off;
     switch text {
-        case "on" { toggle = .on; }
-        case "off" { toggle = .off; }
-        case _ { return .error(.unknown); }
+        case "on": { toggle = .on; };
+        case "off": { toggle = .off; };
+        case _: { return .error(.unknown); };
     }
     return toggle;
 };
@@ -24115,8 +24115,8 @@ const Enemy := distinct Player;
 const main := fn() {
     let enemy := Enemy.{ health = 3, armor = 5 };
     let left := switch enemy {
-        case .{ health, armor = 0 } { health }
-        case .{ health, armor } { health + armor }
+        case .{ health, armor = 0 }: { health };
+        case .{ health, armor }: { health + armor };
     };
     io.println(f"{left} {enemy:?}");
 };
@@ -24697,8 +24697,8 @@ const main := fn() {
     let mut rejected: u32 = 0;
     for entry in entries[..] {
         switch money.euros(entry) {
-            case .value(amount) { balance = balance + amount; }
-            case .error(_) { rejected += 1; }
+            case .value(amount): { balance = balance + amount; };
+            case .error(_): { rejected += 1; };
         }
     }
     io.println(f"balance {money.cents(balance)}, rejected {rejected}");
@@ -26800,14 +26800,14 @@ requires total <= SHELF_MAX
 
 const total_report := fn(stock: u32, incoming: u32) {
     switch math.add_checked(stock, incoming) {
-        case .value(total) {
+        case .value(total): {
             if total <= SHELF_MAX {
                 shelf_fill(total);
             } else {
                 io.println(f"over {total}");
             }
-        }
-        case .error(_) { io.println("too many"); }
+        };
+        case .error(_): { io.println("too many"); };
     }
 };
 
@@ -27718,8 +27718,8 @@ requires port >= 1024
 
 const report := fn(wanted: u16) {
     switch port_pick(wanted) {
-        case .value(port) { io.println(f"port {port}"); }
-        case .error(_) { io.println(f"reserved {wanted}"); }
+        case .value(port): { io.println(f"port {port}"); };
+        case .error(_): { io.println(f"reserved {wanted}"); };
     }
 };
 
@@ -27760,8 +27760,8 @@ requires port >= 1024
 
 const report := fn(wanted: u16) {
     switch port_pick(wanted) {
-        case .value(port) { io.println(f"port {port}"); }
-        case .error(_) { io.println(f"reserved {wanted}"); }
+        case .value(port): { io.println(f"port {port}"); };
+        case .error(_): { io.println(f"reserved {wanted}"); };
     }
 };
 
@@ -29615,17 +29615,17 @@ const io := scope "std/io";
 
 const cycles_read := fn() -> u64 {
     return switch build.target.arch {
-        case .x86_64 {
+        case .x86_64: {
             let (low, high) := asm(.x86_64)[out low: u32 = eax, out high: u32 = edx] { "rdtsc" };
             let high_wide: u64 = high;
             (high_wide << 32) | low
-        }
-        case .aarch64 {
+        };
+        case .aarch64: {
             asm(.aarch64)[out ticks: u64 = x0] { "mrs x0, cntvct_el0" }
-        }
-        case _ {
+        };
+        case _: {
             context.profiler.now()
-        }
+        };
     };
 };
 
@@ -29654,14 +29654,14 @@ const io := scope "std/io";
 
 const counter_read := fn(counter: u64) -> u64 {
     return switch build.target.arch {
-        case .x86_64 {
+        case .x86_64: {
             let (low, high) := asm(.x86_64)[in rcx = counter, out low: u32 = eax, out high: u32 = edx] { "rdpmc" };
             let high_wide: u64 = high;
             (high_wide << 32) | low
-        }
-        case _ {
+        };
+        case _: {
             0
-        }
+        };
     };
 };
 
@@ -29690,14 +29690,14 @@ const io := scope "std/io";
 
 const stamp_read := fn() -> (u64, u32) {
     return switch build.target.arch {
-        case .x86_64 {
+        case .x86_64: {
             let (low, high, processor) := asm(.x86_64)[out low: u32 = eax, out high: u32 = edx, out processor: u32 = ecx] { "rdtscp" };
             let high_wide: u64 = high;
             ((high_wide << 32) | low, processor)
-        }
-        case _ {
+        };
+        case _: {
             (0, 0)
-        }
+        };
     };
 };
 
@@ -29756,15 +29756,15 @@ const io := scope "std/io";
 
 const add := fn(left: u64, right: u64) -> u64 {
     return switch build.target.arch {
-        case .aarch64 {
+        case .aarch64: {
             asm(.aarch64)[in x1 = left, in x2 = right, out sum: u64 = x0] { "add x0, x1, x2" }
-        }
-        case .riscv64 {
+        };
+        case .riscv64: {
             asm(.riscv64)[in a1 = left, in a2 = right, out sum: u64 = a0] { "add a0, a1, a2" }
-        }
-        case _ {
+        };
+        case _: {
             left + right
-        }
+        };
     };
 };
 
@@ -29797,15 +29797,15 @@ const io := scope "std/io";
 
 const spread := fn(base: u64) -> u64 {
     return switch build.target.arch {
-        case .aarch64 {
+        case .aarch64: {
             asm(.aarch64)[in x1 = base * 2, in x2 = base + 1, out sum: u64 = x0] { "add x0, x1, x2" }
-        }
-        case .riscv64 {
+        };
+        case .riscv64: {
             asm(.riscv64)[in a1 = base * 2, in a2 = base + 1, out sum: u64 = a0] { "add a0, a1, a2" }
-        }
-        case _ {
+        };
+        case _: {
             base * 2 + (base + 1)
-        }
+        };
     };
 };
 
@@ -29836,15 +29836,15 @@ const io := scope "std/io";
 
 const sum_and_difference := fn(left: u64, right: u64) -> (u64, u64) {
     return switch build.target.arch {
-        case .aarch64 {
+        case .aarch64: {
             asm(.aarch64)[in x2 = left, in x3 = right, out sum: u64 = x0, out difference: u64 = x1] { "add x0, x2, x3\nsub x1, x2, x3" }
-        }
-        case .riscv64 {
+        };
+        case .riscv64: {
             asm(.riscv64)[in a2 = left, in a3 = right, out sum: u64 = a0, out difference: u64 = a1] { "add a0, a2, a3\nsub a1, a2, a3" }
-        }
-        case _ {
+        };
+        case _: {
             (left + right, left - right)
-        }
+        };
     };
 };
 
@@ -29879,15 +29879,15 @@ const main := fn() {
     let left: u64 = 100;
     let right: u64 = 1;
     let pair := switch build.target.arch {
-        case .aarch64 {
+        case .aarch64: {
             asm(.aarch64)[in x2 = left, in x3 = right, out sum: u64 = x0, out difference: u64 = x1] { "add x0, x2, x3\nsub x1, x2, x3" }
-        }
-        case .riscv64 {
+        };
+        case .riscv64: {
             asm(.riscv64)[in a2 = left, in a3 = right, out sum: u64 = a0, out difference: u64 = a1] { "add a0, a2, a3\nsub a1, a2, a3" }
-        }
-        case _ {
+        };
+        case _: {
             (left + right, left - right)
-        }
+        };
     };
     io.println(f"first: {pair.0}");
     io.println(f"second: {pair.1}");
@@ -29915,15 +29915,15 @@ const io := scope "std/io";
 
 const double := fn(value: u64) -> u64 {
     return switch build.target.arch {
-        case .aarch64 {
+        case .aarch64: {
             asm(.aarch64)[in x1 = value, out doubled: u64 = x0] { "add x0, x1, x1" }
-        }
-        case .riscv64 {
+        };
+        case .riscv64: {
             asm(.riscv64)[in a1 = value, out doubled: u64 = a0] { "add a0, a1, a1" }
-        }
-        case _ {
+        };
+        case _: {
             value + value
-        }
+        };
     };
 };
 
@@ -29988,15 +29988,15 @@ const io := scope "std/io";
 
 const multiply_high := fn(left: u64, right: u64) -> u64 {
     return switch build.target.arch {
-        case .aarch64 {
+        case .aarch64: {
             asm(.aarch64)[in x1 = left, in x2 = right, out high: u64 = x0] { "umulh x0, x1, x2" }
-        }
-        case .riscv64 {
+        };
+        case .riscv64: {
             asm(.riscv64)[in a1 = left, in a2 = right, out high: u64 = a0] { "mulhu a0, a1, a2" }
-        }
-        case _ {
+        };
+        case _: {
             multiply_high_portable(left, right)
-        }
+        };
     };
 };
 
@@ -30048,16 +30048,16 @@ const io := scope "std/io";
 
 const publish_fence := fn() {
     switch build.target.arch {
-        case .x86_64 {
+        case .x86_64: {
             asm(.x86_64)[clobber memory] { "mfence" }
-        }
-        case .aarch64 {
+        };
+        case .aarch64: {
             asm(.aarch64)[clobber memory] { "dmb ish" }
-        }
-        case .riscv64 {
+        };
+        case .riscv64: {
             asm(.riscv64)[clobber memory] { "fence rw, rw" }
-        }
-        case _ {}
+        };
+        case _: {};
     }
 };
 
@@ -30126,14 +30126,14 @@ const counter_read := fn(counter: u64) -> u64
 requires counter < COUNTER_COUNT
 {
     return switch build.target.arch {
-        case .x86_64 {
+        case .x86_64: {
             let (low, high) := asm(.x86_64)[in rcx = counter, out low: u32 = eax, out high: u32 = edx, clobber memory] { "rdpmc" };
             let high_wide: u64 = high;
             (high_wide << 32) | low
-        }
-        case _ {
+        };
+        case _: {
             0
-        }
+        };
     };
 };
 
@@ -30163,10 +30163,10 @@ const cache_line_clean := fn(address: *u8, count: u64)
 requires count > 0
 {
     switch build.target.arch {
-        case .aarch64 {
+        case .aarch64: {
             asm(.aarch64)[in x0 = address, clobber memory] { "dc civac, x0" }
-        }
-        case _ {}
+        };
+        case _: {};
     }
 };
 
@@ -30195,12 +30195,12 @@ const io := scope "std/io";
 
 const vector_lanes := fn(count: u64) -> u64 {
     return switch build.target.arch {
-        case .riscv64 {
+        case .riscv64: {
             asm(.riscv64, .{ .v })[in a0 = count, out granted: u64 = t0] { "vsetvli t0, a0, e32, m1, ta, ma" }
-        }
-        case _ {
+        };
+        case _: {
             1
-        }
+        };
     };
 };
 
@@ -30228,12 +30228,12 @@ const io := scope "std/io";
 
 const vector_lanes := fn(count: u64) -> u64 {
     return switch build.target.arch {
-        case .riscv64 {
+        case .riscv64: {
             asm(.riscv64)[in a0 = count, out granted: u64 = t0] { "vsetvli t0, a0, e32, m1, ta, ma" }
-        }
-        case _ {
+        };
+        case _: {
             1
-        }
+        };
     };
 };
 
@@ -30292,12 +30292,12 @@ const io := scope "std/io";
 
 const add := fn(left: u64, right: u64) -> u64 {
     return switch build.target.arch {
-        case .riscv64 {
+        case .riscv64: {
             asm(.riscv64)[in a1 = left, in a2 = right, out sum: u64 = a0] { "addd a0, a1, a2" }
-        }
-        case _ {
+        };
+        case _: {
             left + right
-        }
+        };
     };
 };
 
@@ -30326,12 +30326,12 @@ const io := scope "std/io";
 
 const add := fn(left: u64, right: u64) -> u64 {
     return switch build.target.arch {
-        case .aarch64 {
+        case .aarch64: {
             asm(.aarch64)[in x1 = left, in x2 = right, out sum: u64 = x0] { "mulhu x0, x1, x2" }
-        }
-        case _ {
+        };
+        case _: {
             left + right
-        }
+        };
     };
 };
 
@@ -30390,12 +30390,12 @@ const io := scope "std/io";
 
 const add := fn(left: u64, right: u64) -> u64 {
     return switch build.target.arch {
-        case .aarch64 {
+        case .aarch64: {
             asm(.aarch64)[in rcx = left, in x2 = right, out sum: u64 = x0] { "add x0, x1, x2" }
-        }
-        case _ {
+        };
+        case _: {
             left + right
-        }
+        };
     };
 };
 
@@ -30424,14 +30424,14 @@ const io := scope "std/io";
 
 const counter_read := fn(counter: u64) -> u64 {
     return switch build.target.arch {
-        case .x86_64 {
+        case .x86_64: {
             let (low, high) := asm(.x86_64)[in a0 = counter, out low: u32 = eax, out high: u32 = edx] { "rdpmc" };
             let high_wide: u64 = high;
             (high_wide << 32) | low
-        }
-        case _ {
+        };
+        case _: {
             0
-        }
+        };
     };
 };
 
@@ -30490,13 +30490,13 @@ const io := scope "std/io";
 
 const publish_fence := fn() {
     switch build.target.arch {
-        case .x86_64 {
+        case .x86_64: {
             asm(.x86_64)[clobber memory] { "mfenc" }
-        }
-        case .aarch64 {
+        };
+        case .aarch64: {
             asm(.aarch64)[clobber memory] { "dmb ishh" }
-        }
-        case _ {}
+        };
+        case _: {};
     }
 };
 
@@ -30555,13 +30555,13 @@ const io := scope "std/io";
 
 const answer := fn() -> u64 {
     return switch build.target.arch {
-        case .wasm64 {
+        case .wasm64: {
             asm(.wasm64)[clobber memory] { "nop" }
             42
-        }
-        case _ {
+        };
+        case _: {
             42
-        }
+        };
     };
 };
 
@@ -30618,12 +30618,12 @@ const io := scope "std/io";
 
 const ones_doubled := fn(value: u64) -> u64 {
     return switch build.target.arch {
-        case .riscv64 {
+        case .riscv64: {
             asm(.riscv64, .{ .zba, .zbb })[in a1 = value, out ones: u64 = a0] { "cpop a0, a1\nsh1add a0, a0, zero" }
-        }
-        case _ {
+        };
+        case _: {
             0
-        }
+        };
     };
 };
 
@@ -30663,12 +30663,12 @@ const main := fn() {
     visits = visits + total;
     let frames: u64 = FRAME_COUNT_MAX;
     switch visits == 7 {
-        case true { io.println("visits: 7"); }
-        case false { io.println("visits: wrong"); }
+        case true: { io.println("visits: 7"); };
+        case false: { io.println("visits: wrong"); };
     }
     switch frames == 1000 {
-        case true { io.println("frames: 1000"); }
-        case false { io.println("frames: wrong"); }
+        case true: { io.println("frames: 1000"); };
+        case false: { io.println("frames: wrong"); };
     }
 };
 ```
@@ -30698,8 +30698,8 @@ const main := fn() {
     visits = visits + step;
     visits = visits * step;
     switch visits == 18 {
-        case true { io.println("visits: 18"); }
-        case false { io.println("visits: wrong"); }
+        case true: { io.println("visits: 18"); };
+        case false: { io.println("visits: wrong"); };
     }
 };
 ```
@@ -30775,8 +30775,8 @@ const main := fn() {
     };
     let result := double(add_base(5));
     switch result == 30 {
-        case true { io.println("result: 30"); }
-        case false { io.println("result: wrong"); }
+        case true: { io.println("result: 30"); };
+        case false: { io.println("result: wrong"); };
     }
 };
 ```
@@ -30808,8 +30808,8 @@ const shifted := fn(value: u32) -> u32 {
 
 const main := fn() {
     switch shifted(2) == 103 {
-        case true { io.println("shifted: 103"); }
-        case false { io.println("shifted: wrong"); }
+        case true: { io.println("shifted: 103"); };
+        case false: { io.println("shifted: wrong"); };
     }
 };
 ```
@@ -30855,8 +30855,8 @@ const io := scope "std/io";
 
 const main := fn() {
     switch triple(LATER) == 21 {
-        case true { io.println("triple: 21"); }
-        case false { io.println("triple: wrong"); }
+        case true: { io.println("triple: 21"); };
+        case false: { io.println("triple: wrong"); };
     }
 };
 
@@ -30893,8 +30893,8 @@ const triple := fn(value: u32) -> u32 {
 const main := fn() {
     const EIGHTEEN: u32 = triple(6);
     switch NINE + EIGHTEEN == 27 {
-        case true { io.println("constants: 27"); }
-        case false { io.println("constants: wrong"); }
+        case true: { io.println("constants: 27"); };
+        case false: { io.println("constants: wrong"); };
     }
 };
 ```
@@ -30924,12 +30924,12 @@ const Counter := struct {
 const main := fn() {
     let counter: Counter = .{};
     switch counter.clicks == 0 {
-        case true { io.println("clicks: 0"); }
-        case false { io.println("clicks: wrong"); }
+        case true: { io.println("clicks: 0"); };
+        case false: { io.println("clicks: wrong"); };
     }
     switch counter.bound == 8 {
-        case true { io.println("bound: 8"); }
-        case false { io.println("bound: wrong"); }
+        case true: { io.println("bound: 8"); };
+        case false: { io.println("bound: wrong"); };
     }
 };
 ```
@@ -30964,12 +30964,12 @@ const main := fn() {
     let hero: Entity = .{ health = 3 };
     let ghost: Entity = .{ health = 0 };
     switch hero.alive() {
-        case true { io.println("hero: alive"); }
-        case false { io.println("hero: gone"); }
+        case true: { io.println("hero: alive"); };
+        case false: { io.println("hero: gone"); };
     }
     switch ghost.alive() {
-        case true { io.println("ghost: alive"); }
-        case false { io.println("ghost: gone"); }
+        case true: { io.println("ghost: alive"); };
+        case false: { io.println("ghost: gone"); };
     }
 };
 ```
@@ -31007,16 +31007,16 @@ const main := fn() {
     let sensor: Sensor = .{ identifier = 7, active = true };
     let retry_count: u8 = RETRY_COUNT_MAX;
     switch sensor_identifier(&sensor) == 7 {
-        case true { io.println("sensor: 7"); }
-        case false { io.println("sensor: wrong"); }
+        case true: { io.println("sensor: 7"); };
+        case false: { io.println("sensor: wrong"); };
     }
     switch sensor.active {
-        case true { io.println("active"); }
-        case false { io.println("inactive"); }
+        case true: { io.println("active"); };
+        case false: { io.println("inactive"); };
     }
     switch retry_count == 5 {
-        case true { io.println("retries: 5"); }
-        case false { io.println("retries: wrong"); }
+        case true: { io.println("retries: 5"); };
+        case false: { io.println("retries: wrong"); };
     }
 };
 ```
@@ -31044,8 +31044,8 @@ const main := fn() {
     let count: u32 = 3;
     count = 4;
     switch count == 4 {
-        case true { io.println("four"); }
-        case false {}
+        case true: { io.println("four"); };
+        case false: {};
     }
 };
 ```
@@ -31074,8 +31074,8 @@ const reset := fn(value: u32) -> u32 {
 
 const main := fn() {
     switch reset(9) == 0 {
-        case true { io.println("reset"); }
-        case false {}
+        case true: { io.println("reset"); };
+        case false: {};
     }
 };
 ```
@@ -31101,8 +31101,8 @@ const main := fn() {
     let mut frames := 0;
     frames = frames + 1;
     switch frames == 1 {
-        case true { io.println("one frame"); }
-        case false {}
+        case true: { io.println("one frame"); };
+        case false: {};
     }
 };
 ```
@@ -31181,8 +31181,8 @@ const main := fn() {
     let mut total := 2 + 3;
     total = total * 2;
     switch total == 10 {
-        case true { io.println("ten"); }
-        case false {}
+        case true: { io.println("ten"); };
+        case false: {};
     }
 };
 ```
@@ -31208,8 +31208,8 @@ const main := fn() {
     let mut offset := -1;
     offset = offset - 1;
     switch offset == -2 {
-        case true { io.println("minus two"); }
-        case false {}
+        case true: { io.println("minus two"); };
+        case false: {};
     }
 };
 ```
@@ -31242,17 +31242,17 @@ const main := fn() {
     let mut ticks: u64 = 0;
     ticks = ticks + 3;
     switch position == 6 {
-        case true { io.println("position: 6"); }
-        case false { io.println("position: wrong"); }
+        case true: { io.println("position: 6"); };
+        case false: { io.println("position: wrong"); };
     }
     switch next == 7 {
-        case true { io.println("next: 7"); }
-        case false { io.println("next: wrong"); }
+        case true: { io.println("next: 7"); };
+        case false: { io.println("next: wrong"); };
     }
     let sum := frames + ticks;
     switch sum == 5 {
-        case true { io.println("frames and ticks: 5"); }
-        case false { io.println("frames and ticks: wrong"); }
+        case true: { io.println("frames and ticks: 5"); };
+        case false: { io.println("frames and ticks: wrong"); };
     }
 };
 ```
@@ -31280,8 +31280,8 @@ const main := fn() {
     let offset := -1;
     let expected: s32 = -1;
     switch offset == expected {
-        case true { io.println("offset: s32 -1"); }
-        case false { io.println("offset: wrong"); }
+        case true: { io.println("offset: s32 -1"); };
+        case false: { io.println("offset: wrong"); };
     }
 };
 ```
@@ -31307,8 +31307,8 @@ const BYTE_MAX: u8 = 255;
 
 const main := fn() {
     switch BYTE_MAX == u8.maximum {
-        case true { io.println("byte max: 255"); }
-        case false { io.println("byte max: wrong"); }
+        case true: { io.println("byte max: 255"); };
+        case false: { io.println("byte max: wrong"); };
     }
 };
 ```
@@ -31334,8 +31334,8 @@ const BYTE_LIMIT: u8 = 256;
 
 const main := fn() {
     switch BYTE_LIMIT == 0 {
-        case true { io.println("zero"); }
-        case false {}
+        case true: { io.println("zero"); };
+        case false: {};
     }
 };
 ```
@@ -31411,8 +31411,8 @@ const main := fn() {
         return value + base;
     };
     switch add_base(1) == 11 {
-        case true { io.println("eleven"); }
-        case false {}
+        case true: { io.println("eleven"); };
+        case false: {};
     }
 };
 ```
@@ -31436,18 +31436,18 @@ const io := scope "std/io";
 
 const describe := fn(count: u32) {
     switch count == 0 {
-        case true {
+        case true: {
             let count: u32 = 7;
             switch count == 7 {
-                case true { io.println("inner: 7"); }
-                case false { io.println("inner: wrong"); }
+                case true: { io.println("inner: 7"); };
+                case false: { io.println("inner: wrong"); };
             }
-        }
-        case false {}
+        };
+        case false: {};
     }
     switch count == 0 {
-        case true { io.println("outer: 0"); }
-        case false { io.println("outer: wrong"); }
+        case true: { io.println("outer: 0"); };
+        case false: { io.println("outer: wrong"); };
     }
 };
 
@@ -31477,29 +31477,29 @@ const io := scope "std/io";
 const main := fn() {
     let level: u32 = 1;
     switch level == 1 {
-        case true {
+        case true: {
             let level: u32 = 2;
             switch level == 2 {
-                case true {
+                case true: {
                     let mut level: u32 = 3;
                     level = level + 1;
                     switch level == 4 {
-                        case true { io.println("deepest: 4"); }
-                        case false { io.println("deepest: wrong"); }
+                        case true: { io.println("deepest: 4"); };
+                        case false: { io.println("deepest: wrong"); };
                     }
-                }
-                case false {}
+                };
+                case false: {};
             }
             switch level == 2 {
-                case true { io.println("middle: 2"); }
-                case false { io.println("middle: wrong"); }
+                case true: { io.println("middle: 2"); };
+                case false: { io.println("middle: wrong"); };
             }
-        }
-        case false {}
+        };
+        case false: {};
     }
     switch level == 1 {
-        case true { io.println("outer: 1"); }
-        case false { io.println("outer: wrong"); }
+        case true: { io.println("outer: 1"); };
+        case false: { io.println("outer: wrong"); };
     }
 };
 ```
@@ -31530,17 +31530,17 @@ const Tally := union {
 
 const describe := fn(count: u32, tally: Tally) {
     switch tally {
-        case .count(count) {
+        case .count(count): {
             switch count == 9 {
-                case true { io.println("inner: 9"); }
-                case false { io.println("inner: wrong"); }
+                case true: { io.println("inner: 9"); };
+                case false: { io.println("inner: wrong"); };
             }
-        }
-        case .empty {}
+        };
+        case .empty: {};
     }
     switch count == 2 {
-        case true { io.println("outer: 2"); }
-        case false { io.println("outer: wrong"); }
+        case true: { io.println("outer: 2"); };
+        case false: { io.println("outer: wrong"); };
     }
 };
 
@@ -31576,13 +31576,13 @@ const main := fn() {
     let mut count: u32 = 0;
     let tally: Tally = .count(4);
     switch tally {
-        case .count(count) {
+        case .count(count): {
             switch count == 4 {
-                case true { io.println("four"); }
-                case false {}
+                case true: { io.println("four"); };
+                case false: {};
             }
-        }
-        case .empty {}
+        };
+        case .empty: {};
     }
     count = count + 1;
 };
@@ -31608,14 +31608,14 @@ const io := scope "std/io";
 const main := fn() {
     let mut total: u32 = 0;
     switch total == 0 {
-        case true {
+        case true: {
             let total: u32 = 5;
             switch total == 5 {
-                case true { io.println("five"); }
-                case false {}
+                case true: { io.println("five"); };
+                case false: {};
             }
-        }
-        case false {}
+        };
+        case false: {};
     }
     total = total + 1;
 };
@@ -31641,16 +31641,16 @@ const io := scope "std/io";
 const main := fn() {
     let mut frames: u64 = 0;
     switch frames == 0 {
-        case true {
+        case true: {
             let mut frames: u64 = 1;
             frames = frames + 1;
-        }
-        case false {}
+        };
+        case false: {};
     }
     frames = frames + 1;
     switch frames == 1 {
-        case true { io.println("one"); }
-        case false {}
+        case true: { io.println("one"); };
+        case false: {};
     }
 };
 ```
@@ -31676,8 +31676,8 @@ const main := fn() {
     let speed: u32 = 1;
     let speed: u32 = 2;
     switch speed == 2 {
-        case true { io.println("two"); }
-        case false {}
+        case true: { io.println("two"); };
+        case false: {};
     }
 };
 ```
@@ -31704,8 +31704,8 @@ const LIMIT: u32 = 3;
 const main := fn() {
     let LIMIT: u32 = 4;
     switch LIMIT == 4 {
-        case true { io.println("four"); }
-        case false {}
+        case true: { io.println("four"); };
+        case false: {};
     }
 };
 ```
@@ -31730,14 +31730,14 @@ const io := scope "std/io";
 const main := fn() {
     const STEP: u32 = 2;
     switch STEP == 2 {
-        case true {
+        case true: {
             let STEP: u32 = 5;
             switch STEP == 5 {
-                case true { io.println("five"); }
-                case false {}
+                case true: { io.println("five"); };
+                case false: {};
             }
-        }
-        case false {}
+        };
+        case false: {};
     }
 };
 ```
@@ -31763,8 +31763,8 @@ const main := fn() {
     io.println("shadow");
     let io: u32 = 1;
     switch io == 1 {
-        case true {}
-        case false {}
+        case true: {};
+        case false: {};
     }
 };
 ```
@@ -31793,8 +31793,8 @@ const area := fn(width: u32, height: u32) -> u32 {
 const main := fn() {
     let area: u32 = 12;
     switch area == 12 {
-        case true { io.println("twelve"); }
-        case false {}
+        case true: { io.println("twelve"); };
+        case false: {};
     }
 };
 ```
@@ -31821,8 +31821,8 @@ const SPEED: u32 = 4;
 
 const main := fn() {
     switch SPEED == 4 {
-        case true { io.println("four"); }
-        case false {}
+        case true: { io.println("four"); };
+        case false: {};
     }
 };
 ```
@@ -31846,15 +31846,15 @@ const io := scope "std/io";
 
 const describe := fn(value: u32) {
     switch value == 0 {
-        case true { io.println("number: zero"); }
-        case false { io.println("number: some"); }
+        case true: { io.println("number: zero"); };
+        case false: { io.println("number: some"); };
     }
 };
 
 const describe := fn(value: b8) {
     switch value {
-        case true { io.println("flag: set"); }
-        case false { io.println("flag: clear"); }
+        case true: { io.println("flag: set"); };
+        case false: { io.println("flag: clear"); };
     }
 };
 
@@ -31895,8 +31895,8 @@ const speed := fn(value: u32) -> u32 {
 
 const main := fn() {
     switch speed(1) == 1 {
-        case true { io.println("one"); }
-        case false {}
+        case true: { io.println("one"); };
+        case false: {};
     }
 };
 ```
@@ -31926,8 +31926,8 @@ const scale: u32 = 3;
 
 const main := fn() {
     switch scale(1) == 2 {
-        case true { io.println("two"); }
-        case false {}
+        case true: { io.println("two"); };
+        case false: {};
     }
 };
 ```
@@ -32002,8 +32002,8 @@ const io := scope "std/io";
 const main := fn() {
     let tag: u32 = 1;
     switch tag == 1 {
-        case true { io.println("one"); }
-        case false {}
+        case true: { io.println("one"); };
+        case false: {};
     }
 };
 ```
@@ -32036,8 +32036,8 @@ const main := fn() {
     let mut frames: u64 = 0;
     loop limit iterations FRAME_COUNT_MAX {
         switch frames == FRAME_COUNT_MAX {
-            case true { break; }
-            case false {}
+            case true: { break; };
+            case false: {};
         }
         frames += 1;
     }
@@ -32390,8 +32390,8 @@ const io := scope "std/io";
 const main := fn() {
     let written := write(1, "c import\n", 9);
     switch written == 9 {
-        case true { io.println("written: 9"); }
-        case false { io.println("written: wrong"); }
+        case true: { io.println("written: 9"); };
+        case false: { io.println("written: wrong"); };
     }
 };
 
@@ -32427,8 +32427,8 @@ const main := fn() {
     let z: u32 = 5;
     let sum := ((((_scratch + value_2) + a1b2c3) + __) + z) + LAYER_2D;
     switch sum == 17 {
-        case true { io.println("sum: 17"); }
-        case false { io.println("sum: wrong"); }
+        case true: { io.println("sum: 17"); };
+        case false: { io.println("sum: wrong"); };
     }
 };
 ```
@@ -32532,14 +32532,14 @@ const main := fn() {
     let mut index: u64 = 0;
     loop limit iterations iterations {
         switch index == iterations {
-            case true { break; }
-            case false {}
+            case true: { break; };
+            case false: {};
         }
         index = index + 1;
     }
     switch index + calls == 4 {
-        case true { io.println("index: 4"); }
-        case false { io.println("index: wrong"); }
+        case true: { io.println("index: 4"); };
+        case false: { io.println("index: wrong"); };
     }
 };
 ```
@@ -32713,8 +32713,8 @@ const doubled := fn(count: u32) -> u32 {
 
 const main := fn() {
     switch doubled(3) == 7 {
-        case true { io.println("seven"); }
-        case false {}
+        case true: { io.println("seven"); };
+        case false: {};
     }
 };
 ```
@@ -32743,8 +32743,8 @@ const main := fn() {
     };
     count = twice(5);
     switch count == 10 {
-        case true { io.println("count: 10"); }
-        case false { io.println("count: wrong"); }
+        case true: { io.println("count: 10"); };
+        case false: { io.println("count: wrong"); };
     }
 };
 ```
@@ -32842,8 +32842,8 @@ const scale := fn(value: s64) -> s64 {
 const main := fn() {
     let signed: s64 = -5;
     switch scale(signed) == -15 {
-        case true { io.println("minus fifteen"); }
-        case false {}
+        case true: { io.println("minus fifteen"); };
+        case false: {};
     }
 };
 ```
@@ -32870,8 +32870,8 @@ const io := scope "std/io";
 
 const greet := fn(times: u32 = 2) {
     switch times == 2 {
-        case true { io.println("twice"); }
-        case false {}
+        case true: { io.println("twice"); };
+        case false: {};
     }
 };
 
@@ -32911,8 +32911,8 @@ const countdown := fn(start: u32) -> u32
 limit depth 8
 {
     switch start == 0 {
-        case true { return 0; }
-        case false {}
+        case true: { return 0; };
+        case false: {};
     }
     return countdown(start - 1);
 };
@@ -32968,8 +32968,8 @@ const main := fn() {
     let count: u32 = 3;
     const COPY: u32 = count;
     switch COPY == 3 {
-        case true { io.println("three"); }
-        case false {}
+        case true: { io.println("three"); };
+        case false: {};
     }
 };
 ```
@@ -33000,19 +33000,19 @@ const Direction := union {
 
 const turn_right := fn(direction: Direction) -> Direction {
     return switch direction {
-        case .north { .east }
-        case .east { .south }
-        case .south { .west }
-        case .west { .north }
+        case .north: { .east };
+        case .east: { .south };
+        case .south: { .west };
+        case .west: { .north };
     };
 };
 
 const direction_name := fn(direction: Direction) -> String {
     return switch direction {
-        case .north { "north" }
-        case .east { "east" }
-        case .south { "south" }
-        case .west { "west" }
+        case .north: { "north" };
+        case .east: { "east" };
+        case .south: { "south" };
+        case .west: { "west" };
     };
 };
 
@@ -33046,20 +33046,20 @@ const Direction := union {
 
 const direction_name := fn(direction: Direction) -> String {
     return switch direction {
-        case .north { "north" }
-        case .east { "east" }
-        case .south { "south" }
-        case .west { "west" }
+        case .north: { "north" };
+        case .east: { "east" };
+        case .south: { "south" };
+        case .west: { "west" };
     };
 };
 
 const main := fn() {
     const opposite := fn(direction: Direction) -> Direction {
         return switch direction {
-            case .north { .south }
-            case .east { .west }
-            case .south { .north }
-            case .west { .east }
+            case .north: { .south };
+            case .east: { .west };
+            case .south: { .north };
+            case .west: { .east };
         };
     };
     io.println(direction_name(opposite(.east)));
@@ -33118,12 +33118,12 @@ const count_check := fn(count: u32) -> Result(void, union { too_many; }) {
 
 const report := fn(count: u32) {
     switch count_check(count) {
-        case .value(_) {
+        case .value(_): {
             io.println("accepted");
-        }
-        case .error(.too_many) {
+        };
+        case .error(.too_many): {
             io.println("too many");
-        }
+        };
     }
 };
 
@@ -33339,10 +33339,10 @@ const SCORE_MAX: u8 = 100;
 
 const score_grade := fn(score: u8) -> String {
     return switch score {
-        case 0 { "none" }
-        case 1..5 { "low" }
-        case 5..=SCORE_MAX { "high" }
-        case _ { "out of range" }
+        case 0: { "none" };
+        case 1..5: { "low" };
+        case 5..=SCORE_MAX: { "high" };
+        case _: { "out of range" };
     };
 };
 
@@ -33382,9 +33382,9 @@ const InputAction := enum u8 {
 
 const display_name := fn(action: InputAction) -> String {
     return switch action {
-        case .jump { "jump" }
-        case .fire { "fire" }
-        case _ { "game action" }
+        case .jump: { "jump" };
+        case .fire: { "fire" };
+        case _: { "game action" };
     };
 };
 
@@ -33604,8 +33604,8 @@ const Light := union {
 
 const light_action := fn(light: Light) -> String {
     return switch light {
-        case .red { "stop" }
-        case .green { "go" }
+        case .red: { "stop" };
+        case .green: { "go" };
     };
 };
 
@@ -33659,9 +33659,9 @@ const always_ten := fn() -> Result(u32, noreturn) {
 
 const main := fn() {
     switch always_ten() {
-        case .value(count) {
+        case .value(count): {
             io.println(f"{count}");
-        }
+        };
     }
 };
 ```
@@ -33688,7 +33688,7 @@ const Reply := union {
 
 const reply_value := fn(reply: Reply) -> u32 {
     return switch reply {
-        case .ready(value) { value }
+        case .ready(value): { value };
     };
 };
 
@@ -33719,7 +33719,7 @@ const Reply := union {
 
 const reply_value := fn(reply: Reply) -> u32 {
     return switch reply {
-        case .ready(value) { value }
+        case .ready(value): { value };
     };
 };
 
@@ -33749,7 +33749,7 @@ const Reply := union {
 
 const reply_value := fn(reply: Reply) -> u32 {
     return switch reply {
-        case .ready(value) { value }
+        case .ready(value): { value };
     };
 };
 
@@ -33780,9 +33780,9 @@ const fail := fn(message: String) -> noreturn {
 
 const port_of := fn(service: u32) -> u16 {
     return switch service {
-        case 1 { 80 }
-        case 2 { 443 }
-        case _ { fail("unknown service") }
+        case 1: { 80 };
+        case 2: { 443 };
+        case _: { fail("unknown service") };
     };
 };
 
@@ -33812,8 +33812,8 @@ const fail := fn(message: String) -> noreturn {
 
 const port_of := fn(service: u32) -> u16 {
     return switch service {
-        case 1 { 80 }
-        case _ { fail("unknown service") }
+        case 1: { 80 };
+        case _: { fail("unknown service") };
     };
 };
 
@@ -33874,9 +33874,9 @@ const io := scope "std/io";
 
 const port_next := fn(service: u32) -> u16 {
     let port: u16 = switch service {
-        case 1 { 80 }
-        case 2 { 443 }
-        case _ { return 0; }
+        case 1: { 80 };
+        case 2: { 443 };
+        case _: { return 0; };
     };
     return port + 1;
 };
@@ -33905,8 +33905,8 @@ const main := fn() {
     let mut halves: u32 = 0;
     for reading in readings[..] {
         let half: u32 = switch *reading % 2 {
-            case 0 { *reading / 2 }
-            case _ { continue; }
+            case 0: { *reading / 2 };
+            case _: { continue; };
         };
         halves += half;
     }
@@ -33942,9 +33942,9 @@ const fail := fn(message: String) -> noreturn {
 
 const port_lookup := fn(service: u32) -> ?u16 {
     return switch service {
-        case 1 { .some(80) }
-        case 2 { .some(443) }
-        case _ { .none }
+        case 1: { .some(80) };
+        case 2: { .some(443) };
+        case _: { .none };
     };
 };
 
@@ -34529,9 +34529,9 @@ const io := scope "std/io";
 
 const state_name := fn(state: u32) -> String {
     return switch state {
-        case 0 { "idle" }
-        case 1 { "running" }
-        case _ { unreachable(f"state {state} after close") }
+        case 0: { "idle" };
+        case 1: { "running" };
+        case _: { unreachable(f"state {state} after close") };
     };
 };
 
@@ -34547,7 +34547,7 @@ stdout:
 | idle
 | running
 stderr:
-| trap: unreachable at main.nl:9:18
+| trap: unreachable at main.nl:9:19
 | ...
 ```
 
@@ -34561,9 +34561,9 @@ const io := scope "std/io";
 
 const state_name := fn(state: u32) -> String {
     return switch state {
-        case 0 { "idle" }
-        case 1 { "running" }
-        case _ { unreachable }
+        case 0: { "idle" };
+        case 1: { "running" };
+        case _: { unreachable };
     };
 };
 
@@ -34588,8 +34588,8 @@ const io := scope "std/io";
 
 const export_format := fn(format: u32) -> String {
     return switch format {
-        case 0 { "csv" }
-        case _ { unimplemented }
+        case 0: { "csv" };
+        case _: { unimplemented };
     };
 };
 
@@ -34604,7 +34604,7 @@ exit: 101
 stdout:
 | csv
 stderr:
-| trap: unimplemented at main.nl:8:18
+| trap: unimplemented at main.nl:8:19
 | ...
 ```
 
@@ -35107,11 +35107,11 @@ const Validated := union(T: type) {
 
 const Validated.(_!) := fn(checked: Validated($T), site: meta.Location = meta.caller()) -> Branch(T, String) {
     return switch checked {
-        case .valid(value) { .proceed(value) }
-        case .invalid(reason) {
+        case .valid(value): { .proceed(value) };
+        case .invalid(reason): {
             io.println(f"stopped at line {site.line}");
             .stop(reason)
-        }
+        };
     };
 };
 
@@ -35134,12 +35134,12 @@ const ages_sum := fn(first: u32, second: u32) -> Validated(u32) {
 
 const report := fn(checked: Validated(u32)) {
     switch checked {
-        case .valid(total) {
+        case .valid(total): {
             io.println(f"sum {total}");
-        }
-        case .invalid(reason) {
+        };
+        case .invalid(reason): {
             io.println(reason);
-        }
+        };
     }
 };
 
@@ -35441,12 +35441,12 @@ const nothing := fn() -> ?$T {
 const main := fn() {
     let missing: ?u32 = nothing();
     switch missing {
-        case .some(value) {
+        case .some(value): {
             io.println(f"{value}");
-        }
-        case .none {
+        };
+        case .none: {
             io.println("nothing");
-        }
+        };
     }
 };
 ```
@@ -35472,8 +35472,8 @@ const Measure := union(T: type) {
 
 const measure_value := fn(measure: Measure(u32)) -> u32 {
     return switch measure {
-        case .exact(value) { value }
-        case .unknown { 0 }
+        case .exact(value): { value };
+        case .unknown: { 0 };
     };
 };
 
@@ -35503,12 +35503,12 @@ const Lift := fn(M: fn(T: type) -> type, A: type) -> type {
 const main := fn() {
     let lives: Lift(Option, u32) = 3;
     switch lives {
-        case .some(count) {
+        case .some(count): {
             io.println(f"{count} lives");
-        }
-        case .none {
+        };
+        case .none: {
             io.println("no lives");
-        }
+        };
     }
 };
 ```
@@ -36288,9 +36288,9 @@ const replay := fn(events: Slice(*Event), $handle: fn(event: Event)) {
 
 const event_name := fn(event: Event) -> String {
     return switch event {
-        case .click(_) { "click" }
-        case .key(_) { "key" }
-        case .quit { "quit" }
+        case .click(_): { "click" };
+        case .key(_): { "key" };
+        case .quit: { "quit" };
     };
 };
 
@@ -36301,10 +36301,10 @@ const main := fn() {
     replay(events[..], fn[mut clicks, mut last](event: Event) {
         last = event_name(event);
         switch event {
-            case .click(count) {
+            case .click(count): {
                 clicks += count;
-            }
-            case _ {}
+            };
+            case _: {};
         }
     });
     io.println(f"clicks {clicks}, last {last}");
@@ -36337,9 +36337,9 @@ const Expr.evaluate := fn(expr: *Expr) -> u64
 limit depth TREE_DEPTH_MAX
 {
     return switch *expr {
-        case .number(value) { value }
-        case .add(.{ left, right }) { left.evaluate() + right.evaluate() }
-        case .multiply(.{ left, right }) { left.evaluate() * right.evaluate() }
+        case .number(value): { value };
+        case .add(.{ left, right }): { left.evaluate() + right.evaluate() };
+        case .multiply(.{ left, right }): { left.evaluate() * right.evaluate() };
     };
 };
 
@@ -36464,8 +36464,8 @@ const list_sum := fn(list: *List(u32)) -> u32
 limit depth 64
 {
     return switch list.next {
-        case .some(rest) { list.value + list_sum(rest) }
-        case .none { list.value }
+        case .some(rest): { list.value + list_sum(rest) };
+        case .none: { list.value };
     };
 };
 
@@ -37513,12 +37513,12 @@ const reserve_pair := fn(fail_second: b8) -> Result(u32, union { busy; }) {
 
 const pair_report := fn(fail_second: b8) {
     switch reserve_pair(fail_second) {
-        case .value(total) {
+        case .value(total): {
             io.println(f"pair {total}");
-        }
-        case .error(_) {
+        };
+        case .error(_): {
             io.println("pair failed");
-        }
+        };
     }
 };
 
@@ -37925,12 +37925,12 @@ const main := fn() {
     _ = shelf.stock();
     let amounts: u32[3] = .{ 5, 6, 7 };
     switch restock_all(&mut shelf, amounts[..]) {
-        case .value(slot) {
+        case .value(slot): {
             io.println(f"last slot {slot}");
-        }
-        case .error(.full) {
+        };
+        case .error(.full): {
             io.println(f"full at {shelf.used}");
-        }
+        };
     }
     io.println(f"first count {shelf.counts[0]}");
 };
@@ -43933,10 +43933,10 @@ const Direction := enum u8 {
 
 const opposite := fn(direction: Direction) -> Direction {
     return switch direction {
-        case .north { .south }
-        case .east { .west }
-        case .south { .north }
-        case .west { .east }
+        case .north: { .south };
+        case .east: { .west };
+        case .south: { .north };
+        case .west: { .east };
     };
 };
 
@@ -44092,9 +44092,9 @@ const Shape := union {
 
 const Shape.name := fn(shape: Shape) -> String {
     return switch shape {
-        case .circle(_) { "circle" }
-        case .rectangle(_) { "rectangle" }
-        case .point { "point" }
+        case .circle(_): { "circle" };
+        case .rectangle(_): { "rectangle" };
+        case .point: { "point" };
     };
 };
 
@@ -44139,8 +44139,8 @@ const build := fn(make: fn(payload: Circle) -> Shape, radius: f32) -> Shape {
 
 const describe := fn(shape: Shape) -> String {
     return switch shape {
-        case .circle(_) { "circle" }
-        case .point { "point" }
+        case .circle(_): { "circle" };
+        case .point: { "point" };
     };
 };
 
@@ -44148,8 +44148,8 @@ const main := fn() {
     io.println(describe(build(Shape.circle, 5)));
     let empty := Option(u32).none;
     switch empty {
-        case .some(_) { io.println("some"); }
-        case .none { io.println("none"); }
+        case .some(_): { io.println("some"); };
+        case .none: { io.println("none"); };
     }
 };
 ```
@@ -44273,8 +44273,8 @@ const CONFIG := file.embed("config.nc");
 
 const main := fn() {
     switch text.from_utf8(CONFIG) {
-        case .value(content) { io.println(content); }
-        case .error(_) { io.println("not text"); }
+        case .value(content): { io.println(content); };
+        case .error(_): { io.println("not text"); };
     }
 };
 ```
@@ -44312,8 +44312,8 @@ const GREETING := file.embed("greeting.nc");
 
 pub const greeting := fn() -> String {
     return switch text.from_utf8(GREETING) {
-        case .value(content) { content }
-        case .error(_) { "not text" }
+        case .value(content): { content };
+        case .error(_): { "not text" };
     };
 };
 ```
@@ -44776,8 +44776,8 @@ const text := scope "std/text";
 
 const report := fn(bytes: Slice(*u8)) {
     switch text.from_utf8(bytes) {
-        case .value(content) { io.println(f"valid: {content}"); }
-        case .error(.invalid_utf8(offset)) { io.println(f"invalid at {offset}"); }
+        case .value(content): { io.println(f"valid: {content}"); };
+        case .error(.invalid_utf8(offset)): { io.println(f"invalid at {offset}"); };
     }
 };
 
@@ -44816,8 +44816,8 @@ const text := scope "std/text";
 
 const main := fn() {
     switch text.from_c("from a pointer") {
-        case .value(content) { io.println(f"{content} {content.count}"); }
-        case .error(_) { io.println("invalid"); }
+        case .value(content): { io.println(f"{content} {content.count}"); };
+        case .error(_): { io.println("invalid"); };
     }
 };
 ```
@@ -45179,10 +45179,10 @@ const io := scope "std/io";
 
 const command_code := fn(command: String) -> u32 {
     return switch command {
-        case "add" { 1 }
-        case "remove" { 2 }
-        case "" { 3 }
-        case _ { 0 }
+        case "add": { 1 };
+        case "remove": { 2 };
+        case "": { 3 };
+        case _: { 0 };
     };
 };
 
@@ -45574,8 +45574,8 @@ const main := fn() {
     let mut others: u32 = 0;
     for word in text.split(sentence, ' ') {
         switch word {
-            case "the", "a" { articles += 1; }
-            case _ { others += 1; }
+            case "the", "a": { articles += 1; };
+            case _: { others += 1; };
         }
     }
     io.println(f"articles: {articles} others: {others}");
@@ -45808,8 +45808,8 @@ const getenv: fn(name: *u8) -> ?*u8;
 
 const main := fn() {
     switch getenv("NYA_GOLDEN_VARIABLE_THAT_IS_NEVER_SET") {
-        case .some(_) { io.println("set"); }
-        case .none { io.println("unset"); }
+        case .some(_): { io.println("set"); };
+        case .none: { io.println("unset"); };
     }
 };
 ```
@@ -45912,8 +45912,8 @@ const main := fn() {
     let maybe: ?Settings = .{};
     io.println(f"{settings.volume} {settings.muted}");
     switch maybe {
-        case .some(inner) { io.println(f"some {inner.volume}"); }
-        case .none { io.println("none"); }
+        case .some(inner): { io.println(f"some {inner.volume}"); };
+        case .none: { io.println("none"); };
     }
 };
 ```
@@ -45970,8 +45970,8 @@ const main := fn() {
     let unit := meta.zero(void);
     io.println(f"{zero_settings.volume} {zero_settings.muted} {zero_char.value()} {zero_float} {zero_flag} {zero_array[2]}");
     switch zero_pointer {
-        case .some(_) { io.println("pointer"); }
-        case .none { io.println("none"); }
+        case .some(_): { io.println("pointer"); };
+        case .none: { io.println("none"); };
     }
 };
 ```
@@ -46148,8 +46148,8 @@ const main := fn() {
     let slots := meta.default(Settings[2]);
     io.println(f"{settings.volume} {name.count} {values.count} {count} {slots[1].volume}");
     switch bound {
-        case .some(_) { io.println("some"); }
-        case .none { io.println("none"); }
+        case .some(_): { io.println("some"); };
+        case .none: { io.println("none"); };
     }
 };
 ```
@@ -46185,8 +46185,8 @@ const main := fn() {
     let limits: Stack(?u32, 8) = .{};
     io.println(f"{names.items[7].count} {options.items[0].delay_ms} {names.count}");
     switch limits.items[3] {
-        case .some(_) { io.println("some"); }
-        case .none { io.println("none"); }
+        case .some(_): { io.println("some"); };
+        case .none: { io.println("none"); };
     }
 };
 ```
@@ -46231,8 +46231,8 @@ const io := scope "std/io";
 
 const describe := fn(bound: ?u32) -> String {
     return switch bound {
-        case .some(_) { "limited" }
-        case .none { "unlimited" }
+        case .some(_): { "limited" };
+        case .none: { "unlimited" };
     };
 };
 
@@ -46307,9 +46307,9 @@ const first_space := fn(input: String) -> Result(?u64, ParseError) {
 
 const show := fn(result: Result(u64, ParseError)) {
     switch result {
-        case .value(count) { io.println(f"count {count}"); }
-        case .error(.empty) { io.println("empty"); }
-        case .error(.too_long(count)) { io.println(f"too long {count}"); }
+        case .value(count): { io.println(f"count {count}"); };
+        case .error(.empty): { io.println("empty"); };
+        case .error(.too_long(count)): { io.println(f"too long {count}"); };
     }
 };
 
@@ -46318,13 +46318,13 @@ const main := fn() {
     show(measured(""));
     show(measured("much too long"));
     switch checked("ok") {
-        case .value(_) { io.println("checked"); }
-        case .error(_) { io.println("rejected"); }
+        case .value(_): { io.println("checked"); };
+        case .error(_): { io.println("rejected"); };
     }
     switch first_space("a b") {
-        case .value(.some(position)) { io.println(f"space at {position}"); }
-        case .value(.none) { io.println("no space"); }
-        case .error(_) { io.println("error"); }
+        case .value(.some(position)): { io.println(f"space at {position}"); };
+        case .value(.none): { io.println("no space"); };
+        case .error(_): { io.println("error"); };
     }
 };
 ```
@@ -46380,8 +46380,8 @@ const Wide := union {
 
 const name := fn(wide: Wide) -> String {
     return switch wide {
-        case .small(_) { "small" }
-        case .large(_) { "large" }
+        case .small(_): { "small" };
+        case .large(_): { "large" };
     };
 };
 
@@ -46412,8 +46412,8 @@ const Cell := OneOf(String, s64);
 
 const describe := fn(cell: Cell) -> String {
     return switch cell {
-        case .String(_) { "text" }
-        case .s64(_) { "number" }
+        case .String(_): { "text" };
+        case .s64(_): { "number" };
     };
 };
 
@@ -46500,8 +46500,8 @@ const io := scope "std/io";
 
 const present := fn(value: ?$T) -> b8 {
     return switch value {
-        case .some(_) { true }
-        case .none { false }
+        case .some(_): { true };
+        case .none: { false };
     };
 };
 
@@ -47473,8 +47473,8 @@ const text := scope "std/text";
 const dangling := fn() -> String {
     let bytes: u8[3] = .{ 110, 121, 97 };
     return switch text.from_utf8(bytes[..]) {
-        case .value(content) { content }
-        case .error(_) { "not text" }
+        case .value(content): { content };
+        case .error(_): { "not text" };
     };
 };
 
@@ -47501,11 +47501,11 @@ const io := scope "std/io";
 
 const classify := fn(character: char) -> String {
     return switch character {
-        case 'a'..='z' { "lower" }
-        case 'A'..='Z' { "upper" }
-        case '0'..='9' { "digit" }
-        case ' ' { "space" }
-        case _ { "other" }
+        case 'a'..='z': { "lower" };
+        case 'A'..='Z': { "upper" };
+        case '0'..='9': { "digit" };
+        case ' ': { "space" };
+        case _: { "other" };
     };
 };
 
@@ -55850,8 +55850,8 @@ const meta := scope "std/meta";
 const (_ <|| _) := fn(left: ?u32, $fallback: meta.Code) -> meta.Code {
     return quote {
         switch $left {
-            case .some(value) { value }
-            case .none { $fallback }
+            case .some(value): { value };
+            case .none: { $fallback };
         }
     };
 };
@@ -55953,8 +55953,8 @@ const meta := scope "std/meta";
 const (unpack _ from _ {_}) := fn($binding: meta.Pattern, value: ?u32, $body: meta.Code) -> meta.Code {
     return quote {
         switch $value {
-            case .some($binding) { $body }
-            case .none { }
+            case .some($binding): { $body };
+            case .none: { };
         }
     };
 };
@@ -56338,8 +56338,8 @@ const meta := scope "std/meta";
 const (if _ {_}) := fn(condition: b8, $then: meta.Code) -> meta.Code {
     return quote {
         switch $condition {
-            case true { $then }
-            case false { }
+            case true: { $then };
+            case false: { };
         }
     };
 };
@@ -56371,8 +56371,8 @@ const (if _ {_}) := fn(condition: b8, $then: meta.Code) -> meta.Code {
     return quote {
         io.println("custom if");
         switch $condition {
-            case true { $then }
-            case false { }
+            case true: { $then };
+            case false: { };
         }
     };
 };
@@ -56569,8 +56569,8 @@ const Shape := enum u8 {
 
 const corners := fn(shape: Shape) -> u32 {
     return switch shape {
-        case .circle { 0 }
-        case .square { 4 }
+        case .circle: { 0 };
+        case .square: { 4 };
     };
 };
 
@@ -58159,10 +58159,10 @@ const .{ build, io } := scope "std";
 
 const arch_name := fn() -> String {
     return switch build.target.arch {
-        case .x86_64 { "x86_64" }
-        case .aarch64 { "aarch64" }
-        case .riscv64 { "riscv64" }
-        case .wasm64 { "wasm64" }
+        case .x86_64: { "x86_64" };
+        case .aarch64: { "aarch64" };
+        case .riscv64: { "riscv64" };
+        case .wasm64: { "wasm64" };
     };
 };
 
@@ -58189,9 +58189,9 @@ const .{ build, io } := scope "std";
 
 const arch_name := fn() -> String {
     return switch build.target.arch {
-        case .x86_64 { "x86_64" }
-        case .aarch64 { "aarch64" }
-        case .riscv64 { "riscv64" }
+        case .x86_64: { "x86_64" };
+        case .aarch64: { "aarch64" };
+        case .riscv64: { "riscv64" };
     };
 };
 
@@ -58217,11 +58217,11 @@ const .{ build, io } := scope "std";
 
 const os_name := fn(os: build.Os) -> String {
     return switch os {
-        case .linux { "linux" }
-        case .windows { "windows" }
-        case .android { "android" }
-        case .none { "none" }
-        case .web { "web" }
+        case .linux: { "linux" };
+        case .windows: { "windows" };
+        case .android: { "android" };
+        case .none: { "none" };
+        case .web: { "web" };
     };
 };
 
@@ -59592,9 +59592,9 @@ const Permissions := flags(Permission);
 const main := fn() {
     let granted: Permissions = .{ .read };
     switch granted {
-        case _ {
+        case _: {
             io.println("any");
-        }
+        };
     }
 };
 ```
@@ -59669,9 +59669,9 @@ const Role := enum u8 {
 
 const role_permissions := fn(role: Role) -> Permissions {
     return switch role {
-        case .guest { .{ .read } }
-        case .member { .{ .read, .write } }
-        case .owner { Permissions.all }
+        case .guest: { .{ .read } };
+        case .member: { .{ .read, .write } };
+        case .owner: { Permissions.all };
     };
 };
 
@@ -61921,8 +61921,8 @@ const kinds := scope "kinds";
 
 const rank := fn(kind: kinds.Kind) -> u32 {
     switch kind {
-        case .OTHER { return 1; }
-        case _ { return 2; }
+        case .OTHER: { return 1; };
+        case _: { return 2; };
     }
 };
 
@@ -62691,8 +62691,8 @@ const main := fn(builder: *mut build.Builder) {
     let game := build.add_executable(builder, .{ name = "game", root = "src/main.nl" });
     for message in build.messages(builder, game) {
         switch message {
-            case .linked(artifact) { build.copy_file(builder, artifact.path, "dist/game"); }
-            case _ {}
+            case .linked(artifact): { build.copy_file(builder, artifact.path, "dist/game"); };
+            case _: {};
         }
     }
 };
@@ -65106,9 +65106,9 @@ const ORDER := meta.address_order(&VALUES[0], &VALUES[1]);
 
 const main := fn() {
     switch ORDER {
-        case .less { io.println("less"); }
-        case .equal { io.println("equal"); }
-        case .greater { io.println("greater"); }
+        case .less: { io.println("less"); };
+        case .equal: { io.println("equal"); };
+        case .greater: { io.println("greater"); };
     }
 };
 ```
@@ -65216,17 +65216,17 @@ const build := scope "std/build";
 
 const cycles_read := fn() -> u64 {
     return switch build.target.arch {
-        case .x86_64 {
+        case .x86_64: {
             let (low, high) := asm(.x86_64)[out low: u32 = eax, out high: u32 = edx] { "rdtsc" };
             let high_wide: u64 = high;
             (high_wide << 32) | low
-        }
-        case .aarch64 {
+        };
+        case .aarch64: {
             asm(.aarch64)[out ticks: u64 = x0] { "mrs x0, cntvct_el0" }
-        }
-        case _ {
+        };
+        case _: {
             0
-        }
+        };
     };
 };
 
@@ -65254,8 +65254,8 @@ const .{ file, meta } := scope "std";
 
 const settings_bytes := fn() -> u64 {
     return switch file.read_all("settings.nc", meta.arena()) {
-        case .value(bytes) { bytes.count }
-        case .error(_) { 0 }
+        case .value(bytes): { bytes.count };
+        case .error(_): { 0 };
     };
 };
 
@@ -67395,13 +67395,13 @@ const main := fn(builder: *mut build.Builder) {
     let mut added := false;
     for message in build.messages(builder, game) {
         switch message {
-            case .checked {
+            case .checked: {
                 if not added {
                     build.add_scope(builder, "generated/version", meta.scope_make(.{ ("number", 3) }));
                     added = true;
                 }
-            }
-            case _ {}
+            };
+            case _: {};
         }
     }
 };
@@ -67799,7 +67799,7 @@ scope main;
 const .{ io, meta } := scope "std";
 
 const (unless _ {_}) := fn(condition: b8, $body: meta.Code) -> meta.Code {
-    return quote { switch $condition { case true {} case false { $body } } };
+    return quote { switch $condition { case true: {}; case false: { $body }; } };
 };
 
 const main := fn() {
@@ -68021,7 +68021,7 @@ scope main;
 const .{ io, meta } := scope "std";
 
 const (unless _ {_}) := fn(condition: b8, $body: meta.Code) -> meta.Code {
-    return quote { switch $condition { case true {} case false { $body } } };
+    return quote { switch $condition { case true: {}; case false: { $body }; } };
 };
 
 const main := fn() {
@@ -68773,8 +68773,8 @@ const main := fn(builder: *mut build.Builder) {
     let tool := build.add_executable(builder, .{ name = "tool", root = "src/main.nl" });
     for message in build.messages(builder, tool) {
         switch message {
-            case .linked(artifact) { build.copy_file(builder, artifact.path, "dist/tool"); }
-            case _ {}
+            case .linked(artifact): { build.copy_file(builder, artifact.path, "dist/tool"); };
+            case _: {};
         }
     }
 };
@@ -68812,13 +68812,13 @@ const main := fn(builder: *mut build.Builder) {
     let mut visits: u32 = 0;
     for message in build.messages(builder, tool) {
         switch message {
-            case .file(file) {
+            case .file(file): {
                 if text.ends_with(file.path, "_part.nl") {
                     visits += 1;
                     build.report(builder, meta.Diagnostic.error(file.span, f"visit {visits}"));
                 }
-            }
-            case _ {}
+            };
+            case _: {};
         }
     }
 };
@@ -68876,12 +68876,12 @@ const main := fn(builder: *mut build.Builder) {
     let wanted: build.Subscription = .{ kinds = .{ .declaration }, tags = .{ systems.System } };
     for message in build.messages(builder, game, wanted) {
         switch message {
-            case .declaration(declaration) {
+            case .declaration(declaration): {
                 if let .some(system) := meta.tag_find(declaration, systems.System) {
                     build.report(builder, meta.Diagnostic.error(declaration.span, f"system {system.phase}"));
                 }
-            }
-            case _ {}
+            };
+            case _: {};
         }
     }
 };
@@ -68942,13 +68942,13 @@ const main := fn(builder: *mut build.Builder) {
     let mut adds: u32 = 0;
     for message in build.messages(builder, tool) {
         switch message {
-            case .file(_) {
+            case .file(_): {
                 if adds < 2 {
                     adds += 1;
                     build.add_scope(builder, "generated/extra", meta.scope_make(.{}));
                 }
-            }
-            case _ {}
+            };
+            case _: {};
         }
     }
 };
@@ -68984,13 +68984,13 @@ const main := fn(builder: *mut build.Builder) {
     let mut added := false;
     for message in build.messages(builder, tool) {
         switch message {
-            case .checked {
+            case .checked: {
                 if not added {
                     added = true;
                     build.add_scope(builder, "generated/late", meta.scope_make(.{}));
                 }
-            }
-            case _ {}
+            };
+            case _: {};
         }
     }
 };
@@ -69025,7 +69025,7 @@ const main := fn(builder: *mut build.Builder) {
     let tool := build.add_executable(builder, .{ name = "tool", root = "src/main.nl" });
     for message in build.messages(builder, tool) {
         switch message {
-            case _ {}
+            case _: {};
         }
     }
     build.grant(builder, "src/main.nl", .{ "std/file" });
@@ -69061,7 +69061,7 @@ const main := fn(builder: *mut build.Builder) {
     let tool := build.add_executable(builder, .{ name = "tool", root = "src/main.nl", round_limit = 4 });
     for message in build.messages(builder, tool) {
         switch message {
-            case _ {}
+            case _: {};
         }
     }
 };
@@ -69810,13 +69810,13 @@ const main := fn(builder: *mut build.Builder) {
     let mut added := false;
     for message in build.messages(builder, tool) {
         switch message {
-            case .file(_) {
+            case .file(_): {
                 if not added {
                     added = true;
                     build.add_scope(builder, "src/helper", meta.scope_make(.{ ("extra", 1) }));
                 }
-            }
-            case _ {}
+            };
+            case _: {};
         }
     }
 };
@@ -69978,13 +69978,13 @@ const main := fn(builder: *mut build.Builder) {
     let mut added := false;
     for message in build.messages(builder, game) {
         switch message {
-            case .checked {
+            case .checked: {
                 if not added {
                     build.add_scope(builder, "generated/version", meta.scope_make(.{ ("number", 3) }));
                     added = true;
                 }
-            }
-            case _ {}
+            };
+            case _: {};
         }
     }
 };
@@ -70019,13 +70019,13 @@ const main := fn(builder: *mut build.Builder) {
     let mut added := false;
     for message in build.messages(builder, game) {
         switch message {
-            case .checked {
+            case .checked: {
                 if not added {
                     build.add_scope(builder, "generated/version", meta.scope_make(.{ ("number", 3) }));
                     added = true;
                 }
-            }
-            case _ {}
+            };
+            case _: {};
         }
     }
 };
@@ -70059,20 +70059,20 @@ const main := fn(builder: *mut build.Builder) {
     let mut order: u32 = 0;
     for message in build.messages(builder, tool) {
         switch message {
-            case .file(file) {
+            case .file(file): {
                 if root_span is .none {
                     root_span = file.span;
                 }
-            }
-            case .checked { order = order * 10 + 1; }
-            case .linked(_) { order = order * 10 + 2; }
-            case .complete(_) {
+            };
+            case .checked: { order = order * 10 + 1; };
+            case .linked(_): { order = order * 10 + 2; };
+            case .complete(_): {
                 order = order * 10 + 3;
                 if let .some(span) := root_span {
                     build.report(builder, meta.Diagnostic.error(span, f"order {order}"));
                 }
-            }
-            case _ {}
+            };
+            case _: {};
         }
     }
 };
@@ -70103,8 +70103,8 @@ const main := fn(builder: *mut build.Builder) {
     let tool := build.add_executable(builder, .{ name = "tool", root = "src/main.nl" });
     for message in build.messages(builder, tool) {
         switch message {
-            case .linked(artifact) { build.copy_file(builder, artifact.path, "src/main.nl"); }
-            case _ {}
+            case .linked(artifact): { build.copy_file(builder, artifact.path, "src/main.nl"); };
+            case _: {};
         }
     }
 };
@@ -70121,7 +70121,7 @@ const main := fn() {
 ```expected
 exit: 1
 diagnostics:
-- error build.nl:10:38
+- error build.nl:10:39
 ```
 
 <!-- case: s19_expression_splice_outside_macro_is_error | requires: R-251, R-255, R-142 | phase: P5 | kind: error -->
@@ -71738,8 +71738,8 @@ const main := fn() -> Result(void, error.Error) {
     defer memory.destroy();
 
     switch memory.push_slice(u8, 16777216) {
-        case .value(_) { io.println("pushed"); }
-        case .error(.out_of_memory) { io.println("arena full"); }
+        case .value(_): { io.println("pushed"); };
+        case .error(.out_of_memory): { io.println("arena full"); };
     }
 };
 ```
@@ -71775,8 +71775,8 @@ const main := fn() -> Result(void, error.Error) {
     let small := buffer_fill(&mut memory, 16)!;
     io.println(f"{small}");
     switch buffer_fill(&mut memory, 16777216) {
-        case .value(count) { io.println(f"{count}"); }
-        case .error(.out_of_memory) { io.println("propagated out_of_memory"); }
+        case .value(count): { io.println(f"{count}"); };
+        case .error(.out_of_memory): { io.println("propagated out_of_memory"); };
     }
 };
 ```
@@ -71800,12 +71800,12 @@ const io := scope "std/io";
 
 const main := fn() {
     switch arena.Arena.create(.{ capacity_bytes = u64.maximum }) {
-        case .value(created) {
+        case .value(created): {
             let mut memory := created;
             memory.destroy();
             io.println("reserved");
-        }
-        case .error(.out_of_memory) { io.println("refused"); }
+        };
+        case .error(.out_of_memory): { io.println("refused"); };
     }
 };
 ```
@@ -71863,20 +71863,20 @@ const io := scope "std/io";
 
 const main := fn() {
     switch arena.Arena.create(.{ capacity_bytes = 65536 }) {
-        case .value(created) {
+        case .value(created): {
             let mut memory := created;
             let mut rounds: u32 = 0;
             let mut full := false;
             while not full and rounds < 100 {
                 switch memory.push_slice(u8, 40000) {
-                    case .value(_) { rounds += 1; }
-                    case .error(.out_of_memory) { full = true; }
+                    case .value(_): { rounds += 1; };
+                    case .error(.out_of_memory): { full = true; };
                 }
             }
             memory.destroy();
             io.println(f"{rounds} rounds");
-        }
-        case .error(.out_of_memory) { io.println("refused"); }
+        };
+        case .error(.out_of_memory): { io.println("refused"); };
     }
 };
 ```
@@ -76703,12 +76703,12 @@ const main := fn(builder: *mut build.Builder) {
     let wanted: build.Subscription = .{ kinds = .{ .file } };
     for message in build.messages(builder, game, wanted) {
         switch message {
-            case .file(file) {
+            case .file(file): {
                 if text.ends_with(file.path, "_editor.nl") and builder.mode == .release {
                     build.report(builder, meta.Diagnostic.error(file.span, "editor code in a release build"));
                 }
-            }
-            case _ {}
+            };
+            case _: {};
         }
     }
 };
@@ -76750,12 +76750,12 @@ const main := fn(builder: *mut build.Builder) {
     let wanted: build.Subscription = .{ kinds = .{ .file } };
     for message in build.messages(builder, game, wanted) {
         switch message {
-            case .file(file) {
+            case .file(file): {
                 if text.ends_with(file.path, "_editor.nl") and builder.mode == .release {
                     build.report(builder, meta.Diagnostic.error(file.span, "editor code in a release build"));
                 }
-            }
-            case _ {}
+            };
+            case _: {};
         }
     }
 };
@@ -76794,10 +76794,10 @@ const main := fn(builder: *mut build.Builder) {
     let wanted: build.Subscription = .{ kinds = .{ .linked } };
     for message in build.messages(builder, game, wanted) {
         switch message {
-            case .linked(artifact) {
+            case .linked(artifact): {
                 build.copy_file(builder, artifact.path, "dist/game");
-            }
-            case _ {}
+            };
+            case _: {};
         }
     }
 };
@@ -76942,14 +76942,14 @@ const io := scope "std/io";
 
 const main := fn() {
     switch build.mode {
-        case .debug { io.println("debug"); }
-        case .dev { io.println("dev"); }
-        case .release { io.println("release"); }
-        case .test { io.println("test"); }
-        case .bench { io.println("bench"); }
-        case .fuzz { io.println("fuzz"); }
-        case .coverage { io.println("coverage"); }
-        case .profile { io.println("profile"); }
+        case .debug: { io.println("debug"); };
+        case .dev: { io.println("dev"); };
+        case .release: { io.println("release"); };
+        case .test: { io.println("test"); };
+        case .bench: { io.println("bench"); };
+        case .fuzz: { io.println("fuzz"); };
+        case .coverage: { io.println("coverage"); };
+        case .profile: { io.println("profile"); };
     }
 };
 ```
@@ -76971,14 +76971,14 @@ const io := scope "std/io";
 
 const main := fn() {
     switch build.mode {
-        case .debug { io.println("debug"); }
-        case .dev { io.println("dev"); }
-        case .release { io.println("release"); }
-        case .test { io.println("test"); }
-        case .bench { io.println("bench"); }
-        case .fuzz { io.println("fuzz"); }
-        case .coverage { io.println("coverage"); }
-        case .profile { io.println("profile"); }
+        case .debug: { io.println("debug"); };
+        case .dev: { io.println("dev"); };
+        case .release: { io.println("release"); };
+        case .test: { io.println("test"); };
+        case .bench: { io.println("bench"); };
+        case .fuzz: { io.println("fuzz"); };
+        case .coverage: { io.println("coverage"); };
+        case .profile: { io.println("profile"); };
     }
 };
 ```
@@ -77000,14 +77000,14 @@ const io := scope "std/io";
 
 const main := fn() {
     switch build.mode {
-        case .debug { io.println("debug"); }
-        case .dev { io.println("dev"); }
-        case .release { io.println("release"); }
-        case .test { io.println("test"); }
-        case .bench { io.println("bench"); }
-        case .fuzz { io.println("fuzz"); }
-        case .coverage { io.println("coverage"); }
-        case .profile { io.println("profile"); }
+        case .debug: { io.println("debug"); };
+        case .dev: { io.println("dev"); };
+        case .release: { io.println("release"); };
+        case .test: { io.println("test"); };
+        case .bench: { io.println("bench"); };
+        case .fuzz: { io.println("fuzz"); };
+        case .coverage: { io.println("coverage"); };
+        case .profile: { io.println("profile"); };
     }
 };
 ```
@@ -77029,14 +77029,14 @@ const io := scope "std/io";
 
 const main := fn() {
     switch build.mode {
-        case .debug { io.println("debug"); }
-        case .dev { io.println("dev"); }
-        case .release { io.println("release"); }
-        case .test { io.println("test"); }
-        case .bench { io.println("bench"); }
-        case .fuzz { io.println("fuzz"); }
-        case .coverage { io.println("coverage"); }
-        case .profile { io.println("profile"); }
+        case .debug: { io.println("debug"); };
+        case .dev: { io.println("dev"); };
+        case .release: { io.println("release"); };
+        case .test: { io.println("test"); };
+        case .bench: { io.println("bench"); };
+        case .fuzz: { io.println("fuzz"); };
+        case .coverage: { io.println("coverage"); };
+        case .profile: { io.println("profile"); };
     }
 };
 ```
@@ -77075,14 +77075,14 @@ const io := scope "std/io";
 
 const main := fn() {
     switch build.mode {
-        case .debug { io.println("debug"); }
-        case .dev { io.println("dev"); }
-        case .release { io.println("release"); }
-        case .test { io.println("test"); }
-        case .bench { io.println("bench"); }
-        case .fuzz { io.println("fuzz"); }
-        case .coverage { io.println("coverage"); }
-        case .profile { io.println("profile"); }
+        case .debug: { io.println("debug"); };
+        case .dev: { io.println("dev"); };
+        case .release: { io.println("release"); };
+        case .test: { io.println("test"); };
+        case .bench: { io.println("bench"); };
+        case .fuzz: { io.println("fuzz"); };
+        case .coverage: { io.println("coverage"); };
+        case .profile: { io.println("profile"); };
     }
 };
 ```
@@ -77121,14 +77121,14 @@ const io := scope "std/io";
 
 const main := fn() {
     switch build.mode {
-        case .debug { io.println("debug"); }
-        case .dev { io.println("dev"); }
-        case .release { io.println("release"); }
-        case .test { io.println("test"); }
-        case .bench { io.println("bench"); }
-        case .fuzz { io.println("fuzz"); }
-        case .coverage { io.println("coverage"); }
-        case .profile { io.println("profile"); }
+        case .debug: { io.println("debug"); };
+        case .dev: { io.println("dev"); };
+        case .release: { io.println("release"); };
+        case .test: { io.println("test"); };
+        case .bench: { io.println("bench"); };
+        case .fuzz: { io.println("fuzz"); };
+        case .coverage: { io.println("coverage"); };
+        case .profile: { io.println("profile"); };
     }
 };
 ```
@@ -77167,14 +77167,14 @@ const io := scope "std/io";
 
 const main := fn() {
     switch build.mode {
-        case .debug { io.println("debug"); }
-        case .dev { io.println("dev"); }
-        case .release { io.println("release"); }
-        case .test { io.println("test"); }
-        case .bench { io.println("bench"); }
-        case .fuzz { io.println("fuzz"); }
-        case .coverage { io.println("coverage"); }
-        case .profile { io.println("profile"); }
+        case .debug: { io.println("debug"); };
+        case .dev: { io.println("dev"); };
+        case .release: { io.println("release"); };
+        case .test: { io.println("test"); };
+        case .bench: { io.println("bench"); };
+        case .fuzz: { io.println("fuzz"); };
+        case .coverage: { io.println("coverage"); };
+        case .profile: { io.println("profile"); };
     }
 };
 ```
@@ -77213,14 +77213,14 @@ const io := scope "std/io";
 
 const main := fn() {
     switch build.mode {
-        case .debug { io.println("debug"); }
-        case .dev { io.println("dev"); }
-        case .release { io.println("release"); }
-        case .test { io.println("test"); }
-        case .bench { io.println("bench"); }
-        case .fuzz { io.println("fuzz"); }
-        case .coverage { io.println("coverage"); }
-        case .profile { io.println("profile"); }
+        case .debug: { io.println("debug"); };
+        case .dev: { io.println("dev"); };
+        case .release: { io.println("release"); };
+        case .test: { io.println("test"); };
+        case .bench: { io.println("bench"); };
+        case .fuzz: { io.println("fuzz"); };
+        case .coverage: { io.println("coverage"); };
+        case .profile: { io.println("profile"); };
     }
 };
 ```
@@ -77242,14 +77242,14 @@ const io := scope "std/io";
 
 const main := fn() {
     switch build.mode {
-        case .debug { io.println("debug"); }
-        case .dev { io.println("dev"); }
-        case .release { io.println("release"); }
-        case .test { io.println("test"); }
-        case .bench { io.println("bench"); }
-        case .fuzz { io.println("fuzz"); }
-        case .coverage { io.println("coverage"); }
-        case .profile { io.println("profile"); }
+        case .debug: { io.println("debug"); };
+        case .dev: { io.println("dev"); };
+        case .release: { io.println("release"); };
+        case .test: { io.println("test"); };
+        case .bench: { io.println("bench"); };
+        case .fuzz: { io.println("fuzz"); };
+        case .coverage: { io.println("coverage"); };
+        case .profile: { io.println("profile"); };
     }
 };
 ```
@@ -79374,18 +79374,18 @@ const Direction := enum u8 { north; east; south; west; };
 
 const Direction.turn_right := fn(direction: Direction) -> Direction {
     return switch direction {
-        case .north { .east }
-        case .east { .south }
-        case .south { .west }
-        case .west { .north }
+        case .north: { .east };
+        case .east: { .south };
+        case .south: { .west };
+        case .west: { .north };
     };
 };
 
 const Direction.display_name := fn(direction: Direction) -> String {
     return switch direction {
-        case .north { "north" }
-        case .east { "east" }
-        case _ { "south or west" }
+        case .north: { "north" };
+        case .east: { "east" };
+        case _: { "south or west" };
     };
 };
 
@@ -79832,8 +79832,8 @@ const main := fn() {
     let mut remaining: u32 = 2;
     loop {
         switch remaining == 0 {
-            case true { break; }
-            case false {}
+            case true: { break; };
+            case false: {};
         }
         io.println("tick");
         remaining = remaining - 1;
@@ -79866,8 +79866,8 @@ const main := fn() {
     let mut remaining: u32 = 2;
     loop limit iterations 2 {
         switch remaining == 0 {
-            case true { break; }
-            case false {}
+            case true: { break; };
+            case false: {};
         }
         io.println("tick");
         remaining = remaining - 1;
@@ -81088,10 +81088,10 @@ const io := scope "std/io";
 
 const pointer_bits := fn() -> u32 {
     return switch build.target.arch {
-        case .x86_64 { 64 }
-        case .aarch64 { 64 }
-        case .riscv64 { 64 }
-        case .wasm64 { 64 }
+        case .x86_64: { 64 };
+        case .aarch64: { 64 };
+        case .riscv64: { 64 };
+        case .wasm64: { 64 };
     };
 };
 
@@ -81124,9 +81124,9 @@ const main := fn() {
 
 const log_sink := fn() -> String {
     return switch build.target.os {
-        case .web { "browser console" }
-        case .none { "serial port" }
-        case _ { "terminal" }
+        case .web: { "browser console" };
+        case .none: { "serial port" };
+        case _: { "terminal" };
     };
 };
 ```
@@ -81335,8 +81335,8 @@ const io := scope "std/io";
 
 const checks_label := fn() -> String {
     return switch build.mode {
-        case .release { "fast" }
-        case _ { "checked" }
+        case .release: { "fast" };
+        case _: { "checked" };
     };
 };
 
@@ -81365,8 +81365,8 @@ const io := scope "std/io";
 
 const checks_label := fn() -> String {
     return switch build.mode {
-        case .release { "fast" }
-        case _ { "checked" }
+        case .release: { "fast" };
+        case _: { "checked" };
     };
 };
 
@@ -81395,8 +81395,8 @@ const io := scope "std/io";
 
 const checks_label := fn() -> String {
     return switch build.mode {
-        case .release { "fast" }
-        case _ { "checked" }
+        case .release: { "fast" };
+        case _: { "checked" };
     };
 };
 
@@ -81425,17 +81425,17 @@ const io := scope "std/io";
 
 const cycles_read := fn() -> u64 {
     return switch build.target.arch {
-        case .x86_64 {
+        case .x86_64: {
             let (low, high) := asm(.x86_64)[out low: u32 = eax, out high: u32 = edx] { "rdtsc" };
             let high_wide: u64 = high;
             (high_wide << 32) | low
-        }
-        case .aarch64 {
+        };
+        case .aarch64: {
             asm(.aarch64)[out ticks: u64 = x0] { "mrs x0, cntvct_el0" }
-        }
-        case _ {
+        };
+        case _: {
             context.profiler.now()
-        }
+        };
     };
 };
 
@@ -81924,8 +81924,8 @@ const purchase_total := fn(purchase: *Purchase) -> u32 {
 
 const currency := fn() -> String {
     return switch build.target.os {
-        case .web { "credits" }
-        case _ { "coins" }
+        case .web: { "credits" };
+        case _: { "coins" };
     };
 };
 
@@ -82210,12 +82210,12 @@ const main := fn(builder: *mut build.Builder) {
     let wanted: build.Subscription = .{ kinds = .{ .file } };
     for message in build.messages(builder, game, wanted) {
         switch message {
-            case .file(file) {
+            case .file(file): {
                 if text.ends_with(file.path, "src/main.nl") and builder.mode == .release {
                     build.report(builder, meta.Diagnostic.error(file.span, "built for release"));
                 }
-            }
-            case _ {}
+            };
+            case _: {};
         }
     }
 };
@@ -84502,8 +84502,8 @@ const .{ file, io } := scope "std";
 const main := fn() {
     _ = context.clock.now();
     switch file.read_all("s27_absent_directory/absent.txt", context.allocator) {
-        case .value(_) { io.println("found"); }
-        case .error(_) { io.println("absent"); }
+        case .value(_): { io.println("found"); };
+        case .error(_): { io.println("absent"); };
     }
     io.println("every effect granted");
 };
@@ -84605,13 +84605,13 @@ const main := fn() {
     let mut simulated := sim.platform(.{ seed = 3 });
     with context.files = &mut simulated.files {
         switch file.read_all("config.txt", context.allocator) {
-            case .value(bytes) { io.println(f"read {bytes.count} bytes"); }
-            case .error(problem) {
+            case .value(bytes): { io.println(f"read {bytes.count} bytes"); };
+            case .error(problem): {
                 switch problem {
-                    case .not_found(missing) { io.println(f"not found: {missing.path}"); }
-                    case .failed(_) { io.println("failed"); }
+                    case .not_found(missing): { io.println(f"not found: {missing.path}"); };
+                    case .failed(_): { io.println("failed"); };
                 }
-            }
+            };
         }
     }
 };
@@ -84721,17 +84721,17 @@ const main := fn() -> Result(void, file.Error) {
         let mut opened := file.File.open("big.bin")!;
         defer opened.close();
         switch opened.read_all(&mut memory) {
-            case .value(bytes) { io.println(f"read {bytes.count} bytes"); }
-            case .error(problem) {
+            case .value(bytes): { io.println(f"read {bytes.count} bytes"); };
+            case .error(problem): {
                 switch problem {
-                    case .not_found(_) { io.println("not found"); }
-                    case .failed(failure) {
+                    case .not_found(_): { io.println("not found"); };
+                    case .failed(failure): {
                         if failure.operation == .read {
                             io.println("failed while reading big.bin");
                         }
-                    }
+                    };
                 }
-            }
+            };
         }
     }
 };
@@ -84763,8 +84763,8 @@ const main := fn() -> Result(void, file.Error) {
         io.println(f"simulated disk: {inside.count} bytes");
     }
     switch file.read_all("s27_simulated_only.txt", context.allocator) {
-        case .value(_) { io.println("real disk: present"); }
-        case .error(_) { io.println("real disk: absent"); }
+        case .value(_): { io.println("real disk: present"); };
+        case .error(_): { io.println("real disk: absent"); };
     }
 };
 ```
@@ -84800,8 +84800,8 @@ const main := fn() -> Result(void, file.Error) {
     }
     with context.files = &mut second.files {
         switch file.read_all("slot1.txt", context.allocator) {
-            case .value(_) { io.println("second: present"); }
-            case .error(_) { io.println("second: absent"); }
+            case .value(_): { io.println("second: present"); };
+            case .error(_): { io.println("second: absent"); };
         }
     }
 };
@@ -85067,16 +85067,16 @@ const OPERATIONS: registry.Entry(fn(value: u32) -> u32)[_] = .{
 
 const main := fn() {
     switch OPERATIONS[..].find("cube") {
-        case .some(_) { io.println("cube found"); }
-        case .none { io.println("cube unknown"); }
+        case .some(_): { io.println("cube found"); };
+        case .none: { io.println("cube unknown"); };
     }
     switch OPERATIONS[..].find("") {
-        case .some(_) { io.println("empty name found"); }
-        case .none { io.println("empty name unknown"); }
+        case .some(_): { io.println("empty name found"); };
+        case .none: { io.println("empty name unknown"); };
     }
     switch OPERATIONS[0..0].find("double") {
-        case .some(_) { io.println("found in no entries"); }
-        case .none { io.println("no entries, nothing found"); }
+        case .some(_): { io.println("found in no entries"); };
+        case .none: { io.println("no entries, nothing found"); };
     }
 };
 ```
@@ -85736,8 +85736,8 @@ const main := fn() {
     });
     with context.files = &mut simulated.files {
         switch file.read_all("save.txt", context.allocator) {
-            case .value(_) { io.println("read"); }
-            case .error(_) { io.println("no save"); }
+            case .value(_): { io.println("read"); };
+            case .error(_): { io.println("no save"); };
         }
     }
 };
@@ -86547,8 +86547,8 @@ const main := fn() -> Result(void, file.Error) {
         let mut directory := file.Directory.open(".")!;
         for entry in directory.entries() {
             switch entry {
-                case .value(name) { io.println(name); }
-                case .error(bad) { io.println(f"{bad.bytes.count} bytes not UTF-8"); }
+                case .value(name): { io.println(name); };
+                case .error(bad): { io.println(f"{bad.bytes.count} bytes not UTF-8"); };
             }
         }
     }
@@ -88100,20 +88100,20 @@ const stack_matches_its_model := fn(operations: Operation[16]) {
     let mut model_count: u64 = 0;
     for operation in operations {
         switch operation {
-            case .push(item) {
+            case .push(item): {
                 let is_pushed := stack.push(item);
                 assert is_pushed == (model_count < STACK_CAPACITY);
                 if is_pushed {
                     model_count += 1;
                 }
-            }
-            case .pop {
+            };
+            case .pop: {
                 if let .some(_) := stack.pop() {
                     model_count -= 1;
                 } else {
                     assert model_count == 0;
                 }
-            }
+            };
         }
         assert stack.count == model_count;
     }
@@ -88164,20 +88164,20 @@ const stack_matches_its_model := fn(operations: Operation[16]) {
     let mut model_count: u64 = 0;
     for operation in operations {
         switch operation {
-            case .push(item) {
+            case .push(item): {
                 let is_pushed := stack.push(item);
                 assert is_pushed == (model_count < STACK_CAPACITY);
                 if is_pushed {
                     model_count += 1;
                 }
-            }
-            case .pop {
+            };
+            case .pop: {
                 if let .some(_) := stack.pop() {
                     model_count -= 1;
                 } else {
                     assert model_count == 0;
                 }
-            }
+            };
         }
         assert stack.count == model_count;
     }
@@ -89706,8 +89706,8 @@ const score_read := fn(raw: u8) -> ?Score {
 
 const report := fn(raw: u8) {
     switch score_read(raw) {
-        case .some(score) { io.println(f"{raw}: score {u8.(score)}"); }
-        case .none { io.println(f"{raw}: rejected"); }
+        case .some(score): { io.println(f"{raw}: score {u8.(score)}"); };
+        case .none: { io.println(f"{raw}: rejected"); };
     }
 };
 
@@ -89780,8 +89780,8 @@ const grade := fn(raws: u8[6]) {
     let mut rejected: u32 = 0;
     for raw in raws {
         switch convert.checked(Score, raw) {
-            case .some(score) { total = total + u8.(score); }
-            case .none { rejected = rejected + 1; }
+            case .some(score): { total = total + u8.(score); };
+            case .none: { rejected = rejected + 1; };
         }
     }
     io.println(f"total {total}, rejected {rejected}");
@@ -89817,8 +89817,8 @@ const percent_add := fn(first: Percent, second: Percent) -> ?Percent {
 
 const show := fn(sum: ?Percent) {
     switch sum {
-        case .some(percent) { io.println(f"{u8.(percent)}%"); }
-        case .none { io.println("over 100%"); }
+        case .some(percent): { io.println(f"{u8.(percent)}%"); };
+        case .none: { io.println("over 100%"); };
     }
 };
 
@@ -90099,11 +90099,11 @@ const Score := distinct u8 requires value <= 10;
 
 const report := fn(text: String) {
     switch Score.parse(text) {
-        case .value(score) { io.println(f"{text}: score {u8.(score)}"); }
-        case .error(.predicate) { io.println(f"{text}: out of range"); }
-        case .error(.overflow) { io.println(f"{text}: too large"); }
-        case .error(.empty) { io.println("empty"); }
-        case .error(.invalid(offset)) { io.println(f"{text}: bad byte at {offset}"); }
+        case .value(score): { io.println(f"{text}: score {u8.(score)}"); };
+        case .error(.predicate): { io.println(f"{text}: out of range"); };
+        case .error(.overflow): { io.println(f"{text}: too large"); };
+        case .error(.empty): { io.println("empty"); };
+        case .error(.invalid(offset)): { io.println(f"{text}: bad byte at {offset}"); };
     }
 };
 
@@ -90180,9 +90180,9 @@ const Celsius := distinct s16 requires value <= 60;
 
 const setting_read := fn(text: String) {
     switch Celsius.parse(text) {
-        case .value(target) { io.println(f"set {s16.(target)}"); }
-        case .error(.predicate) { io.println(f"refused {text}"); }
-        case .error(_) { io.println(f"unreadable {text}"); }
+        case .value(target): { io.println(f"set {s16.(target)}"); };
+        case .error(.predicate): { io.println(f"refused {text}"); };
+        case .error(_): { io.println(f"unreadable {text}"); };
     }
 };
 
@@ -90945,8 +90945,8 @@ const Lower := distinct char requires value >= 'a' and value <= 'z';
 
 const show := fn(code: u32) {
     switch Lower.from(code) {
-        case .some(letter) { io.println(f"{code}: letter {char.(letter).value() - 97}"); }
-        case .none { io.println(f"{code}: rejected"); }
+        case .some(letter): { io.println(f"{code}: letter {char.(letter).value() - 97}"); };
+        case .none: { io.println(f"{code}: rejected"); };
     }
 };
 
@@ -91484,8 +91484,8 @@ const Mailbox.push := fn(queue: *mut Mailbox($T, $capacity), item: T) -> Result(
 
 const report := fn(outcome: Result(void, union { full; })) {
     switch outcome {
-        case .error(.full) { io.println("refused: full"); }
-        case _ { io.println("accepted"); }
+        case .error(.full): { io.println("refused: full"); };
+        case _: { io.println("accepted"); };
     }
 };
 
@@ -91545,8 +91545,8 @@ const Mailbox.pop := fn(queue: *mut Mailbox($T, $capacity)) -> ?T {
 
 const report := fn(outcome: Result(void, union { full; })) {
     switch outcome {
-        case .error(.full) { io.println("refused"); }
-        case _ { io.println("accepted"); }
+        case .error(.full): { io.println("refused"); };
+        case _: { io.println("accepted"); };
     }
 };
 
@@ -91604,8 +91604,8 @@ const Mailbox.push := fn(queue: *mut Mailbox($T, $capacity), item: T) -> Result(
 
 const report := fn(outcome: Result(void, union { full; })) {
     switch outcome {
-        case .error(.full) { io.println("refused"); }
-        case _ { io.println("accepted"); }
+        case .error(.full): { io.println("refused"); };
+        case _: { io.println("accepted"); };
     }
 };
 
@@ -91666,8 +91666,8 @@ const main := fn() {
     let last: u64 = 105;
     for request in first..last {
         switch queue.push(request) {
-            case .error(.full) { refused += 1; }
-            case _ {}
+            case .error(.full): { refused += 1; };
+            case _: {};
         }
     }
     io.println(f"refused {refused}");
@@ -92623,8 +92623,8 @@ const doubled := fn(found: ?u32) -> Result(u32, union { missing; }) {
 
 const describe := fn(outcome: Result(u32, union { missing; })) {
     switch outcome {
-        case .value(value) { io.println(f"value {value}"); }
-        case .error(.missing) { io.println("missing"); }
+        case .value(value): { io.println(f"value {value}"); };
+        case .error(.missing): { io.println("missing"); };
     }
 };
 
@@ -92814,8 +92814,8 @@ const main := fn() {
     let ten: u32 = 10;
     for request in start..ten {
         switch queue.push(request) {
-            case .error(.full) { refusals.add(1, .relaxed); }
-            case _ {}
+            case .error(.full): { refusals.add(1, .relaxed); };
+            case _: {};
         }
     }
     io.println(f"queued {queue.count}, refused {refusals.load(.relaxed)}");
@@ -93318,11 +93318,11 @@ const main := fn() {
     let last: u32 = 3;
     for job in first..=last {
         switch jobs.push(job) {
-            case .error(.full) {
+            case .error(.full): {
                 io.println(f"{journal.tag()} job {job} refused");
                 process.exit(75);
-            }
-            case _ { io.println(f"{journal.tag()} job {job} queued"); }
+            };
+            case _: { io.println(f"{journal.tag()} job {job} queued"); };
         }
     }
 };
@@ -93887,8 +93887,8 @@ const .{ io, slice } := scope "std";
 
 const report := fn(values: Slice(*u32), key: u32) {
     switch slice.search(values, key) {
-        case .value(found) { io.println(f"found {key} at {found}"); }
-        case .error(insertion) { io.println(f"insert {key} at {insertion}"); }
+        case .value(found): { io.println(f"found {key} at {found}"); };
+        case .error(insertion): { io.println(f"insert {key} at {insertion}"); };
     }
 };
 
@@ -93924,8 +93924,8 @@ const .{ atomic, io } := scope "std";
 
 const attempt := fn(counter: *atomic.Atomic(u64), expected: u64, desired: u64) {
     switch counter.compare_exchange(expected, desired, .sequential) {
-        case .value(previous) { io.println(f"swapped from {previous}"); }
-        case .error(current) { io.println(f"held {current}"); }
+        case .value(previous): { io.println(f"swapped from {previous}"); };
+        case .error(current): { io.println(f"held {current}"); };
     }
 };
 
@@ -94303,15 +94303,15 @@ const steps_to_one := fn(start: u32) -> u32 {
     let mut steps: u32 = 0;
     while:walk value != 1 limit iterations 64 {
         switch value % 2 {
-            case 0 {
+            case 0: {
                 value = value / 2;
-            }
-            case _ {
+            };
+            case _: {
                 if value > 1000 {
                     break walk;
                 }
                 value = 3 * value + 1;
-            }
+            };
         }
         steps += 1;
     }
@@ -94394,15 +94394,15 @@ const steps_to_one := fn(start: u32) -> u32 {
     let mut steps: u32 = 0;
     while:walk value != 1 limit iterations 64 {
         switch value % 2 {
-            case 0 {
+            case 0: {
                 value = value / 2;
-            }
-            case _ {
+            };
+            case _: {
                 if value > 1000 {
                     break walk;
                 }
                 value = 3 * value + 1;
-            }
+            };
         }
         steps += 1;
     }
@@ -97678,9 +97678,9 @@ const Post := struct {
 
 const column_name := fn(field: meta.Field(Post)) -> String {
     return switch field {
-        case .title { "title" }
-        case .votes { "votes" }
-        case .created { "created_at" }
+        case .title: { "title" };
+        case .votes: { "votes" };
+        case .created: { "created_at" };
     };
 };
 
@@ -97787,8 +97787,8 @@ const Post := struct {
 
 const column_name := fn(field: meta.Field(Post)) -> String {
     return switch field {
-        case .title { "title" }
-        case .votes { "votes" }
+        case .title: { "title" };
+        case .votes: { "votes" };
     };
 };
 
@@ -97856,8 +97856,8 @@ const Post := struct {
 
 const column_name := fn(field: meta.Field(Post)) -> String {
     return switch field {
-        case .title { "title" }
-        case .votes { "votes" }
+        case .title: { "title" };
+        case .votes: { "votes" };
     };
 };
 
@@ -98020,8 +98020,8 @@ const DISPLAY := serde.nc_parse(Display, file.embed("display.nc"), meta.arena())
 
 const main := fn() {
     switch DISPLAY.mode {
-        case .windowed { io.println("windowed"); }
-        case .fullscreen { io.println("fullscreen"); }
+        case .windowed: { io.println("windowed"); };
+        case .fullscreen: { io.println("fullscreen"); };
     }
     io.println(f"{DISPLAY.size.width} by {DISPLAY.size.height}");
 };
@@ -98909,16 +98909,16 @@ const Action := union {
 const main := fn() {
     let action := cli.parse(Action);
     switch action {
-        case .add(add) {
+        case .add(add): {
             let mut total: u64 = 0;
             for value in add.values {
                 total += value;
             }
             io.println(f"sum: {total}");
-        }
-        case .greet(greet) {
+        };
+        case .greet(greet): {
             io.println(f"hello, {greet.name}");
-        }
+        };
     }
 };
 ```
@@ -98955,16 +98955,16 @@ const Action := union {
 const main := fn() {
     let action := cli.parse(Action);
     switch action {
-        case .add(add) {
+        case .add(add): {
             let mut total: u64 = 0;
             for value in add.values {
                 total += value;
             }
             io.println(f"sum: {total}");
-        }
-        case .greet(greet) {
+        };
+        case .greet(greet): {
             io.println(f"hello, {greet.name}");
-        }
+        };
     }
 };
 ```
@@ -99002,8 +99002,8 @@ const Action := union {
 const tool := fn() {
     let action := cli.parse(Action);
     switch action {
-        case .add(_) { io.println("add"); }
-        case .greet(_) { io.println("greet"); }
+        case .add(_): { io.println("add"); };
+        case .greet(_): { io.println("greet"); };
     }
 };
 
@@ -99123,12 +99123,12 @@ const Options := struct {
 
 const main := fn() {
     switch cli.parse_from(Options, .{ "-name", "nya", "-count", "2" }) {
-        case .value(options) { io.println(f"{options.name} x{options.count}"); }
-        case .error(_) { io.println("usage error"); }
+        case .value(options): { io.println(f"{options.name} x{options.count}"); };
+        case .error(_): { io.println("usage error"); };
     }
     switch cli.parse_from(Options, .{ "-count", "2" }) {
-        case .value(options) { io.println(f"{options.name} x{options.count}"); }
-        case .error(.usage(_)) { io.println("usage error: no name"); }
+        case .value(options): { io.println(f"{options.name} x{options.count}"); };
+        case .error(.usage(_)): { io.println("usage error: no name"); };
     }
 };
 ```

@@ -105,37 +105,37 @@ const widget_draw := fn(painter: *mut Painter, widget: *present.WidgetDraw) {
     let bounds := widget.bounds;
 
     switch &widget.content {
-        case .scrim {
+        case .scrim: {
             // Blurred before it is dimmed, so the page reads as frosted glass and not as a dark smear.
             if look.blur > 0.0 {
                 render2d.backdrop_blur(painter.view, painter.place(bounds), look.blur);
             }
             painter.fill(bounds, style.scrim);
-        }
-        case .page {
+        };
+        case .page: {
             page_draw(painter, bounds);
-        }
-        case .panel(panel) {
+        };
+        case .panel(panel): {
             panel_draw(painter, widget, panel);
-        }
-        case .label(label) {
+        };
+        case .label(label): {
             label_draw(painter, widget, label);
-        }
+        };
         // The browser alone can send a file, so here an upload is a button that opens a picker.
-        case .button, .upload(_) {
+        case .button, .upload(_): {
             let body := painter.body(bounds);
             painter.line(widget.role, widget.label, body, .center, painter.state_color(&style.text));
-        }
-        case .selectable(choice) {
+        };
+        case .selectable(choice): {
             selectable_draw(painter, widget, choice);
-        }
-        case .toggle(choice) {
+        };
+        case .toggle(choice): {
             toggle_draw(painter, widget, choice);
-        }
-        case .slider(slider) {
+        };
+        case .slider(slider): {
             slider_draw(painter, widget, slider);
-        }
-        case .radio(choice) {
+        };
+        case .radio(choice): {
             let body := painter.body(bounds);
             let color := painter.state_color(&style.text);
             let ring := math.round(painter.row_height(widget.role) * 0.22);
@@ -147,28 +147,28 @@ const widget_draw := fn(painter: *mut Painter, widget: *present.WidgetDraw) {
                 painter.circle(center, math.round(ring * 0.5), dot);
             }
             painter.label_line(widget, body, body.x + ring * 2.0 + look.padding * 2.0, color);
-        }
-        case .dropdown(dropdown) {
+        };
+        case .dropdown(dropdown): {
             dropdown_draw(painter, widget, dropdown);
-        }
-        case .field(field) {
+        };
+        case .field(field): {
             let body := painter.body(bounds);
             field_draw(painter, widget, field, .{ body.x - bounds.x, body.y - bounds.y });
             painter.label_line(widget, body, body.x + look.padding, painter.state_color(&style.text));
-        }
-        case .color_picker(picker) {
+        };
+        case .color_picker(picker): {
             picker_draw(painter, widget, picker);
-        }
-        case .chart(plot) {
+        };
+        case .chart(plot): {
             chart_draw(painter, plot, bounds);
-        }
-        case .icon(icon) {
+        };
+        case .icon(icon): {
             icon_draw(painter, *icon, bounds, if state.is_disabled { style.text.disabled } else { style.text.normal });
-        }
-        case .qr(code) {
+        };
+        case .qr(code): {
             qr_draw(painter, *code, bounds);
-        }
-        case .section(section) {
+        };
+        case .section(section): {
             let body := painter.body(bounds);
             let color := painter.state_color(&style.text);
             let side := math.round(look.line_height(widget.role) * 0.4);
@@ -180,8 +180,8 @@ const widget_draw := fn(painter: *mut Painter, widget: *present.WidgetDraw) {
             };
             painter.mark(section.mark, chevron, if state.is_disabled { color } else { style.text_dim });
             painter.label_line(widget, body, body.x + look.padding * 2.0 + side, color);
-        }
-        case .chrome(chrome) {
+        };
+        case .chrome(chrome): {
             // The button that is pressed is the whole square and the paper smaller, or the bar would be a row of slabs.
             let seat := present.inset(bounds, math.round(bounds.height * 0.16));
             let body := if chrome.has_body { painter.body(seat) } else { seat };
@@ -194,25 +194,25 @@ const widget_draw := fn(painter: *mut Painter, widget: *present.WidgetDraw) {
                 style.text.normal
             };
             painter.mark(chrome.mark, present.inset(body, math.round(body.height * 0.2)), color);
-        }
-        case .grip(grip) {
+        };
+        case .grip(grip): {
             painter.mark(grip.mark, bounds, style.text_dim);
-        }
-        case .scrollbar(_) {
+        };
+        case .scrollbar(_): {
             let alpha := if state.is_held { 1.0 } else { THUMB_ALPHA };
             let thumb := present.color_with_alpha(style.text_dim, style.text_dim.alpha * alpha);
             painter.fill(bounds, thumb, math.min(bounds.width, bounds.height) * 0.5);
-        }
-        case .underline(underline) {
+        };
+        case .underline(underline): {
             let row := underline.separated_row.or(.{});
             if row.width <= 0.0 or not painter.skin_draw(&style.separator_skin, row, widget.color) {
                 painter.fill(bounds, widget.color);
             }
-        }
-        case .rule, .stripe {
+        };
+        case .rule, .stripe: {
             painter.fill(bounds, widget.color);
-        }
-        case .row(row) {
+        };
+        case .row(row): {
             // Focus and the chosen one differ in colour, and focus has an edge, so it reads on the chosen row as well.
             let wash := if row.is_on {
                 present.color_with_alpha(style.accent, style.accent.alpha * ui.CHOSEN_SHARE)
@@ -227,14 +227,14 @@ const widget_draw := fn(painter: *mut Painter, widget: *present.WidgetDraw) {
                 edge.width = painter.pixels(3.0);
                 painter.fill(edge, style.accent);
             }
-        }
-        case .menu_item(item) {
+        };
+        case .menu_item(item): {
             menu_item_draw(painter, widget, item);
-        }
-        case .radial(wheel) {
+        };
+        case .radial(wheel): {
             radial_draw(painter, widget, wheel);
-        }
-        case .header(header) {
+        };
+        case .header(header): {
             if header.is_bare {
                 painter.tracked(widget.role, widget.label, .{ bounds.x, bounds.y }, widget.color);
             } else {
@@ -245,22 +245,22 @@ const widget_draw := fn(painter: *mut Painter, widget: *present.WidgetDraw) {
                 rule.height = look.rule;
                 painter.fill(rule, widget.color);
             }
-        }
-        case .meter(meter) {
+        };
+        case .meter(meter): {
             meter_draw(painter, widget, meter);
-        }
-        case .heat(heat) {
+        };
+        case .heat(heat): {
             heat_draw(painter, widget, heat);
-        }
-        case .pair(pair) {
+        };
+        case .pair(pair): {
             pair_draw(painter, widget, pair);
-        }
-        case .segment(segment) {
+        };
+        case .segment(segment): {
             segment_draw(painter, widget, segment);
-        }
-        case .tag(marker) {
+        };
+        case .tag(marker): {
             tag_draw(painter, widget, marker);
-        }
+        };
     }
 };
 
@@ -978,12 +978,12 @@ const tag_draw := fn(painter: *mut Painter, widget: *present.WidgetDraw, marker:
     let bounds := widget.bounds;
     let mut x := bounds.x;
     switch marker.shape {
-        case .chip {
+        case .chip: {
             let paper := look.style.button.normal.mixed(marker.tone, readout.TAG_WASH);
             painter.fill(bounds, present.color_with_alpha(paper, 1.0), look.radius);
             x += math.round(look.padding * 0.75);
-        }
-        case .pill {
+        };
+        case .pill: {
             let radius := math.round(bounds.height * 0.5);
             painter.fill(
                 bounds,
@@ -992,9 +992,9 @@ const tag_draw := fn(painter: *mut Painter, widget: *present.WidgetDraw, marker:
             );
             painter.outline(bounds, marker.tone, radius, painter.stroke(1.0));
             x += math.round(look.padding * 0.75);
-        }
-        case .dot {
-        }
+        };
+        case .dot: {
+        };
     }
     if marker.has_dot {
         let dot := math.round(look.line_height(widget.role) * 0.4);

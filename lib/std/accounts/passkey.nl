@@ -302,15 +302,15 @@ const challenge_spend := fn(
     spent: Result(b8, error.Error),
 ) -> Result(void, union { refused: Reason; unavailable: error.Error; }) {
     switch spent {
-        case .value(was_out) {
+        case .value(was_out): {
             if not was_out {
                 return .error(refuse(.challenge_unknown));
             }
-        }
-        case .error(failure) {
+        };
+        case .error(failure): {
             log.error("a passkey's challenge could not be looked up", .{ failure });
             return .error(.unavailable(failure));
-        }
+        };
     }
 };
 
@@ -429,13 +429,13 @@ const key_read := fn(
             return .error(refuse(.malformed));
         }
         switch label {
-            case COSE_TYPE { kind = .some(reader.integer().or_error(.refused(.malformed))!); }
-            case COSE_ALGORITHM { number = .some(reader.integer().or_error(.refused(.malformed))!); }
-            case COSE_CURVE { curve = .some(reader.integer().or_error(.refused(.malformed))!); }
-            case COSE_X { x = .some(reader.bytes().or_error(.refused(.malformed))!); }
+            case COSE_TYPE: { kind = .some(reader.integer().or_error(.refused(.malformed))!); };
+            case COSE_ALGORITHM: { number = .some(reader.integer().or_error(.refused(.malformed))!); };
+            case COSE_CURVE: { curve = .some(reader.integer().or_error(.refused(.malformed))!); };
+            case COSE_X: { x = .some(reader.bytes().or_error(.refused(.malformed))!); };
             // A compressed point has a truth value here and fails: WebAuthn sends points whole.
-            case COSE_Y { y = .some(reader.bytes().or_error(.refused(.malformed))!); }
-            case _ { reader.skip().or_error(.refused(.malformed))!; }
+            case COSE_Y: { y = .some(reader.bytes().or_error(.refused(.malformed))!); };
+            case _: { reader.skip().or_error(.refused(.malformed))!; };
         }
     }
     let .some(algorithm) := Algorithm.from_value(convert.checked(s32, number.or(0)).or(0)) else {
@@ -443,7 +443,7 @@ const key_read := fn(
     };
     let across := x.or(.{});
     switch algorithm {
-        case .ed25519 {
+        case .ed25519: {
             let is_right := kind.or(0) == COSE_TYPE_OCTETS and curve.or(
                 0,
             ) == COSE_CURVE_ED25519 and across.count == 32 and
@@ -452,27 +452,27 @@ const key_read := fn(
                 return .error(refuse(.malformed));
             }
             return (algorithm, memory.copy(across)!);
-        }
-        case .es256 {
+        };
+        case .es256: {
             let down := y.or(.{});
             if kind.or(0) != COSE_TYPE_POINT or curve.or(0) != COSE_CURVE_P256 {
                 return .error(refuse(.malformed));
             }
             // On the curve now, so a key that can never verify is never stored.
             switch ecdsa.PublicKey.from_coordinates(across, down) {
-                case .value(_) {}
-                case .error(.refused) {
+                case .value(_): {};
+                case .error(.refused): {
                     return .error(refuse(.malformed));
-                }
-                case .error(.out_of_memory) {
+                };
+                case .error(.out_of_memory): {
                     return .error(.out_of_memory);
-                }
+                };
             }
             let key := memory.push_uninitialized(u8, across.count + down.count)!;
             put(key[0 .. across.count], across);
             put(key[across.count..], down);
             return (algorithm, key);
-        }
+        };
     }
 };
 
@@ -482,7 +482,7 @@ const signature_holds := fn(
     received: Slice(*u8),
 ) -> Result(b8, arena.OutOfMemory) {
     switch credential.algorithm {
-        case .ed25519 {
+        case .ed25519: {
             if credential.key.count != 32 or received.count != 64 {
                 return false;
             }
@@ -491,8 +491,8 @@ const signature_holds := fn(
             put(key.bytes[..], credential.key);
             put(signed.bytes[..], received);
             return key.verify(message, &signed) is .value(_);
-        }
-        case .es256 {
+        };
+        case .es256: {
             if credential.key.count != 2 * ecdsa.COORDINATE_BYTES {
                 return false;
             }
@@ -501,19 +501,19 @@ const signature_holds := fn(
             };
             let across := credential.key[0 .. ecdsa.COORDINATE_BYTES];
             let key := switch ecdsa.PublicKey.from_coordinates(across, credential.key[ecdsa.COORDINATE_BYTES..]) {
-                case .value(loaded) { loaded }
-                case .error(.refused) {
+                case .value(loaded): { loaded };
+                case .error(.refused): {
                     return false;
-                }
-                case .error(.out_of_memory) {
+                };
+                case .error(.out_of_memory): {
                     return .error(.out_of_memory);
-                }
+                };
             };
             return switch key.verify(message, &signed) {
-                case .value(_) { true }
-                case .error(.refused) { false }
-                case .error(.out_of_memory) { .error(.out_of_memory) }
+                case .value(_): { true };
+                case .error(.refused): { false };
+                case .error(.out_of_memory): { .error(.out_of_memory) };
             };
-        }
+        };
     }
 };

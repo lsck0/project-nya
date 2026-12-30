@@ -5,9 +5,9 @@
 //! ```nya
 //! if let .some(edit) := interface.calendar("planner", &mut planner, events) {
 //!     switch edit {
-//!         case .create(start) { event_add(start)!; }
-//!         case .move(.{ id, start }) { event_move(id, start)!; }
-//!         case .open(id) { event_show(id); }
+//!         case .create(start): { event_add(start)!; };
+//!         case .move(.{ id, start }): { event_move(id, start)!; };
+//!         case .open(id): { event_show(id); };
 //!     }
 //! }
 //! ```
@@ -153,8 +153,8 @@ const month_moved := fn(date: time.Date, months: s32) -> ?time.Date {
 const Calendar.day_first := fn(calendar: *Calendar) -> s64 {
     let shown := calendar.shown;
     let date := switch calendar.view {
-        case .week { shown }
-        case .month { time.Date.{ year = shown.year, month = shown.month, day = 1 } }
+        case .week: { shown };
+        case .month: { time.Date.{ year = shown.year, month = shown.month, day = 1 } };
     };
     let past := math.rem_floor(s64.(meta.enum_value(date.weekday())) - meta.enum_value(calendar.week_start), WEEKDAYS);
     return date.days() - past;
@@ -167,8 +167,8 @@ pub const Calendar.first_day := fn(calendar: *Calendar) -> ?time.Date {
 
 const Calendar.stepped := fn(calendar: *Calendar, direction: s32) -> ?time.Date {
     return switch calendar.view {
-        case .week { date_moved(calendar.shown, direction * WEEKDAYS) }
-        case .month { month_moved(calendar.shown, direction) }
+        case .week: { date_moved(calendar.shown, direction * WEEKDAYS) };
+        case .month: { month_moved(calendar.shown, direction) };
     };
 };
 
@@ -388,13 +388,13 @@ const header_draw := fn(interface: *mut Interface($State, $presenter), calendar:
     step_draw(interface, calendar, "<", -1);
 
     let heading := switch calendar.view {
-        case .month { f"{calendar.shown.year:0>4}-{calendar.shown.month:0>2}" }
-        case .week {
+        case .month: { f"{calendar.shown.year:0>4}-{calendar.shown.month:0>2}" };
+        case .week: {
             // A week cut off by an end of the calendar is named by the day that is shown.
             let first := calendar.first_day().or(calendar.shown);
             let last := date_at(calendar.day_first() + WEEKDAYS - 1).or(calendar.shown);
             f"{first} to {last.month:0>2}-{last.day:0>2}"
-        }
+        };
     };
     interface.size_next(ui.grow(1.0));
     if interface.panel_begin("heading", .{ is_frameless = true, align = .center }) {
@@ -573,12 +573,12 @@ requires calendar.shown.is_valid()
     };
     let mut grid: Grid = .{ calendar, events, identity, placed };
     switch calendar.view {
-        case .week {
+        case .week: {
             grid.week_draw(interface);
-        }
-        case .month {
+        };
+        case .month: {
             grid.month_draw(interface);
-        }
+        };
     }
     if let .some(edit) := grid.edit {
         log.debug("calendar edit", .{ calendar = id, edit = f"{edit:?}" });

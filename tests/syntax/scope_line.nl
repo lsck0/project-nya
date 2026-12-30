@@ -26,8 +26,8 @@ const SLOT_COUNT := slots * 2;
 const (if _ {_}) := fn(condition: b8, $then: meta.Code) -> meta.Code {
     return quote {
         switch $condition {
-            case true { $then }
-            case false {}
+            case true: { $then };
+            case false: {};
         }
     };
 };

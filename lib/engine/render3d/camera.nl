@@ -30,8 +30,8 @@ pub const Camera := struct {
 /// Whether every number of it is one a view can be made of.
 pub const Camera.is_placed := fn(camera: *Camera) -> b8 {
     let is_open := switch camera.lens {
-        case .perspective(field_of_view) { field_of_view > 0.0 and field_of_view < math.pi }
-        case .orthographic(height) { height > 0.0 and math.is_finite(height) }
+        case .perspective(field_of_view): { field_of_view > 0.0 and field_of_view < math.pi };
+        case .orthographic(height): { height > 0.0 and math.is_finite(height) };
     };
     return is_open
         and camera.near > 0.0
@@ -88,8 +88,8 @@ pub const Camera.view := fn(given: *Camera, size: f32x2) -> View {
     let aspect := if size.x > 0.0 and size.y > 0.0 { size.x / size.y } else { 1.0 };
     let depth: math.View = .{ aspect, near = camera.near, far = camera.far };
     let projection := switch camera.lens {
-        case .perspective(field_of_view) { math.perspective(field_of_view, depth) }
-        case .orthographic(height) { math.orthographic_view(height, depth) }
+        case .perspective(field_of_view): { math.perspective(field_of_view, depth) };
+        case .orthographic(height): { math.orthographic_view(height, depth) };
     };
     let basis := camera.basis();
     return .{
@@ -104,8 +104,8 @@ pub const Camera.view := fn(given: *Camera, size: f32x2) -> View {
 /// Half the view's height at distance 1 of a perspective lens; 0 for an orthographic one, whose rays are parallel.
 pub const Camera.tangent := fn(camera: *Camera) -> f32 {
     return switch camera.lens {
-        case .perspective(field_of_view) { math.tan(field_of_view * 0.5) }
-        case .orthographic(_) { 0.0 }
+        case .perspective(field_of_view): { math.tan(field_of_view * 0.5) };
+        case .orthographic(_): { 0.0 };
     };
 };
 
@@ -159,7 +159,7 @@ pub const View.ray := fn(view: *View, pixel: f32x2) -> Ray {
     let above := 1.0 - pixel.y / size.y * 2.0;
     let axes := view.basis;
     return switch view.camera.lens {
-        case .perspective(field_of_view) {
+        case .perspective(field_of_view): {
             let tangent := math.tan(field_of_view * 0.5);
             Ray.{
                 origin = view.camera.position,
@@ -168,14 +168,14 @@ pub const View.ray := fn(view: *View, pixel: f32x2) -> Ray {
                     axes.forward,
                 ),
             }
-        }
-        case .orthographic(height) {
+        };
+        case .orthographic(height): {
             let half := height * 0.5;
             Ray.{
                 origin = view.camera.position + axes.right * (across * half * view.aspect) + axes.up * (above * half),
                 direction = axes.forward,
             }
-        }
+        };
     };
 };
 

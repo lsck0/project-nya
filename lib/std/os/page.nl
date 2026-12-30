@@ -25,9 +25,9 @@ pub const Options := struct {
 
 pub const size := fn() -> u64 {
     return switch build.target.os {
-        case .linux, .android { linux.size() }
-        case .windows { windows.size() }
-        case .none, .web { unimplemented("this target has no pages") }
+        case .linux, .android: { linux.size() };
+        case .windows: { windows.size() };
+        case .none, .web: { unimplemented("this target has no pages") };
     };
 };
 
@@ -37,9 +37,9 @@ requires count > 0 and options.alignment > 0 and (options.alignment & (options.a
 {
     let kept := round_up(count, size());
     let bytes := switch build.target.os {
-        case .linux, .android { linux.reserve(kept, options.alignment, options.is_sparse)! }
-        case .windows { windows.reserve(kept, options.alignment)! }
-        case .none, .web { unimplemented("this target has no pages") }
+        case .linux, .android: { linux.reserve(kept, options.alignment, options.is_sparse)! };
+        case .windows: { windows.reserve(kept, options.alignment)! };
+        case .none, .web: { unimplemented("this target has no pages") };
     };
     return .{ bytes };
 };
@@ -53,9 +53,9 @@ pub const Reservation.commit := fn(reservation: *Reservation, range: Range(u64))
         return;
     }
     return switch build.target.os {
-        case .linux, .android { linux.commit(pages) }
-        case .windows { windows.commit(pages) }
-        case .none, .web { unimplemented("this target has no pages") }
+        case .linux, .android: { linux.commit(pages) };
+        case .windows: { windows.commit(pages) };
+        case .none, .web: { unimplemented("this target has no pages") };
     };
 };
 
@@ -70,9 +70,9 @@ pub const Reservation.decommit := fn(reservation: *Reservation, range: Range(u64
     }
     let pages := reservation.bytes[first .. end];
     switch build.target.os {
-        case .linux, .android { linux.decommit(pages); }
-        case .windows { windows.decommit(pages); }
-        case .none, .web { unimplemented("this target has no pages"); }
+        case .linux, .android: { linux.decommit(pages); };
+        case .windows: { windows.decommit(pages); };
+        case .none, .web: { unimplemented("this target has no pages"); };
     }
 };
 
@@ -82,9 +82,9 @@ pub const Reservation.release := fn(reservation: *mut Reservation) {
         return;
     }
     switch build.target.os {
-        case .linux, .android { linux.release(reservation.bytes); }
-        case .windows { windows.release(reservation.bytes); }
-        case .none, .web { unimplemented("this target has no pages"); }
+        case .linux, .android: { linux.release(reservation.bytes); };
+        case .windows: { windows.release(reservation.bytes); };
+        case .none, .web: { unimplemented("this target has no pages"); };
     }
     reservation.bytes.count = 0;
 };
@@ -99,9 +99,9 @@ pub const resident_bytes := fn(bytes: Slice(*u8)) -> Result(u64, code.Refused) {
     let first := meta.address(bytes.start) / page_bytes * page_bytes;
     let page_count := (round_up(meta.address(bytes.start) + bytes.count, page_bytes) - first) / page_bytes;
     return switch build.target.os {
-        case .linux, .android { linux.resident_bytes(first, page_count) }
-        case .windows { windows.resident_bytes(first, page_count) }
-        case .none, .web { unimplemented("this target has no pages") }
+        case .linux, .android: { linux.resident_bytes(first, page_count) };
+        case .windows: { windows.resident_bytes(first, page_count) };
+        case .none, .web: { unimplemented("this target has no pages") };
     };
 };
 
@@ -117,9 +117,9 @@ pub const evict := fn(bytes: Slice(*u8)) {
     }
     let start := meta.element(bytes.start, first - address);
     switch build.target.os {
-        case .linux, .android { linux.evict(start, end - first); }
-        case .windows { windows.evict(start, end - first); }
-        case .none, .web { unimplemented("this target has no pages"); }
+        case .linux, .android: { linux.evict(start, end - first); };
+        case .windows: { windows.evict(start, end - first); };
+        case .none, .web: { unimplemented("this target has no pages"); };
     }
 };
 

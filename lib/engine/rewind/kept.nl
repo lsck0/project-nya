@@ -93,14 +93,14 @@ pub const Failure := union {
 
 pub const Failure.format := fn(failure: *Failure, out: *mut io.Writer, _: text.Options) -> Result(void, error.Error) {
     switch *failure {
-        case .part(it) { out.write(f"`{it.name}`: {it.cause}")!; }
+        case .part(it): { out.write(f"`{it.name}`: {it.cause}")!; };
     }
 };
 
 const caused := fn(taken: Result($T, error.Error)) -> Result(T, Failure) {
     return switch taken {
-        case .value(made) { .value(made) }
-        case .error(cause) { .error(.part(.{ name = "", cause })) }
+        case .value(made): { .value(made) };
+        case .error(cause): { .error(.part(.{ name = "", cause })) };
     };
 };
 
@@ -111,7 +111,7 @@ const way_to := fn(field: String, inner: String) -> String {
 /// `failure` as the struct around `field` tells it.
 const outwards := fn(field: String, failure: Failure) -> Failure {
     return switch failure {
-        case .part(it) { .part(.{ name = way_to(field, it.name), cause = it.cause }) }
+        case .part(it): { .part(.{ name = way_to(field, it.name), cause = it.cause }) };
     };
 };
 
@@ -176,11 +176,11 @@ limit depth DEPTH_MAX
     let mut copy := meta.unwritten(CopyOf(T));
     unroll for (index, field) in meta.fields(T) |> iter.enumerate() {
         switch create(meta.field_pointer(part, field), memory) {
-            case .value(made) { meta.field_set(&mut copy, meta.fields(CopyOf(T))[index], made); }
-            case .error(failure) {
+            case .value(made): { meta.field_set(&mut copy, meta.fields(CopyOf(T))[index], made); };
+            case .error(failure): {
                 fields_destroy(T, &mut copy, index);
                 return .error(outwards(field.name, failure));
-            }
+            };
         }
     }
     return .value(copy);

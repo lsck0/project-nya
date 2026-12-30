@@ -5,8 +5,8 @@
 //! let keeper := password.Keeper.create(.{ secret = storage_secret })!;
 //! let stored := keeper.store(typed, .known(account), memory)!;
 //! switch keeper.check(typed, .some(stored), .stranger(name_key), memory)! {
-//!     case .right(proven) { if proven.is_outdated() { store_again(typed); } }
-//!     case .wrong { }
+//!     case .right(proven): { if proven.is_outdated() { store_again(typed); } };
+//!     case .wrong: { };
 //! }
 //! ```
 //!
@@ -248,27 +248,27 @@ pub const Keeper.check := fn(
         context.live.add(keeper.object, CHECKED);
     }
     switch verified {
-        case .value(.right(proven)) {
+        case .value(.right(proven)): {
             if is_in_bounds {
                 return .value(.right(proven));
             }
-        }
-        case .value(.wrong) {}
-        case .error(.malformed) {
+        };
+        case .value(.wrong): {};
+        case .error(.malformed): {
             context.live.failed(keeper.object, "a stored password is malformed");
             return .error(.malformed);
-        }
-        case .error(.too_costly) {
+        };
+        case .error(.too_costly): {
             context.live.failed(keeper.object, "a stored password asks for more than any this program wrote");
             return .error(.malformed);
-        }
-        case .error(.pepper_unknown) {
+        };
+        case .error(.pepper_unknown): {
             context.live.failed(keeper.object, "the secret of a stored password is gone");
             return .error(.pepper_unknown);
-        }
-        case .error(.out_of_memory) {
+        };
+        case .error(.out_of_memory): {
             return .error(.out_of_memory);
-        }
+        };
     }
     if live.IS_MEASURING {
         context.live.add(keeper.object, WRONG);
@@ -279,7 +279,7 @@ pub const Keeper.check := fn(
 const Keeper.slot_take := fn(keeper: *Keeper, asker: Asker) -> Result(void, union { busy; }) {
     let until := context.clock.elapsed() + keeper.patience;
     switch asker {
-        case .stranger(name) {
+        case .stranger(name): {
             if not keeper.places.wait_for(time.seconds(0)) {
                 return keeper.turned_away("too many wait");
             }
@@ -288,12 +288,12 @@ const Keeper.slot_take := fn(keeper: *Keeper, asker: Asker) -> Result(void, unio
             if not is_served {
                 return keeper.turned_away("none came free, or too many wait at one name");
             }
-        }
-        case .known(account) {
+        };
+        case .known(account): {
             if not keeper.known_enter(account) {
                 return keeper.turned_away("too many known callers, or too many of one account");
             }
-        }
+        };
     }
     if not keeper.slots.wait_for(left_until(until)) {
         keeper.asker_leave(asker);
@@ -362,11 +362,11 @@ requires account != 0
 /// Gives back what `asker` holds beside a slot.
 const Keeper.asker_leave := fn(keeper: *Keeper, asker: Asker) {
     switch asker {
-        case .stranger(name) {
+        case .stranger(name): {
             keeper.strangers.post();
             keeper.lanes[name % LANES].post();
-        }
-        case .known(account) {
+        };
+        case .known(account): {
             keeper.known.locked(
                 fn[account](held) {
                     let places := *held;
@@ -378,7 +378,7 @@ const Keeper.asker_leave := fn(keeper: *Keeper, asker: Asker) {
                     }
                 },
             );
-        }
+        };
     }
 };
 

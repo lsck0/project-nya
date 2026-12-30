@@ -69,15 +69,15 @@ limit depth DEPTH_MAX
         return false;
     }
     return switch meta.kind(T) {
-        case .struct, .tuple {
+        case .struct, .tuple: {
             let mut all := meta.kind(T) is .tuple or convert.has_parts(T);
             unroll for field in meta.fields(T) {
                 let is_open := secrets == .sent or part_secrecy(field) == .open;
                 all = all and is_open and is_plain(field.type, secrets);
             }
             all
-        }
-        case .union {
+        };
+        case .union: {
             // One of C's says nowhere which variant it holds.
             let mut all := not (meta.marks(T) |> iter.any(fn(mark) mark.name == "c_union" or mark.name == "opaque"));
             unroll for variant in meta.variants(T) {
@@ -85,11 +85,11 @@ limit depth DEPTH_MAX
                 all = all and is_open and (variant.type == void or is_plain(variant.type, secrets));
             }
             all
-        }
-        case .array, .distinct, .vector { is_plain(meta.part_types(T)[0], secrets) }
-        case .integer, .enum { meta.size_of(T) <= 8 }
-        case .float, .boolean { true }
-        case _ { false }
+        };
+        case .array, .distinct, .vector: { is_plain(meta.part_types(T)[0], secrets) };
+        case .integer, .enum: { meta.size_of(T) <= 8 };
+        case .float, .boolean: { true };
+        case _: { false };
     };
 };
 
@@ -116,16 +116,16 @@ limit depth DEPTH_MAX
         return 1;
     }
     return switch meta.kind(T) {
-        case .struct, .tuple {
+        case .struct, .tuple: {
             let mut count: u64 = 0;
             unroll for field in meta.fields(T) {
                 count += bytes_min(field.type);
             }
             count
-        }
-        case .array { T.count * bytes_min(meta.part_types(T)[0]) }
-        case .distinct { bytes_min(meta.part_types(T)[0]) }
-        case _ { 1 }
+        };
+        case .array: { T.count * bytes_min(meta.part_types(T)[0]) };
+        case .distinct: { bytes_min(meta.part_types(T)[0]) };
+        case _: { 1 };
     };
 };
 
@@ -142,14 +142,14 @@ limit depth DEPTH_MAX
         return .some(wire.VARINT_BYTES_MAX + text_capacity(T));
     }
     switch meta.kind(T) {
-        case .struct, .tuple {
+        case .struct, .tuple: {
             let mut count: u64 = 0;
             unroll for field in meta.fields(T) {
                 count += plain_bytes_max(field.type)?;
             }
             return .some(count);
-        }
-        case .union {
+        };
+        case .union: {
             let mut longest: u64 = 0;
             unroll for variant in meta.variants(T) {
                 if variant.type != void {
@@ -158,14 +158,14 @@ limit depth DEPTH_MAX
                 }
             }
             return .some(wire.VARINT_BYTES_MAX + longest);
-        }
-        case .array, .vector { return .some(T.count * plain_bytes_max(meta.part_types(T)[0])?); }
-        case .distinct { return plain_bytes_max(meta.part_types(T)[0]); }
-        case .float { return .some(1 + meta.size_of(T)); }
-        case .boolean { return .some(1); }
+        };
+        case .array, .vector: { return .some(T.count * plain_bytes_max(meta.part_types(T)[0])?); };
+        case .distinct: { return plain_bytes_max(meta.part_types(T)[0]); };
+        case .float: { return .some(1 + meta.size_of(T)); };
+        case .boolean: { return .some(1); };
         // The sign takes a bit more, and a byte holds seven.
-        case .integer, .enum { return .some((meta.size_of(T) * 8 + 7) / 7); }
-        case _ { return .none; }
+        case .integer, .enum: { return .some((meta.size_of(T) * 8 + 7) / 7); };
+        case _: { return .none; };
     }
 };
 
@@ -199,23 +199,23 @@ limit depth DEPTH_MAX
         return .value(.{});
     }
     switch meta.kind(T) {
-        case .struct, .tuple {
+        case .struct, .tuple: {
             unroll for field in meta.fields(T) {
                 let part := meta.field_get(*item, field);
                 value_write(out, &part)!;
             }
-        }
-        case .array, .vector {
+        };
+        case .array, .vector: {
             for index in 0 .. T.count {
                 let part := (*item)[index];
                 value_write(out, &part)!;
             }
-        }
-        case .distinct {
+        };
+        case .distinct: {
             let base := meta.part_types(T)[0].(*item);
             value_write(out, &base)!;
-        }
-        case .union {
+        };
+        case .union: {
             out.unsigned(convert.exact(u64, meta.enum_value(meta.variant(*item))));
             unroll for variant in meta.variants(T) {
                 if variant.type != void {
@@ -224,13 +224,13 @@ limit depth DEPTH_MAX
                     }
                 }
             }
-        }
-        case .float { float_write(out, *item)!; }
+        };
+        case .float: { float_write(out, *item)!; };
         // A `u64` goes out as the `s64` of the same bits.
-        case .integer { out.signed(convert.truncate(s64, *item)); }
-        case .boolean { out.byte(if *item { 1 } else { 0 }); }
-        case .enum { out.signed(convert.truncate(s64, meta.enum_value(*item))); }
-        case _ {}
+        case .integer: { out.signed(convert.truncate(s64, *item)); };
+        case .boolean: { out.byte(if *item { 1 } else { 0 }); };
+        case .enum: { out.signed(convert.truncate(s64, meta.enum_value(*item))); };
+        case _: {};
     }
     return .value(.{});
 };
@@ -320,40 +320,40 @@ limit depth DEPTH_MAX
         return if (word & ~T.all.word) != 0 { .error(.malformed) } else { .value(.{ word }) };
     }
     switch meta.kind(T) {
-        case .struct {
+        case .struct: {
             let mut parts := meta.unwritten(convert.Parts(T));
             unroll for field in meta.fields(convert.Parts(T)) {
                 meta.field_set(&mut parts, field, value_read(field.type, reading)!);
             }
             return convert.checked(T, parts).or_error(.malformed);
-        }
-        case .tuple {
+        };
+        case .tuple: {
             let mut parts := meta.unwritten(T);
             unroll for field in meta.fields(T) {
                 meta.field_set(&mut parts, field, value_read(field.type, reading)!);
             }
             return .value(parts);
-        }
-        case .array, .vector {
+        };
+        case .array, .vector: {
             let mut items := meta.unwritten(T);
             for index in 0 .. T.count {
                 items[index] = value_read(meta.part_types(T)[0], reading)!;
             }
             return .value(items);
-        }
-        case .distinct {
+        };
+        case .distinct: {
             let base := value_read(meta.part_types(T)[0], reading)!;
             return convert.checked(T, base).or_error(.malformed);
-        }
-        case .union { return union_read(T, reading); }
-        case .float { return float_read(T, reader).or_error(.malformed); }
-        case .integer { return integer_read(T, reader).or_error(.malformed); }
-        case .boolean { return .value(reader.bounded(1) == 1); }
-        case .enum {
+        };
+        case .union: { return union_read(T, reading); };
+        case .float: { return float_read(T, reader).or_error(.malformed); };
+        case .integer: { return integer_read(T, reader).or_error(.malformed); };
+        case .boolean: { return .value(reader.bounded(1) == 1); };
+        case .enum: {
             let number := integer_read(meta.part_types(T)[0], reader).or_error(.malformed)!;
             return T.from_value(number).or_error(.malformed);
-        }
-        case _ { unreachable("`is_plain` lets no other kind in"); }
+        };
+        case _: { unreachable("`is_plain` lets no other kind in"); };
     }
 };
 
@@ -431,22 +431,22 @@ limit depth DEPTH_MAX
         return false;
     }
     return switch meta.kind(T) {
-        case .struct, .tuple {
+        case .struct, .tuple: {
             let mut has := false;
             unroll for field in meta.fields(T) {
                 has = has or has_parts_to_copy(field.type);
             }
             has
-        }
-        case .union {
+        };
+        case .union: {
             let mut has := false;
             unroll for variant in meta.variants(T) {
                 has = has or (variant.type != void and has_parts_to_copy(variant.type));
             }
             has
-        }
-        case .array, .distinct, .vector { has_parts_to_copy(meta.part_types(T)[0]) }
-        case _ { false }
+        };
+        case .array, .distinct, .vector: { has_parts_to_copy(meta.part_types(T)[0]) };
+        case _: { false };
     };
 };
 
@@ -473,22 +473,22 @@ limit depth DEPTH_MAX
     }
     let mut copied := *item;
     switch meta.kind(T) {
-        case .struct, .tuple {
+        case .struct, .tuple: {
             unroll for field in meta.fields(T) {
                 let part := meta.field_get(*item, field);
                 meta.field_set(&mut copied, field, plain_copy(&part, into)!);
             }
-        }
-        case .array {
+        };
+        case .array: {
             for index in 0 .. T.count {
                 copied[index] = plain_copy(&(*item)[index], into)!;
             }
-        }
-        case .distinct {
+        };
+        case .distinct: {
             let base := meta.part_types(T)[0].(*item);
             copied = T.(plain_copy(&base, into)!);
-        }
-        case .union {
+        };
+        case .union: {
             unroll for variant in meta.variants(T) {
                 if variant.type != void {
                     if let .some(payload) := meta.variant_get(item, variant) {
@@ -496,8 +496,8 @@ limit depth DEPTH_MAX
                     }
                 }
             }
-        }
-        case _ {}
+        };
+        case _: {};
     }
     return .value(copied);
 };

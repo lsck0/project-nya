@@ -54,10 +54,10 @@ pub const Color := enum u8 {
 
 const Color.channels := fn(color: Color) -> u32 {
     return switch color {
-        case .gray, .palette { 1 }
-        case .gray_alpha { 2 }
-        case .rgb { 3 }
-        case .rgba { 4 }
+        case .gray, .palette: { 1 };
+        case .gray_alpha: { 2 };
+        case .rgb: { 3 };
+        case .rgba: { 4 };
     };
 };
 
@@ -126,9 +126,9 @@ pub const header := fn(bytes: Slice(*u8)) -> Result(Header, Error) {
         return .error(.malformed("the PNG names an unknown colour type"));
     };
     let is_allowed := switch color {
-        case .gray { depth == 1 or depth == 2 or depth == 4 or depth == 8 or depth == 16 }
-        case .palette { depth == 1 or depth == 2 or depth == 4 or depth == 8 }
-        case .rgb, .gray_alpha, .rgba { depth == 8 or depth == 16 }
+        case .gray: { depth == 1 or depth == 2 or depth == 4 or depth == 8 or depth == 16 };
+        case .palette: { depth == 1 or depth == 2 or depth == 4 or depth == 8 };
+        case .rgb, .gray_alpha, .rgba: { depth == 8 or depth == 16 };
     };
     if not is_allowed {
         return .error(.malformed(f"the PNG has {depth} bits a channel, which its colour type does not allow"));
@@ -196,22 +196,22 @@ const unfilter := fn(rows: Slice(*mut u8), row_bytes: u64, pixel_bytes: u64) -> 
         }
         // One loop for each filter, so the filter is no question asked of every byte.
         switch filter {
-            case 0 {}
-            case 1 {
+            case 0: {};
+            case 1: {
                 for x in pixel_bytes .. row_bytes {
                     rows[start + x] = rows[start + x] +% rows[start + x - pixel_bytes];
                 }
-            }
-            case 2 {
+            };
+            case 2: {
                 if y > 0 {
                     for x in 0 .. row_bytes {
                         rows[start + x] = rows[start + x] +% rows[start + x - stride];
                     }
                 }
-            }
-            case _ {
+            };
+            case _: {
                 unfilter_neighbours(rows, start, stride, row_bytes, pixel_bytes, filter, y > 0);
-            }
+            };
         }
     }
 };
@@ -294,7 +294,7 @@ const row_expand := fn(
         }
         let mut pixel: u8[4] = .{ 0, 0, 0, 255 };
         switch form.color {
-            case .palette {
+            case .palette: {
                 let entry := u64.(samples[0]);
                 if entry * 3 >= palette.count {
                     return .error(.malformed("a pixel of the PNG names a colour its palette lacks"));
@@ -305,8 +305,8 @@ const row_expand := fn(
                 if entry < transparency.count {
                     pixel[3] = transparency[entry];
                 }
-            }
-            case .gray, .gray_alpha {
+            };
+            case .gray, .gray_alpha: {
                 let gray := sample_byte(samples[0], largest, form.depth);
                 pixel = .{ gray, gray, gray, 255 };
                 if form.color == .gray_alpha {
@@ -314,8 +314,8 @@ const row_expand := fn(
                 } else if transparency.count >= 2 and samples[0] == short(transparency, 0) {
                     pixel[3] = 0;
                 }
-            }
-            case .rgb, .rgba {
+            };
+            case .rgb, .rgba: {
                 for channel in 0 .. channels {
                     pixel[channel] = sample_byte(samples[channel], largest, form.depth);
                 }
@@ -326,7 +326,7 @@ const row_expand := fn(
                 if is_key {
                     pixel[3] = 0;
                 }
-            }
+            };
         }
         storage.copy(target[x * 4 .. x * 4 + 4], pixel[..]);
     }
@@ -640,9 +640,9 @@ const codes_read := fn(bits: *mut Bits) -> Result(Codes, Error) {
         }
         let repeated: u8 = if symbol == 16 { lengths[index - 1] } else { 0 };
         let count: u64 = switch symbol {
-            case 16 { bits.take(2)! + 3 }
-            case 17 { bits.take(3)! + 3 }
-            case _ { bits.take(7)! + 11 }
+            case 16: { bits.take(2)! + 3 };
+            case 17: { bits.take(3)! + 3 };
+            case _: { bits.take(7)! + 11 };
         };
         if count > total - index {
             return .error(.malformed(WRONG));
@@ -674,15 +674,15 @@ pub const inflate := fn(source: Slice(*u8), target: Slice(*mut u8)) -> Result(u6
     while not is_last limit none {
         is_last = bits.take(1)! == 1;
         switch bits.take(2)! {
-            case 0 { count = stored_copy(&mut bits, target, count)!; }
-            case 1 { count = block_inflate(&mut bits, &FIXED, target, count)!; }
-            case 2 {
+            case 0: { count = stored_copy(&mut bits, target, count)!; };
+            case 1: { count = block_inflate(&mut bits, &FIXED, target, count)!; };
+            case 2: {
                 let codes := codes_read(&mut bits)!;
                 count = block_inflate(&mut bits, &codes, target, count)!;
-            }
-            case _ {
+            };
+            case _: {
                 return .error(.malformed(WRONG));
-            }
+            };
         }
     }
     if adler32(target[0 .. count]) != big(source, source.count - 4) {

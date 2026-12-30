@@ -429,8 +429,8 @@ pub const Surface.bake := fn(
 /// The same as part of the program: `const STONE_BANK := surface.constant(surface.STONE);`
 pub const constant := fn($described: Surface) -> Bank {
     return switch described.bake(meta.arena()) {
-        case .value(bank) { bank }
-        case .error(failure) { meta.trap(.predicate, f"{failure:?}") }
+        case .value(bank): { bank };
+        case .error(failure): { meta.trap(.predicate, f"{failure:?}") };
     };
 };
 
@@ -680,9 +680,9 @@ requires math.is_finite(gain) and gain >= 0.0
 {
     let heard := surfaces.weather.heard();
     let covering: *Bank = switch heard.cover {
-        case .bare { bank }
-        case .snow { &surfaces.snow }
-        case .water { &surfaces.water }
+        case .bare: { bank };
+        case .snow: { &surfaces.snow };
+        case .water: { &surfaces.water };
     };
     let voice := surfaces.layer_play(contact, covering, place, gain * heard.gain, heard.pitch, caption);
     // A blow without a voice makes no splash either, so the limit holds for both.
@@ -823,9 +823,9 @@ pub const Surfaces.update := fn(surfaces: *mut Surfaces, movements: Slice(*Movem
         sliding.level = level;
         let own_ground := movement.ground.or(movement.own);
         let under: *Bank = switch heard.cover {
-            case .bare { own_ground }
-            case .snow { &surfaces.snow }
-            case .water { &surfaces.water }
+            case .bare: { own_ground };
+            case .snow: { &surfaces.snow };
+            case .water: { &surfaces.water };
         };
         slide_drive(&mut sliding.scrape, &under.scrape, movement.point, slide.scrape * heard.gain);
         slide_drive(&mut sliding.roll, &movement.own.roll, movement.point, slide.roll);

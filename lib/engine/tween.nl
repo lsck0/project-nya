@@ -226,28 +226,28 @@ const widened := fn(value: f32x4) -> f32x4 { return value; };
 
 const Target.read := fn(target: Target) -> f32x4 {
     return switch target {
-        case .f32(value) { widened(*value) }
-        case .f32x2(value) { widened(*value) }
-        case .f32x3(value) { widened(*value) }
-        case .f32x4(value) { *value }
+        case .f32(value): { widened(*value) };
+        case .f32x2(value): { widened(*value) };
+        case .f32x3(value): { widened(*value) };
+        case .f32x4(value): { *value };
     };
 };
 
 const Target.write := fn(target: Target, now: f32x4) {
     switch target {
-        case .f32(value) { *value = now.x; }
-        case .f32x2(value) { *value = .{ now.x, now.y }; }
-        case .f32x3(value) { *value = .{ now.x, now.y, now.z }; }
-        case .f32x4(value) { *value = now; }
+        case .f32(value): { *value = now.x; };
+        case .f32x2(value): { *value = .{ now.x, now.y }; };
+        case .f32x3(value): { *value = .{ now.x, now.y, now.z }; };
+        case .f32x4(value): { *value = now; };
     }
 };
 
 const Target.address := fn(target: Target) -> u64 {
     return switch target {
-        case .f32(value) { meta.address(value) }
-        case .f32x2(value) { meta.address(value) }
-        case .f32x3(value) { meta.address(value) }
-        case .f32x4(value) { meta.address(value) }
+        case .f32(value): { meta.address(value) };
+        case .f32x2(value): { meta.address(value) };
+        case .f32x3(value): { meta.address(value) };
+        case .f32x4(value): { meta.address(value) };
     };
 };
 

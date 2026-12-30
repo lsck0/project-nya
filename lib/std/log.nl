@@ -741,8 +741,8 @@ pub const Console.open := fn(
     site: meta.Location = meta.caller(),
 ) {
     let has_color := switch options.has_color {
-        case .some(chosen) { chosen }
-        case .none { terminal.color(options.stream) }
+        case .some(chosen): { chosen };
+        case .none: { terminal.color(options.stream) };
     };
     *console = .{
         options,
@@ -809,8 +809,8 @@ const console_write := fn(logger: *mut Logger, record: *Record) {
     defer context.temporary.scope_end(mark);
     context.live.add(console.object, RECORDS);
     let line := switch console.options.shape {
-        case .json { f"{record.json()}\n" }
-        case .text { f"{Shown.{ console, record }}\n" }
+        case .json: { f"{record.json()}\n" };
+        case .text: { f"{Shown.{ console, record }}\n" };
     };
 
     console.lock.acquire();
@@ -841,11 +841,11 @@ const RESET := "\x1b[0m";
 
 const Level.color := fn(level: Level) -> String {
     return switch level {
-        case .trace { DIM }
-        case .debug { "\x1b[36m" }
-        case .info { "\x1b[32m" }
-        case .warn { "\x1b[33m" }
-        case .error { "\x1b[31m" }
+        case .trace: { DIM };
+        case .debug: { "\x1b[36m" };
+        case .info: { "\x1b[32m" };
+        case .warn: { "\x1b[33m" };
+        case .error: { "\x1b[31m" };
     };
 };
 
@@ -903,18 +903,18 @@ pub const Field.format := fn(field: *Field, out: *mut io.Writer, options: text.O
     out.write(field.name)!;
     out.write("=")!;
     switch field.value {
-        case .text(words) {
+        case .text(words): {
             let mut is_plain := words.count > 0;
             for character in words {
                 let is_marked := character == ' ' or character == '=' or character == '"';
                 is_plain = is_plain and not is_marked and not text.is_unprintable(character.value());
             }
             text.plain_write(out, words, not is_plain)!;
-        }
-        case .signed(number) { out.write(f"{number}")!; }
-        case .unsigned(number) { out.write(f"{number}")!; }
-        case .float(number) { out.write(f"{number}")!; }
-        case .boolean(is_set) { out.write(f"{is_set}")!; }
+        };
+        case .signed(number): { out.write(f"{number}")!; };
+        case .unsigned(number): { out.write(f"{number}")!; };
+        case .float(number): { out.write(f"{number}")!; };
+        case .boolean(is_set): { out.write(f"{is_set}")!; };
     }
 };
 
@@ -967,12 +967,12 @@ pub const Json.format := fn(json: *Json, out: *mut io.Writer, options: text.Opti
 
 const json_value_write := fn(out: *mut io.Writer, item: *Value) -> Result(void, errors.Error) {
     switch *item {
-        case .text(words) { json_text_write(out, words)!; }
-        case .signed(number) { out.write(f"{number}")!; }
-        case .unsigned(number) { out.write(f"{number}")!; }
+        case .text(words): { json_text_write(out, words)!; };
+        case .signed(number): { out.write(f"{number}")!; };
+        case .unsigned(number): { out.write(f"{number}")!; };
         // JSON has no word for infinity or for what is no number.
-        case .float(number) { out.write(if number - number == 0.0 { f"{number}" } else { "null" })!; }
-        case .boolean(is_set) { out.write(f"{is_set}")!; }
+        case .float(number): { out.write(if number - number == 0.0 { f"{number}" } else { "null" })!; };
+        case .boolean(is_set): { out.write(f"{is_set}")!; };
     }
 };
 
@@ -1002,12 +1002,12 @@ const json_text_write := fn(out: *mut io.Writer, words: String) -> Result(void, 
         out.write(bytes[start .. index])!;
         start = index + 1;
         let escaped := switch byte {
-            case '"' { "\\\"" }
-            case '\\' { "\\\\" }
-            case '\n' { "\\n" }
-            case '\r' { "\\r" }
-            case '\t' { "\\t" }
-            case _ { f"\\u{byte:0>4x}" }
+            case '"': { "\\\"" };
+            case '\\': { "\\\\" };
+            case '\n': { "\\n" };
+            case '\r': { "\\r" };
+            case '\t': { "\\t" };
+            case _: { f"\\u{byte:0>4x}" };
         };
         out.write(escaped)!;
     }
@@ -1197,8 +1197,8 @@ const files_write := fn(logger: *mut Logger, record: *Record) {
     let mark := context.temporary.scope_begin();
     defer context.temporary.scope_end(mark);
     let line := switch files.options.shape {
-        case .json { f"{record.json()}\n" }
-        case .text { f"{record.at} {*record}\n" }
+        case .json: { f"{record.json()}\n" };
+        case .text: { f"{record.at} {*record}\n" };
     };
     if not lock_taken(&files.lock, "a record to the log files") {
         return;
@@ -1333,11 +1333,11 @@ const Files.bytes_write := fn(files: *Files, bytes: Slice(*u8)) {
     let mut failure := "the day's file is not open";
     if let .some(opened) := &mut files.opened {
         switch opened.write(bytes) {
-            case .value(_) {
+            case .value(_): {
                 context.live.add(files.object, BYTES, bytes.count);
                 return;
-            }
-            case .error(reason) { failure = f"{reason}"; }
+            };
+            case .error(reason): { failure = f"{reason}"; };
         }
     }
     context.live.failed(files.object, failure);
@@ -1894,19 +1894,19 @@ const otlp_attribute_write := fn(out: *mut io.Writer, name: String, item: Value)
     json_text_write(out, name)!;
     out.write(",\"value\":{")!;
     switch item {
-        case .text(words) {
+        case .text(words): {
             out.write("\"stringValue\":")!;
             json_text_write(out, words)!;
-        }
-        case .signed(number) { out.write(f"\"intValue\":\"{number}\"")!; }
-        case .unsigned(number) { out.write(f"\"intValue\":\"{number}\"")!; }
-        case .float(number) {
+        };
+        case .signed(number): { out.write(f"\"intValue\":\"{number}\"")!; };
+        case .unsigned(number): { out.write(f"\"intValue\":\"{number}\"")!; };
+        case .float(number): {
             // OTLP has names for what JSON cannot write as a number.
             let is_finite := number - number == 0.0;
             let word := if number > 0.0 { "Infinity" } else if number < 0.0 { "-Infinity" } else { "NaN" };
             out.write(if is_finite { f"\"doubleValue\":{number}" } else { f"\"doubleValue\":\"{word}\"" })!;
-        }
-        case .boolean(is_set) { out.write(f"\"boolValue\":{is_set}")!; }
+        };
+        case .boolean(is_set): { out.write(f"\"boolValue\":{is_set}")!; };
     }
     out.write("}}")!;
 };

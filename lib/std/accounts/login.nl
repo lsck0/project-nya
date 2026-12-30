@@ -2,13 +2,13 @@
 //!
 //! ```nya
 //! switch login.with_password(&accounts, .{ name, password = typed, place }, memory)! {
-//!     case .opened(opened) { }          // `opened.caller`, `opened.token`
-//!     case .second_factor(pending) { }  // ask for a code, then `login.with_code`
-//!     case .mailed_code(pending) { }    // likewise, for the code that went to the owner's address
-//!     case .work_needed(bits) { }       // a puzzle first, `std/accounts/work`
-//!     case .wait(left) { }
-//!     case .busy { }
-//!     case .refused { }                 // which of the reasons, only the log says
+//!     case .opened(opened): { };          // `opened.caller`, `opened.token`
+//!     case .second_factor(pending): { };  // ask for a code, then `login.with_code`
+//!     case .mailed_code(pending): { };    // likewise, for the code that went to the owner's address
+//!     case .work_needed(bits): { };       // a puzzle first, `std/accounts/work`
+//!     case .wait(left): { };
+//!     case .busy: { };
+//!     case .refused: { };                 // which of the reasons, only the log says
 //! }
 //! ```
 //!

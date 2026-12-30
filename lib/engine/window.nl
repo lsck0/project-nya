@@ -627,20 +627,20 @@ pub const Window.change := fn(view: *mut Window, change: Change) -> Result(void,
         return .error(refusal);
     }
     switch wanted {
-        case .title(title) { view.title_text.set(title); }
-        case .shown(is_shown) {
+        case .title(title): { view.title_text.set(title); };
+        case .shown(is_shown): {
             view.is_shown = is_shown;
             view.is_held = not is_shown;
-        }
-        case .on_top(is_on_top) { view.is_on_top = is_on_top; }
-        case .opacity(opacity) { view.opacity = opacity; }
-        case .vertical_sync(is_on) { view.has_vertical_sync = is_on; }
-        case .mouse_grabbed(is_grabbed) { view.is_mouse_grabbed = is_grabbed; }
-        case .mouse_relative(is_relative) { view.is_mouse_relative = is_relative; }
-        case .typing(kind) { view.is_typing = kind is .some(_); }
-        case .typing_area(area) { view.typing_area = area; }
-        case .settled { display.read(display, view); }
-        case _ {}
+        };
+        case .on_top(is_on_top): { view.is_on_top = is_on_top; };
+        case .opacity(opacity): { view.opacity = opacity; };
+        case .vertical_sync(is_on): { view.has_vertical_sync = is_on; };
+        case .mouse_grabbed(is_grabbed): { view.is_mouse_grabbed = is_grabbed; };
+        case .mouse_relative(is_relative): { view.is_mouse_relative = is_relative; };
+        case .typing(kind): { view.is_typing = kind is .some(_); };
+        case .typing_area(area): { view.typing_area = area; };
+        case .settled: { display.read(display, view); };
+        case _: {};
     }
     view.listed_update();
 };
@@ -648,14 +648,14 @@ pub const Window.change := fn(view: *mut Window, change: Change) -> Result(void,
 /// Whether the window already is what `change` asks, for the changes whose result is a field of it.
 const Window.is_unchanged := fn(view: *Window, change: Change) -> b8 {
     return switch change {
-        case .title(title) { view.title_text.view() == title }
-        case .shown(is_shown) { view.is_shown == is_shown and view.is_held == (not is_shown) }
-        case .on_top(is_on_top) { view.is_on_top == is_on_top }
-        case .opacity(opacity) { view.opacity == opacity }
-        case .mouse_grabbed(is_grabbed) { view.is_mouse_grabbed == is_grabbed }
-        case .mouse_relative(is_relative) { view.is_mouse_relative == is_relative }
-        case .typing_area(area) { view.typing_area == area }
-        case _ { false }
+        case .title(title): { view.title_text.view() == title };
+        case .shown(is_shown): { view.is_shown == is_shown and view.is_held == (not is_shown) };
+        case .on_top(is_on_top): { view.is_on_top == is_on_top };
+        case .opacity(opacity): { view.opacity == opacity };
+        case .mouse_grabbed(is_grabbed): { view.is_mouse_grabbed == is_grabbed };
+        case .mouse_relative(is_relative): { view.is_mouse_relative == is_relative };
+        case .typing_area(area): { view.typing_area == area };
+        case _: { false };
     };
 };
 
@@ -681,28 +681,28 @@ pub const event_apply := fn(happened: *event.Event) {
         return;
     };
     switch happened.kind {
-        case .window_shown { view.is_shown = true; }
-        case .window_hidden { view.is_shown = false; }
-        case .window_occluded { view.is_occluded = true; }
-        case .window_exposed { view.is_occluded = false; }
-        case .window_moved(position) { view.position_points = position; }
-        case .window_resized(points) { view.points = points; }
-        case .window_pixels_resized(pixels) {
+        case .window_shown: { view.is_shown = true; };
+        case .window_hidden: { view.is_shown = false; };
+        case .window_occluded: { view.is_occluded = true; };
+        case .window_exposed: { view.is_occluded = false; };
+        case .window_moved(position): { view.position_points = position; };
+        case .window_resized(points): { view.points = points; };
+        case .window_pixels_resized(pixels): {
             view.pixels = pixels;
             if view.points.x > 0 {
                 view.density = convert.round_nearest(f32, pixels.x) / convert.round_nearest(f32, view.points.x);
             }
-        }
-        case .window_scale_changed(scale) { view.scale = scale; }
-        case .window_mode_changed(mode) { view.mode = mode; }
-        case .window_focus_gained { view.has_focus = true; }
-        case .window_focus_lost { view.has_focus = false; }
-        case .window_display_changed {
+        };
+        case .window_scale_changed(scale): { view.scale = scale; };
+        case .window_mode_changed(mode): { view.mode = mode; };
+        case .window_focus_gained: { view.has_focus = true; };
+        case .window_focus_lost: { view.has_focus = false; };
+        case .window_display_changed: {
             view.refresh();
             view.refit();
-        }
-        case .window_safe_area_changed { view.refresh(); }
-        case _ { return; }
+        };
+        case .window_safe_area_changed: { view.refresh(); };
+        case _: { return; };
     }
     view.listed_update();
 };
@@ -1133,9 +1133,9 @@ const headless_change := fn(_: *mut Display, view: *mut Window, change: Change) 
     // Only now, or one that was refused and is asked for again would find it done.
     let asked := &mut context.headless.windows[view.handle.slot];
     switch change {
-        case .size_points(points) { asked.points = points; }
-        case .mode(mode) { asked.mode = mode; }
-        case _ {}
+        case .size_points(points): { asked.points = points; };
+        case .mode(mode): { asked.mode = mode; };
+        case _: {};
     }
 };
 
@@ -1146,22 +1146,22 @@ const headless_answer := fn(view: *Window, change: Change) -> list.Fixed(event.K
     let asked := &context.headless.windows[view.handle.slot];
     let mut size: ?u32x2 = .none;
     switch change {
-        case .size_points(points) {
+        case .size_points(points): {
             // One that fills the screen takes it with the way back.
             if asked.mode != .fullscreen and asked.mode != .maximized {
                 size = .some(points);
             }
-        }
-        case .position_points(position) { _ = said.push(.window_moved(position)); }
-        case .mode(mode) {
+        };
+        case .position_points(position): { _ = said.push(.window_moved(position)); };
+        case .mode(mode): {
             _ = said.push(.window_mode_changed(mode));
             if mode != asked.mode and mode != .minimized {
                 size = .some(if mode == .windowed { asked.points } else { HEADLESS_SCREEN.usable_size() });
             }
-        }
-        case .shown(is_shown) { _ = said.push(if is_shown { .window_shown } else { .window_hidden }); }
-        case .raised { _ = said.push(.window_focus_gained); }
-        case _ {}
+        };
+        case .shown(is_shown): { _ = said.push(if is_shown { .window_shown } else { .window_hidden }); };
+        case .raised: { _ = said.push(.window_focus_gained); };
+        case _: {};
     }
     if let .some(points) := size {
         _ = said.push(.window_resized(points));

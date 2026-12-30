@@ -48,8 +48,8 @@ const sum := fn(entries: Slice(*Entry)) -> s32 {
     let mut walk := entries.walk();
     loop limit none {
         switch walk.next() {
-            case .some(entry) { total = total + entry.value; }
-            case .none { break; }
+            case .some(entry): { total = total + entry.value; };
+            case .none: { break; };
         }
     }
     return total;
@@ -88,8 +88,8 @@ fn ranges_walk_their_values_and_stop() {
     let mut walk := range.walk();
     loop limit none {
         switch walk.next() {
-            case .some(value) { digit_print(value); }
-            case .none { break; }
+            case .some(value): { digit_print(value); };
+            case .none: { break; };
         }
     }
     let ended := putchar(10);
@@ -105,8 +105,8 @@ fn ranges_walk_their_values_and_stop() {
     let mut walk := (start..=last).walk();
     loop limit none {
         switch walk.next() {
-            case .some(value) { count = count + 1; }
-            case .none { break; }
+            case .some(value): { count = count + 1; };
+            case .none: { break; };
         }
     }
     digit_print(count);
@@ -171,7 +171,7 @@ const (number_at _) := fn(index: s32) -> meta.Code { return quote { numbers()[$i
 const Bag := struct { size: s32; };
 
 const Bag.(_[_]) := fn(bag: *Bag, index: s32) -> *s32 {
-    switch index < bag.size { case true {} case false { meta.trap(.bounds, \"no such size\"); } }
+    switch index < bag.size { case true: {}; case false: { meta.trap(.bounds, \"no such size\"); }; }
     return &bag.size;
 };
 
@@ -269,8 +269,8 @@ fn a_bit_array_of_two_words_keeps_each_bit() {
     );
     let declarations = "const bit_print := fn(bit: b1) {
     switch bit {
-        case true { digit_print(1); }
-        case false { digit_print(0); }
+        case true: { digit_print(1); };
+        case false: { digit_print(0); };
     }
 };
 
@@ -286,7 +286,7 @@ fn generated_slices_sum_as_their_rust_twins() {
     let mut total: s32 = 0;
     let mut walk := values.walk();
     loop limit none {
-        switch walk.next() { case .some(value) { total = total + *value; } case .none { break; } }
+        switch walk.next() { case .some(value): { total = total + *value; }; case .none: { break; }; }
     }
     return total;
 };
@@ -299,7 +299,7 @@ const total_print := fn(total: s32) {
 
 ";
     let tens = "const tens := fn(total: s32) -> s32 {
-    return switch total < 10 { case true { 0 } case false { 1 } };
+    return switch total < 10 { case true: { 0 }; case false: { 1 }; };
 };
 
 ";

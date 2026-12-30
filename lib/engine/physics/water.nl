@@ -271,14 +271,14 @@ pub const Submersion := struct {
 /// The volume of the shape, its area in the plane.
 pub const Frame.measure := fn(frame: *Frame) -> f32 {
     switch frame.outline {
-        case .box(size) {
+        case .box(size): {
             return if frame.is_planar { size.x * size.y } else { size.x * size.y * size.z };
-        }
-        case .ball(ball) {
+        };
+        case .ball(ball): {
             let disc := math.pi * ball.radius * ball.radius;
             return if frame.is_planar { disc } else { disc * ball.radius * 4.0 / 3.0 };
-        }
-        case .capsule(capsule) {
+        };
+        case .capsule(capsule): {
             let radius := capsule.radius;
             let disc := math.pi * radius * radius;
             return if frame.is_planar {
@@ -286,7 +286,7 @@ pub const Frame.measure := fn(frame: *Frame) -> f32 {
             } else {
                 disc * capsule.length + disc * radius * 4.0 / 3.0
             };
-        }
+        };
     }
 };
 
@@ -300,9 +300,9 @@ pub const Frame.submersion := fn(
 ) -> Submersion {
     let half := frame.half();
     let radius := switch frame.outline {
-        case .box(_) { 0.0 }
-        case .ball(ball) { ball.radius }
-        case .capsule(capsule) { capsule.radius }
+        case .box(_): { 0.0 };
+        case .ball(ball): { ball.radius };
+        case .capsule(capsule): { capsule.radius };
     };
     let straight := if let .capsule(capsule) := frame.outline { capsule.length * 0.5 } else { 0.0 };
     let deep_count := if frame.is_planar { 1 } else { COLUMNS };
@@ -366,11 +366,11 @@ pub const Frame.submersion := fn(
 /// Half of the box around the shape, in its own frame.
 const Frame.half := fn(frame: *Frame) -> f32x3 {
     return switch frame.outline {
-        case .box(size) { size * 0.5 }
-        case .ball(ball) { f32x3.{ ball.radius, ball.radius, ball.radius } }
-        case .capsule(capsule) {
+        case .box(size): { size * 0.5 };
+        case .ball(ball): { f32x3.{ ball.radius, ball.radius, ball.radius } };
+        case .capsule(capsule): {
             f32x3.{ capsule.radius, capsule.length * 0.5 + capsule.radius, capsule.radius }
-        }
+        };
     };
 };
 

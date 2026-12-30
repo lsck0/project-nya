@@ -692,16 +692,16 @@ const Shared.accept_all := fn(shared: *mut Shared, listener: *?net.Listener, is_
     };
     for _ in 0 .. ACCEPTS_PER_TURN {
         switch listening.accept("http") {
-            case .value(.some((stream, address))) { shared.connection_take(stream, address.host, is_internal); }
-            case .value(.none) { return; }
-            case .error(failure) {
+            case .value(.some((stream, address))): { shared.connection_take(stream, address.host, is_internal); };
+            case .value(.none): { return; };
+            case .error(failure): {
                 // The listener stays ready, so it is let be for a while: the next try would fail the same way at once.
                 log.count("http.accepts_failed", 1);
                 log.warn("no http connection could be taken", .{ reason = failure });
                 shared.watcher.unwatch(listening.socket);
                 shared.accepts_from = .some(context.clock.elapsed() + SWEEP);
                 return;
-            }
+            };
         }
     }
 };
@@ -823,9 +823,9 @@ const Connection.is_reading := fn(connection: *Connection) -> b8 {
 /// Whether a request is under way and nothing but its client holds it up.
 const Connection.is_waiting := fn(connection: *Connection, now: time.Duration) -> b8 {
     return switch connection.phase {
-        case .head, .body { true }
-        case .writing { now - connection.progressed > WRITE_PATIENCE }
-        case .idle, .handling, .held, .abandoned { false }
+        case .head, .body: { true };
+        case .writing: { now - connection.progressed > WRITE_PATIENCE };
+        case .idle, .handling, .held, .abandoned: { false };
     };
 };
 
@@ -864,11 +864,11 @@ const Shared.connection_open := fn(
     let spare_memory := shared.memory_arenas.take();
     let mut memory := if let .some(spare) := spare_memory { spare } else {
         switch arena.Arena.create(.{ name = "http exchange", capacity_bytes = bytes_max }) {
-            case .value(made) { made }
-            case .error(failure) {
+            case .value(made): { made };
+            case .error(failure): {
                 kept.destroy();
                 return .error(failure);
-            }
+            };
         }
     };
     let made := connection_make(shared, index, &mut kept, &mut memory, stream, peer, is_internal);
@@ -878,17 +878,17 @@ const Shared.connection_open := fn(
         .value(.{})
     };
     let connection := switch (made, is_watched) {
-        case (.value(connection), .value(_)) { connection }
-        case (.error(failure), _) {
+        case (.value(connection), .value(_)): { connection };
+        case (.error(failure), _): {
             memory.destroy();
             kept.destroy();
             return .error(failure);
-        }
-        case (.value(_), .error(failure)) {
+        };
+        case (.value(_), .error(failure)): {
             memory.destroy();
             kept.destroy();
             return .error(failure);
-        }
+        };
     };
     // An answer is written whole, so there is nothing to wait for.
     _ = stream.set_no_delay(true);
@@ -982,9 +982,9 @@ const Shared.connection_watch := fn(shared: *mut Shared, connection: *mut Connec
         return;
     };
     let wanted: net.Interest = switch connection.phase {
-        case .idle, .head, .body { .{ readable = true } }
-        case .writing { .{ writable = true } }
-        case .handling, .held, .abandoned { .{} }
+        case .idle, .head, .body: { .{ readable = true } };
+        case .writing: { .{ writable = true } };
+        case .handling, .held, .abandoned: { .{} };
     };
     if wanted == connection.interest {
         return;
@@ -1015,7 +1015,7 @@ const Shared.connection_event := fn(shared: *mut Shared, connection: *mut Connec
         room = room[0 .. math.min(room.count, shared.options.bodies_bytes_max - shared.body_bytes)];
     }
     switch stream.receive(room) {
-        case .value(.some(count)) {
+        case .value(.some(count)): {
             connection.received += count;
             connection.arrived += count;
             if connection.arrived >= PROGRESS_BYTES {
@@ -1027,9 +1027,9 @@ const Shared.connection_event := fn(shared: *mut Shared, connection: *mut Connec
             }
             context.live.add(connection.object, RECEIVED_BYTES, count);
             shared.more_set(connection, true);
-        }
-        case .value(.none) {}
-        case .error(failure) { shared.connection_lost(connection, f"{failure}"); }
+        };
+        case .value(.none): {};
+        case .error(failure): { shared.connection_lost(connection, f"{failure}"); };
     }
 };
 
@@ -1067,47 +1067,47 @@ const Shared.time_check := fn(shared: *mut Shared, connection: *mut Connection, 
     let times := &shared.options.times;
     let spent := now - connection.since;
     switch connection.phase {
-        case .idle {
+        case .idle: {
             if shared.draining is .some(_) or spent > times.idle {
                 shared.connection_close(connection, false);
                 return;
             }
             connection.due = connection.since + times.idle;
-        }
-        case .head {
+        };
+        case .head: {
             if spent > times.head {
                 shared.request_refuse(connection, .request_timeout, "the head did not come in time");
                 return;
             }
             connection.due = connection.since + times.head;
-        }
-        case .body {
+        };
+        case .body: {
             if spent > times.body {
                 shared.request_refuse(connection, .request_timeout, "the body did not come in time");
                 return;
             }
             connection.due = connection.since + times.body;
-        }
-        case .handling {
+        };
+        case .handling: {
             if spent > times.handler {
                 shared.handler_overtime(connection);
                 return;
             }
             connection.due = connection.since + times.handler;
-        }
-        case .held {
+        };
+        case .held: {
             if connection.exchange.map(fn[now](exchange) exchange.release_at.or(now) <= now).or(true) {
                 shared.write_begin(connection);
             }
-        }
-        case .writing {
+        };
+        case .writing: {
             if spent > times.write {
                 shared.connection_lost(connection, "the client did not read the answer in time");
                 return;
             }
             connection.due = connection.since + times.write;
-        }
-        case .abandoned {}
+        };
+        case .abandoned: {};
     }
 };
 
@@ -1121,12 +1121,12 @@ const Shared.request_read := fn(shared: *mut Shared, connection: *mut Connection
     }
     let bytes := connection.receive[0 .. connection.received];
     let head := switch connection.parser.head_parse(bytes) {
-        case .value(.some(head)) { head }
-        case .value(.none) { return; }
-        case .error(failure) {
+        case .value(.some(head)): { head };
+        case .value(.none): { return; };
+        case .error(failure): {
             shared.request_unparsed(connection, failure);
             return;
-        }
+        };
     };
     let is_first := not connection.is_head_taken;
     if is_first {
@@ -1138,21 +1138,21 @@ const Shared.request_read := fn(shared: *mut Shared, connection: *mut Connection
         }
     }
     switch connection.parser.parse(bytes) {
-        case .value(.some(parsed)) {
+        case .value(.some(parsed)): {
             // In place, since the exchange of a request that was let in points at it.
             connection.request = parsed.request;
             connection.consumed = parsed.consumed;
             connection.read = context.clock.elapsed();
             shared.request_step(connection, if is_first { .whole } else { .handle });
-        }
-        case .value(.none) {
+        };
+        case .value(.none): {
             if is_first {
                 shared.request_step(connection, .admit);
             } else {
                 shared.body_room(connection);
             }
-        }
-        case .error(failure) { shared.request_unparsed(connection, failure); }
+        };
+        case .error(failure): { shared.request_unparsed(connection, failure); };
     }
 };
 
@@ -1161,10 +1161,10 @@ const Shared.request_unparsed := fn(shared: *mut Shared, connection: *mut Connec
         connection.request = *head;
     }
     switch failure {
-        case .refused(refusal) {
+        case .refused(refusal): {
             shared.request_refuse(connection, refusal.status, f"{refusal.rule.text()}, at byte {refusal.offset}");
-        }
-        case .out_of_memory { shared.request_refuse(connection, .service_unavailable, "no memory to read it"); }
+        };
+        case .out_of_memory: { shared.request_refuse(connection, .service_unavailable, "no memory to read it"); };
     }
 };
 
@@ -1232,11 +1232,11 @@ const Shared.body_room := fn(shared: *mut Shared, connection: *mut Connection) {
     }
     let options: arena.Options = .{ name = "http body", capacity_bytes = bytes_max + 4096 };
     let mut memory := switch arena.Arena.create(options) {
-        case .value(made) { made }
-        case .error(_) {
+        case .value(made): { made };
+        case .error(_): {
             shared.request_refuse(connection, .service_unavailable, "no memory for the body");
             return;
-        }
+        };
     };
     let .value(larger) := memory.push_uninitialized(u8, bytes_max) else {
         memory.destroy();
@@ -1467,17 +1467,17 @@ const Shared.request_run := fn(shared: *mut Shared, connection: *mut Connection)
     with context.tracing.parent = .some(exchange.trace) {
         @trace("http.request") {
             switch connection.step {
-                case .whole { connection.status = table.answer(exchange); }
-                case .admit {
+                case .whole: { connection.status = table.answer(exchange); };
+                case .admit: {
                     let refused := table.admit(exchange);
                     connection.is_admitted = refused is .none;
                     connection.status = refused.or(connection.status);
-                }
-                case .handle {
+                };
+                case .handle: {
                     // From here on the router tells the requirements itself.
                     connection.is_admitted = false;
                     connection.status = table.handle(exchange);
-                }
+                };
             }
         }
     }
@@ -1533,11 +1533,11 @@ const Server.workers_start := fn(running: Server, site: meta.Location) -> Result
         );
         switch started {
             // There is room for all of them.
-            case .value(worker) { shared.threads.push(worker)!; }
-            case .error(failure) {
+            case .value(worker): { shared.threads.push(worker)!; };
+            case .error(failure): {
                 memory.destroy(site);
                 return .error(failure);
-            }
+            };
         }
     }
 };
@@ -1648,14 +1648,14 @@ const Shared.answer_send := fn(shared: *mut Shared, connection: *mut Connection)
     let has_body := connection.request.method != .head and connection.status.has_body();
     connection.body_rest = if has_body { exchange.response.body } else { .{} };
     connection.head_rest = switch exchange.response.head(&mut connection.memory, options) {
-        case .value(head) { head.bytes() }
-        case .error(_) {
+        case .value(head): { head.bytes() };
+        case .error(_): {
             connection.reason = "no memory to write the answer's head";
             connection.status = .service_unavailable;
             connection.keeps_alive = false;
             connection.body_rest = .{};
             BARE_ANSWER.bytes()
-        }
+        };
     };
     connection.answer_bytes = connection.head_rest.count + connection.body_rest.count;
     shared.answer_join(connection);
@@ -1697,19 +1697,19 @@ const Shared.connection_write := fn(shared: *mut Shared, connection: *mut Connec
     for rest in .{ &mut connection.head_rest, &mut connection.body_rest } {
         while rest.count > 0 limit none {
             switch stream.send(*rest) {
-                case .value(.some(count)) {
+                case .value(.some(count)): {
                     *rest = (*rest)[count..];
                     connection.progressed = context.clock.elapsed();
                     context.live.add(connection.object, SENT_BYTES, count);
-                }
-                case .value(.none) {
+                };
+                case .value(.none): {
                     shared.connection_watch(connection);
                     return;
-                }
-                case .error(failure) {
+                };
+                case .error(failure): {
                     shared.connection_lost(connection, f"{failure}");
                     return;
-                }
+                };
             }
         }
     }

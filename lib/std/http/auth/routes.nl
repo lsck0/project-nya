@@ -59,18 +59,18 @@ const verify := fn(_: meta.Any, exchange: *mut Exchange) -> Result(auth.Verdict,
     // Before the session is looked at, so that it cannot end unseen between the two.
     session_sockets.watch(exchange, accounts())!;
     let checked := switch auth.credential_of(exchange.request) {
-        case .absent {
+        case .absent: {
             return .value(.absent);
-        }
-        case .malformed {
+        };
+        case .malformed: {
             return .value(.refused("the credential is malformed"));
-        }
-        case .cookie(found) { session.check(accounts(), found.reveal(), exchange.memory)! }
-        case .bearer(found) { session.access_check(accounts(), found.reveal(), exchange.memory)! }
+        };
+        case .cookie(found): { session.check(accounts(), found.reveal(), exchange.memory)! };
+        case .bearer(found): { session.access_check(accounts(), found.reveal(), exchange.memory)! };
     };
     return switch checked {
-        case .caller(caller) { .value(.caller(caller)) }
-        case .refused(why) { .value(.refused(arena.print(exchange.memory, f"{why}")!)) }
+        case .caller(caller): { .value(.caller(caller)) };
+        case .refused(why): { .value(.refused(arena.print(exchange.memory, f"{why}")!)) };
     };
 };
 
@@ -116,11 +116,11 @@ const register := fn(exchange: *mut Exchange, wanted: RegisterRequest) -> Result
         invite = code_or_none(wanted.invite),
     };
     return switch account.register(accounts(), new, .none, exchange.memory)! {
-        case .refused(why) { answers.account_refused(exchange, step, why)! }
-        case .account(made) {
+        case .refused(why): { answers.account_refused(exchange, step, why)! };
+        case .account(made): {
             exchange.response.json(&Registered.{ account = s64.(made.id) })!;
             answers.settle(exchange, step, .created)!
-        }
+        };
     };
 };
 
@@ -238,17 +238,17 @@ const login_answer := fn(
     answer: login.Answer,
 ) -> Result(http.Status, error.Error) {
     switch answer {
-        case .opened(opened) {
+        case .opened(opened): {
             answers.session_swap(exchange, accounts(), &opened)!;
             return answers.settle(exchange, step, .ok)!;
-        }
-        case .second_factor(pending) {
+        };
+        case .second_factor(pending): {
             return code_ask(exchange, step, pending, "second_factor")!;
-        }
-        case .mailed_code(pending) {
+        };
+        case .mailed_code(pending): {
             return code_ask(exchange, step, pending, "mailed_code")!;
-        }
-        case .work_needed(_) {
+        };
+        case .work_needed(_): {
             return answers.refuse(
                 exchange,
                 step,
@@ -256,16 +256,16 @@ const login_answer := fn(
                 "solve the puzzle of /api/login/challenge first",
                 "the address is busy",
             )!;
-        }
-        case .wait(left) {
+        };
+        case .wait(left): {
             return answers.wait(exchange, left)!;
-        }
-        case .busy {
+        };
+        case .busy: {
             return answers.busy(exchange)!;
-        }
-        case .refused {
+        };
+        case .refused: {
             return answers.refuse(exchange, step, .unauthorized, "that did not match", "see the login's own line")!;
-        }
+        };
     }
 };
 
@@ -381,20 +381,20 @@ const session_prove := fn(
         .code(factor.Typed.(sent.code))
     };
     switch login.prove_again(accounts(), held.reveal(), given, exchange.memory)! {
-        case .opened(opened) {
+        case .opened(opened): {
             answers.session_give(exchange, &opened, accounts().shared.options.session.longest)!;
             return answers.settle(exchange, step, .ok)!;
-        }
-        case .wait(left) {
+        };
+        case .wait(left): {
             return answers.wait(exchange, left)!;
-        }
-        case .busy {
+        };
+        case .busy: {
             return answers.busy(exchange)!;
-        }
+        };
         // 403 and not 401: the session itself is still good.
-        case .refused, .second_factor(_), .mailed_code(_), .work_needed(_) {
+        case .refused, .second_factor(_), .mailed_code(_), .work_needed(_): {
             return answers.refuse(exchange, step, .forbidden, "that did not match", "the new proof is wrong")!;
-        }
+        };
     }
 };
 
@@ -517,12 +517,12 @@ const password_change := fn(
     let typed := password.Typed.(sent.password);
     let kept := caller.facts().session;
     return switch account.password_set(accounts(), .some(id), id, typed, kept, exchange.memory)! {
-        case .refused(why) { answers.account_refused(exchange, step, why)! }
-        case .missing { exchange.problem(.not_found, "the account or this session is gone") }
-        case .done {
+        case .refused(why): { answers.account_refused(exchange, step, why)! };
+        case .missing: { exchange.problem(.not_found, "the account or this session is gone") };
+        case .done: {
             session_rotate(exchange)!;
             answers.settle(exchange, step, .no_content)!
-        }
+        };
     };
 };
 
@@ -557,11 +557,11 @@ const password_recover := fn(exchange: *mut Exchange, sent: RecoverRequest) -> R
     let step := step_of("recover", sent.landing);
     let typed := password.Typed.(sent.password);
     return switch login.recover(accounts(), sent.name, sent.code, typed, exchange.memory)! {
-        case .done { answers.settle(exchange, step, .no_content)! }
-        case .password_refused(why) { answers.account_refused(exchange, step, why)! }
-        case .refused {
+        case .done: { answers.settle(exchange, step, .no_content)! };
+        case .password_refused(why): { answers.account_refused(exchange, step, why)! };
+        case .refused: {
             answers.refuse(exchange, step, .unauthorized, "that did not match", "no such name or code")!
-        }
+        };
     };
 };
 
@@ -644,12 +644,12 @@ const factor_confirm := fn(
         return answers.signed_out(exchange);
     };
     return switch verdict {
-        case .accepted {
+        case .accepted: {
             session_rotate(exchange)!;
             answers.settle(exchange, step, .no_content)!
-        }
-        case .refused { answers.refuse(exchange, step, .forbidden, "that did not match", "the code is wrong")! }
-        case .limited { answers.wait(exchange, time.minutes(1))! }
+        };
+        case .refused: { answers.refuse(exchange, step, .forbidden, "that did not match", "the code is wrong")! };
+        case .limited: { answers.wait(exchange, time.minutes(1))! };
     };
 };
 
@@ -779,15 +779,15 @@ const token_create := fn(exchange: *mut Exchange, sent: TokenRequest) -> Result(
         answer = login.with_code(accounts(), pending.reveal(), typed, from, exchange.memory)!;
     }
     switch answer {
-        case .opened(opened) {
+        case .opened(opened): {
             return token_give(exchange, &opened)!;
-        }
-        case .mailed_code(pending) {
+        };
+        case .mailed_code(pending): {
             answers.secret_json(exchange, &TokenOwes.{ pending = pending.reveal() })!;
             return .accepted;
-        }
+        };
         // The password was right, and only whoever has it reads this.
-        case .second_factor(_) {
+        case .second_factor(_): {
             return answers.refuse(
                 exchange,
                 step,
@@ -795,10 +795,10 @@ const token_create := fn(exchange: *mut Exchange, sent: TokenRequest) -> Result(
                 "send a code of your second factor along",
                 "the second factor is missing",
             )!;
-        }
-        case .work_needed(_), .wait(_), .busy, .refused {
+        };
+        case .work_needed(_), .wait(_), .busy, .refused: {
             return login_answer(exchange, step, answer)!;
-        }
+        };
     }
 };
 

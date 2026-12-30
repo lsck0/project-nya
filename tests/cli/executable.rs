@@ -133,7 +133,7 @@ fn widening_program() -> (String, String) {
             };
             let line = format!("{from} {shown} to {to}\n");
             checks.push_str(&format!(
-                "    switch {to}_from_{from}({argument}) == ({expected}) {{\n        case true {{ write(1, \"{}\", {}); }}\n        case false {{ write(1, \"wrong\\n\", 6); }}\n    }}\n",
+                "    switch {to}_from_{from}({argument}) == ({expected}) {{\n        case true: {{ write(1, \"{}\", {}); }};\n        case false: {{ write(1, \"wrong\\n\", 6); }};\n    }}\n",
                 line.replace('\n', "\\n"),
                 line.len()
             ));
@@ -175,28 +175,28 @@ const Reading := union {
 
 const reading_for := fn(index: u64) -> Reading {
     return switch index {
-        case 0 { .large(9000000000) }
-        case 1 { .idle }
-        case 2 { .small(200) }
-        case _ { .idle }
+        case 0: { .large(9000000000) };
+        case 1: { .idle };
+        case 2: { .small(200) };
+        case _: { .idle };
     };
 };
 
 const report := fn(reading: Reading) {
     switch reading {
-        case .small(value) {
+        case .small(value): {
             switch value == 200 {
-                case true { write(1, \"small 200\\n\", 10); }
-                case false { write(1, \"wrong\\n\", 6); }
+                case true: { write(1, \"small 200\\n\", 10); };
+                case false: { write(1, \"wrong\\n\", 6); };
             }
-        }
-        case .large(value) {
+        };
+        case .large(value): {
             switch value == 9000000000 {
-                case true { write(1, \"large 9000000000\\n\", 17); }
-                case false { write(1, \"wrong\\n\", 6); }
+                case true: { write(1, \"large 9000000000\\n\", 17); };
+                case false: { write(1, \"wrong\\n\", 6); };
             }
-        }
-        case .idle { write(1, \"idle\\n\", 5); }
+        };
+        case .idle: { write(1, \"idle\\n\", 5); };
     }
 };
 
@@ -204,8 +204,8 @@ const main := fn() {
     let mut index: u64 = 0;
     loop limit iterations READINGS_MAX {
         switch index == READINGS_MAX {
-            case true { break; }
-            case false {}
+            case true: { break; };
+            case false: {};
         }
         report(reading_for(index));
         index = index + 1;
@@ -289,52 +289,52 @@ const widened := fn(count: u64) -> Result(u64, union { small; big: u64; }) {
 
 const main := fn() {
     switch wide(4) {
-        case .value(value) { say(value == 10); }
-        case .error(_) { say(false); }
+        case .value(value): { say(value == 10); };
+        case .error(_): { say(false); };
     }
     switch wide(0) {
-        case .value(_) { say(false); }
-        case .error(failure) {
+        case .value(_): { say(false); };
+        case .error(failure): {
             switch failure {
-                case .empty { say(true); }
-                case .other { say(false); }
+                case .empty: { say(true); };
+                case .other: { say(false); };
             }
-        }
+        };
     }
     switch require(12) {
-        case .value(_) { say(false); }
-        case .error(failure) {
+        case .value(_): { say(false); };
+        case .error(failure): {
             switch failure {
-                case .empty { say(false); }
-                case .too_long(count) { say(count == 12); }
+                case .empty: { say(false); };
+                case .too_long(count): { say(count == 12); };
             }
-        }
+        };
     }
     switch require(3) {
-        case .value(_) { say(true); }
-        case .error(_) { say(false); }
+        case .value(_): { say(true); };
+        case .error(_): { say(false); };
     }
     switch maybe(0) {
-        case .some(_) { say(false); }
-        case .none { say(true); }
+        case .some(_): { say(false); };
+        case .none: { say(true); };
     }
     let given: ?u64 = 7;
     switch given {
-        case .some(value) { say(value == 7); }
-        case .none { say(false); }
+        case .some(value): { say(value == 7); };
+        case .none: { say(false); };
     }
     switch widened(3) {
-        case .value(value) { say(value == 7); }
-        case .error(_) { say(false); }
+        case .value(value): { say(value == 7); };
+        case .error(_): { say(false); };
     }
     switch widened(70000) {
-        case .value(_) { say(false); }
-        case .error(failure) {
+        case .value(_): { say(false); };
+        case .error(failure): {
             switch failure {
-                case .small { say(false); }
-                case .big(count) { say(count == 70000); }
+                case .small: { say(false); };
+                case .big(count): { say(count == 70000); };
             }
-        }
+        };
     }
     let failed := settle(0);
     let passed := settle(3);
@@ -432,16 +432,16 @@ const pairs_below := fn() -> u64 {
             loop limit iterations ROWS_MAX {
                 column = column + 1;
                 switch row == 5 {
-                    case true { break rows found; }
-                    case false {}
+                    case true: { break rows found; };
+                    case false: {};
                 }
                 switch column == row {
-                    case true { break; }
-                    case false {}
+                    case true: { break; };
+                    case false: {};
                 }
                 switch column == 2 {
-                    case true { continue; }
-                    case false {}
+                    case true: { continue; };
+                    case false: {};
                 }
                 found = found + 1;
             }
@@ -452,19 +452,19 @@ const pairs_below := fn() -> u64 {
 
 const describe := fn(sample: Sample) {
     switch sample {
-        case .counted(count) {
+        case .counted(count): {
             switch count == 25 {
-                case true { write(1, \"counted 25\\n\", 11); }
-                case false { write(1, \"wrong\\n\", 6); }
+                case true: { write(1, \"counted 25\\n\", 11); };
+                case false: { write(1, \"wrong\\n\", 6); };
             }
-        }
-        case .pointed(pointer) {
+        };
+        case .pointed(pointer): {
             switch pointer.sensor == 7 {
-                case true { write(1, \"pointed 7\\n\", 10); }
-                case false { write(1, \"wrong\\n\", 6); }
+                case true: { write(1, \"pointed 7\\n\", 10); };
+                case false: { write(1, \"wrong\\n\", 6); };
             }
-        }
-        case .missing { write(1, \"missing\\n\", 8); }
+        };
+        case .missing: { write(1, \"missing\\n\", 8); };
     }
 };
 
@@ -473,8 +473,8 @@ const total := fn(readings: *mut Reading, count: u64) -> s64 {
     let mut index: u64 = 0;
     loop limit iterations count {
         switch index == count {
-            case true { break; }
-            case false {}
+            case true: { break; };
+            case false: {};
         }
         sum = sum + meta.element(readings, index).value;
         index = index + 1;
@@ -487,12 +487,12 @@ const first_over := fn(readings: *mut Reading, count: u64, threshold: s64) -> u6
     let found: u64 = block:search {
         loop limit iterations count {
             switch index == count {
-                case true { break; }
-                case false {}
+                case true: { break; };
+                case false: {};
             }
             switch meta.element(readings, index).value > threshold {
-                case true { break search index; }
-                case false {}
+                case true: { break search index; };
+                case false: {};
             }
             index = index + 1;
         }
@@ -519,30 +519,30 @@ const main := fn() {
     meta.element(readings, 2).sensor = 9;
     meta.element(readings, 2).value = 30;
     switch total(readings, 3) == 60 {
-        case true { write(1, \"total 60\\n\", 9); }
-        case false { write(1, \"wrong\\n\", 6); }
+        case true: { write(1, \"total 60\\n\", 9); };
+        case false: { write(1, \"wrong\\n\", 6); };
     }
     switch first_over(readings, 3, 15) == 1 {
-        case true { write(1, \"first over 15 at 1\\n\", 19); }
-        case false { write(1, \"wrong\\n\", 6); }
+        case true: { write(1, \"first over 15 at 1\\n\", 19); };
+        case false: { write(1, \"wrong\\n\", 6); };
     }
     switch first_over(readings, 3, 99) == 3 {
-        case true { write(1, \"none over 99\\n\", 13); }
-        case false { write(1, \"wrong\\n\", 6); }
+        case true: { write(1, \"none over 99\\n\", 13); };
+        case false: { write(1, \"wrong\\n\", 6); };
     }
     let mut sum: s64 = BASE;
     add_into(&mut sum, 37);
     switch read_through(&sum) == 42 {
-        case true { write(1, \"pointer 42\\n\", 11); }
-        case false { write(1, \"wrong\\n\", 6); }
+        case true: { write(1, \"pointer 42\\n\", 11); };
+        case false: { write(1, \"wrong\\n\", 6); };
     }
     switch meta.element(readings, 2).sensor {
-        case 9 { write(1, \"sensor 9\\n\", 9); }
-        case _ { write(1, \"wrong\\n\", 6); }
+        case 9: { write(1, \"sensor 9\\n\", 9); };
+        case _: { write(1, \"wrong\\n\", 6); };
     }
     switch pairs_below() == 4 {
-        case true { write(1, \"pairs 4\\n\", 8); }
-        case false { write(1, \"wrong\\n\", 6); }
+        case true: { write(1, \"pairs 4\\n\", 8); };
+        case false: { write(1, \"wrong\\n\", 6); };
     }
     let counted: Sample = .counted(25);
     let pointed: Sample = .pointed(readings);
@@ -926,8 +926,8 @@ const say := fn(good: b8) {
 
 const value_or_zero := fn(target: ?*u32) -> u32 {
     return switch target {
-        case .some(pointer) { *pointer }
-        case .none { 0 }
+        case .some(pointer): { *pointer };
+        case .none: { 0 };
     };
 };
 
@@ -942,31 +942,31 @@ const second_value := fn(node: *Node) -> ?u32 {
 
 const is_absent := fn(target: *?*Node) -> b8 {
     return switch *target {
-        case .none { true }
-        case .some(_) { false }
+        case .none: { true };
+        case .some(_): { false };
     };
 };
 
 const increment := fn(target: ?*mut u32) {
     switch target {
-        case .some(pointer) { *pointer = *pointer + 1; }
-        case .none {}
+        case .some(pointer): { *pointer = *pointer + 1; };
+        case .none: {};
     }
 };
 
 const main := fn() {
     switch strchr(\"abc\", 98) {
-        case .some(character) { say(*character == 98); }
-        case .none { say(false); }
+        case .some(character): { say(*character == 98); };
+        case .none: { say(false); };
     }
     switch strchr(\"abc\", 122) {
-        case .none { say(true); }
-        case .some(_) { say(false); }
+        case .none: { say(true); };
+        case .some(_): { say(false); };
     }
     let memory := calloc(1, 8);
     switch memory {
-        case .some(number) { *number = 7; say(*number == 7); }
-        case .none { say(false); }
+        case .some(number): { *number = 7; say(*number == 7); };
+        case .none: { say(false); };
     }
     free(memory);
     free(.none);
@@ -976,12 +976,12 @@ const main := fn() {
     say(is_absent(&last.next));
     say(not is_absent(&first.next));
     switch second_value(&first) {
-        case .some(value) { say(value == 3); }
-        case .none { say(false); }
+        case .some(value): { say(value == 3); };
+        case .none: { say(false); };
     }
     switch second_value(&last) {
-        case .some(_) { say(false); }
-        case .none { say(true); }
+        case .some(_): { say(false); };
+        case .none: { say(true); };
     }
 
     let mut count: u32 = 4;
@@ -1015,28 +1015,28 @@ const say := fn(good: b8) {
 
 const is_absent := fn(target: ?*u32) -> b8 {
     return switch target {
-        case .none { true }
-        case .some(_) { false }
+        case .none: { true };
+        case .some(_): { false };
     };
 };
 
 const depth := fn(target: ??*u32) -> u32 {
     return switch target {
-        case .none { 0 }
-        case .some(inner) {
+        case .none: { 0 };
+        case .some(inner): {
             switch inner {
-                case .none { 1 }
-                case .some(pointer) { *pointer }
+                case .none: { 1 };
+                case .some(pointer): { *pointer };
             }
-        }
+        };
     };
 };
 
 const is_nine := fn(target: ?*u32) -> b8 {
     return switch target {
-        case .some(pointer) if *pointer == 9 { true }
-        case .some(_) { false }
-        case .none { false }
+        case .some(pointer) if *pointer == 9: { true };
+        case .some(_): { false };
+        case .none: { false };
     };
 };
 
@@ -1072,8 +1072,8 @@ const main := fn() {
 
     let mut rest := calloc(1, 8);
     let whole := strsep(&mut rest, \",\");
-    say(switch whole { case .some(_) { true } case .none { false } });
-    say(switch rest { case .some(_) { false } case .none { true } });
+    say(switch whole { case .some(_): { true }; case .none: { false }; });
+    say(switch rest { case .some(_): { false }; case .none: { true }; });
 };
 ";
 

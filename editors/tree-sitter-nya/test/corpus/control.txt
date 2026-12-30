@@ -5,9 +5,9 @@ switch with patterns and guards
 scope t;
 const f := fn() {
     switch shape {
-        case .circle(r) if r > 0 { area(r); }
-        case .square, .rect { other(); }
-        case _ {}
+        case .circle(r) if r > 0: { area(r); };
+        case .square, .rect: other();
+        case _: {};
     }
 };
 
@@ -44,11 +44,9 @@ const f := fn() {
               (identifier))
             (implicit_member
               (identifier))
-            (block
-              (expression_statement
-                (call_expression
-                  (identifier)
-                  (arguments)))))
+            (call_expression
+              (identifier)
+              (arguments)))
           (case_arm
             (identifier)
             (block)))))))
@@ -410,3 +408,179 @@ const f := fn() -> u32 {
             (call_expression
               (identifier)
               (arguments))))))))
+
+================================================================================
+the bodies of an arm
+================================================================================
+
+scope t;
+const f := fn() -> u32 {
+    return switch count {
+        case 0: 1;
+        case 1: return 2;
+        case 2: break;
+        case 3: total += 1;
+        case 4: defer { done(); };
+        case 5: defer done();
+        case 6: let x := 1;
+        case 7: if a { 1 } else { 2 };
+        case _: { 3 };
+    };
+};
+
+--------------------------------------------------------------------------------
+
+(source_file
+  (scope_line
+    (identifier))
+  (const_declaration
+    (identifier)
+    (function_literal
+      (parameters)
+      (identifier)
+      (block
+        (return_statement
+          (switch_expression
+            (identifier)
+            (case_arm
+              (number)
+              (number))
+            (case_arm
+              (number)
+              (return_statement
+                (number)))
+            (case_arm
+              (number)
+              (break_statement))
+            (case_arm
+              (number)
+              (assignment
+                (identifier)
+                (number)))
+            (case_arm
+              (number)
+              (defer_statement
+                (block
+                  (expression_statement
+                    (call_expression
+                      (identifier)
+                      (arguments))))))
+            (case_arm
+              (number)
+              (defer_statement
+                (expression_statement
+                  (call_expression
+                    (identifier)
+                    (arguments)))))
+            (case_arm
+              (number)
+              (let_declaration
+                (identifier)
+                (number)))
+            (case_arm
+              (number)
+              (form
+                (identifier)
+                (block
+                  (number))
+                (word)
+                (block
+                  (number))))
+            (case_arm
+              (identifier)
+              (block
+                (number)))))))))
+
+================================================================================
+a name for the whole beside a pattern
+================================================================================
+
+scope t;
+const f := fn() {
+    switch found {
+        case whole @ .some(inner @ .{ width = low @ 0 .. 3, .. }), whole @ .other: use(whole);
+        case .pair((left @ 1, right)): {};
+    }
+    let whole @ (a, b) := pair;
+    if let kept @ .some(value) := found { }
+    for item @ (key, value) in entries { }
+};
+
+--------------------------------------------------------------------------------
+
+(source_file
+  (scope_line
+    (identifier))
+  (const_declaration
+    (identifier)
+    (function_literal
+      (parameters)
+      (block
+        (switch_expression
+          (identifier)
+          (case_arm
+            (whole_pattern
+              (identifier)
+              (call_expression
+                (implicit_member
+                  (identifier))
+                (arguments
+                  (whole_pattern
+                    (identifier)
+                    (struct_literal
+                      (field_initializer
+                        (identifier)
+                        (whole_pattern
+                          (identifier)
+                          (operator_chain
+                            (number)
+                            (operator)
+                            (number))))
+                      (operator_chain
+                        (operator)))))))
+            (whole_pattern
+              (identifier)
+              (implicit_member
+                (identifier)))
+            (call_expression
+              (identifier)
+              (arguments
+                (identifier))))
+          (case_arm
+            (call_expression
+              (implicit_member
+                (identifier))
+              (arguments
+                (tuple_expression
+                  (whole_pattern
+                    (identifier)
+                    (number))
+                  (identifier))))
+            (block)))
+        (let_declaration
+          (whole_pattern
+            (identifier)
+            (tuple_expression
+              (identifier)
+              (identifier)))
+          (identifier))
+        (form
+          (let_condition
+            (whole_pattern
+              (identifier)
+              (call_expression
+                (implicit_member
+                  (identifier))
+                (arguments
+                  (identifier))))
+            (identifier))
+          (block))
+        (form
+          (whole_pattern
+            (identifier)
+            (tuple_expression
+              (identifier)
+              (identifier)))
+          (word)
+          (identifier)
+          (block))))))

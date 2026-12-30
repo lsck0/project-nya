@@ -142,8 +142,8 @@ pub const Needs.meet := fn(
                     if why is .none and not needs.is_met(required, held) {
                         // Under one lock with the answer, so it explains this one and no later one.
                         why = switch permissions.explain(subject, *place, memory) {
-                            case .value(explained) { .some(explained) }
-                            case .error(.out_of_memory) { .none }
+                            case .value(explained): { .some(explained) };
+                            case .error(.out_of_memory): { .none };
                         };
                     }
                 }
@@ -263,8 +263,8 @@ const resource_read := fn(R: type, _: String, words: String) -> ?R
 requires not (meta.kind(R) is .union)
 {
     return switch R.parse(words) {
-        case .value(parsed) { .some(parsed) }
-        case .error(_) { .none }
+        case .value(parsed): { .some(parsed) };
+        case .error(_): { .none };
     };
 };
 
@@ -277,8 +277,8 @@ requires meta.kind(R) is .union
         }
         if variant.name == kind {
             return switch variant.type.parse(words) {
-                case .value(parsed) { .some(meta.variant_make(R, variant, parsed)) }
-                case .error(_) { .none }
+                case .value(parsed): { .some(meta.variant_make(R, variant, parsed)) };
+                case .error(_): { .none };
             };
         }
     }

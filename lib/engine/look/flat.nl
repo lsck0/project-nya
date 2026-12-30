@@ -221,8 +221,8 @@ const tile_layer_draw_in := fn(
     let given := &map.layers[layer];
     let frame: f32x2 = .{ convert.round_nearest(f32, sheet.frame.x), convert.round_nearest(f32, sheet.frame.y) };
     let overhang := switch map.orientation {
-        case .straight { math.max(frame - map.tile, f32x2.{ 0, 0 }) }
-        case .diagonal { f32x2.{ 0, 0 } }
+        case .straight: { math.max(frame - map.tile, f32x2.{ 0, 0 }) };
+        case .diagonal: { f32x2.{ 0, 0 } };
     };
     let mut cells := map.cells_in(seen.low, seen.high, overhang);
     cells.high.y = math.min(cells.high.y, map.rows_of(layer));
@@ -230,14 +230,14 @@ const tile_layer_draw_in := fn(
         return;
     }
     switch map.orientation {
-        case .straight {
+        case .straight: {
             for row in cells.low.y .. cells.high.y {
                 for column in cells.low.x .. cells.high.x {
                     tile_draw(view, map, given, sheet, .{ column, row }, seconds, site);
                 }
             }
-        }
-        case .diagonal {
+        };
+        case .diagonal: {
             // From the back: a tile is before those whose column and row are less together.
             for depth in cells.low.x + cells.low.y ..= cells.high.x + cells.high.y - 2 {
                 let first := math.max(cells.low.x, depth - math.min(depth, cells.high.y - 1));
@@ -246,7 +246,7 @@ const tile_layer_draw_in := fn(
                     tile_draw(view, map, given, sheet, .{ column, depth - column }, seconds, site);
                 }
             }
-        }
+        };
     }
 };
 
@@ -276,7 +276,7 @@ const tile_draw := fn(
     let corners := map.corners(cell);
     switch map.orientation {
         // At its own size from the cell's corner, so a tree may stand out of its cell.
-        case .straight {
+        case .straight: {
             let area: render2d.Rect = .{
                 x = corners[0].x,
                 y = corners[0].y,
@@ -284,8 +284,8 @@ const tile_draw := fn(
                 height = source.height,
             };
             render2d.picture(view, sheet.texture, area, options, site);
-        }
+        };
         // Laid onto the diamond, its top edge along x and its left edge along y.
-        case .diagonal { render2d.picture_quad(view, sheet.texture, corners, options, site); }
+        case .diagonal: { render2d.picture_quad(view, sheet.texture, corners, options, site); };
     }
 };

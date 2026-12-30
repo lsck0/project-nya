@@ -281,8 +281,8 @@ pub const Prompt.enter := fn(prompt: *mut Prompt) {
             prompt.remember(words);
         }
         switch taken {
-            case .value(ticket) { prompt.wait_for(ticket); }
-            case .error(refused) { prompt.show(.failure, f"error: {refused}"); }
+            case .value(ticket): { prompt.wait_for(ticket); };
+            case .error(refused): { prompt.show(.failure, f"error: {refused}"); };
         }
     }
     prompt.typed.count = 0;

@@ -500,15 +500,15 @@ pub const Drops := struct {
 /// Takes the drop events and passes over every other.
 pub const Drops.watch := fn(drops: *mut Drops, happened: *app_event.Event) {
     switch happened.kind {
-        case .drop_began {
+        case .drop_began: {
             drops.forget();
             drops.is_over = true;
-        }
-        case .drop_moved(point) {
+        };
+        case .drop_moved(point): {
             drops.is_over = true;
             drops.point = point;
-        }
-        case .drop_file(file) {
+        };
+        case .drop_file(file): {
             if not drops.has_landed {
                 drops.forget();
             }
@@ -524,19 +524,19 @@ pub const Drops.watch := fn(drops: *mut Drops, happened: *app_event.Event) {
                 drops.bytes.count,
             ) is .value(_);
             assert is_kept;
-        }
-        case .drop_ended {
+        };
+        case .drop_ended: {
             drops.is_over = false;
             drops.lit = 0;
             if drops.skipped > 0 {
                 log.warn("dropped files are left out", .{ files = drops.skipped, files_max = DROP_FILES_MAX });
             }
-        }
-        case .tick_ended {
+        };
+        case .tick_ended: {
             // No zone took it in the tick it arrived in, and one declared later is not what it was let go over.
             drops.forget();
-        }
-        case _ {}
+        };
+        case _: {};
     }
 };
 

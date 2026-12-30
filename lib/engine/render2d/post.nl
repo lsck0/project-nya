@@ -328,11 +328,11 @@ pub const post_begin := fn(view: *mut window.Window, options: *Post, site: meta.
     _ = frame.device.purpose_set(before);
     switch made {
         // Transparent, since what is there already shows through where the scene leaves it free.
-        case .value(target) { canvas.chain.is_open = canvas.target_push(target, .some(CLEAR)); }
-        case .error(failure) {
+        case .value(target): { canvas.chain.is_open = canvas.target_push(target, .some(CLEAR)); };
+        case .error(failure): {
             log.error("a scene is drawn without its effects", .{ failure = f"{failure}" });
             canvas.drop("post_begin", .out_of_memory, site);
-        }
+        };
     }
 };
 
@@ -432,24 +432,24 @@ const Walk.pass_draw := fn(
         }
     }
     let into := switch target {
-        case .picture { walk.destination }
-        case .beside(texture) { texture }
+        case .picture: { walk.destination };
+        case .beside(texture): { texture };
     };
     let section := walk.frame.section_set(gpu.Label.of(name));
     walk.frame.target_set(.some(&gpu.target_of(into)), .some(CLEAR));
     let drawn := walk.frame.fullscreen(pipeline, textures.view(), uniforms, walk.site);
     _ = walk.frame.section_set(section);
     switch drawn {
-        case .value(outcome) {
+        case .value(outcome): {
             // The device lists why.
             if not outcome.is_drawn() {
                 return false;
             }
-        }
-        case .error(failure) {
+        };
+        case .error(failure): {
             log.error("a pass was not drawn", .{ pass = name, failure = f"{failure}" });
             return false;
-        }
+        };
     }
     if walk.steps.push(name) is .error(_) {
         log.warn("more passes ran than are listed", .{ most = STEPS_MAX });
@@ -527,7 +527,7 @@ pub const post_end := fn(view: *mut window.Window, passes: Slice(*Pass) = .{}, s
         let format := device.texture(picture).format;
         let before := device.purpose_set(gpu.Label.of("post"));
         switch canvases.target_ensure(device, &mut chain.between, "scene between", chain.size, format) {
-            case .value(between) {
+            case .value(between): {
                 let mut walk: Walk = .{
                     canvas,
                     frame,
@@ -538,8 +538,8 @@ pub const post_end := fn(view: *mut window.Window, passes: Slice(*Pass) = .{}, s
                 };
                 finish = effects_run(&mut walk, chain, passes);
                 last = walk.source;
-            }
-            case .error(failure) { log.error("a scene has no effects", .{ failure = f"{failure}" }); }
+            };
+            case .error(failure): { log.error("a scene has no effects", .{ failure = f"{failure}" }); };
         }
         _ = device.purpose_set(before);
         canvas.target_resume();
@@ -581,8 +581,8 @@ const effects_run := fn(walk: *mut Walk, chain: *mut Chain, passes: Slice(*Pass)
         // Rounded up, so that an odd size still covers its last row.
         let wanted: u32x2 = .{ (chain.size.x + 1) / 2, (chain.size.y + 1) / 2 };
         switch canvases.target_ensure(device, &mut chain.half, "scene half", wanted, format) {
-            case .value(made) { half = .some(made); }
-            case .error(failure) { log.error("no glow and no tilt shift", .{ failure = f"{failure}" }); }
+            case .value(made): { half = .some(made); };
+            case .error(failure): { log.error("no glow and no tilt shift", .{ failure = f"{failure}" }); };
         }
     } else {
         texture_drop(device, &mut chain.half);

@@ -106,10 +106,10 @@ pub const Arena.create_unlisted := fn(
     }
     if allocation.IS_TRACKED {
         switch &mut created {
-            case .value(memory) {
+            case .value(memory): {
                 allocation.pushes_open(&mut memory.pushes, &memory.made(&options, site), 0, .{});
-            }
-            case .error(_) { allocation.creation_refused(.arena, options.name, options.capacity_bytes, site); }
+            };
+            case .error(_): { allocation.creation_refused(.arena, options.name, options.capacity_bytes, site); };
         }
     }
     return created;

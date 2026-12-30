@@ -127,11 +127,11 @@ const begin := fn(hub: http.Hub, accounts: *people.Accounts) -> Result(http.Sess
     let capacity_bytes := MEMORY_BYTES + hub.sessions_max() * 8;
     let mut memory := arena.Arena.create(.{ name = "websocket session watch", capacity_bytes })!;
     let made := switch memory.push_uninitialized(Watch, 1) {
-        case .value(room) { room.start }
-        case .error(failure) {
+        case .value(room): { room.start };
+        case .error(failure): {
             memory.destroy();
             return .error(failure);
-        }
+        };
     };
     // Moved into its own memory, from where alone it is used and destroyed.
     made.memory = memory;
@@ -244,9 +244,9 @@ const Watch.rounds := fn(running: *mut Watch, confirmed: *mut time.Duration) -> 
         let mut held_count: ?u64 = .none;
         while let .some(notice) := next limit none {
             switch notice {
-                case .missed(_) { is_due = true; }
-                case .stopped { return .value; }
-                case .change(change) {
+                case .missed(_): { is_due = true; };
+                case .stopped: { return .value; };
+                case .change(change): {
                     let is_session := change.table() == "account_sessions";
                     if is_session and change.operation == .update and over < OVER_PER_ROUND {
                         // Only a session with a websocket has anything to end.
@@ -257,7 +257,7 @@ const Watch.rounds := fn(running: *mut Watch, confirmed: *mut time.Duration) -> 
                     } else if change.operation != .insert and (is_session or change.table() == "accounts") {
                         is_due = true;
                     }
-                }
+                };
             }
             taken += 1;
             if taken == CHANGES_PER_ROUND {
@@ -337,11 +337,11 @@ const Watch.session_end := fn(running: *mut Watch, id: s64, why: session.Reason)
     running.hub.session_disconnect(
         id,
         switch why {
-            case .ended { .session_ended }
-            case .expired { .session_expired }
-            case .account_disabled { .account_disabled }
-            case .unknown { .session_gone }
-            case .malformed, .reused { unreachable("a row is no token") }
+            case .ended: { .session_ended };
+            case .expired: { .session_expired };
+            case .account_disabled: { .account_disabled };
+            case .unknown: { .session_gone };
+            case .malformed, .reused: { unreachable("a row is no token") };
         },
     );
 };

@@ -221,27 +221,27 @@ pub const Page.fragment_send := fn(
 /// The browser's names of the keys an interface moves by. The script sends no other.
 const key_read := fn(name: String) -> ?input.Key {
     return switch name {
-        case "ArrowUp" { .some(.up) }
-        case "ArrowDown" { .some(.down) }
-        case "ArrowLeft" { .some(.left) }
-        case "ArrowRight" { .some(.right) }
-        case "PageUp" { .some(.page_up) }
-        case "PageDown" { .some(.page_down) }
-        case "Home" { .some(.home) }
-        case "End" { .some(.end) }
-        case "Enter" { .some(.enter) }
-        case "Escape" { .some(.escape) }
-        case " " { .some(.space) }
-        case _ { .none }
+        case "ArrowUp": { .some(.up) };
+        case "ArrowDown": { .some(.down) };
+        case "ArrowLeft": { .some(.left) };
+        case "ArrowRight": { .some(.right) };
+        case "PageUp": { .some(.page_up) };
+        case "PageDown": { .some(.page_down) };
+        case "Home": { .some(.home) };
+        case "End": { .some(.end) };
+        case "Enter": { .some(.enter) };
+        case "Escape": { .some(.escape) };
+        case " ": { .some(.space) };
+        case _: { .none };
     };
 };
 
 /// The two keys that write the clipboard. A paste comes with its text and not as a key.
 const copy_key_read := fn(name: String) -> ?input.Key {
     return switch name {
-        case "c" { .some(.c) }
-        case "x" { .some(.x) }
-        case _ { .none }
+        case "c": { .some(.c) };
+        case "x": { .some(.x) };
+        case _: { .none };
     };
 };
 
@@ -265,18 +265,18 @@ pub const Page.event := fn(
 ) -> Result(document.Outcome, document.Refused) {
     page.board.begin(if posted.event == .paste { posted.value } else { "" });
     switch posted.event {
-        case .click, .input, .text, .submit, .left {
+        case .click, .input, .text, .submit, .left: {
             return page.form.event(passes, application, posted);
-        }
-        case .wheel {
+        };
+        case .wheel: {
             let .some(turned) := page.point_read(posted.value) else {
                 return .error(.refused(.event_malformed));
             };
             // The page sends pixels, and a notch scrolls a step, so a pixel of a finger stays a pixel of the list.
             let pixels := math.clamp(turned.z, -WHEEL_PIXELS_MAX ..= WHEEL_PIXELS_MAX);
             document.wheel(turned.xy, -pixels / page.scroll_step());
-        }
-        case .key {
+        };
+        case .key: {
             let held := text.strip_prefix(posted.value, "Control+");
             let bare := text.strip_prefix(posted.value, "Shift+");
             let named := if let .some(letter) := held { copy_key_read(letter) } else { key_read(
@@ -294,12 +294,12 @@ pub const Page.event := fn(
                 .{}
             };
             document.key_tap(key, modifiers);
-        }
-        case .paste {
+        };
+        case .paste: {
             page.focus_take(passes, application, posted)!;
             document.key_tap(.v, .{ .left_control });
-        }
-        case .resize {
+        };
+        case .resize: {
             let .some(size) := document.numbers_read(posted.value) else {
                 return .error(.refused(.event_malformed));
             };
@@ -307,10 +307,10 @@ pub const Page.event := fn(
                 return .error(.refused(.event_malformed));
             }
             browser.resize(size.xy, size.z == 1.0);
-        }
-        case .change, .color {
+        };
+        case .change, .color: {
             return .error(.refused(.event_malformed));
-        }
+        };
     }
     return .value(.replayed);
 };
@@ -373,9 +373,9 @@ const fit := fn(page: *mut Page, _: ui.TextRole, content: String, room: f32) -> 
 
 const is_pressable := fn(kind: present.Kind) -> b8 {
     return switch kind {
-        case .button, .selectable, .radio, .toggle, .dropdown, .section, .row, .menu_item, .segment, .chrome { true }
+        case .button, .selectable, .radio, .toggle, .dropdown, .section, .row, .menu_item, .segment, .chrome: { true };
         case .scrim, .page, .panel, .label, .slider, .field, .color_picker, .chart, .icon, .qr, .grip, .scrollbar,
-            .rule, .stripe, .underline, .upload, .radial, .header, .meter, .heat, .pair, .tag { false }
+            .rule, .stripe, .underline, .upload, .radial, .header, .meter, .heat, .pair, .tag: { false };
     };
 };
 
@@ -419,11 +419,11 @@ const draw := fn(page: *mut Page, widget: *present.WidgetDraw) {
     let mark := context.temporary.scope_begin();
     defer context.temporary.scope_end(mark);
     let element := switch page.element(&name, widget, control, is_inert, row) {
-        case .value(made) { made }
-        case .error(.out_of_memory) {
+        case .value(made): { made };
+        case .error(.out_of_memory): {
             page.markup.drop();
             return;
-        }
+        };
     };
     // The look goes with every body and not with the first page alone, so a style changed by an event arrives with it.
     if is_first {
@@ -575,15 +575,15 @@ const Page.look_rules := fn(page: *Page, widget: *present.WidgetDraw) -> html.Cs
     let look := &page.looks[page.depth];
     let style := &look.style;
     return switch &widget.content {
-        case .panel(panel) {
+        case .panel(panel): {
             if panel.options.is_frameless {
                 css""
             } else {
                 let fill := page.color_rule(css"background", panel.options.fill.or(style.panel));
                 css"{fill}{page.outline_rules(look)}{radius_rule(look)}{shadow_rule(look)}"
             }
-        }
-        case .scrim {
+        };
+        case .scrim: {
             let fill := page.color_rule(css"background", style.scrim);
             let blur := if look.blur > 0.0 {
                 css";backdrop-filter:blur({style_sheet.pixels(look.blur)}px)"
@@ -591,9 +591,9 @@ const Page.look_rules := fn(page: *Page, widget: *present.WidgetDraw) -> html.Cs
                 css""
             };
             css"{fill}{blur}"
-        }
+        };
         // Their inputs paint themselves, so the look reaches them as properties they inherit.
-        case .field(_) {
+        case .field(_): {
             let track := page.color_rule(css"--nya-track", style.track);
             let pad := if look.padding > 0.0 {
                 css";--nya-pad:{style_sheet.pixels(math.round(look.padding * 0.5))}px"
@@ -602,39 +602,39 @@ const Page.look_rules := fn(page: *Page, widget: *present.WidgetDraw) -> html.Cs
             };
             let radius := if look.radius > 0.0 { css";--nya-radius:{style_sheet.pixels(look.radius)}px" } else { css"" };
             css"{track}{radius}{pad}"
-        }
-        case .slider(_) {
+        };
+        case .slider(_): {
             let accent := page.color_rule(css"--nya-accent", style.accent);
             let track := page.color_rule(css"--nya-track", style.track);
             css"{accent}{track}"
-        }
-        case .button, .selectable(_), .radio(_), .menu_item(_), .dropdown(_), .upload(_) {
+        };
+        case .button, .selectable(_), .radio(_), .menu_item(_), .dropdown(_), .upload(_): {
             page.body_rules(look, &widget.state)
-        }
-        case .toggle(_) {
+        };
+        case .toggle(_): {
             let accent := page.color_rule(css"--nya-accent", style.accent);
             let track := page.color_rule(css"--nya-track", style.track);
             css"{accent}{track}{page.body_rules(look, &widget.state)}"
-        }
-        case .segment(_) { css"{page.button_rules(look, &widget.state)}{radius_rule(look)}" }
-        case .meter(_), .heat(_) { page.color_rule(css"--tone", widget.color) }
-        case .tag(marker) { page.color_rule(css"--tone", marker.tone) }
-        case .underline, .rule, .stripe { page.color_rule(css"background", widget.color) }
-        case .label(label) {
+        };
+        case .segment(_): { css"{page.button_rules(look, &widget.state)}{radius_rule(look)}" };
+        case .meter(_), .heat(_): { page.color_rule(css"--tone", widget.color) };
+        case .tag(marker): { page.color_rule(css"--tone", marker.tone) };
+        case .underline, .rule, .stripe: { page.color_rule(css"background", widget.color) };
+        case .label(label): {
             let lines := if label.overflow == .wrap {
                 css";white-space:normal;overflow-wrap:anywhere;align-items:flex-start"
             } else {
                 css""
             };
             let align := switch label.align {
-                case .start { css"" }
-                case .center { css";justify-content:center" }
-                case .end { css";justify-content:flex-end" }
+                case .start: { css"" };
+                case .center: { css";justify-content:center" };
+                case .end: { css";justify-content:flex-end" };
             };
             css"{lines}{align}{text_shadow_rule(style, page.scales[page.depth])}"
-        }
+        };
         case .page, .color_picker(_), .chart(_), .icon(_), .qr(_), .section(_), .chrome(_), .grip(_), .scrollbar(_),
-            .radial(_), .header(_), .pair(_), .row(_) { css"" }
+            .radial(_), .header(_), .pair(_), .row(_): { css"" };
     };
 };
 
@@ -692,49 +692,49 @@ const on_attribute := fn(is_on: b8) -> html.Attributes {
 /// What a screen reader says of an element that is only a box to the browser.
 const role_attributes := fn(widget: *present.WidgetDraw, name: *document.Name) -> html.Attributes {
     return switch &widget.content {
-        case .button, .chrome(_) { attributes" role=\"button\"" }
-        case .section(mark) { attributes" role=\"button\" aria-expanded=\"{mark.mark == .expanded}\"" }
-        case .dropdown(dropdown) {
+        case .button, .chrome(_): { attributes" role=\"button\"" };
+        case .section(mark): { attributes" role=\"button\" aria-expanded=\"{mark.mark == .expanded}\"" };
+        case .dropdown(dropdown): {
             attributes" role=\"button\" aria-haspopup=\"listbox\" aria-expanded=\"{dropdown.is_open}\" aria-label=\"{widget.label}: {dropdown.chosen}\""
-        }
+        };
         // Each stands alone on the page, and an option outside of a list box is read as nothing.
-        case .selectable(choice), .row(choice) {
+        case .selectable(choice), .row(choice): {
             attributes" role=\"button\" aria-pressed=\"{choice.is_on}\"{on_attribute(choice.is_on)}"
-        }
-        case .menu_item(item) {
+        };
+        case .menu_item(item): {
             attributes"{document.menu_role(item)}{on_attribute(item.is_lit)}"
-        }
-        case .toggle(choice) {
+        };
+        case .toggle(choice): {
             let role := if choice.is_box { "checkbox" } else { "switch" };
             let shape := if choice.is_box { attributes" data-box=\"1\"" } else { attributes"" };
             attributes" role=\"{role}\" aria-checked=\"{choice.is_on}\"{shape}{on_attribute(choice.is_on)}"
-        }
-        case .radio(choice), .segment(choice) {
+        };
+        case .radio(choice), .segment(choice): {
             attributes" role=\"radio\" aria-checked=\"{choice.is_on}\"{on_attribute(choice.is_on)}"
-        }
-        case .meter(meter) {
+        };
+        case .meter(meter): {
             let reached := style_sheet.pixels(math.round(meter.share * 100.0));
             attributes" role=\"meter\" aria-valuemin=\"0\" aria-valuemax=\"100\" aria-valuenow=\"{reached}\" aria-label=\"{widget.label}\""
-        }
-        case .header(header) {
+        };
+        case .header(header): {
             let bare := if header.is_bare { attributes" data-bare" } else { attributes"" };
             attributes" role=\"heading\" aria-level=\"3\"{bare}"
-        }
-        case .tag(marker) {
+        };
+        case .tag(marker): {
             let shape := switch marker.shape {
-                case .chip { "chip" }
-                case .pill { "pill" }
-                case .dot { "dot" }
+                case .chip: { "chip" };
+                case .pill: { "pill" };
+                case .dot: { "dot" };
             };
             attributes" data-shape=\"{shape}\""
-        }
-        case .qr(_) { attributes" role=\"img\" aria-label=\"{widget.label}\"" }
-        case .heat(_) { attributes" role=\"img\" aria-label=\"{widget.label}\"" }
-        case .label(_) { name.said_attribute() }
-        case .scrim, .grip(_), .scrollbar(_), .rule, .stripe, .underline(_) { attributes" aria-hidden=\"true\"" }
+        };
+        case .qr(_): { attributes" role=\"img\" aria-label=\"{widget.label}\"" };
+        case .heat(_): { attributes" role=\"img\" aria-label=\"{widget.label}\"" };
+        case .label(_): { name.said_attribute() };
+        case .scrim, .grip(_), .scrollbar(_), .rule, .stripe, .underline(_): { attributes" aria-hidden=\"true\"" };
         case .page, .panel(_), .slider(_), .field(_), .color_picker(_), .chart(_), .icon(_), .upload(_), .radial(
             _,
-        ), .pair(_) { attributes"" }
+        ), .pair(_): { attributes"" };
     };
 };
 
@@ -750,52 +750,52 @@ const Page.content := fn(
     return .value(
         switch &widget.content {
             case .label(_), .button, .selectable(_), .radio(_), .section(_), .segment(_), .chrome(_), .scrim, .page,
-                .color_picker(_), .icon(_), .grip(_), .scrollbar(_), .rule, .stripe, .underline { html"{label}" }
-            case .row(_) { html"" }
-            case .header(header) {
+                .color_picker(_), .icon(_), .grip(_), .scrollbar(_), .rule, .stripe, .underline: { html"{label}" };
+            case .row(_): { html"" };
+            case .header(header): {
                 let chevron := if header.is_bare { html"" } else { html"<b>&gt;</b>" };
                 html"{chevron}{label}"
-            }
-            case .meter(meter) { meter_content(label, bounds, meter)! }
-            case .heat(heat) { page.heat_content(label, bounds, heat)! }
-            case .pair(pair) {
+            };
+            case .meter(meter): { meter_content(label, bounds, meter)! };
+            case .heat(heat): { page.heat_content(label, bounds, heat)! };
+            case .pair(pair): {
                 let unit := if pair.unit.count > 0 { html"<small>{pair.unit}</small>" } else { html"" };
                 html"<span>{label}</span><div><b>{pair.value}</b>{unit}</div>"
-            }
-            case .tag(marker) {
+            };
+            case .tag(marker): {
                 // A reader skips the dot, which only says the tone again.
                 let dot := if marker.has_dot { html"<b aria-hidden=\"true\">&#9679;</b>" } else { html"" };
                 html"{dot}{label}"
-            }
-            case .toggle(_) { html"{label}<i></i>" }
-            case .menu_item(item) {
+            };
+            case .toggle(_): { html"{label}<i></i>" };
+            case .menu_item(item): {
                 let check := if item.is_checked { "\u{2713} " } else { "" };
                 let end := if item.is_submenu { "\u{25B8}" } else { item.hint };
                 html"<span>{check}{label}</span><small>{end}</small>"
-            }
-            case .dropdown(dropdown) { html"{dropdown.chosen} ▾" }
-            case .slider(slider) {
+            };
+            case .dropdown(dropdown): { html"{dropdown.chosen} ▾" };
+            case .slider(slider): {
                 let place := document.range_place(slider.share);
                 let left := style_sheet.pixels(slider.track.x - bounds.x);
                 let width := style_sheet.pixels(slider.track.width);
                 html"{label}{name.drawn_field()}<input type=\"range\" name=\"{name.id}\" min=\"0\" max=\"{document.RANGE_MAX}\" value=\"{place}\" aria-label=\"{label}\" data-nya=\"input\" style=\"left:{left}px;top:0;width:{width}px;height:100%\"{disabled}>"
-            }
-            case .field(field) {
+            };
+            case .field(field): {
                 let kind := if field.is_masked { "password" } else { "text" };
                 let place := inner_place(field.bounds, bounds);
                 html"{label}{name.drawn_field()}<input type=\"{kind}\" name=\"{name.id}\" maxlength=\"{field.bytes_max}\" value=\"{document.field_text(field)}\" placeholder=\"{field.placeholder}\"{document.filled_attribute(field)} aria-label=\"{document.field_name(label, field)}\" data-nya=\"text\" style=\"{place}\"{disabled}>"
-            }
-            case .panel(panel) { title(label, panel) }
-            case .qr(code) {
+            };
+            case .panel(panel): { title(label, panel) };
+            case .qr(code): {
                 let words := html"{label}";
                 style_sheet.qr_image(code, "100%", "100%")!.or(words)
-            }
-            case .upload(upload) { page.form.upload_controls(name, widget, upload, false) }
-            case .chart(plot) { page.chart_content(label, bounds, plot)! }
-            case .radial(radial) {
+            };
+            case .upload(upload): { page.form.upload_controls(name, widget, upload, false) };
+            case .chart(plot): { page.chart_content(label, bounds, plot)! };
+            case .radial(radial): {
                 let items := document.radial_items(radial, on_attribute(true));
                 html"<ol role=\"listbox\">{items}</ol>"
-            }
+            };
         },
     );
 };
@@ -829,9 +829,9 @@ const MeterCell := enum u8 {
 
 const meter_cell_html := fn(cell: *MeterCell) -> html.Safe {
     return switch *cell {
-        case .head { html"<i data-on data-head></i>" }
-        case .on { html"<i data-on></i>" }
-        case .off { html"<i></i>" }
+        case .head: { html"<i data-on data-head></i>" };
+        case .on: { html"<i data-on></i>" };
+        case .off: { html"<i></i>" };
     };
 };
 
@@ -996,22 +996,22 @@ const series_content := fn(plot: *present.ChartDraw, index: u64, ground: Rect) -
         let x := frame.x_at(ground, place);
         let y := frame.y_at(ground, points.values[point]);
         switch series.kind {
-            case .line {
+            case .line: {
                 // A stretch of one point is a dot, by the round ends of the line.
                 let step := if stretch is .some(_) { f"L{x:.1} {y:.1}" } else { f"M{x:.1} {y:.1}h0" };
                 shape.write(step)!;
                 wash.write(step)!;
                 stretch = .some(.{ if let .some(begun) := stretch { begun.x } else { x }, x });
-            }
-            case .bar {
+            };
+            case .bar: {
                 let top := math.min(y, floor);
                 let bottom := math.max(y, floor);
                 shape.write(f"M{x + offset:.1} {top:.1}h{bar:.1}V{bottom:.1}h-{bar:.1}z")!;
-            }
-            case .scatter {
+            };
+            case .scatter: {
                 places[dot_count] = .{ x, y };
                 dot_count += 1;
-            }
+            };
         }
     }
 
@@ -1020,7 +1020,7 @@ const series_content := fn(plot: *present.ChartDraw, index: u64, ground: Rect) -
     let outline := shape.view();
     return .value(
         switch series.kind {
-            case .line {
+            case .line: {
                 let thickness := f"{chart.LINE_WIDTH:.1}";
                 let line := html"<path fill=\"none\" stroke-linecap=\"round\" stroke-width=\"{thickness}\" stroke=\"{paint}\" d=\"{outline}\">{name}</path>";
                 if series.is_filled and outline.count > 0 {
@@ -1033,9 +1033,9 @@ const series_content := fn(plot: *present.ChartDraw, index: u64, ground: Rect) -
                 } else {
                     line
                 }
-            }
-            case .bar { html"<path fill=\"{paint}\" d=\"{outline}\">{name}</path>" }
-            case .scatter { html"<g fill=\"{paint}\">{html.each(places[..dot_count], dot_html)}{name}</g>" }
+            };
+            case .bar: { html"<path fill=\"{paint}\" d=\"{outline}\">{name}</path>" };
+            case .scatter: { html"<g fill=\"{paint}\">{html.each(places[..dot_count], dot_html)}{name}</g>" };
         },
     );
 };

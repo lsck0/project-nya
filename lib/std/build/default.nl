@@ -69,9 +69,9 @@ pub const main := fn(builder: *mut build.Builder) {
 /// Gives the words of the line the meaning they have without a `build.nl`, for a build program that adds none.
 pub const line_read := fn(builder: *mut build.Builder) {
     switch builder.command {
-        case .watch { watch_read(builder); }
-        case .test { test_read(builder); }
-        case _ { kind_read(builder); }
+        case .watch: { watch_read(builder); };
+        case .test: { test_read(builder); };
+        case _: { kind_read(builder); };
     }
 };
 
@@ -80,13 +80,13 @@ const kind_read := fn(builder: *mut build.Builder) {
         return;
     };
     switch kind {
-        case .debug { build.settings(builder, .{ mode = .some(.debug) }); }
-        case .dev { build.settings(builder, .{ mode = .some(.dev) }); }
-        case .release {
+        case .debug: { build.settings(builder, .{ mode = .some(.debug) }); };
+        case .dev: { build.settings(builder, .{ mode = .some(.dev) }); };
+        case .release: {
             build.settings(builder, .{ mode = .some(.release) });
             build.check(builder, .{ warnings = .failed });
-        }
-        case .profile { build.settings(builder, .{ mode = .some(.profile) }); }
+        };
+        case .profile: { build.settings(builder, .{ mode = .some(.profile) }); };
     }
 };
 
@@ -94,11 +94,11 @@ const watch_read := fn(builder: *mut build.Builder) {
     let mut mode: ?build.Mode = .none;
     for word in command_line.parse(builder, WatchWords).words {
         switch *word {
-            case .debug { mode = mode_set_once(mode, .debug); }
-            case .dev { mode = mode_set_once(mode, .dev); }
-            case .release { mode = mode_set_once(mode, .release); }
-            case .profile { mode = mode_set_once(mode, .profile); }
-            case .test { build.watch(builder, .{ has_tests = true }); }
+            case .debug: { mode = mode_set_once(mode, .debug); };
+            case .dev: { mode = mode_set_once(mode, .dev); };
+            case .release: { mode = mode_set_once(mode, .release); };
+            case .profile: { mode = mode_set_once(mode, .profile); };
+            case .test: { build.watch(builder, .{ has_tests = true }); };
         }
     }
     build.settings(builder, .{ mode });
@@ -109,14 +109,14 @@ const test_read := fn(builder: *mut build.Builder) {
     let mut options: build.Test = .{};
     for word in command_line.parse(builder, TestWords).words {
         switch *word {
-            case .debug { mode = mode_set_once(mode, .debug); }
-            case .dev { mode = mode_set_once(mode, .dev); }
-            case .release { mode = mode_set_once(mode, .release); }
-            case .profile { mode = mode_set_once(mode, .profile); }
-            case .coverage { mode = mode_set_once(mode, .coverage); }
-            case .affected { options.selection = .affected; }
-            case .reference { options.is_reference = true; }
-            case .mutants { options.has_mutants = true; }
+            case .debug: { mode = mode_set_once(mode, .debug); };
+            case .dev: { mode = mode_set_once(mode, .dev); };
+            case .release: { mode = mode_set_once(mode, .release); };
+            case .profile: { mode = mode_set_once(mode, .profile); };
+            case .coverage: { mode = mode_set_once(mode, .coverage); };
+            case .affected: { options.selection = .affected; };
+            case .reference: { options.is_reference = true; };
+            case .mutants: { options.has_mutants = true; };
         }
     }
     build.settings(builder, .{ mode });

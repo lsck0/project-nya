@@ -312,47 +312,47 @@ const State.part_digest := fn(state: *State($E), slot: u32, part: Part, hasher: 
     let core := &state.core;
     let parent := core.column(.parent)[slot];
     switch part {
-        case .parent { hasher.write_word(u64.(parent)); }
-        case .order {
+        case .parent: { hasher.write_word(u64.(parent)); };
+        case .order: {
             // The order children were hung in is the order they are walked in. A `.lasting` one is not the tick's.
             let mut sibling := core.column(.sibling_next)[slot];
             while sibling != NONE and state.is_lasting(sibling) limit none {
                 sibling = core.column(.sibling_next)[sibling];
             }
             hasher.write_word(u64.(sibling));
-        }
-        case .local {
+        };
+        case .local: {
             if parent != NONE {
                 value.digest(hasher, &core.column(.local)[slot]);
             }
-        }
-        case .move {
+        };
+        case .move: {
             // By slot, since no move looks at another and a `restore` may change their order.
             let move := core.column(.move)[slot];
             hasher.write_word(if move == NONE { 0 } else { 1 });
             if move != NONE {
                 value.digest(hasher, &state.moves[move]);
             }
-        }
+        };
     }
 };
 
 const State.whole_digest := fn(state: *State($E), whole: Whole, hasher: *mut hash.Hasher) {
     switch whole {
-        case .ticks { hasher.write_word(state.ticks); }
-        case .dying {
+        case .ticks: { hasher.write_word(state.ticks); };
+        case .dying: {
             hasher.write_word(u64.(state.dying_count));
             for at in 0 .. state.dying_count {
                 hasher.write_word(u64.(state.dying[at]));
             }
-        }
-        case .free {
+        };
+        case .free: {
             let mut free := state.free_slot;
             while free != NONE limit iterations u32.maximum {
                 hasher.write_word((u64.(free) << 32) | u64.(state.core.column(.generation)[free]));
                 free = state.core.column(.free_next)[free];
             }
-        }
+        };
     }
 };
 
@@ -698,8 +698,8 @@ const World.handle_check := fn(world: *World($E), entity: handle.Handle(E)) {
 
 const site_text := fn(site: ?meta.Location) -> String {
     return switch site {
-        case .some(known) { f"{known.file}:{known.line}:{known.column}" }
-        case .none { "a place this build did not record" }
+        case .some(known): { f"{known.file}:{known.line}:{known.column}" };
+        case .none: { "a place this build did not record" };
     };
 };
 
@@ -1425,17 +1425,17 @@ const Region := union {
 
 const Region.holds := fn(region: *Region, place: f32x3, axes: grid.Axes) -> b8 {
     return switch *region {
-        case .ball(ball) {
+        case .ball(ball): {
             let mut offset := place - ball.centre;
             if axes is .two {
                 offset.z = 0.0;
             }
             math.dot(offset, offset) <= ball.radius * ball.radius
-        }
-        case .box(box) {
+        };
+        case .box(box): {
             place.x >= box.low.x and place.x <= box.high.x and place.y >= box.low.y and place.y <= box.high.y
                 and (axes is .two or (place.z >= box.low.z and place.z <= box.high.z))
-        }
+        };
     };
 };
 
@@ -1805,9 +1805,9 @@ pub const World.compare := fn(world: *World($E), other: *Snapshot(E), out: Slice
         right.whole_digest(*whole, &mut hasher_right);
         if hasher_left.finish() != hasher_right.finish() {
             let difference: Difference(E) = switch *whole {
-                case .ticks { .{ slot = 0, what = .ticks } }
-                case .dying { .{ slot = 0, what = .dying } }
-                case .free { .{ slot = 0, what = .free } }
+                case .ticks: { .{ slot = 0, what = .ticks } };
+                case .dying: { .{ slot = 0, what = .dying } };
+                case .free: { .{ slot = 0, what = .free } };
             };
             difference_put(out, &mut count, difference);
         }
@@ -1857,10 +1857,10 @@ const State.entity_compare := fn(
         right.part_digest(slot, *part, &mut hasher_right);
         if hasher_left.finish() != hasher_right.finish() {
             let difference: Difference(E) = switch *part {
-                case .parent { .{ slot, what = .parent } }
-                case .order { .{ slot, what = .order } }
-                case .local { .{ slot, what = .local } }
-                case .move { .{ slot, what = .move } }
+                case .parent: { .{ slot, what = .parent } };
+                case .order: { .{ slot, what = .order } };
+                case .local: { .{ slot, what = .local } };
+                case .move: { .{ slot, what = .move } };
             };
             difference_put(out, count, difference);
         }
@@ -2153,14 +2153,14 @@ pub const World.scene_load := fn(
         let mut row := saved.entity;
         row.status = row.status.without(.driven);
         switch world.spawn(row, site) {
-            case .value(entity) {
+            case .value(entity): {
                 numbers.made[place] = .some(entity);
                 loaded.entities += 1;
                 if let .some(before) := saved.before {
                     world.state.before_load(entity.slot, before);
                 }
-            }
-            case .error(_) { loaded.left_out += 1; }
+            };
+            case .error(_): { loaded.left_out += 1; };
         }
     }
     world.state.ticks = scene.ticks;

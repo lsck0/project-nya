@@ -566,13 +566,13 @@ pub const directory_sync := fn(path: String) -> Result(void, code.Refused) {
     let mut name := Name.from(path, context.temporary)!;
     defer name.release();
     let directory := switch named_open(&name, GENERIC_WRITE, SHARE_ALL, 0) {
-        case .value(handle) { handle }
-        case .error(.refused(number)) {
+        case .value(handle): { handle };
+        case .error(.refused(number)): {
             if number == code.ACCESS_DENIED {
                 return;
             }
             return .error(.refused(number));
-        }
+        };
     };
     defer close(directory);
     if sync(directory) is .error(.refused(number)) {
@@ -690,13 +690,13 @@ pub const status := fn(path: String, follows_links: b8, reads_access: b8 = true)
     let wanted := if reads_access { READ_ATTRIBUTES | READ_CONTROL } else { READ_ATTRIBUTES };
     // A file of another user may tell of itself and not of who may use it.
     let file := switch named_open(&name, wanted, SHARE_ALL, flags) {
-        case .value(handle) { handle }
-        case .error(.refused(number)) {
+        case .value(handle): { handle };
+        case .error(.refused(number)): {
             if number != code.ACCESS_DENIED or not reads_access {
                 return .error(.refused(number));
             }
             named_open(&name, READ_ATTRIBUTES, SHARE_ALL, flags)!
-        }
+        };
     };
     defer close(file);
     return file_status(file, reads_access);
@@ -838,14 +838,14 @@ pub const rename := fn(source: String, destination: String) -> Result(void, code
     let mut wait := RENAME_WAIT_NANOSECONDS;
     for _ in 1 .. RENAME_ATTEMPTS_MAX {
         switch rename_once(&from, &to) {
-            case .value(_) {
+            case .value(_): {
                 return;
-            }
-            case .error(.refused(number)) {
+            };
+            case .error(.refused(number)): {
                 if number != code.ACCESS_DENIED and number != code.SHARING_VIOLATION {
                     return .error(.refused(number));
                 }
-            }
+            };
         }
         time.sleep(wait);
         wait *= 2;
@@ -911,9 +911,9 @@ pub const link_read := fn(path: String, memory: *mut arena.Arena) -> Result(Slic
     let record: Slice(*mut u8) = .{ start, count };
     // The name to show, or where there is none the one the system follows, both behind the record's head.
     let names_start: u64 = switch u32_at(record, 0)! {
-        case TAG_LINK { 20 }
-        case TAG_MOUNT { 16 }
-        case _ { return .error(.refused(code.NOT_A_LINK)); }
+        case TAG_LINK: { 20 };
+        case TAG_MOUNT: { 16 };
+        case _: { return .error(.refused(code.NOT_A_LINK)); };
     };
     let is_named := u16_at(record, 14)! > 0;
     let field: u64 = if is_named { 12 } else { 8 };
@@ -1020,8 +1020,8 @@ const Listing.of := fn(directory: u64, memory: *mut arena.Arena) -> Result(Listi
 pub const Listing.next := fn(listing: *mut Listing) -> Result(?Slice(*u16), code.Refused) {
     loop limit none {
         let position := switch listing.position {
-            case .some(place) { place }
-            case .none {
+            case .some(place): { place };
+            case .none: {
                 let room := convert.exact(u32, LISTING_BYTES);
                 if information_ask(listing.directory, INFORMATION_LISTING, listing.entries, room) == 0 {
                     let number := code.last();
@@ -1032,7 +1032,7 @@ pub const Listing.next := fn(listing: *mut Listing) -> Result(?Slice(*u16), code
                     return .value(.none);
                 }
                 0
-            }
+            };
         };
         // Where an entry stands and how long its name is come from the file system, which may be another machine.
         if position % 8 != 0 or position + LISTING_NAME > LISTING_BYTES {
@@ -1112,15 +1112,15 @@ const held_open := fn(name: *Name) -> Result((u64, Kind), code.Refused) {
     let whole := DELETE | LIST_DIRECTORY | READ_ATTRIBUTES;
     let mut first: s32 = 0;
     let file := switch named_open(name, whole, SHARE_CONTENTS, FLAG_LINK_ITSELF) {
-        case .value(handle) { handle }
-        case .error(.refused(number)) {
+        case .value(handle): { handle };
+        case .error(.refused(number)): {
             // A file may be gone from while others hold it to remove it too, and by one who may not read it.
             if number != code.SHARING_VIOLATION and number != code.ACCESS_DENIED {
                 return .error(.refused(number));
             }
             first = number;
             named_open(name, DELETE | READ_ATTRIBUTES, SHARE_ALL, FLAG_LINK_ITSELF)!
-        }
+        };
     };
     defer(.error) close(file);
     let mut found: HandleInformation = .{};
@@ -1142,19 +1142,19 @@ limit depth TREE_DEPTH_MAX
     let mut first: Result(void, code.Refused) = .value(.{});
     loop limit none {
         switch listing.next() {
-            case .value(.some(leaf)) {
+            case .value(.some(leaf)): {
                 let removed := entry_remove(name, leaf, depth + 1);
                 if first is .value(_) {
                     first = removed;
                 }
-            }
-            case .value(.none) {
+            };
+            case .value(.none): {
                 return first;
-            }
-            case .error(refused) {
+            };
+            case .error(refused): {
                 first!;
                 return .error(refused);
-            }
+            };
         }
     }
 };

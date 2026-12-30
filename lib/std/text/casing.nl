@@ -202,9 +202,9 @@ const converted := fn(
         let read := character_at(bytes, at);
         let after := at + read.count;
         let found := switch conversion {
-            case .upper { upper_of(read.value, rules) }
-            case .lower { lower_in(read.value, rules, before, bytes[after..]) }
-            case .folded { folded_of(read.value, rules) }
+            case .upper: { upper_of(read.value, rules) };
+            case .lower: { lower_in(read.value, rules, before, bytes[after..]) };
+            case .folded: { folded_of(read.value, rules) };
         };
         if let .some(mapped) := found {
             buffer.write(string_of(bytes[written .. at]), site)!;
@@ -242,8 +242,8 @@ requires at < bytes.count
         return .{ value = bytes[at], count = 1 };
     }
     return switch text.decode(bytes[at..]) {
-        case .character(read) { .{ value = read.value.value(), count = read.count } }
-        case _ { .{ value = BYTE_FIRST + bytes[at], count = 1 } }
+        case .character(read): { .{ value = read.value.value(), count = read.count } };
+        case _: { .{ value = BYTE_FIRST + bytes[at], count = 1 } };
     };
 };
 
@@ -281,9 +281,9 @@ const mapped_of_dotted := fn() -> Mapped {
 const folded_of := fn(character: u32, rules: CaseRules) -> ?Mapped {
     if rules == .turkic {
         switch character {
-            case 'I' { return mapped_to(I_SMALL_DOTLESS); }
-            case I_CAPITAL_DOTTED { return mapped_to('i'); }
-            case _ {}
+            case 'I': { return mapped_to(I_SMALL_DOTLESS); };
+            case I_CAPITAL_DOTTED: { return mapped_to('i'); };
+            case _: {};
         }
     }
     if character >= 0x80 {
@@ -327,16 +327,16 @@ const lower_in := fn(character: u32, rules: CaseRules, before: Before, after: Sl
     }
     if rules == .turkic {
         switch character {
-            case 'I' {
+            case 'I': {
                 // An `I` and a dot of its own are the letter `i`.
                 return mapped_to(if is_dot_ahead(after) { u32.('i') } else { I_SMALL_DOTLESS });
-            }
-            case I_CAPITAL_DOTTED { return mapped_to('i'); }
-            case DOT_ABOVE {
+            };
+            case I_CAPITAL_DOTTED: { return mapped_to('i'); };
+            case DOT_ABOVE: {
                 // Dropped after an `I`, which became `i` for it.
                 return if before.is_after_i { .some(.{}) } else { .none };
-            }
-            case _ {}
+            };
+            case _: {};
         }
     }
     return lower_of(character);
@@ -368,8 +368,8 @@ const is_dot_ahead := fn(after: Slice(*u8)) -> b8 {
 
 const is_ignorable := fn(character: u32) -> b8 {
     return switch character {
-        case '\'', '.', ':', '^', '`' { true }
-        case _ { character >= 0x80 and is_in(CASE_IGNORABLE[..], character) }
+        case '\'', '.', ':', '^', '`': { true };
+        case _: { character >= 0x80 and is_in(CASE_IGNORABLE[..], character) };
     };
 };
 

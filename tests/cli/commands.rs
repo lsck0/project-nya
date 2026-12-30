@@ -2608,10 +2608,10 @@ const text := scope "std/text";
 const found_at := fn(found: ?u64, expected: u64) -> String {
     let mut verdict: String = "none";
     switch found {
-        case .some(at) {
+        case .some(at): {
             verdict = answer(at == expected);
-        }
-        case .none {}
+        };
+        case .none: {};
     }
     return verdict;
 };
@@ -2619,10 +2619,10 @@ const found_at := fn(found: ?u64, expected: u64) -> String {
 const shown := fn(found: ?String) -> String {
     let mut result: String = "none";
     switch found {
-        case .some(view) {
+        case .some(view): {
             result = view;
-        }
-        case .none {}
+        };
+        case .none: {};
     }
     return result;
 };
@@ -2665,20 +2665,20 @@ const main := fn() {
     io.println(answer(text.starts_with("haystack".bytes(), "hay".bytes())));
     io.println(answer(text.ends_with("haystack".bytes(), "stack".bytes())));
     switch text.strip_prefix("prefix-rest".bytes(), "prefix-".bytes()) {
-        case .some(rest) {
+        case .some(rest): {
             io.println(answer(rest.count == 4));
-        }
-        case .none {
+        };
+        case .none: {
             io.println("none");
-        }
+        };
     }
     switch text.strip_suffix("rest.nl".bytes(), ".nl".bytes()) {
-        case .some(rest) {
+        case .some(rest): {
             io.println(answer(rest.count == 4));
-        }
-        case .none {
+        };
+        case .none: {
             io.println("none");
-        }
+        };
     }
     io.println(
         found_at(text.find_with("Hello hello".bytes(), "HELLO".bytes(), .{ ignore_ascii_case = true, from = 1 }), 6),
@@ -2707,46 +2707,46 @@ const text := scope "std/text";
 const main := fn() {
     let valid: u8[3] = .{ 0x61, 0xC3, 0xA9 };
     switch text.from_utf8(valid[..]) {
-        case .value(decoded) {
+        case .value(decoded): {
             io.println(decoded);
-        }
-        case .error(_) {
+        };
+        case .error(_): {
             io.println("invalid");
-        }
+        };
     }
     let broken: u8[4] = .{ 0x61, 0x62, 0xFF, 0x63 };
     switch text.from_utf8(broken[..]) {
-        case .value(_) {
+        case .value(_): {
             io.println("valid");
-        }
-        case .error(failure) {
+        };
+        case .error(failure): {
             switch failure {
-                case .invalid_utf8(offset) {
+                case .invalid_utf8(offset): {
                     io.println(answer(offset == 2));
-                }
+                };
             }
-        }
+        };
     }
     switch text.from_c("zero") {
-        case .value(view) {
+        case .value(view): {
             io.println(view);
-        }
-        case .error(_) {
+        };
+        case .error(_): {
             io.println("invalid");
-        }
+        };
     }
     let broken_c: u8[4] = .{ 0x61, 0xFF, 0x62, 0x00 };
     switch text.from_c(broken_c[..].start) {
-        case .value(_) {
+        case .value(_): {
             io.println("valid");
-        }
-        case .error(failure) {
+        };
+        case .error(failure): {
             switch failure {
-                case .invalid_utf8(offset) {
+                case .invalid_utf8(offset): {
                     io.println(answer(offset == 1));
-                }
+                };
             }
-        }
+        };
     }
 };
 "#;
@@ -2768,13 +2768,13 @@ const text := scope "std/text";
 
 const halves := fn(cut: ?(String, String)) {
     switch cut {
-        case .some(pair) {
+        case .some(pair): {
             io.println(pair.0);
             io.println(pair.1);
-        }
-        case .none {
+        };
+        case .none: {
             io.println("none");
-        }
+        };
     }
 };
 
@@ -2798,20 +2798,20 @@ const text := scope "std/text";
 
 const written := fn(done: Result(void, arena.OutOfMemory)) {
     switch done {
-        case .value(_) {}
-        case .error(_) {
+        case .value(_): {};
+        case .error(_): {
             io.println("out of memory");
-        }
+        };
     }
 };
 
 const kept := fn(made: Result(String, arena.OutOfMemory)) -> String {
     let mut view: String = "out of memory";
     switch made {
-        case .value(made_view) {
+        case .value(made_view): {
             view = made_view;
-        }
-        case .error(_) {}
+        };
+        case .error(_): {};
     }
     return view;
 };
@@ -2827,32 +2827,32 @@ const allocations := fn(memory: *mut arena.Arena) {
     let broken: u8[4] = .{ 0x61, 0x62, 0xFF, 0x63 };
     io.println(kept(text.from_utf8_lossy(memory, broken[..])));
     switch text.c_string(memory, "stop here"[0..4]) {
-        case .value(terminated) {
+        case .value(terminated): {
             switch text.from_c(terminated) {
-                case .value(view) {
+                case .value(view): {
                     io.println(view);
-                }
-                case .error(_) {
+                };
+                case .error(_): {
                     io.println("invalid");
-                }
+                };
             }
-        }
-        case .error(_) {
+        };
+        case .error(_): {
             io.println("out of memory");
-        }
+        };
     }
 };
 
 const main := fn() {
     switch arena.Arena.create(.{ capacity_bytes = 65536 }) {
-        case .value(made) {
+        case .value(made): {
             let mut memory := made;
             allocations(&mut memory);
             memory.destroy();
-        }
-        case .error(_) {
+        };
+        case .error(_): {
             io.println("no arena");
-        }
+        };
     }
 };
 "#;
@@ -2961,16 +2961,16 @@ const io := scope "std/io";
 const rank := fn(word: String) -> String {
     let mut found: String = "other";
     switch word {
-        case "alpha" {
+        case "alpha": {
             found = "first";
-        }
-        case "beta" {
+        };
+        case "beta": {
             found = "second";
-        }
-        case "\u{E9}" {
+        };
+        case "\u{E9}": {
             found = "composed";
-        }
-        case _ {}
+        };
+        case _: {};
     }
     return found;
 };
@@ -3004,10 +3004,10 @@ const text := scope "std/text";
 const kept := fn(made: Result(String, arena.OutOfMemory)) -> String {
     let mut view: String = "out of memory";
     switch made {
-        case .value(made_view) {
+        case .value(made_view): {
             view = made_view;
-        }
-        case .error(_) {}
+        };
+        case .error(_): {};
     }
     return view;
 };
@@ -3024,14 +3024,14 @@ const joined := fn(memory: *mut arena.Arena) {
 
 const main := fn() {
     switch arena.Arena.create(.{ capacity_bytes = 4096 }) {
-        case .value(made) {
+        case .value(made): {
             let mut memory := made;
             joined(&mut memory);
             memory.destroy();
-        }
-        case .error(_) {
+        };
+        case .error(_): {
             io.println("no arena");
-        }
+        };
     }
 };
 "#;
@@ -3077,10 +3077,10 @@ const meta := scope "std/meta";
 const capital := fn(checked: ?char) -> String {
     let mut verdict: String = "none";
     switch checked {
-        case .some(found) {
+        case .some(found): {
             verdict = answer(found == 'A');
-        }
-        case .none {}
+        };
+        case .none: {};
     }
     return verdict;
 };
@@ -3120,11 +3120,11 @@ fn string_switch_source(cases: &[&str]) -> String {
     let arms: String = cases
         .iter()
         .enumerate()
-        .map(|(index, case)| format!("        case \"{case}\" {{\n            found = {};\n        }}\n", index + 1))
+        .map(|(index, case)| format!("        case \"{case}\": {{\n            found = {};\n        }};\n", index + 1))
         .collect();
     format!(
         "scope main;\n\nconst rank := fn(word: String) -> u32 {{\n    let mut found: u32 = 0;\n    switch word {{\n\
-         {arms}        case _ {{}}\n    }}\n    return found;\n}};\n\nconst main := fn() {{\n    \
+         {arms}        case _: {{}};\n    }}\n    return found;\n}};\n\nconst main := fn() {{\n    \
          let found := rank(\"beta\");\n}};\n"
     )
 }

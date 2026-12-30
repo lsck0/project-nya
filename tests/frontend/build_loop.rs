@@ -40,10 +40,10 @@ const main := fn(builder: *mut build.Builder) {
     build.copy_file(builder, \"data/second.txt\", \"out/gen/copied.txt\");
     for message in build.messages(builder, game) {
         switch message {
-            case .linked(artifact) {
+            case .linked(artifact): {
                 build.copy_file(builder, artifact.path, \"dist/game\");
-            }
-            case _ {}
+            };
+            case _: {};
         }
     }
 };
@@ -86,12 +86,12 @@ const main := fn(builder: *mut build.Builder) {
     let game := build.add_executable(builder, .{ name = \"game\", root = \"src/main.nl\" });
     for message in build.messages(builder, game) {
         switch message {
-            case .file(file) {
+            case .file(file): {
                 if text.ends_with(file.path, \"main.nl\") and builder.mode == .release {
                     build.report(builder, meta.Diagnostic.error(file.span, \"a release build\"));
                 }
-            }
-            case _ {}
+            };
+            case _: {};
         }
     }
 };
@@ -381,13 +381,13 @@ const main := fn(builder: *mut build.Builder) {
     let mut added := false;
     for message in build.messages(builder, game) {
         switch message {
-            case .checked {
+            case .checked: {
                 if not added {
                     build.add_scope(builder, \"generated/helpers\", meta.scope_make(.{ (\"twice\", twice) }));
                     added = true;
                 }
-            }
-            case _ {}
+            };
+            case _: {};
         }
     }
 };
@@ -406,7 +406,7 @@ fn r243_build_loop_adds_a_constructed_scope_the_program_imports() {
     let platform = platform_with_files(&[(PROGRAM_BUILD_PATH, PROGRAM_BUILD), (PROGRAM_MAIN_PATH, PROGRAM_MAIN)]);
     let (code, diagnostics) = check_path(&platform, PROJECT_PATH);
     assert_eq!((code, diagnostics.len()), (0, 0), "the scope added at `.checked` opens a round: {diagnostics:?}");
-    let at_file = PROGRAM_BUILD.replace("case .checked {", "case .file(_) {");
+    let at_file = PROGRAM_BUILD.replace("case .checked:", "case .file(_):");
     platform.files.write(Path::new(PROGRAM_BUILD_PATH), at_file.as_bytes()).expect("the simulated file system writes");
     let (code, diagnostics) = check_path(&platform, PROJECT_PATH);
     assert_eq!((code, diagnostics.len()), (0, 0), "the scope added at the first `.file`: {diagnostics:?}");
@@ -547,13 +547,13 @@ const main := fn(builder: *mut build.Builder) {
     let mut added := false;
     for message in build.messages(builder, game) {
         switch message {
-            case .checked {
+            case .checked: {
                 if not added and meta.body(twice).statements.count == 1 {
                     build.add_scope(builder, \"generated/helpers\", meta.scope_make(.{ (\"twice\", twice) }));
                     added = true;
                 }
-            }
-            case _ {}
+            };
+            case _: {};
         }
     }
 };
@@ -1117,13 +1117,13 @@ const main := fn(builder: *mut build.Builder) {
     let mut added := false;
     for message in build.messages(builder, game) {
         switch message {
-            case .file(_) {
+            case .file(_): {
                 if not added {
                     build.add_scope(builder, \"generated/commands\", meta.scope_make(.{ (\"extra\", command_extra) }));
                     added = true;
                 }
-            }
-            case _ {}
+            };
+            case _: {};
         }
     }
 };
@@ -1155,13 +1155,13 @@ const main := fn(builder: *mut build.Builder) {
     let mut added := false;
     for message in build.messages(builder, game) {
         switch message {
-            case .checked {
+            case .checked: {
                 if not added and meta.tagged(tags.Command).count > 0 {
                     build.add_scope(builder, \"generated/late\", meta.scope_make(.{ (\"late\", command_late) }));
                     added = true;
                 }
-            }
-            case _ {}
+            };
+            case _: {};
         }
     }
 };
@@ -1461,22 +1461,22 @@ const main := fn(builder: *mut build.Builder) {
     let mut last_file: ?meta.Span = .none;
     for message in build.messages(builder, game, wanted) {
         switch message {
-            case .file(file) {
+            case .file(file): {
                 log = f"{log}{file_entry(file.path)}";
                 last_file = .some(file.span);
-            }
-            case .declaration(declaration) {
+            };
+            case .declaration(declaration): {
                 if let .some(tag) := meta.tag_find(declaration, probe.Probe) {
                     log = f"{log}declaration {tag.label};";
                 }
-            }
-            case .checked {
+            };
+            case .checked: {
                 log = f"{log}checked;";
                 if let .some(span) := last_file {
                     build.report(builder, meta.Diagnostic.error(span, log));
                 }
-            }
-            case _ {}
+            };
+            case _: {};
         }
     }
 };
@@ -1561,30 +1561,30 @@ const main := fn(builder: *mut build.Builder) {
     let mut executable: String = "";
     for message in build.messages(builder, game) {
         switch message {
-            case .file(file) {
+            case .file(file): {
                 log = f"{log}{file_entry(file.path)}";
-            }
-            case .declaration(declaration) {
+            };
+            case .declaration(declaration): {
                 log = f"{log}declaration_";
-            }
-            case .diagnostic(diagnostic) {
+            };
+            case .diagnostic(diagnostic): {
                 log = f"{log}diagnostic_";
-            }
-            case .checked {
+            };
+            case .checked: {
                 log = f"{log}checked_";
-            }
-            case .linked(artifact) {
+            };
+            case .linked(artifact): {
                 log = f"{log}linked_";
                 executable = artifact.path;
                 build.copy_file(builder, artifact.path, f"dist/size_{artifact.size}_hash_{artifact.hash}");
-            }
-            case .complete(outcome) {
+            };
+            case .complete(outcome): {
                 if outcome.success {
                     log = f"{log}success_";
                 }
                 build.copy_file(builder, executable, f"dist/{log}complete");
-            }
-            case _ {}
+            };
+            case _: {};
         }
     }
 };
@@ -1698,14 +1698,14 @@ const main := fn(builder: *mut build.Builder) {
     let mut last_file: ?meta.Span = .none;
     for message in build.messages(builder, game, wanted) {
         switch message {
-            case .file(file) {
+            case .file(file): {
                 log = f"{log}{file_entry(file.path)}";
                 last_file = .some(file.span);
                 if text.ends_with(file.path, "src/late.nl") {
                     build.add_scope(builder, "generated/bindings", meta.scope_make(.{ ("answer", answer) }));
                 }
-            }
-            case .checked {
+            };
+            case .checked: {
                 log = f"{log}checked;";
                 checked_count += 1;
                 if checked_count == 2 {
@@ -1713,8 +1713,8 @@ const main := fn(builder: *mut build.Builder) {
                         build.report(builder, meta.Diagnostic.error(span, log));
                     }
                 }
-            }
-            case _ {}
+            };
+            case _: {};
         }
     }
 };
@@ -1736,12 +1736,12 @@ const main := fn(builder: *mut build.Builder) {
     let game := build.add_executable(builder, .{ name = "game", root = "src/main.nl", round_limit = 4 });
     for message in build.messages(builder, game) {
         switch message {
-            case .file(file) {
+            case .file(file): {
                 if text.ends_with(file.path, "src/late.nl") {
                     build.add_scope(builder, "generated/bindings", meta.scope_make(.{ ("answer", answer) }));
                 }
-            }
-            case _ {}
+            };
+            case _: {};
         }
     }
 };
@@ -1785,13 +1785,13 @@ const main := fn(builder: *mut build.Builder) {
     let mut checked_count: u32 = 0;
     for message in build.messages(builder, game) {
         switch message {
-            case .checked {
+            case .checked: {
                 checked_count += 1;
                 if checked_count == 1 {
                     build.add_scope(builder, "generated/extra", meta.scope_make(.{ ("answer", answer) }));
                 }
-            }
-            case _ {}
+            };
+            case _: {};
         }
     }
 };
@@ -1855,15 +1855,15 @@ const main := fn(builder: *mut build.Builder) {
     let game := build.add_executable(builder, .{ name = "game", root = "src/main.nl", round_limit = 4 });
     for message in build.messages(builder, game) {
         switch message {
-            case .file(file) {
+            case .file(file): {
                 if text.ends_with(file.path, "src/main.nl") {
                     build.add_scope(builder, "generated/bindings", meta.scope_make(.{ ("answer", answer) }));
                 }
                 if text.ends_with(file.path, "src/late.nl") {
                     build.add_scope(builder, "generated/bindings", meta.scope_make(.{ ("answer", other_answer) }));
                 }
-            }
-            case _ {}
+            };
+            case _: {};
         }
     }
 };
@@ -1910,10 +1910,10 @@ const main := fn(builder: *mut build.Builder) {
     let game := build.add_executable(builder, .{ name = "game", root = "src/main.nl" });
     for message in build.messages(builder, game) {
         switch message {
-            case .checked {
+            case .checked: {
                 build.grant(builder, "src", .{});
-            }
-            case _ {}
+            };
+            case _: {};
         }
     }
 };
@@ -1936,10 +1936,10 @@ const main := fn(builder: *mut build.Builder) {
     let game := build.add_executable(builder, .{ name = "game", root = "src/main.nl" });
     for message in build.messages(builder, game) {
         switch message {
-            case .linked(artifact) {
+            case .linked(artifact): {
                 build.copy_file(builder, artifact.path, "src/shapes.nl");
-            }
-            case _ {}
+            };
+            case _: {};
         }
     }
 };
@@ -1992,18 +1992,18 @@ const main := fn(builder: *mut build.Builder) {
     let mut last_file: ?meta.Span = .none;
     for message in build.messages(builder, game, wanted) {
         switch message {
-            case .file(file) {
+            case .file(file): {
                 last_file = .some(file.span);
-            }
-            case .diagnostic(diagnostic) {
+            };
+            case .diagnostic(diagnostic): {
                 log = f"{log}{diagnostic.message};";
-            }
-            case .checked {
+            };
+            case .checked: {
                 if let .some(span) := last_file {
                     build.report(builder, meta.Diagnostic.error(span, log));
                 }
-            }
-            case _ {}
+            };
+            case _: {};
         }
     }
 };
@@ -2080,20 +2080,20 @@ const main := fn(builder: *mut build.Builder) {
     let mut last_file: ?meta.Span = .none;
     for message in build.messages(builder, game, wanted) {
         switch message {
-            case .file(file) {
+            case .file(file): {
                 last_file = .some(file.span);
-            }
-            case .declaration(declaration) {
+            };
+            case .declaration(declaration): {
                 if declaration.name == "pair_probe" or declaration.name == "Boxed" {
                     log = f"{log}{declaration.symbol};";
                 }
-            }
-            case .checked {
+            };
+            case .checked: {
                 if let .some(span) := last_file {
                     build.report(builder, meta.Diagnostic.error(span, log));
                 }
-            }
-            case _ {}
+            };
+            case _: {};
         }
     }
 };
@@ -2174,25 +2174,25 @@ const main := fn(builder: *mut build.Builder) {
     let mut last_file: ?meta.Span = .none;
     for message in build.messages(builder, game, wanted) {
         switch message {
-            case .file(file) {
+            case .file(file): {
                 log = f"{log}{file_entry(file.path)}";
                 last_file = .some(file.span);
                 if text.ends_with(file.path, "src/main.nl") {
                     build.add_scope(builder, "generated/early", meta.scope_make(.{ ("early_generated", answer) }));
                 }
-            }
-            case .declaration(declaration) {
+            };
+            case .declaration(declaration): {
                 if text.ends_with(declaration.name, "_generated") {
                     log = f"{log}declaration {declaration.name};";
                 }
-            }
-            case .checked {
+            };
+            case .checked: {
                 log = f"{log}checked;";
                 if let .some(span) := last_file {
                     build.report(builder, meta.Diagnostic.error(span, log));
                 }
-            }
-            case _ {}
+            };
+            case _: {};
         }
     }
 };
@@ -2229,15 +2229,15 @@ const main := fn(builder: *mut build.Builder) {
     let mut last_file: ?meta.Span = .none;
     for message in build.messages(builder, game, wanted) {
         switch message {
-            case .file(file) {
+            case .file(file): {
                 last_file = .some(file.span);
-            }
-            case .declaration(declaration) {
+            };
+            case .declaration(declaration): {
                 if text.ends_with(declaration.name, "_generated") {
                     log = f"{log}declaration {declaration.name};";
                 }
-            }
-            case .checked {
+            };
+            case .checked: {
                 log = f"{log}checked;";
                 checked_count += 1;
                 if checked_count == 1 {
@@ -2251,8 +2251,8 @@ const main := fn(builder: *mut build.Builder) {
                         build.report(builder, meta.Diagnostic.error(span, log));
                     }
                 }
-            }
-            case _ {}
+            };
+            case _: {};
         }
     }
 };
@@ -2280,23 +2280,23 @@ const main := fn(builder: *mut build.Builder) {
     let mut last_file: ?meta.Span = .none;
     for message in build.messages(builder, game) {
         switch message {
-            case .file(file) {
+            case .file(file): {
                 last_file = .some(file.span);
                 if text.ends_with(file.path, "src/main.nl") {
                     build.report(builder, meta.Diagnostic.warning(file.span, "first file"));
                 }
-            }
-            case .checked {
+            };
+            case .checked: {
                 if let .some(span) := last_file {
                     build.report(builder, meta.Diagnostic.error(span, "checked"));
                 }
-            }
-            case .linked(artifact) {
+            };
+            case .linked(artifact): {
                 if let .some(span) := last_file {
                     build.report(builder, meta.Diagnostic.error(span, "linked"));
                 }
-            }
-            case .complete(outcome) {
+            };
+            case .complete(outcome): {
                 let mut state: String = "failure";
                 if outcome.success {
                     state = "success";
@@ -2305,8 +2305,8 @@ const main := fn(builder: *mut build.Builder) {
                     let counts := f"complete {state} {outcome.errors} errors {outcome.warnings} warnings";
                     build.report(builder, meta.Diagnostic.error(span, counts));
                 }
-            }
-            case _ {}
+            };
+            case _: {};
         }
     }
 };
@@ -2369,7 +2369,7 @@ const main := fn(builder: *mut build.Builder) {
     let mut probe_count: u64 = 0;
     for message in build.messages(builder, game, wanted) {
         switch message {
-            case .checked {
+            case .checked: {
                 checked_count += 1;
                 if checked_count == 1 {
                     probe_count = meta.tagged(probe.Probe).count;
@@ -2378,8 +2378,8 @@ const main := fn(builder: *mut build.Builder) {
                 if checked_count == 2 {
                     build.add_scope(builder, "generated/late", tagged_scope);
                 }
-            }
-            case _ {}
+            };
+            case _: {};
         }
     }
 };
@@ -2425,10 +2425,10 @@ const main := fn(builder: *mut build.Builder) {
     let game := build.add_executable(builder, .{ name = "game", root = "src/main.nl" });
     for message in build.messages(builder, game) {
         switch message {
-            case .linked(artifact) {
+            case .linked(artifact): {
                 build.copy_file(builder, artifact.path, "src/table.nc");
-            }
-            case _ {}
+            };
+            case _: {};
         }
     }
 };
@@ -2456,13 +2456,13 @@ const main := fn(builder: *mut build.Builder) {
     let game := build.add_executable(builder, .{ name = "game", root = "src/main.nl" });
     for message in build.messages(builder, game) {
         switch message {
-            case .checked {
+            case .checked: {
                 build.copy_file(builder, "out/bin/game", "dist/early");
                 build.copy_file(builder, "src/units.nl", "dist/staged");
                 build.copy_file(builder, "src/probe.nl", "dist/staged");
                 build.copy_file(builder, "dist/staged", "dist/final");
-            }
-            case _ {}
+            };
+            case _: {};
         }
     }
 };
@@ -2496,12 +2496,12 @@ const main := fn(builder: *mut build.Builder) {
     let game := build.add_executable(builder, .{ name = "game", root = "src/main.nl", round_limit = 4 });
     for message in build.messages(builder, game) {
         switch message {
-            case .file(file) {
+            case .file(file): {
                 if text.ends_with(file.path, "src/main.nl") {
                     build.add_scope(builder, "src/shapes", meta.scope_make(.{ ("area", area) }));
                 }
-            }
-            case _ {}
+            };
+            case _: {};
         }
     }
 };
@@ -2703,10 +2703,10 @@ const main := fn(builder: *mut build.Builder) {
     let mut count: u32 = 0;
     for message in build.messages(builder, game) {
         switch message {
-            case .file(_) {
+            case .file(_): {
                 count += 1;
-            }
-            case _ {}
+            };
+            case _: {};
         }
     }
 };
@@ -2723,12 +2723,12 @@ const main := fn(builder: *mut build.Builder) {
     let mut count: u32 = 0;
     for message in build.messages(builder, game, wanted) {
         switch message {
-            case .declaration(declaration) {
+            case .declaration(declaration): {
                 if declaration.name == "pair_probe" {
                     count += 1;
                 }
-            }
-            case _ {}
+            };
+            case _: {};
         }
     }
 };
@@ -2793,22 +2793,22 @@ const main := fn(builder: *mut build.Builder) {
     let mut last_file: ?meta.Span = .none;
     for message in build.messages(builder, game) {
         switch message {
-            case .file(file) {
+            case .file(file): {
                 log = f"{log}{file_entry(file.path)}";
                 last_file = .some(file.span);
-            }
-            case .checked {
+            };
+            case .checked: {
                 log = f"{log}checked;";
-            }
-            case .linked(artifact) {
+            };
+            case .linked(artifact): {
                 log = f"{log}linked;";
-            }
-            case .complete(outcome) {
+            };
+            case .complete(outcome): {
                 if let .some(span) := last_file {
                     build.report(builder, meta.Diagnostic.error(span, f"{log}complete;"));
                 }
-            }
-            case _ {}
+            };
+            case _: {};
         }
     }
 };
@@ -2842,33 +2842,33 @@ const main := fn(builder: *mut build.Builder) {
     let mut first: String = "";
     for message in build.messages(builder, game) {
         switch message {
-            case .checked {
+            case .checked: {
                 first = f"{first}checked_";
-            }
-            case .linked(artifact) {
+            };
+            case .linked(artifact): {
                 first = f"{first}linked_";
-            }
-            case .complete(outcome) {
+            };
+            case .complete(outcome): {
                 first = f"{first}complete";
-            }
-            case _ {}
+            };
+            case _: {};
         }
     }
     let mut second: String = "";
     let mut tool_path: String = "";
     for message in build.messages(builder, tool) {
         switch message {
-            case .checked {
+            case .checked: {
                 second = f"{second}checked_";
-            }
-            case .linked(artifact) {
+            };
+            case .linked(artifact): {
                 second = f"{second}linked_";
                 tool_path = artifact.path;
-            }
-            case .complete(outcome) {
+            };
+            case .complete(outcome): {
                 build.copy_file(builder, tool_path, f"dist/{first}_then_{second}complete");
-            }
-            case _ {}
+            };
+            case _: {};
         }
     }
 };
@@ -2904,14 +2904,14 @@ const main := fn(builder: *mut build.Builder) {
     let wanted: build.Subscription = .{ kinds = .{ .checked } };
     for message in build.messages(builder, game, wanted) {
         switch message {
-            case .checked {
+            case .checked: {
                 let running := true;
                 let mut spins: u64 = 0;
                 while running limit none {
                     spins = spins +% 1;
                 }
-            }
-            case _ {}
+            };
+            case _: {};
         }
     }
 };
@@ -2939,11 +2939,11 @@ const ROOT_BUILD_PATH: &str = "/project/build.nl";
 const ROOT_MAIN_PATH: &str = "/project/src/main.nl";
 const PACKAGE: &str = "example.com/someone/engine";
 /// The package's own `build.nl`, which would report an error at every file were it ever run.
-const PACKAGE_BUILD: &str = "scope build;\n\nconst .{ build, meta } := scope \"std\";\n\nconst main := fn(builder: *mut build.Builder) {\n    let engine := build.add_executable(builder, .{ name = \"engine\", root = \"physics.nl\" });\n    for message in build.messages(builder, engine) {\n        switch message {\n            case .file(file) { build.report(builder, meta.Diagnostic.error(file.span, \"the package build.nl ran\")); }\n            case _ {}\n        }\n    }\n};\n";
+const PACKAGE_BUILD: &str = "scope build;\n\nconst .{ build, meta } := scope \"std\";\n\nconst main := fn(builder: *mut build.Builder) {\n    let engine := build.add_executable(builder, .{ name = \"engine\", root = \"physics.nl\" });\n    for message in build.messages(builder, engine) {\n        switch message {\n            case .file(file): { build.report(builder, meta.Diagnostic.error(file.span, \"the package build.nl ran\")); };\n            case _: {};\n        }\n    }\n};\n";
 const PACKAGE_INSTALL: &str = "scope install;\n\nconst .{ build } := scope \"std\";\n\npub const copy_to := fn(builder: *mut build.Builder, target: String) {\n    build.copy_file(builder, \"license.txt\", target);\n};\n";
 const PACKAGE_TOOLS: &str = "scope tools;\n\nconst .{ build } := scope \"std\";\n\npub const generate := fn(builder: *mut build.Builder) {\n    build.request_run(builder, .{ \"tools/generate\", \"physics.nl\" });\n};\n";
 /// A root `build.nl` whose loop reports one error at `src/main.nl`, so a test sees that it ran.
-const ROOT_REPORTING: &str = "scope build;\n\nconst .{ build, meta, text } := scope \"std\";\n\nconst main := fn(builder: *mut build.Builder) {\n    let game := build.add_executable(builder, .{ name = \"game\", root = \"src/main.nl\" });\n    for message in build.messages(builder, game) {\n        switch message {\n            case .file(file) {\n                if text.ends_with(file.path, \"src/main.nl\") {\n                    build.report(builder, meta.Diagnostic.error(file.span, \"the root build.nl ran\"));\n                }\n            }\n            case _ {}\n        }\n    }\n};\n";
+const ROOT_REPORTING: &str = "scope build;\n\nconst .{ build, meta, text } := scope \"std\";\n\nconst main := fn(builder: *mut build.Builder) {\n    let game := build.add_executable(builder, .{ name = \"game\", root = \"src/main.nl\" });\n    for message in build.messages(builder, game) {\n        switch message {\n            case .file(file): {\n                if text.ends_with(file.path, \"src/main.nl\") {\n                    build.report(builder, meta.Diagnostic.error(file.span, \"the root build.nl ran\"));\n                }\n            };\n            case _: {};\n        }\n    }\n};\n";
 
 /// A file the root and the engine both hold at this path with these bytes, so a copy request's target holds them
 /// wherever the request's relative source resolves.

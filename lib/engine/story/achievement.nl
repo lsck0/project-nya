@@ -46,11 +46,11 @@ pub const AchievementsProblem.format := fn(
     _: text.Options,
 ) -> Result(void, error.Error) {
     switch *problem {
-        case .missing(id) { out.write(f"there is no achievement `{id}`")!; }
-        case .twice(id) { out.write(f"there are two achievements `{id}`")!; }
-        case .too_deep(id) {
+        case .missing(id): { out.write(f"there is no achievement `{id}`")!; };
+        case .twice(id): { out.write(f"there are two achievements `{id}`")!; };
+        case .too_deep(id): {
             out.write(f"the condition of the achievement `{id}` nests more than {condition.DEPTH_MAX} deep")!;
-        }
+        };
     }
 };
 

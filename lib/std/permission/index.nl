@@ -263,17 +263,17 @@ pub const Entry := struct {
 /// The role the change is about.
 pub const Entry.role := fn(entry: *Entry) -> ?RoleId {
     return switch &entry.effect {
-        case .role_added(role) { role.id }
-        case .role_edited(edited) { edited.after.id }
-        case .role_removed(removed) { removed.role.id }
-        case .role_granted(membership), .role_revoked(membership) { membership.role }
-        case .overwrite_set(overwritten) {
+        case .role_added(role): { role.id };
+        case .role_edited(edited): { edited.after.id };
+        case .role_removed(removed): { removed.role.id };
+        case .role_granted(membership), .role_revoked(membership): { membership.role };
+        case .overwrite_set(overwritten): {
             switch overwritten.target {
-                case .role(id) { id }
-                case .subject(_) { .none }
+                case .role(id): { id };
+                case .subject(_): { .none };
             }
-        }
-        case .subject_forbidden(_), .owner_set(_) { .none }
+        };
+        case .subject_forbidden(_), .owner_set(_): { .none };
     };
 };
 
@@ -476,7 +476,7 @@ pub const Row := union {
 /// `load_done`, once after the last row.
 pub const Table.load := fn(table: *mut Table, row: Row) -> Result(void, Refused) {
     switch row {
-        case .role(role) {
+        case .role(role): {
             let slot := role.id.slot();
             if role.id == EVERYONE {
                 if role.position != 0 {
@@ -496,34 +496,34 @@ pub const Table.load := fn(table: *mut Table, row: Row) -> Result(void, Refused)
                 table.roles[slot] = role;
                 table.roles_used |= role.id.bit();
             }
-        }
-        case .membership(membership) {
+        };
+        case .membership(membership): {
             let role := table.role_known(membership.role)!;
             if role.id == EVERYONE {
                 return .error(.role_is_everyone);
             }
             let member := table.member_make(membership.subject)!;
             member.roles |= role.id.bit();
-        }
-        case .forbidden(.{ subject, forbid }) {
+        };
+        case .forbidden(.{ subject, forbid }): {
             if not forbid.is_empty() {
                 let member := table.member_make(subject)!;
                 member.forbid = forbid;
             }
-        }
-        case .overwrite(.{ resource, target, overwrite }) {
+        };
+        case .overwrite(.{ resource, target, overwrite }): {
             table.overwrite_check(target, overwrite)!;
             if not overwrite.is_empty() {
                 table.overwrite_make(.{ resource, target })!;
                 table.overwrite_put(.{ resource, target }, overwrite);
             }
-        }
-        case .owner(subject) {
+        };
+        case .owner(subject): {
             table.owned_by = subject;
-        }
-        case .version(version) {
+        };
+        case .version(version): {
             table.version_last = version;
-        }
+        };
     }
 };
 
@@ -802,25 +802,25 @@ pub const Explanation.format := fn(
     for step in explanation.steps {
         out.write("\n  ")!;
         switch step.rule {
-            case .owner { out.write("owner, allowed")!; }
-            case .administrator { out.write("administrator, allowed")!; }
-            case .subject_forbidden { out.write("the subject is forbidden")!; }
-            case .role_allows(id) {
+            case .owner: { out.write("owner, allowed")!; };
+            case .administrator: { out.write("administrator, allowed")!; };
+            case .subject_forbidden: { out.write("the subject is forbidden")!; };
+            case .role_allows(id): {
                 explanation.role_write(out, id)!;
                 out.write(" allows")!;
-            }
-            case .role_forbids(id) {
+            };
+            case .role_forbids(id): {
                 explanation.role_write(out, id)!;
                 out.write(" forbids")!;
-            }
-            case .overwrite_denies(target) {
+            };
+            case .overwrite_denies(target): {
                 explanation.target_write(out, target)!;
                 out.write(" denies")!;
-            }
-            case .overwrite_allows(target) {
+            };
+            case .overwrite_allows(target): {
                 explanation.target_write(out, target)!;
                 out.write(" allows")!;
-            }
+            };
         }
         out.write(f" [{step.named}]: ")!;
         if not step.added.is_empty() {
@@ -853,8 +853,8 @@ const Explanation.target_write := fn(
 ) -> Result(void, error.Error) {
     out.write("overwrite of ")!;
     switch target {
-        case .role(id) { explanation.role_write(out, id)!; }
-        case .subject(_) { out.write("the subject")!; }
+        case .role(id): { explanation.role_write(out, id)!; };
+        case .subject(_): { out.write("the subject")!; };
     }
 };
 
@@ -1051,8 +1051,8 @@ pub const Table.role_highest := fn(table: *Table, subject: Subject) -> *Role {
 /// outranks itself. The program asks this beside `has`: a permission says what may be done, never to whom.
 pub const Table.outranks := fn(table: *Table, actor: Actor, subject: Subject) -> b8 {
     return switch actor {
-        case .program { true }
-        case .subject(acting) { acting != subject and table.rank(acting) > table.rank(subject) }
+        case .program: { true };
+        case .subject(acting): { acting != subject and table.rank(acting) > table.rank(subject) };
     };
 };
 
@@ -1071,21 +1071,21 @@ pub const Table.change := fn(table: *mut Table, actor: Actor, change: Change) ->
 pub const Table.prepare := fn(table: *mut Table, actor: Actor, change: Change) -> Result(Entry, Refused) {
     let judged := @trace("permission.judge") { table.effect_of(actor, change) };
     let made: Result(Effect, Refused) = switch judged {
-        case .value(effect) {
+        case .value(effect): {
             switch table.room_make(&effect) {
-                case .value(_) { .value(effect) }
-                case .error(refused) { .error(refused) }
+                case .value(_): { .value(effect) };
+                case .error(refused): { .error(refused) };
             }
-        }
-        case .error(refused) { .error(refused) }
+        };
+        case .error(refused): { .error(refused) };
     };
     let effect := switch made {
-        case .value(effect) { effect }
-        case .error(refused) {
+        case .value(effect): { effect };
+        case .error(refused): {
             table.refusal_count(refused);
             log.warn("a change of permissions was refused", .{ table = table.options.name, actor, change, refused });
             return .error(refused);
-        }
+        };
     };
     return Entry.{ number = table.version_last + 1, at = context.clock.now(), actor, effect };
 };
@@ -1114,33 +1114,33 @@ requires entry.number == table.version_last + 1
 
 const Table.rows_apply := fn(table: *mut Table, entry: *Entry) {
     switch &entry.effect {
-        case .role_added(role) {
+        case .role_added(role): {
             table.roles[role.id.slot()] = *role;
             table.roles_used |= role.id.bit();
-        }
-        case .role_edited(edited) {
+        };
+        case .role_edited(edited): {
             table.roles[edited.after.id.slot()] = edited.after;
-        }
-        case .role_removed(removed) {
+        };
+        case .role_removed(removed): {
             table.role_forget(removed.role.id);
-        }
-        case .role_granted(membership) {
+        };
+        case .role_granted(membership): {
             table.members.get_or_put(membership.subject, .{}).roles |= membership.role.bit();
-        }
-        case .role_revoked(membership) {
+        };
+        case .role_revoked(membership): {
             table.members.get_or_put(membership.subject, .{}).roles &= ~membership.role.bit();
             table.member_prune(membership.subject);
-        }
-        case .subject_forbidden(forbidden) {
+        };
+        case .subject_forbidden(forbidden): {
             table.members.get_or_put(forbidden.subject, .{}).forbid = forbidden.after;
             table.member_prune(forbidden.subject);
-        }
-        case .overwrite_set(given) {
+        };
+        case .overwrite_set(given): {
             table.overwrite_put(.{ resource = given.resource, target = given.target }, given.after);
-        }
-        case .owner_set(given) {
+        };
+        case .owner_set(given): {
             table.owned_by = given.after;
-        }
+        };
     }
     table.version_last = entry.number;
 };
@@ -1148,26 +1148,26 @@ const Table.rows_apply := fn(table: *mut Table, entry: *Entry) {
 /// Makes the row the effect fills, so that applying it cannot fail.
 const Table.room_make := fn(table: *mut Table, effect: *Effect) -> Result(void, Refused) {
     switch effect {
-        case .role_granted(membership), .role_revoked(membership) { _ = table.member_make(membership.subject)!; }
-        case .subject_forbidden(forbidden) { _ = table.member_make(forbidden.subject)!; }
-        case .overwrite_set(given) { table.overwrite_make(.{ resource = given.resource, target = given.target })!; }
-        case .role_added(_), .role_edited(_), .role_removed(_), .owner_set(_) {}
+        case .role_granted(membership), .role_revoked(membership): { _ = table.member_make(membership.subject)!; };
+        case .subject_forbidden(forbidden): { _ = table.member_make(forbidden.subject)!; };
+        case .overwrite_set(given): { table.overwrite_make(.{ resource = given.resource, target = given.target })!; };
+        case .role_added(_), .role_edited(_), .role_removed(_), .owner_set(_): {};
     }
 };
 
 /// Gives back the room `prepare` made for an entry that is not to be applied.
 pub const Table.discard := fn(table: *mut Table, entry: *Entry) {
     switch &entry.effect {
-        case .role_granted(membership), .role_revoked(membership) {
+        case .role_granted(membership), .role_revoked(membership): {
             table.member_prune(membership.subject);
-        }
-        case .subject_forbidden(forbidden) {
+        };
+        case .subject_forbidden(forbidden): {
             table.member_prune(forbidden.subject);
-        }
-        case .overwrite_set(given) {
+        };
+        case .overwrite_set(given): {
             table.overwrite_put(.{ resource = given.resource, target = given.target }, given.before);
-        }
-        case .role_added(_), .role_edited(_), .role_removed(_), .owner_set(_) {}
+        };
+        case .role_added(_), .role_edited(_), .role_removed(_), .owner_set(_): {};
     }
 };
 
@@ -1180,15 +1180,15 @@ const Bound := struct {
 /// `.none` for the owner and the program.
 const Table.bound_of := fn(table: *Table, actor: Actor) -> Result(?Bound, Refused) {
     return switch actor {
-        case .program { .value(.none) }
-        case .subject(subject) if table.is_owner(subject) { .value(.none) }
-        case .subject(subject) {
+        case .program: { .value(.none) };
+        case .subject(subject) if table.is_owner(subject): { .value(.none) };
+        case .subject(subject): {
             if let .some(needed) := roles_manage and needed in table.resolve(subject) {
                 .value(.some(.{ subject, rank = table.rank(subject) }))
             } else {
                 .error(.not_allowed)
             }
-        }
+        };
     };
 };
 
@@ -1196,7 +1196,7 @@ const Table.effect_of := fn(table: *Table, actor: Actor, change: Change) -> Resu
     // Before anything is said of a role or a subject, so whoever may change nothing learns nothing.
     let bound := table.bound_of(actor)!;
     return switch change {
-        case .role_add(.{ name, position, allow, forbid }) {
+        case .role_add(.{ name, position, allow, forbid }): {
             let name_kept := RoleName.parse(name)!;
             // A role is numbered with the change that adds it.
             let number := table.version_last + 1;
@@ -1218,9 +1218,9 @@ const Table.effect_of := fn(table: *Table, actor: Actor, change: Change) -> Resu
                 return .error(.full(.roles));
             }
             .value(.role_added(role))
-        }
-        case .role_edit(asked) { table.role_edit_effect(bound, asked) }
-        case .role_remove(id) {
+        };
+        case .role_edit(asked): { table.role_edit_effect(bound, asked) };
+        case .role_remove(id): {
             let role := table.role_below(bound, id)!;
             // What it forbids and denies ends with it.
             table.lift_reach(bound, role.forbid)!;
@@ -1241,36 +1241,36 @@ const Table.effect_of := fn(table: *Table, actor: Actor, change: Change) -> Resu
                 }
             }
             .value(.role_removed(.{ role = *role, subjects, overwrites }))
-        }
-        case .role_grant(membership) {
+        };
+        case .role_grant(membership): {
             let role := table.role_below(bound, membership.role)!;
             table.subject_reach(bound, membership.subject)!;
             table.allow_reach(bound, role.allow)!;
             table.role_overwrites_reach(bound, role.id, fn(overwrite) overwrite.allow)!;
             .value(.role_granted(membership))
-        }
-        case .role_revoke(membership) {
+        };
+        case .role_revoke(membership): {
             let role := table.role_below(bound, membership.role)!;
             table.subject_reach(bound, membership.subject)!;
             table.lift_reach(bound, role.forbid)!;
             table.role_overwrites_reach(bound, role.id, fn(overwrite) overwrite.deny)!;
             .value(.role_revoked(membership))
-        }
-        case .subject_forbid(.{ subject, forbid }) {
+        };
+        case .subject_forbid(.{ subject, forbid }): {
             table.subject_reach(bound, subject)!;
             let before := table.forbidden(subject);
             table.lift_reach(bound, before.without(forbid))!;
             .value(.subject_forbidden(.{ subject, before, after = forbid }))
-        }
-        case .overwrite_set(.{ resource, target, allow, deny }) {
+        };
+        case .overwrite_set(.{ resource, target, allow, deny }): {
             let after: Overwrite = .{ allow, deny };
             table.overwrite_check(target, after)!;
             switch target {
-                case .role(id) {
+                case .role(id): {
                     let role := table.role_known(id)!;
                     table.role_reach(bound, role)!;
-                }
-                case .subject(subject) { table.subject_reach(bound, subject)!; }
+                };
+                case .subject(subject): { table.subject_reach(bound, subject)!; };
             }
             // On that resource, and of what stands there as well: clearing a deny gives.
             let before := table.overwrite(resource, target);
@@ -1282,13 +1282,13 @@ const Table.effect_of := fn(table: *Table, actor: Actor, change: Change) -> Resu
                 table.above_reach(bound, &revision)!;
             }
             .value(.overwrite_set(.{ resource, target, before, after }))
-        }
-        case .owner_set(subject) {
+        };
+        case .owner_set(subject): {
             if bound is .some(_) {
                 return .error(.not_owner);
             }
             .value(.owner_set(.{ before = table.owned_by, after = subject }))
-        }
+        };
     };
 };
 
@@ -1595,16 +1595,16 @@ const Table.overwrite_put := fn(table: *mut Table, key: OverwriteKey, after: Ove
     *row = after;
     let overwritten := table.resources.get_or_put(key.resource, .{});
     switch key.target {
-        case .role(id) {
+        case .role(id): {
             overwritten.roles = if has { overwritten.roles | id.bit() } else { overwritten.roles & ~id.bit() };
-        }
-        case .subject(_) {
+        };
+        case .subject(_): {
             if has and not had {
                 overwritten.subjects += 1;
             } else if had and not has {
                 overwritten.subjects -= 1;
             }
-        }
+        };
     }
     if not has {
         _ = table.overwrites.remove(key);
@@ -1692,8 +1692,8 @@ pub const Table.verify := fn(table: *Table) -> Result(void, union { broken: list
     for (key, overwrite) in table.overwrites.walk() {
         let overwritten := table.resources.get(key.resource).or(.{});
         let is_indexed := switch key.target {
-            case .role(id) { table.role(id) is .some(_) and (overwritten.roles & id.bit()) != 0 }
-            case .subject(_) { overwritten.subjects > 0 }
+            case .role(id): { table.role(id) is .some(_) and (overwritten.roles & id.bit()) != 0 };
+            case .subject(_): { overwritten.subjects > 0 };
         };
         if not is_indexed or overwrite.is_empty() {
             return .error(.broken(.{ rule = "an overwrite is not found by its resource", position }));
@@ -1867,13 +1867,13 @@ pub const Shared.change := fn(
             }
             // Neither the store nor the table is held meanwhile.
             let entry := switch twin.prepare(actor, change) {
-                case .value(entry) { entry }
-                case .error(refused) {
+                case .value(entry): { entry };
+                case .error(refused): {
                     // The twin is listed nowhere.
                     shared.table.locked(fn[refused](table) { table.refusal_count(refused); });
                     changed = .error(.refused(refused));
                     return;
-                }
+                };
             };
             changed = shared.entry_store(twin, &entry);
         },
@@ -1965,9 +1965,9 @@ const Shared.version_confirm := fn(shared: *Shared($S), store: *mut S) -> Result
     shared.table.locked(
         fn[started, kept, mut is_confirmed](table) {
             is_confirmed = switch kept {
-                case .value(.none) { true }
-                case .value(.some(version)) { version == table.version_last }
-                case .error(_) { false }
+                case .value(.none): { true };
+                case .value(.some(version)): { version == table.version_last };
+                case .error(_): { false };
             };
             table.confirmed = if is_confirmed { .some(started) } else { .none };
             if let .error(failure) := &kept {
@@ -1988,9 +1988,9 @@ const Shared.twin_confirm := fn(shared: *Shared($S), twin: *mut Table) -> Result
     shared.store.locked(
         fn[shared, twin, mut confirmed](store) {
             confirmed = switch shared.version_confirm(store) {
-                case .value(true) { .value(.{}) }
-                case .value(false) { shared.rows_read(twin, store) }
-                case .error(failure) { .error(failure) }
+                case .value(true): { .value(.{}) };
+                case .value(false): { shared.rows_read(twin, store) };
+                case .error(failure): { .error(failure) };
             };
         },
     );
@@ -2006,8 +2006,8 @@ const Shared.rows_read := fn(shared: *Shared($S), twin: *mut Table, store: *mut 
             let before := table.version_last;
             if read is .value(_) {
                 read = switch table.rows_copy(twin) {
-                    case .value(_) { .value(.{}) }
-                    case .error(failure) { .error(failure) }
+                    case .value(_): { .value(.{}) };
+                    case .error(failure): { .error(failure) };
                 };
             }
             if let .error(failure) := &read {

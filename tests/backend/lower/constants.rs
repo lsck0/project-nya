@@ -105,7 +105,7 @@ const main := fn() {
     show(THIRD * 3 == 1 and 0.1 + 0.2 == 0.3, "exact");
     let table := TABLE;
     show(table[KILO * 2 - 1] == 0, "counted");
-    show(switch MAYBE { case .some(value) { value == 9 } case .none { false } }, "optional");
+    show(switch MAYBE { case .some(value): { value == 9 }; case .none: { false }; }, "optional");
 };
 "#;
 

@@ -150,8 +150,8 @@ requires meta.require(is_kind(target), "tag the function `#workflow.Job` or `#wo
 
 const name_of := fn(target: meta.Declaration) -> String {
     let own := switch meta.tag_find(target, Workflow) {
-        case .some(stated) { stated.name }
-        case .none { meta.tag_find(target, Job).or(.{}).name }
+        case .some(stated): { stated.name };
+        case .none: { meta.tag_find(target, Job).or(.{}).name };
     };
     return if own.count > 0 { own } else { target.name };
 };
@@ -181,17 +181,17 @@ const kinds_all := fn() -> Slice(*Kind) {
         }
         let workflow := meta.tag_find(*target, Workflow);
         let made := switch workflow {
-            case .some(stated) { Kind.{
+            case .some(stated): { Kind.{
                 name,
                 is_workflow = true,
                 version = stated.version,
                 policy = stated.policy,
                 position,
-            } }
-            case .none {
+            } };
+            case .none: {
                 let policy := meta.tag_find(*target, Job).or(.{}).policy;
                 Kind.{ name, is_workflow = false, version = 0, policy, position }
-            }
+            };
         };
         push(&mut kinds, made);
     }
@@ -257,9 +257,9 @@ requires meta.parameters(target).count == 2
     let attempt := &mut run.attempt;
     let place := f"argument of workflow_jobs {s64.(attempt.job.id)}";
     let argument := switch model.value_read(ArgumentOf(target), attempt.argument, attempt.memory, place) {
-        case .value(argument) { argument }
+        case .value(argument): { argument };
         // The same bytes read no better at the next attempt.
-        case .error(failure) { return .error(attempt.refuse(f"{failure.name}: {failure.message}")); }
+        case .error(failure): { return .error(attempt.refuse(f"{failure.name}: {failure.message}")); };
     };
     return target(given(meta.parameters(target)[0].type, run), argument);
 };

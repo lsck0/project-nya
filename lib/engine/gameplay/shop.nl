@@ -145,8 +145,8 @@ requires types.converts(Trade(Item), Reason) and count > 0
     let offer := shop.offers[item].or_error(.not_sold)!;
     let price := offer.buy_price.or_error(.not_sold)!;
     let left := switch offer.stock {
-        case .limited(stock) { shelves.items[item].count.or(stock.count) }
-        case .endless { u32.maximum }
+        case .limited(stock): { shelves.items[item].count.or(stock.count) };
+        case .endless: { u32.maximum };
     };
     if left < count {
         return .error(.sold_out(.{ left }));

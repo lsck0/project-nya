@@ -91,18 +91,18 @@ pub const Control := struct {
 /// Whether the mixer can work with it: a NaN in one of them would stay in every filter it passes.
 pub const Control.is_finite := fn(control: *Control) -> b8 {
     let is_placed := switch control.placement {
-        case .spread { true }
-        case .balance(sides) { math.is_finite(sides) }
-        case .ears(ears) {
+        case .spread: { true };
+        case .balance(sides): { math.is_finite(sides) };
+        case .ears(ears): {
             math.is_finite(ears.gain) and math.is_finite(ears.delay_s) and math.is_finite(ears.lowpass_hz)
-        }
-        case .speakers(gains) {
+        };
+        case .speakers(gains): {
             let mut sum: f32 = 0.0;
             for gain in gains[..] {
                 sum += *gain * 0.0;
             }
             not math.is_nan(sum)
-        }
+        };
     };
     return is_placed and math.is_finite(control.gain) and math.is_finite(control.ratio)
         and math.is_finite(control.lowpass_hz) and math.is_finite(control.lowpass_glide_ms);
@@ -530,7 +530,7 @@ const Mixer.block_render := fn(mixer: *mut Mixer) {
 
 const Mixer.command_run := fn(mixer: *mut Mixer, command: *Command) {
     switch *command {
-        case .start(start) {
+        case .start(start): {
             let track := &mut mixer.tracks[start.track];
             if track.is_playing {
                 // Its last block goes into this one, down to nothing, so that taking a track does not click.
@@ -544,14 +544,14 @@ const Mixer.command_run := fn(mixer: *mut Mixer, command: *Command) {
             *track = track_create(&start);
             track.matrix = matrix_of(&start.control.placement, start.source.channels, mixer.channels);
             track.matrix_goal = track.matrix;
-        }
-        case .control(change) {
+        };
+        case .control(change): {
             let track := &mut mixer.tracks[change.track];
             if track.is_playing and track.generation == change.generation {
                 track.control = change.control;
                 track.aim(mixer.channels);
             }
-        }
+        };
     }
 };
 
@@ -616,21 +616,21 @@ const Mixer.track_end := fn(mixer: *mut Mixer, index: u32, ending: Ending) {
 const matrix_of := fn(placement: *Placement, from: u32, to: u32) -> Matrix {
     let mut matrix := panner.spread(from, to);
     switch *placement {
-        case .spread, .ears(_) {}
-        case .balance(sides) {
+        case .spread, .ears(_): {};
+        case .balance(sides): {
             if to >= 2 {
                 for index in 0 .. matrix.count {
                     matrix[index] *= if index / panner.SPEAKERS_MAX % 2 == 0 { sides.x } else { sides.y };
                 }
             }
-        }
-        case .speakers(gains) {
+        };
+        case .speakers(gains): {
             for index in 0 .. matrix.count {
                 let is_used := index % panner.SPEAKERS_MAX < from;
                 let gain := gains[index / panner.SPEAKERS_MAX] / convert.round_nearest(f32, from);
                 matrix[index] = if is_used { gain } else { 0.0 };
             }
-        }
+        };
     }
     return matrix;
 };

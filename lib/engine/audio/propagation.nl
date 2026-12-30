@@ -127,15 +127,15 @@ pub const Space := enum u8 {
 
 const Space.directions := fn(space: Space) -> Slice(*f32x3) {
     return switch space {
-        case .space { DIRECTIONS_SPACE[..] }
-        case .plane { DIRECTIONS_PLANE[..] }
+        case .space: { DIRECTIONS_SPACE[..] };
+        case .plane: { DIRECTIONS_PLANE[..] };
     };
 };
 
 const Space.probes := fn(space: Space) -> u32 {
     return switch space {
-        case .space { convert.exact(u32, PROBES) }
-        case .plane { convert.exact(u32, PROBES / 2) }
+        case .space: { convert.exact(u32, PROBES) };
+        case .plane: { convert.exact(u32, PROBES / 2) };
     };
 };
 

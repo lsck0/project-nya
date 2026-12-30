@@ -581,10 +581,10 @@ requires leaf.count <= PROC_LEAF_BYTES_MAX
 const proc_read := fn(process: u32, leaf: String, into: Slice(*mut u8)) -> Result(u64, code.Refused) {
     let mut room: u8[PROC_PATH_BYTES_MAX] = .{};
     let opened := switch file.open(proc_path(process, leaf, &mut room), file.READ, 0) {
-        case .value(descriptor) { descriptor }
-        case .error(.refused(number)) {
+        case .value(descriptor): { descriptor };
+        case .error(.refused(number)): {
             return .error(.refused(if number == code.NO_ENTRY { code.NO_PROCESS } else { number }));
-        }
+        };
     };
     defer file.close(opened);
     return descriptor_read(opened, into);
@@ -596,17 +596,17 @@ pub const descriptor_read := fn(opened: s32, into: Slice(*mut u8)) -> Result(u64
     // `/proc` gives a page at a time at most, so one read is not always the whole.
     while filled < into.count limit none {
         switch file.read(opened, into[filled..]) {
-            case .value(count) {
+            case .value(count): {
                 if count == 0 {
                     break;
                 }
                 filled += count;
-            }
-            case .error(.refused(number)) {
+            };
+            case .error(.refused(number)): {
                 if number != code.INTERRUPTED {
                     return .error(.refused(number));
                 }
-            }
+            };
         }
     }
     return filled;

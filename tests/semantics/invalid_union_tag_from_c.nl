@@ -15,7 +15,7 @@ const probe := fn() -> u32 {
     let mut shape: Shape = .circle(1);
     let filled := memset(&mut shape, 255, meta.size_of(Shape));
     return switch *filled {
-        case .circle(radius) { radius }
-        case .square(side) { side }
+        case .circle(radius): { radius };
+        case .square(side): { side };
     };
 };

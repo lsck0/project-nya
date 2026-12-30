@@ -148,8 +148,8 @@ pub const listen := fn(
     place: *interprocess.Endpoint,
 ) -> Result(interprocess.Handle, interprocess.Error) {
     return switch instance_create(place, true) {
-        case .value(handle) { .value(interprocess.Handle.(handle)) }
-        case .error(.refused(number)) {
+        case .value(handle): { .value(interprocess.Handle.(handle)) };
+        case .error(.refused(number)): {
             // What the system answers when the first pipe of a name is not the first.
             .error(
                 if number == code.ACCESS_DENIED {
@@ -158,7 +158,7 @@ pub const listen := fn(
                     .failed(.{ operation = .listen, code = number })
                 },
             )
-        }
+        };
     };
 };
 
@@ -177,8 +177,8 @@ pub const accept := fn(
     // One that could not be made the last time is tried again, so running out of handles once is not forever.
     if u64.(*listener) == code.HANDLE_NONE {
         switch instance_create(place, false) {
-            case .value(handle) { *listener = interprocess.Handle.(handle); }
-            case .error(.refused(number)) { return .failed(number); }
+            case .value(handle): { *listener = interprocess.Handle.(handle); };
+            case .error(.refused(number)): { return .failed(number); };
         }
     }
     let waiting := u64.(*listener);
@@ -187,11 +187,11 @@ pub const accept := fn(
         return .nobody;
     }
     switch code.last() {
-        case code.PIPE_LISTENING { return .nobody; }
+        case code.PIPE_LISTENING: { return .nobody; };
         // The second one left again, and what it wrote is there to read. Disconnecting the pipe would drop that, so a
         // pipe serves one client and is closed.
-        case code.PIPE_CONNECTED, code.NO_DATA {}
-        case _ { return .failed(code.last()); }
+        case code.PIPE_CONNECTED, code.NO_DATA: {};
+        case _: { return .failed(code.last()); };
     }
     // The pipe that waited is the connection now, so another has to wait in its place.
     *listener = interprocess.Handle.(instance_create(place, false).or(code.HANDLE_NONE));
@@ -212,11 +212,11 @@ pub const connect := fn(
     if handle == code.HANDLE_NONE {
         return .error(
             switch code.last() {
-                case code.FILE_NOT_FOUND { .not_listening }
-                case code.ACCESS_DENIED { .not_private }
+                case code.FILE_NOT_FOUND: { .not_listening };
+                case code.ACCESS_DENIED: { .not_private };
                 // The one pipe that waits is taken until the listener looks and puts out another.
-                case code.PIPE_BUSY { .busy }
-                case _ { failed(.connect) }
+                case code.PIPE_BUSY: { .busy };
+                case _: { failed(.connect) };
             },
         );
     }

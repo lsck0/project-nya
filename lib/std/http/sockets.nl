@@ -244,8 +244,8 @@ requires L: Listener and L: Sendable
 /// "" where the header is missing or stands twice.
 const header_once := fn(request: *http.Request, name: String) -> String {
     return switch request.headers.find_single(name) {
-        case .value(.some(value)) { value.reveal() }
-        case .value(.none), .error(_) { "" }
+        case .value(.some(value)): { value.reveal() };
+        case .value(.none), .error(_): { "" };
     };
 };
 
@@ -529,11 +529,11 @@ requires options.sockets_max > 0 and options.per_account_max > 0 and options.per
     let bounds: arena.Options = .{ name = "http websocket orders", capacity_bytes = options.order_bytes_max };
     pair[0] = arena.Arena.create(bounds, site)!;
     pair[1] = switch arena.Arena.create(bounds, site) {
-        case .value(second) { second }
-        case .error(failure) {
+        case .value(second): { second };
+        case .error(failure): {
             pair[0].destroy(site);
             return .error(failure);
-        }
+        };
     };
     let empty := Outbox.{ memories = pair, orders, departures = ring };
     let outbox := thread.Mutex.create(Outbox, empty, .{ name = "http websocket orders" }, site)!;
@@ -662,8 +662,8 @@ pub const Hub.sessions_watch := fn(
                 return;
             }
             switch begin() {
-                case .value(watch) { watching.watch = .some(watch); }
-                case .error(failure) { begun = .error(failure); }
+                case .value(watch): { watching.watch = .some(watch); };
+                case .error(failure): { begun = .error(failure); };
             }
         },
     );
@@ -773,8 +773,8 @@ const Hub.wake := fn(hub: Hub) {
 const order_copy := fn(order: Dispatch, memory: *mut arena.Arena) -> Result(Dispatch, arena.OutOfMemory) {
     let topic: ?String = if let .some(name) := order.topic { .some(name.copy(memory)!) } else { .none };
     let message: websocket.Message = switch order.message {
-        case .text(words) { .text(words.copy(memory)!) }
-        case .bytes(bytes) { .bytes(memory.copy(bytes)!) }
+        case .text(words): { .text(words.copy(memory)!) };
+        case .bytes(bytes): { .bytes(memory.copy(bytes)!) };
     };
     return .value(.{ route = order.route.copy(memory)!, topic, message });
 };
@@ -1319,11 +1319,11 @@ pub const Hub.adopt := fn(
     };
     let made := socket_create(hub, index, &mut memory, stream, exchange, wanted, head);
     let socket := switch made {
-        case .value(socket) { socket }
-        case .error(failure) {
+        case .value(socket): { socket };
+        case .error(failure): {
             memory.destroy();
             return .error(failure);
-        }
+        };
     };
     if let .some(watcher) := shared.watcher {
         let interest: net.Interest = .{ readable = true, writable = true };
@@ -1406,18 +1406,18 @@ pub const Hub.ready := fn(hub: Hub, index: u64, ready: net.Ready) {
     socket.receive_pack();
     if (ready.readable or ready.closed) and socket.receive_end < socket.receive.count {
         switch socket.stream.receive(socket.receive[socket.receive_end..]) {
-            case .value(.some(count)) {
+            case .value(.some(count)): {
                 socket.receive_end += count;
                 socket.heard = context.clock.elapsed();
                 socket.is_pinged = false;
                 socket.due = .{};
                 context.live.add(socket.object, RECEIVED_BYTES, count);
-            }
-            case .value(.none) {}
-            case .error(failure) {
+            };
+            case .value(.none): {};
+            case .error(failure): {
                 hub.remove(socket, socket.protocol.close_code().or(.abnormal), f"{failure}");
                 return;
-            }
+            };
         }
     }
     socket.messages_take();
@@ -1587,12 +1587,12 @@ const Socket.messages_take := fn(socket: *mut Socket) {
             socket.receive_end = 0;
         }
         switch received.event {
-            case .some(.message(message)) {
+            case .some(.message(message)): {
                 context.live.add(socket.object, RECEIVED);
                 socket.message_take(message);
-            }
-            case .some(.closed(_)) { socket.more_set(false); }
-            case .none { socket.more_set(received.consumed > 0 and socket.receive_end > 0); }
+            };
+            case .some(.closed(_)): { socket.more_set(false); };
+            case .none: { socket.more_set(received.consumed > 0 and socket.receive_end > 0); };
         }
     }
 };
@@ -1880,11 +1880,11 @@ const Hub.stream_create := fn(hub: Hub, socket: *mut Socket) -> Result(?*mut Str
     let made := stream_make(options, &mut memory, index, holder, socket, drawn[..]);
     secrets.wipe(drawn[..]);
     let stream := switch made {
-        case .value(stream) { stream }
-        case .error(failure) {
+        case .value(stream): { stream };
+        case .error(failure): {
             memory.destroy();
             return .error(failure);
-        }
+        };
     };
     shared.streams[index] = .some(stream);
     shared.stream_places.take();
@@ -1930,15 +1930,15 @@ const stream_make := fn(
 /// Begins a stream and tells the client its token, with `s` where it asked for one that is gone.
 const Socket.stream_begin := fn(socket: *mut Socket, is_anew: b8) {
     let stream := switch socket.hub.stream_create(socket) {
-        case .value(.some(stream)) { stream }
-        case .value(.none) {
+        case .value(.some(stream)): { stream };
+        case .value(.none): {
             socket.hub.stream_refuse(socket);
             return;
-        }
-        case .error(failure) {
+        };
+        case .error(failure): {
             socket.told(.error(failure));
             return;
-        }
+        };
     };
     let kind := if is_anew { "s" } else { "n" };
     if socket.protocol.send_text(f"{kind} {stream.token.reveal()}") is .error(_) {

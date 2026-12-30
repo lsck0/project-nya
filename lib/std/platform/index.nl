@@ -85,7 +85,7 @@ pub const Capabilities := struct {
 
 pub const capabilities := fn(target: Target) -> Capabilities {
     return switch target {
-        case .linux {
+        case .linux: {
             .{
                 has_guard_pages = true,
                 signals = .system,
@@ -96,8 +96,8 @@ pub const capabilities := fn(target: Target) -> Capabilities {
                 can_record = true,
                 threads = .system,
             }
-        }
-        case .windows {
+        };
+        case .windows: {
             .{
                 has_guard_pages = true,
                 signals = .vectored_handler,
@@ -108,8 +108,8 @@ pub const capabilities := fn(target: Target) -> Capabilities {
                 can_record = true,
                 threads = .system,
             }
-        }
-        case .android {
+        };
+        case .android: {
             .{
                 has_guard_pages = true,
                 signals = .chained,
@@ -120,8 +120,8 @@ pub const capabilities := fn(target: Target) -> Capabilities {
                 can_record = false,
                 threads = .system,
             }
-        }
-        case .none {
+        };
+        case .none: {
             .{
                 has_guard_pages = false,
                 signals = .exception_vectors,
@@ -132,8 +132,8 @@ pub const capabilities := fn(target: Target) -> Capabilities {
                 can_record = false,
                 threads = .none,
             }
-        }
-        case .web {
+        };
+        case .web: {
             .{
                 has_guard_pages = false,
                 signals = .none,
@@ -144,17 +144,17 @@ pub const capabilities := fn(target: Target) -> Capabilities {
                 can_record = false,
                 threads = .web_workers,
             }
-        }
+        };
     };
 };
 
 /// The target this program is built for.
 pub const TARGET: Target = switch build.target.os {
-    case .linux { .linux }
-    case .windows { .windows }
-    case .android { .android }
-    case .none { .none }
-    case .web { .web }
+    case .linux: { .linux };
+    case .windows: { .windows };
+    case .android: { .android };
+    case .none: { .none };
+    case .web: { .web };
 };
 
 // The table.
@@ -276,7 +276,7 @@ pub const Table := struct {
 /// The table of the machine the program runs on, which a program starts with in `context.platform`.
 pub const system := fn() -> Table {
     return switch build.target.os {
-        case .linux, .android {
+        case .linux, .android: {
             .{
                 fact = linux_host.fact,
                 measure = linux_host.measure,
@@ -300,8 +300,8 @@ pub const system := fn() -> Table {
                 close = linux_socket.close,
                 names = linux_socket.names,
             }
-        }
-        case .windows {
+        };
+        case .windows: {
             .{
                 fact = windows_host.fact,
                 measure = windows_host.measure,
@@ -325,8 +325,8 @@ pub const system := fn() -> Table {
                 names = windows_pipe.names,
                 times_started = windows_host.processor_times().or(.{}),
             }
-        }
-        case .none, .web { unimplemented("this target has no platform table") }
+        };
+        case .none, .web: { unimplemented("this target has no platform table") };
     };
 };
 

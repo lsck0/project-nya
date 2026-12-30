@@ -3,9 +3,9 @@
 //!
 //! ```nya
 //! switch second_factor.check(&mut account.guard, &shared, typed, now) {
-//!     case .accepted { }
-//!     case .refused { }
-//!     case .limited { }
+//!     case .accepted: { };
+//!     case .refused: { };
+//!     case .limited: { };
 //! }
 //! rows.update(account)!;   // whatever the verdict was
 //! ```
@@ -104,18 +104,18 @@ pub const check := fn(
         return .limited;
     }
     switch totp.verify(shared, String.(typed), now, &mut guard.last_step, STEPS_AROUND) {
-        case .right {
+        case .right: {
             guard.attempts = 0;
             return .accepted;
-        }
+        };
         // A right code once, so no guess, and it does not count as one.
-        case .used {
+        case .used: {
             log.warn("a second factor's code was used again");
-        }
-        case .wrong {
+        };
+        case .wrong: {
             guard.failures += 1;
             log.info("a second factor was wrong", .{ attempts = guard.attempts, failures = guard.failures });
-        }
+        };
     }
     return .refused;
 };

@@ -115,8 +115,8 @@ pub const Terminal.parts := fn(
     defer state.lock.release();
     for turn in state.turns.items {
         let (kept, start) := switch turn.stream {
-            case .output { (state.output.items, &mut starts[0]) }
-            case .error_output { (state.error_output.items, &mut starts[1]) }
+            case .output: { (state.output.items, &mut starts[0]) };
+            case .error_output: { (state.error_output.items, &mut starts[1]) };
         };
         let words := text.from_utf8_lossy(memory, kept[*start .. *start + turn.count])!;
         parts.push(.{ stream = turn.stream, text = words })!;
@@ -219,8 +219,8 @@ const output_write := fn(
     let fault := state.cross(
         .output_write,
         switch stream {
-            case .output { "standard output" }
-            case .error_output { "standard error" }
+            case .output: { "standard output" };
+            case .error_output: { "standard error" };
         },
     );
     if fault == .some(.write_fails) {
@@ -240,8 +240,8 @@ const output_write := fn(
 /// Adds to what was written, past every fault.
 pub const State.keep := fn(state: *mut State, stream: terminals.Stream, bytes: Slice(*u8)) {
     let kept := switch stream {
-        case .output { &mut state.output }
-        case .error_output { &mut state.error_output }
+        case .output: { &mut state.output };
+        case .error_output: { &mut state.error_output };
     };
     worlds.kept(kept.append(bytes));
     let last := state.turns.items.count;

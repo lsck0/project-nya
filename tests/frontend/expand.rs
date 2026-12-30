@@ -777,8 +777,8 @@ fn r271_prelude_expansions_interned_by_template_and_shape() {
 fn r101_and_or_run_their_right_operand_only_when_needed() {
     let source = "scope main;\n\n@c_import const write: fn(descriptor: s32, bytes: *u8, count: u64) -> s64;\n\n\
 const noisy := fn(value: b8) -> b8 {\n    write(1, \"right\\n\", 6);\n    return value;\n};\n\n\
-const report := fn(value: b8) {\n    switch value {\n        case true { write(1, \"true\\n\", 5); }\n        \
-case false { write(1, \"false\\n\", 6); }\n    }\n};\n\n\
+const report := fn(value: b8) {\n    switch value {\n        case true: { write(1, \"true\\n\", 5); };\n        \
+case false: { write(1, \"false\\n\", 6); };\n    }\n};\n\n\
 const main := fn() {\n    report(false and noisy(true));\n    report(true and noisy(false));\n    \
 report(true and noisy(true));\n    report(true or noisy(false));\n    report(false or noisy(true));\n    \
 report(false or noisy(false));\n    report(noisy(true) and noisy(false));\n    report(not false);\n    \
@@ -872,7 +872,7 @@ fn tokens(text: &str) -> Vec<String> {
 }
 
 /// Whether the `if` at `index` of `tokens` opens a `switch` arm's guard, R-276: walking back over balanced brackets,
-/// the first `case` comes before any `{`, `;` or `}` that closes the statement.
+/// the first `case` comes before any: `{`, `;` or `};` that closes the statement.
 fn opens_guard(tokens: &[String], index: usize) -> bool {
     let mut depth = 0_u32;
     for token in tokens[..index].iter().rev() {
@@ -1096,11 +1096,11 @@ const chained := fn(index: u32) -> u32 {
 const banded := fn(reading: Reading) -> u32 {
     let mut found: u32 = 0;
     switch reading {
-        case .value(level) if level > 1 and (level < 9 and level != 5) {
+        case .value(level) if level > 1 and (level < 9 and level != 5): {
             found = level;
-        }
-        case .value(_) {}
-        case .missing {}
+        };
+        case .value(_): {};
+        case .missing: {};
     }
     return found;
 };
@@ -1112,7 +1112,7 @@ fn r275_if_let_and_lowers_to_one_guarded_arm_whose_top_level_and_stays_core() {
     assert_eq!(code, 0, "the program checks: {bodies:?}");
     let chained = body_of(&bodies, "main.chained");
     assert_eq!(word_count(chained, "switch"), 1, "`if let ... and ... else` is one `switch`: {chained}");
-    let arm = "case .value(level) if level > 3 {";
+    let arm = "case .value(level) if level > 3: {";
     assert_eq!(chained.matches(arm).count(), 1, "the chain's `and` is the arm's guard, `{arm}`: {chained}");
     assert_eq!(word_count(chained, "and"), 0, "the chain's `and` became the guard's `if`: {chained}");
     let banded = body_of(&bodies, "main.banded");
@@ -1482,18 +1482,18 @@ const Reading := union {
 
 const describe := fn(reading: Reading) {
     switch reading {
-        case .value(level) if level != 0 and 12 / level > 3 {
+        case .value(level) if level != 0 and 12 / level > 3: {
             io.println("steep");
-        }
-        case .value(level) if (level > 4 and level < 8) and level != 6 {
+        };
+        case .value(level) if (level > 4 and level < 8) and level != 6: {
             io.println("band");
-        }
-        case .value(_) {
+        };
+        case .value(_): {
             io.println("flat");
-        }
-        case .missing {
+        };
+        case .missing: {
             io.println("missing");
-        }
+        };
     }
 };
 
@@ -1522,10 +1522,10 @@ fn r276_guard_conditions_join_with_and_left_to_right_and_short_circuit() {
 #[test]
 fn r276_a_guard_that_is_not_a_condition_is_an_error() {
     let platform = platform_with_std(Seed(0));
-    let guarded = b"scope main;\n\nconst Reading := union {\n    value: u32;\n    missing;\n};\n\nconst level_of := fn(reading: Reading) -> u32 {\n    let mut found: u32 = 0;\n    switch reading {\n        case .value(level) if level > 3 and level < 9 {\n            found = level;\n        }\n        case .value(_) {}\n        case .missing {}\n    }\n    return found;\n};\n";
+    let guarded = b"scope main;\n\nconst Reading := union {\n    value: u32;\n    missing;\n};\n\nconst level_of := fn(reading: Reading) -> u32 {\n    let mut found: u32 = 0;\n    switch reading {\n        case .value(level) if level > 3 and level < 9: {\n            found = level;\n        };\n        case .value(_): {};\n        case .missing: {};\n    }\n    return found;\n};\n";
     let (_, code, diagnostics) = check_run(&platform, guarded);
     assert_eq!((code, diagnostics.len()), (0, 0), "conditions joined by `and` guard an arm: {diagnostics:?}");
-    let integer = b"scope main;\n\nconst Reading := union {\n    value: u32;\n    missing;\n};\n\nconst level_of := fn(reading: Reading) -> u32 {\n    let mut found: u32 = 0;\n    switch reading {\n        case .value(level) if level {\n            found = level;\n        }\n        case .value(_) {}\n        case .missing {}\n    }\n    return found;\n};\n";
+    let integer = b"scope main;\n\nconst Reading := union {\n    value: u32;\n    missing;\n};\n\nconst level_of := fn(reading: Reading) -> u32 {\n    let mut found: u32 = 0;\n    switch reading {\n        case .value(level) if level: {\n            found = level;\n        };\n        case .value(_): {};\n        case .missing: {};\n    }\n    return found;\n};\n";
     let (_, code, diagnostics) = check_run(&platform, integer);
     assert_eq!((code, diagnostics.len()), (1, 1), "a `u32` is no guard condition: {diagnostics:?}");
     assert_eq!(diagnostics[0]["severity"], "error");
@@ -1535,7 +1535,7 @@ fn r276_a_guard_that_is_not_a_condition_is_an_error() {
 #[test]
 fn r276_a_guard_is_ignored_by_the_coverage_check() {
     let platform = platform_with_std(Seed(0));
-    let guarded = b"scope main;\n\nconst Reading := union {\n    value: u32;\n    missing;\n};\n\nconst level_of := fn(reading: Reading) -> u32 {\n    let mut found: u32 = 0;\n    switch reading {\n        case .value(level) if level > 3 {\n            found = 1;\n        }\n        case .value(level) if level <= 3 {}\n        case .missing {}\n    }\n    return found;\n};\n";
+    let guarded = b"scope main;\n\nconst Reading := union {\n    value: u32;\n    missing;\n};\n\nconst level_of := fn(reading: Reading) -> u32 {\n    let mut found: u32 = 0;\n    switch reading {\n        case .value(level) if level > 3: {\n            found = 1;\n        };\n        case .value(level) if level <= 3: {};\n        case .missing: {};\n    }\n    return found;\n};\n";
     let (_, code, diagnostics) = check_run(&platform, guarded);
     assert_eq!((code, diagnostics.len()), (1, 1), "two guarded `.value` arms cover no `.value`: {diagnostics:?}");
     assert_eq!(diagnostics[0]["severity"], "error");
@@ -1736,25 +1736,25 @@ const condition := fn(label: String, result: b8) -> b8 {
 
 const classify := fn(value: u32) {
     switch condition("small?", value < 10) {
-        case true {
+        case true: {
             io.println("small");
-        }
-        case false {
+        };
+        case false: {
             switch condition("medium?", value < 100) {
-                case true {
+                case true: {
                     io.println("medium");
-                }
-                case false {
+                };
+                case false: {
                     io.println("large");
-                }
+                };
             }
-        }
+        };
     }
     switch condition("answer?", value == 42) {
-        case true {
+        case true: {
             io.println("answer");
-        }
-        case false {}
+        };
+        case false: {};
     }
 };
 
@@ -1814,10 +1814,10 @@ const main := fn() {
     let mut count: u32 = 0;
     loop {
         switch condition("count?", count < 3) {
-            case true {}
-            case false {
+            case true: {};
+            case false: {
                 break;
-            }
+            };
         }
         io.println("tick");
         count = count + 1;
@@ -1825,10 +1825,10 @@ const main := fn() {
     let mut rounds: u32 = 0;
     loop limit iterations 2 {
         switch condition("rounds?", rounds < 2) {
-            case true {}
-            case false {
+            case true: {};
+            case false: {
                 break;
-            }
+            };
         }
         io.println("round");
         rounds = rounds + 1;
@@ -1895,39 +1895,39 @@ const noisy := fn(value: b8) -> b8 {
 
 const both := fn(left: b8, right: b8) {
     let condition := switch left {
-        case true {
+        case true: {
             noisy(right)
-        }
-        case false {
+        };
+        case false: {
             false
-        }
+        };
     };
     switch condition {
-        case true {
+        case true: {
             io.println("and true");
-        }
-        case false {
+        };
+        case false: {
             io.println("and false");
-        }
+        };
     }
 };
 
 const either := fn(left: b8, right: b8) {
     let condition := switch left {
-        case true {
+        case true: {
             true
-        }
-        case false {
+        };
+        case false: {
             noisy(right)
-        }
+        };
     };
     switch condition {
-        case true {
+        case true: {
             io.println("or true");
-        }
-        case false {
+        };
+        case false: {
             io.println("or false");
-        }
+        };
     }
 };
 
@@ -1981,35 +1981,35 @@ const main := fn() {
     let mut values := (0..6).walk();
     loop {
         switch values.next() {
-            case .some(value) {
+            case .some(value): {
                 switch value == 1 {
-                    case true {
+                    case true: {
                         continue;
-                    }
-                    case false {}
+                    };
+                    case false: {};
                 }
                 switch value == 4 {
-                    case true {
+                    case true: {
                         break;
-                    }
-                    case false {}
+                    };
+                    case false: {};
                 }
                 io.println("step");
-            }
-            case .none {
+            };
+            case .none: {
                 break;
-            }
+            };
         }
     }
     let mut passes := (0..2).walk();
     loop {
         switch passes.next() {
-            case .some(_) {
+            case .some(_): {
                 io.println("pass");
-            }
-            case .none {
+            };
+            case .none: {
                 break;
-            }
+            };
         }
     }
     io.println("after");
@@ -2060,28 +2060,28 @@ const lookup := fn(label: String, found: ?u32) -> ?u32 {
 
 const main := fn() {
     switch lookup("high?", .some(8080)) {
-        case .some(port) if port > 1024 {
+        case .some(port) if port > 1024: {
             io.println("high port");
-        }
-        case _ {
+        };
+        case _: {
             io.println("no high port");
-        }
+        };
     }
     switch lookup("low?", .some(80)) {
-        case .some(port) if port > 1024 {
+        case .some(port) if port > 1024: {
             io.println("high port");
-        }
-        case _ {
+        };
+        case _: {
             io.println("no high port");
-        }
+        };
     }
     switch lookup("none?", .none) {
-        case .some(_) {
+        case .some(_): {
             io.println("some port");
-        }
-        case _ {
+        };
+        case _: {
             io.println("no port");
-        }
+        };
     }
 };
 "#;
@@ -2124,10 +2124,10 @@ const io := scope "std/io";
 const pending := fn(remaining: u32) -> ?u32 {
     io.println("next?");
     switch remaining > 0 {
-        case true {
+        case true: {
             return .some(remaining);
-        }
-        case false {}
+        };
+        case false: {};
     }
     return .none;
 };
@@ -2136,20 +2136,20 @@ const main := fn() {
     let mut remaining: u32 = 3;
     loop {
         switch pending(remaining) {
-            case .some(count) {
+            case .some(count): {
                 switch count == 2 {
-                    case true {
+                    case true: {
                         io.println("two");
-                    }
-                    case false {
+                    };
+                    case false: {
                         io.println("other");
-                    }
+                    };
                 }
                 remaining = remaining - 1;
-            }
-            case _ {
+            };
+            case _: {
                 break;
-            }
+            };
         }
     }
     io.println("done");
@@ -2199,38 +2199,38 @@ const main := fn() {
         let mut row_walk := (0..4).walk();
         loop {
             switch row_walk.next() {
-                case .some(_) {
+                case .some(_): {
                     block:outer_row {
                         rows = rows + 1;
                         let mut cell_walk := (0..2).walk();
                         loop {
                             switch cell_walk.next() {
-                                case .some(cell) {
+                                case .some(cell): {
                                     switch rows == 3 {
-                                        case true {
+                                        case true: {
                                             break outer;
-                                        }
-                                        case false {}
+                                        };
+                                        case false: {};
                                     }
                                     switch cell == rows {
-                                        case true {
+                                        case true: {
                                             break outer_row;
-                                        }
-                                        case false {}
+                                        };
+                                        case false: {};
                                     }
                                     io.println("cell");
-                                }
-                                case .none {
+                                };
+                                case .none: {
                                     break;
-                                }
+                                };
                             }
                         }
                         io.println("row end");
                     }
-                }
-                case .none {
+                };
+                case .none: {
                     break;
-                }
+                };
             }
         }
     }

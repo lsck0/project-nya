@@ -2969,8 +2969,8 @@ fn board(assignment: &str) -> String {
 
 const Board.(_[_]) := fn(board: *Board, index: u64) -> u32 {{
     return switch index {{
-        case 0 {{ board.first }}
-        case _ {{ board.second }}
+        case 0: {{ board.first }};
+        case _: {{ board.second }};
     }};
 }};
 {assignment}
@@ -2989,8 +2989,8 @@ fn r278_an_index_returning_a_value_is_no_place() {
     let shape = "
 const Board.(_[_] = _) := fn(board: *mut Board, index: u64, value: u32) {
     switch index {
-        case 0 { board.first = value; }
-        case _ { board.second = value; }
+        case 0: { board.first = value; };
+        case _: { board.second = value; };
     }
 };
 ";

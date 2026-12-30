@@ -55,9 +55,9 @@ pub const Ease.at := fn(ease: Ease, share: f32) -> f32 {
     let number := meta.enum_value(ease);
     if number < SINGLES {
         return switch ease {
-            case .smoothstep { t * t * (3.0 - 2.0 * t) }
-            case .smootherstep { t * t * t * (t * (t * 6.0 - 15.0) + 10.0) }
-            case _ { t }
+            case .smoothstep: { t * t * (3.0 - 2.0 * t) };
+            case .smootherstep: { t * t * t * (t * (t * 6.0 - 15.0) + 10.0) };
+            case _: { t };
         };
     }
     let .some(family) := Family.from_value((number - SINGLES) / 3) else {
@@ -68,15 +68,15 @@ pub const Ease.at := fn(ease: Ease, share: f32) -> f32 {
     };
     // The other two ways are the first one turned round, and put together from both halves.
     return switch way {
-        case .in_only { family.start(t, false) }
-        case .out_only { 1.0 - family.start(1.0 - t, false) }
-        case .both {
+        case .in_only: { family.start(t, false) };
+        case .out_only: { 1.0 - family.start(1.0 - t, false) };
+        case .both: {
             if t < 0.5 {
                 family.start(2.0 * t, true) * 0.5
             } else {
                 1.0 - family.start(2.0 - 2.0 * t, true) * 0.5
             }
-        }
+        };
     };
 };
 
@@ -97,24 +97,24 @@ const Family := enum u8 {
 /// The `_in` curve. Two families swing wider where only half the time is theirs.
 const Family.start := fn(family: Family, t: f32, is_half: b8) -> f32 {
     return switch family {
-        case .quadratic { t * t }
-        case .cubic { t * t * t }
-        case .quartic { t * t * t * t }
-        case .quintic { t * t * t * t * t }
-        case .sine { 1.0 - math.cos(t * f32.(math.pi) * 0.5) }
-        case .exponential { if t <= 0.0 { 0.0 } else { math.exp2(10.0 * t - 10.0) } }
-        case .circular { 1.0 - math.sqrt(1.0 - t * t) }
-        case .back {
+        case .quadratic: { t * t };
+        case .cubic: { t * t * t };
+        case .quartic: { t * t * t * t };
+        case .quintic: { t * t * t * t * t };
+        case .sine: { 1.0 - math.cos(t * f32.(math.pi) * 0.5) };
+        case .exponential: { if t <= 0.0 { 0.0 } else { math.exp2(10.0 * t - 10.0) } };
+        case .circular: { 1.0 - math.sqrt(1.0 - t * t) };
+        case .back: {
             let overshoot: f32 = if is_half { 1.70158 * 1.525 } else { 1.70158 };
             t * t * ((overshoot + 1.0) * t - overshoot)
-        }
-        case .elastic {
+        };
+        case .elastic: {
             // Of one swing, as a share of the whole.
             let period: f32 = if is_half { 0.45 } else { 0.3 };
             let phase := (t - 1.0 - period * 0.25) * f32.(math.tau) / period;
             if t <= 0.0 { 0.0 } else if t >= 1.0 { 1.0 } else { -math.exp2(10.0 * t - 10.0) * math.sin(phase) }
-        }
-        case .bounce { 1.0 - bounces(1.0 - t) }
+        };
+        case .bounce: { 1.0 - bounces(1.0 - t) };
     };
 };
 

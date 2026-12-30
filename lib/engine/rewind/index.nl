@@ -399,14 +399,14 @@ pub const SeekError.format := fn(
     _: text.Options,
 ) -> Result(void, error.Error) {
     switch *failure {
-        case .not_kept(range) {
+        case .not_kept(range): {
             if let .some(oldest) := range.oldest {
                 out.write(f"the history holds ticks {oldest} to {range.newest}")!;
             } else {
                 out.write("the history holds no copy to go back to")!;
             }
-        }
-        case .not_ready(cause) { out.write(f"a part beside the world cannot go back, {cause}")!; }
+        };
+        case .not_ready(cause): { out.write(f"a part beside the world cannot go back, {cause}")!; };
     }
 };
 

@@ -249,11 +249,11 @@ pub const Scale := enum u8 {
 /// Its semitones in the first octave.
 pub const Scale.semitones := fn(scale: Scale) -> Slice(*f32) {
     return switch scale {
-        case .major { MAJOR[..] }
-        case .minor { MINOR[..] }
-        case .pentatonic { PENTATONIC[..] }
-        case .hijaz { HIJAZ[..] }
-        case .dorian { DORIAN[..] }
+        case .major: { MAJOR[..] };
+        case .minor: { MINOR[..] };
+        case .pentatonic: { PENTATONIC[..] };
+        case .hijaz: { HIJAZ[..] };
+        case .dorian: { DORIAN[..] };
     };
 };
 
@@ -337,11 +337,11 @@ pub const Stroke := enum u8 {
 /// The stroke a pattern's byte names.
 pub const Stroke.parse := fn(byte: u8) -> ?Stroke {
     return switch byte {
-        case 'D' { .some(.doum) }
-        case 'T' { .some(.tek) }
-        case 'k' { .some(.ka) }
-        case '.' { .some(.rest) }
-        case _ { .none }
+        case 'D': { .some(.doum) };
+        case 'T': { .some(.tek) };
+        case 'k': { .some(.ka) };
+        case '.': { .some(.rest) };
+        case _: { .none };
     };
 };
 
@@ -409,9 +409,9 @@ pub const ConstantOptions := struct {
 pub const constant := fn($patch: Patch, $options: ConstantOptions = .{}) -> Pcm {
     let mut generator := random.create(.{ seed = options.seed, name = "synth" });
     return switch patch.render(&options.master, "patch", &mut generator, meta.arena()) {
-        case .value(pcm) { pcm }
-        case .error(.refused(refused)) { meta.trap(.predicate, f"{refused}") }
-        case .error(.out_of_memory) { meta.trap(.out_of_memory, "no memory is left for the samples of a constant") }
+        case .value(pcm): { pcm };
+        case .error(.refused(refused)): { meta.trap(.predicate, f"{refused}") };
+        case .error(.out_of_memory): { meta.trap(.out_of_memory, "no memory is left for the samples of a constant") };
     };
 };
 
@@ -429,18 +429,18 @@ pub const Patch.render := fn(
     let frames := patch.frames(master);
     let samples := patch.samples_push(memory, frames)!;
     switch *patch {
-        case .sound(sound) { sound_render(master, &sound, generator, samples); }
-        case .bed(bed) {
+        case .sound(sound): { sound_render(master, &sound, generator, samples); };
+        case .bed(bed): {
             let scratch := arena.scratch(memory);
             let mark := scratch.scope_begin();
             defer scratch.scope_end(mark);
             let overrun := frames_in(master.sample_rate_hz, bed.crossfade_s);
             bed_render(master, &bed, generator, scratch.push_uninitialized(f32, frames + overrun)!, samples);
-        }
-        case .music(music) {
+        };
+        case .music(music): {
             let mut own := random.create(.{ seed = music.seed, name = "music" });
             music_render(master, &music, &mut own, samples);
-        }
+        };
     }
     return .value(.{ values = samples, rate_hz = master.sample_rate_hz, is_loop = not (patch is .sound(_)) });
 };
@@ -461,9 +461,9 @@ const Patch.samples_push := fn(
 /// Exactly how many samples `render` gives.
 pub const Patch.frames := fn(patch: *Patch, master: *Master) -> u64 {
     let seconds := switch *patch {
-        case .sound(sound) { sound.length_s }
-        case .bed(bed) { bed.length_s }
-        case .music(music) { music.length_s() }
+        case .sound(sound): { sound.length_s };
+        case .bed(bed): { bed.length_s };
+        case .music(music): { music.length_s() };
     };
     return frames_in(master.sample_rate_hz, seconds);
 };
@@ -559,9 +559,9 @@ pub const Master.check := fn(master: *Master) -> Result(void, Error) {
 pub const Patch.check := fn(patch: *Patch, master: *Master, path: String) -> Result(void, Error) {
     master.check()!;
     switch *patch {
-        case .sound(sound) { sound.check(master, path)!; }
-        case .bed(bed) { bed.check(master, path)!; }
-        case .music(music) { music.check(master, path)!; }
+        case .sound(sound): { sound.check(master, path)!; };
+        case .bed(bed): { bed.check(master, path)!; };
+        case .music(music): { music.check(master, path)!; };
     }
 };
 
@@ -739,20 +739,20 @@ pub const Sound.dragged := fn(sound: *Sound, drag: Drag) -> Bed {
     let mut bed: Bed = .{ length_s = 2.0, crossfade_s = 0.4, peak = sound.peak, tone_hz };
     switch drag {
         // The grit of it: the whole band the patch's noise sweeps, barely swelling.
-        case .scrape {
+        case .scrape: {
             bed.noise_lowpass_hz = sound.noise_lowpass_hz.highest();
             bed.noise_highpass_hz = sound.noise_highpass_hz;
             bed.swell_hz = 0.5;
             bed.swell_share = 0.15;
-        }
+        };
         // The weight of it: the low end of the band, turning over, with some of the body's own note.
-        case .roll {
+        case .roll: {
             bed.noise_lowpass_hz = sound.noise_lowpass_hz.lowest() * 0.5;
             bed.noise_highpass_hz = sound.noise_highpass_hz * 0.5;
             bed.swell_hz = 3.0;
             bed.swell_share = 0.5;
             bed.tone_gain = sound.tone_gain * 0.3;
-        }
+        };
     }
     return bed;
 };
@@ -994,7 +994,7 @@ const drum_add := fn(
         highpass_hz = drums.tek_highpass_hz,
     };
     switch stroke {
-        case .doum {
+        case .doum: {
             let tone: Tone = .{
                 hz = drums.doum_hz.to,
                 from_hz = drums.doum_hz.from,
@@ -1003,14 +1003,14 @@ const drum_add := fn(
                 decay_s = drums.doum_decay_s,
             };
             tone_add(rate_hz, samples, onset, &tone);
-        }
-        case .tek { noise_hit_add(rate_hz, generator, samples, onset, tek); }
-        case .ka {
+        };
+        case .tek: { noise_hit_add(rate_hz, generator, samples, onset, tek); };
+        case .ka: {
             let mut ka := tek;
             ka.gain *= drums.ka_share;
             noise_hit_add(rate_hz, generator, samples, onset, ka);
-        }
-        case .rest {}
+        };
+        case .rest: {};
     }
 };
 

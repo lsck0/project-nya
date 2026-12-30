@@ -683,16 +683,16 @@ pub const access_check := fn(
 ) -> Result(Verdict, error.Error) {
     let seal_secrets := &accounts.shared.options.secrets;
     let content := switch seal.token_open(seal_secrets, ACCESS_LABEL, received, context.clock.now(), memory) {
-        case .value(opened) { opened }
-        case .error(.refused) {
+        case .value(opened): { opened };
+        case .error(.refused): {
             return refused(.malformed, .none);
-        }
-        case .error(.expired) {
+        };
+        case .error(.expired): {
             return refused(.expired, .none);
-        }
-        case .error(.out_of_memory) {
+        };
+        case .error(.out_of_memory): {
             return .error(error.create(.out_of_memory, "no memory is left"));
-        }
+        };
     };
     defer content.wipe();
     let (id_text, times) := text.cut(text.from_utf8(content.reveal())!, ' ').or(("", ""));

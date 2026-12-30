@@ -25,14 +25,14 @@ pub const Method := enum {
 /// `GET`, as it stands on the wire.
 pub const Method.name := fn(method: Method) -> String {
     return switch method {
-        case .get { "GET" }
-        case .head { "HEAD" }
-        case .query { "QUERY" }
-        case .post { "POST" }
-        case .put { "PUT" }
-        case .patch { "PATCH" }
-        case .delete { "DELETE" }
-        case .options { "OPTIONS" }
+        case .get: { "GET" };
+        case .head: { "HEAD" };
+        case .query: { "QUERY" };
+        case .post: { "POST" };
+        case .put: { "PUT" };
+        case .patch: { "PATCH" };
+        case .delete: { "DELETE" };
+        case .options: { "OPTIONS" };
     };
 };
 
@@ -49,8 +49,8 @@ pub const Method.parse := fn(source: String) -> Result(Method, union { unknown; 
 /// The methods that change nothing.
 pub const Method.is_safe := fn(method: Method) -> b8 {
     return switch method {
-        case .get, .head, .query, .options { true }
-        case .post, .put, .patch, .delete { false }
+        case .get, .head, .query, .options: { true };
+        case .post, .put, .patch, .delete: { false };
     };
 };
 
@@ -62,8 +62,8 @@ pub const Method.is_idempotent := fn(method: Method) -> b8 {
 /// Whether a request may carry a body. The parser refuses one on any other method, since servers disagree about it.
 pub const Method.takes_body := fn(method: Method) -> b8 {
     return switch method {
-        case .query, .post, .put, .patch, .delete { true }
-        case .get, .head, .options { false }
+        case .query, .post, .put, .patch, .delete: { true };
+        case .get, .head, .options: { false };
     };
 };
 
@@ -120,49 +120,49 @@ pub const Status.code := fn(status: Status) -> u16 {
 /// `Not Found`, and nothing for a code without a name here.
 pub const Status.reason := fn(status: Status) -> String {
     return switch status {
-        case .continue_reading { "Continue" }
-        case .switching_protocols { "Switching Protocols" }
-        case .ok { "OK" }
-        case .created { "Created" }
-        case .accepted { "Accepted" }
-        case .no_content { "No Content" }
-        case .partial_content { "Partial Content" }
-        case .moved_permanently { "Moved Permanently" }
-        case .found { "Found" }
-        case .see_other { "See Other" }
-        case .not_modified { "Not Modified" }
-        case .temporary_redirect { "Temporary Redirect" }
-        case .permanent_redirect { "Permanent Redirect" }
-        case .bad_request { "Bad Request" }
-        case .unauthorized { "Unauthorized" }
-        case .forbidden { "Forbidden" }
-        case .not_found { "Not Found" }
-        case .method_not_allowed { "Method Not Allowed" }
-        case .not_acceptable { "Not Acceptable" }
-        case .request_timeout { "Request Timeout" }
-        case .conflict { "Conflict" }
-        case .gone { "Gone" }
-        case .length_required { "Length Required" }
-        case .precondition_failed { "Precondition Failed" }
-        case .payload_too_large { "Content Too Large" }
-        case .uri_too_long { "URI Too Long" }
-        case .unsupported_media_type { "Unsupported Media Type" }
-        case .range_not_satisfiable { "Range Not Satisfiable" }
-        case .expectation_failed { "Expectation Failed" }
-        case .misdirected_request { "Misdirected Request" }
-        case .unprocessable_content { "Unprocessable Content" }
-        case .too_early { "Too Early" }
-        case .upgrade_required { "Upgrade Required" }
-        case .precondition_required { "Precondition Required" }
-        case .too_many_requests { "Too Many Requests" }
-        case .headers_too_large { "Request Header Fields Too Large" }
-        case .internal_error { "Internal Server Error" }
-        case .not_implemented { "Not Implemented" }
-        case .bad_gateway { "Bad Gateway" }
-        case .service_unavailable { "Service Unavailable" }
-        case .gateway_timeout { "Gateway Timeout" }
-        case .version_not_supported { "HTTP Version Not Supported" }
-        case _ { "" }
+        case .continue_reading: { "Continue" };
+        case .switching_protocols: { "Switching Protocols" };
+        case .ok: { "OK" };
+        case .created: { "Created" };
+        case .accepted: { "Accepted" };
+        case .no_content: { "No Content" };
+        case .partial_content: { "Partial Content" };
+        case .moved_permanently: { "Moved Permanently" };
+        case .found: { "Found" };
+        case .see_other: { "See Other" };
+        case .not_modified: { "Not Modified" };
+        case .temporary_redirect: { "Temporary Redirect" };
+        case .permanent_redirect: { "Permanent Redirect" };
+        case .bad_request: { "Bad Request" };
+        case .unauthorized: { "Unauthorized" };
+        case .forbidden: { "Forbidden" };
+        case .not_found: { "Not Found" };
+        case .method_not_allowed: { "Method Not Allowed" };
+        case .not_acceptable: { "Not Acceptable" };
+        case .request_timeout: { "Request Timeout" };
+        case .conflict: { "Conflict" };
+        case .gone: { "Gone" };
+        case .length_required: { "Length Required" };
+        case .precondition_failed: { "Precondition Failed" };
+        case .payload_too_large: { "Content Too Large" };
+        case .uri_too_long: { "URI Too Long" };
+        case .unsupported_media_type: { "Unsupported Media Type" };
+        case .range_not_satisfiable: { "Range Not Satisfiable" };
+        case .expectation_failed: { "Expectation Failed" };
+        case .misdirected_request: { "Misdirected Request" };
+        case .unprocessable_content: { "Unprocessable Content" };
+        case .too_early: { "Too Early" };
+        case .upgrade_required: { "Upgrade Required" };
+        case .precondition_required: { "Precondition Required" };
+        case .too_many_requests: { "Too Many Requests" };
+        case .headers_too_large: { "Request Header Fields Too Large" };
+        case .internal_error: { "Internal Server Error" };
+        case .not_implemented: { "Not Implemented" };
+        case .bad_gateway: { "Bad Gateway" };
+        case .service_unavailable: { "Service Unavailable" };
+        case .gateway_timeout: { "Gateway Timeout" };
+        case .version_not_supported: { "HTTP Version Not Supported" };
+        case _: { "" };
     };
 };
 
@@ -181,8 +181,8 @@ pub const Status.is_success := fn(status: Status) -> b8 {
 /// One that sends the client to its `Location`; 304 sends it nowhere.
 pub const Status.is_redirect := fn(status: Status) -> b8 {
     return switch status {
-        case .moved_permanently, .found, .see_other, .temporary_redirect, .permanent_redirect { true }
-        case _ { false }
+        case .moved_permanently, .found, .see_other, .temporary_redirect, .permanent_redirect: { true };
+        case _: { false };
     };
 };
 
@@ -237,44 +237,44 @@ pub const MediaType := enum {
 /// `text/html`.
 pub const MediaType.essence := fn(media_type: MediaType) -> String {
     return switch media_type {
-        case .json { "application/json" }
-        case .nya { "application/nya" }
-        case .text { "text/plain" }
-        case .html { "text/html" }
-        case .css { "text/css" }
-        case .javascript { "text/javascript" }
-        case .svg { "image/svg+xml" }
-        case .png { "image/png" }
-        case .icon { "image/vnd.microsoft.icon" }
-        case .woff2 { "font/woff2" }
-        case .ttf { "font/ttf" }
-        case .manifest { "application/manifest+json" }
-        case .xml { "application/xml" }
-        case .rss { "application/rss+xml" }
-        case .atom { "application/atom+xml" }
-        case .markdown { "text/markdown" }
-        case .form { "application/x-www-form-urlencoded" }
-        case .multipart { "multipart/form-data" }
-        case .event_stream { "text/event-stream" }
-        case .wasm { "application/wasm" }
-        case .bytes, .other { "application/octet-stream" }
+        case .json: { "application/json" };
+        case .nya: { "application/nya" };
+        case .text: { "text/plain" };
+        case .html: { "text/html" };
+        case .css: { "text/css" };
+        case .javascript: { "text/javascript" };
+        case .svg: { "image/svg+xml" };
+        case .png: { "image/png" };
+        case .icon: { "image/vnd.microsoft.icon" };
+        case .woff2: { "font/woff2" };
+        case .ttf: { "font/ttf" };
+        case .manifest: { "application/manifest+json" };
+        case .xml: { "application/xml" };
+        case .rss: { "application/rss+xml" };
+        case .atom: { "application/atom+xml" };
+        case .markdown: { "text/markdown" };
+        case .form: { "application/x-www-form-urlencoded" };
+        case .multipart: { "multipart/form-data" };
+        case .event_stream: { "text/event-stream" };
+        case .wasm: { "application/wasm" };
+        case .bytes, .other: { "application/octet-stream" };
     };
 };
 
 /// `text/html; charset=utf-8`, the header as it is written.
 pub const MediaType.header := fn(media_type: MediaType) -> String {
     return switch media_type {
-        case .nya { "application/nya; charset=utf-8" }
-        case .text { "text/plain; charset=utf-8" }
-        case .html { "text/html; charset=utf-8" }
-        case .css { "text/css; charset=utf-8" }
-        case .javascript { "text/javascript; charset=utf-8" }
-        case .svg { "image/svg+xml; charset=utf-8" }
-        case .xml { "application/xml; charset=utf-8" }
-        case .rss { "application/rss+xml; charset=utf-8" }
-        case .atom { "application/atom+xml; charset=utf-8" }
-        case .markdown { "text/markdown; charset=utf-8" }
-        case _ { media_type.essence() }
+        case .nya: { "application/nya; charset=utf-8" };
+        case .text: { "text/plain; charset=utf-8" };
+        case .html: { "text/html; charset=utf-8" };
+        case .css: { "text/css; charset=utf-8" };
+        case .javascript: { "text/javascript; charset=utf-8" };
+        case .svg: { "image/svg+xml; charset=utf-8" };
+        case .xml: { "application/xml; charset=utf-8" };
+        case .rss: { "application/rss+xml; charset=utf-8" };
+        case .atom: { "application/atom+xml; charset=utf-8" };
+        case .markdown: { "text/markdown; charset=utf-8" };
+        case _: { media_type.essence() };
     };
 };
 
@@ -294,32 +294,32 @@ pub const MediaType.of_header := fn(header: String) -> MediaType {
 pub const MediaType.of_file_name := fn(name: String) -> ?MediaType {
     let dot := text.find_last(name, ".")?;
     return switch name[dot + 1..] {
-        case "json", "map" { .json }
-        case "nc", "ns" { .nya }
-        case "txt" { .text }
-        case "html", "htm" { .html }
-        case "css" { .css }
-        case "js", "mjs" { .javascript }
-        case "svg" { .svg }
-        case "png" { .png }
-        case "ico" { .icon }
-        case "woff2" { .woff2 }
-        case "ttf" { .ttf }
-        case "webmanifest" { .manifest }
-        case "xml" { .xml }
-        case "rss" { .rss }
-        case "atom" { .atom }
-        case "md" { .markdown }
-        case "wasm" { .wasm }
-        case _ { .none }
+        case "json", "map": { .json };
+        case "nc", "ns": { .nya };
+        case "txt": { .text };
+        case "html", "htm": { .html };
+        case "css": { .css };
+        case "js", "mjs": { .javascript };
+        case "svg": { .svg };
+        case "png": { .png };
+        case "ico": { .icon };
+        case "woff2": { .woff2 };
+        case "ttf": { .ttf };
+        case "webmanifest": { .manifest };
+        case "xml": { .xml };
+        case "rss": { .rss };
+        case "atom": { .atom };
+        case "md": { .markdown };
+        case "wasm": { .wasm };
+        case _: { .none };
     };
 };
 
 /// Whether compressing it gains anything. An event stream is left out, since a coder holds events back.
 pub const MediaType.is_compressible := fn(media_type: MediaType) -> b8 {
     return switch media_type {
-        case .png, .woff2, .multipart, .event_stream, .bytes, .other { false }
-        case _ { true }
+        case .png, .woff2, .multipart, .event_stream, .bytes, .other: { false };
+        case _: { true };
     };
 };
 
@@ -333,10 +333,10 @@ pub const Encoding := enum {
 
 pub const Encoding.name := fn(encoding: Encoding) -> String {
     return switch encoding {
-        case .identity { "identity" }
-        case .gzip { "gzip" }
-        case .deflate { "deflate" }
-        case .brotli { "br" }
+        case .identity: { "identity" };
+        case .gzip: { "gzip" };
+        case .deflate: { "deflate" };
+        case .brotli: { "br" };
     };
 };
 

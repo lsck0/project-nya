@@ -337,10 +337,10 @@ const State.asked_take := fn(state: *mut State) {
         return;
     };
     switch wish.asked {
-        case .begun(wanted) { begin(wanted.kind, wanted.seconds, wanted.options); }
-        case .ended { end(); }
+        case .begun(wanted): { begin(wanted.kind, wanted.seconds, wanted.options); };
+        case .ended: { end(); };
         // `is_swap_answered` holds these.
-        case .swapped {}
+        case .swapped: {};
     }
 };
 

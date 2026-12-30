@@ -243,8 +243,8 @@ const total := fn(reading: Reading, count: u32) -> u64 {
         index;
     }
     return switch reading {
-        case .value(found) { found }
-        case .missing { 0 }
+        case .value(found): { found };
+        case .missing: { 0 };
     };
 };
 ";

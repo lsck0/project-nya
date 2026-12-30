@@ -53,7 +53,7 @@ pub const Levels.create := fn(
     for level in 1 ..= level_max {
         let number := convert.exact(f64, level);
         let asked := switch curve {
-            case .table(entries) {
+            case .table(entries): {
                 if level > entries.count {
                     return .error(.invalid(.{ problem = .missing, level }));
                 }
@@ -61,9 +61,9 @@ pub const Levels.create := fn(
                     return .error(.invalid(.{ problem = .too_much, level }));
                 }
                 convert.exact(f64, entries[level - 1])
-            }
-            case .polynomial(shape) { shape.scale * math.pow(number, shape.power) + shape.offset }
-            case .exponential(shape) { shape.base * math.pow(shape.growth, number) }
+            };
+            case .polynomial(shape): { shape.scale * math.pow(number, shape.power) + shape.offset };
+            case .exponential(shape): { shape.base * math.pow(shape.growth, number) };
         };
         if not (asked <= convert.exact(f64, EXPERIENCE_MAX)) {
             return .error(.invalid(.{ problem = .too_much, level }));

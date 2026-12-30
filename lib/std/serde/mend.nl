@@ -349,10 +349,10 @@ limit depth CALLS_MAX
         }
     }
     let stopped: Stopped = switch read {
-        case .value(value) {
+        case .value(value): {
             return .value(.some(value));
-        }
-        case .error(met) { met }
+        };
+        case .error(met): { met };
     };
     input.memory_note(stopped);
     // The next save would lose a secret that a default stands in for. Elsewhere the word is a mistake as any other.
@@ -650,17 +650,17 @@ limit depth CALLS_MAX
             let name := if input.is_spilled { REDACTED } else { member.name };
             let named: Step = .{ above, name, offset = member.offset };
             switch key_step_read(K, input, member.name, &named) {
-                case .value(key) {
+                case .value(key): {
                     let step: Step = .{ above, name, offset = mender.reader.value_offset() };
                     let read := part_mend(V, mender, .some(&mut group), .some(&step), secrecy_of(V), .none, true)!;
                     if let .some(value) := read {
                         entry_mend(mender, &mut entries, key, value)!;
                     }
-                }
-                case .error(stopped) {
+                };
+                case .error(stopped): {
                     mender.fault_note(stopped, "")!;
                     _ = part_pass(mender, .some(&mut group), mender.indentation_at(input.position), true)!;
-                }
+                };
             }
         }
     } else {
@@ -715,15 +715,15 @@ const part_next := fn(mender: *mut Mender($R), group: *mut Group) -> Result(?Fou
         let mark := input.mark();
         let read: Result(?Found, Stopped) = if group.is_list {
             switch mender.reader.element_next(&mut group.container) {
-                case .value(true) { .value(.some(.{ name = "", offset = input.position })) }
-                case .value(false) { .value(.none) }
-                case .error(stopped) { .error(stopped) }
+                case .value(true): { .value(.some(.{ name = "", offset = input.position })) };
+                case .value(false): { .value(.none) };
+                case .error(stopped): { .error(stopped) };
             }
         } else {
             mender.reader.member_next(&mut group.container)
         };
         let stopped: Stopped = switch read {
-            case .value(.some(found)) {
+            case .value(.some(found)): {
                 // In JSON a quote stands before the name.
                 let at := found.offset - (if group.is_list or R.HAS_COMMENTS { 0 } else { 1 });
                 if starts_outside(mender, group, at) {
@@ -736,14 +736,14 @@ const part_next := fn(mender: *mut Mender($R), group: *mut Group) -> Result(?Fou
                 }
                 member_seen(mender, group, at);
                 return .value(.some(found));
-            }
-            case .value(.none) {
+            };
+            case .value(.none): {
                 if goes_on(mender, group, mark)! {
                     continue;
                 }
                 return .value(.none);
-            }
-            case .error(met) { met }
+            };
+            case .error(met): { met };
         };
         mender.fault_note(stopped, "")!;
         input.restore(mark);
@@ -928,18 +928,18 @@ const part_resume := fn(mender: *mut Mender($R), group: *mut Group, line_own: u6
         }
         input.position += 1;
         switch byte {
-            case ',' {
+            case ',': {
                 if depth == 0 {
                     return;
                 }
-            }
-            case '{', '[', '(' {
+            };
+            case '{', '[', '(': {
                 if depth < closers.count {
                     closers[depth] = if byte == '{' { '}' } else if byte == '[' { ']' } else { ')' };
                     depth += 1;
                 }
-            }
-            case '}', ']', ')' {
+            };
+            case '}', ']', ')': {
                 // One that closes nothing inside the part may still close an outer bracket of it.
                 let mut level := depth;
                 while level > 0 and closers[level - 1] != byte limit iterations DEPTH_MAX {
@@ -951,8 +951,8 @@ const part_resume := fn(mender: *mut Mender($R), group: *mut Group, line_own: u6
                     input.position -= 1;
                     return;
                 }
-            }
-            case '\n' {
+            };
+            case '\n': {
                 let line := input.bytes[input.position..];
                 let indentation := indentation_bytes(line);
                 if indentation <= own and indentation < line.count {
@@ -968,8 +968,8 @@ const part_resume := fn(mender: *mut Mender($R), group: *mut Group, line_own: u6
                         return;
                     }
                 }
-            }
-            case _ {}
+            };
+            case _: {};
         }
     }
     mender.is_cut = true;

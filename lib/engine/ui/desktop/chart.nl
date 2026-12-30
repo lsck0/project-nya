@@ -416,13 +416,13 @@ const decimal_text := fn(value: f64, step: f64) -> String {
         math.min(convert.saturate(u64, math.ceil(-math.log10(step) - 1e-9)), DECIMALS_MAX)
     };
     return switch decimals {
-        case 0 { f"{shown:.0}" }
-        case 1 { f"{shown:.1}" }
-        case 2 { f"{shown:.2}" }
-        case 3 { f"{shown:.3}" }
-        case 4 { f"{shown:.4}" }
-        case 5 { f"{shown:.5}" }
-        case _ { f"{shown:.6}" }
+        case 0: { f"{shown:.0}" };
+        case 1: { f"{shown:.1}" };
+        case 2: { f"{shown:.2}" };
+        case 3: { f"{shown:.3}" };
+        case 4: { f"{shown:.4}" };
+        case 5: { f"{shown:.5}" };
+        case _: { f"{shown:.6}" };
     };
 };
 
@@ -500,9 +500,9 @@ const x_text := fn(axis: *XAxis, value: f64, step: f64, is_readout: b8 = false) 
         return "-";
     }
     return switch axis {
-        case .number { number_text(value, if is_readout { step / READOUT_PRECISION } else { step }) }
-        case .elapsed { elapsed_text(value, if is_readout { math.min(step, 1.0) } else { step }) }
-        case .clock(place) { clock_text(place, value, step, is_readout) }
+        case .number: { number_text(value, if is_readout { step / READOUT_PRECISION } else { step }) };
+        case .elapsed: { elapsed_text(value, if is_readout { math.min(step, 1.0) } else { step }) };
+        case .clock(place): { clock_text(place, value, step, is_readout) };
     };
 };
 
@@ -843,8 +843,8 @@ requires plotted.series.count <= SERIES_MAX and plotted.marks.count <= MARKS_MAX
         has_legend = has_legend or series.label != "";
     }
     let height := switch plotted.height {
-        case .some(units) { interface.pixels(units) }
-        case .none { math.round(look.line_height(interface.role()) * 4.0) }
+        case .some(units): { interface.pixels(units) };
+        case .none: { math.round(look.line_height(interface.role()) * 4.0) };
     };
     let legend_height := if has_legend { line + gap } else { 0.0 };
     let axis_height := if plotted.has_axes { line + gap } else { 0.0 };

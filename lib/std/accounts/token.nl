@@ -302,15 +302,15 @@ const decoded := fn(
     memory: *mut arena.Arena,
 ) -> Result(Slice(*u8), union { malformed; out_of_memory; }) {
     switch encoding.base64url_decode(part, memory) {
-        case .value(bytes) {
+        case .value(bytes): {
             return bytes;
-        }
-        case .error(.malformed(_)) {
+        };
+        case .error(.malformed(_)): {
             return .error(.malformed);
-        }
-        case .error(.out_of_memory) {
+        };
+        case .error(.out_of_memory): {
             return .error(.out_of_memory);
-        }
+        };
     }
 };
 

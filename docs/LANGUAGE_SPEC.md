@@ -974,8 +974,10 @@ let (width, height) := wheel.bounds();
       plain name in its place would: a copy of the value, or a pointer when the match goes through one. It takes one
       pattern and ends at a `,`, so each of several patterns writes its own, `case whole @ .a(x), whole @ .b(x)`; over a
       bare name or `_` it is an error whose `certain` fix writes the one name; and `is`, which binds nothing, refuses
-      it. A mark, `@c_import`, has no space after its `@`, and none stands in a pattern. A literal builds and binds
-      nothing, so `.{ width = w }` there is the field `width` with the value `w`, R-102, and an `as` in one is an error.
+      it. A mark, `@c_import`, has no space after its `@`, and none stands in a pattern, so an `@` behind a pattern's
+      name is the whole's with or without a space, and `nya format` writes one on each side. A literal builds and binds
+      nothing, so `.{ width = w }` there is the field `width` with the value `w`, R-102, and an `as` or an `@` in one is
+      an error.
       `a .. b` and `a ..= b` over integer and character constants are pattern forms of the language, never calls of `(_
       .. _)` or `(_ ..= _)`, which build range values outside patterns, R-236. A library type matches a range only
       through a guard, `case n if n in span`. A rest `..` where a pattern refuses it is an error at that `..`.
