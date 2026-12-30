@@ -1449,6 +1449,7 @@ const range_typed := fn() -> u32 {
 };
 
 // A last arm that is a bare name, over an integer: R-046.
+// not checked yet: P1a
 const arm_name_last := fn(value: u32) -> u32 {
     return switch value {
         case 0: 1;
@@ -1664,6 +1665,7 @@ const pattern_whole_inside := fn(found: ?Shape) -> ?Shape {
     };
 };
 
+// not checked yet: P6
 const pattern_whole_range := fn(value: u32) -> u32 {
     return switch value {
         case small @ 0 .. 10: small;

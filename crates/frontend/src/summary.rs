@@ -642,17 +642,26 @@ struct ItemPattern {
 
 /// `field`, `field as name` or `field = pattern`, `None` for any other item.
 fn item_pattern(tree: &SyntaxTree, source: &[u8], item: NodeIndex) -> Option<ItemPattern> {
-    let parts: Vec<NodeIndex> = match tree.kind(item) {
-        NodeKind::Identifier => vec![item, item],
-        NodeKind::Rename | NodeKind::Chain => tree.children(item).collect(),
+    let is_assignment = |node: NodeIndex| tree.tokens.text(tree.main_token(node), source) == b"=";
+    let mut parts = tree.children(item);
+    let found = match tree.kind(item) {
+        NodeKind::Identifier => return Some(ItemPattern { field: item, pattern: item }),
+        NodeKind::Rename => ItemPattern { field: parts.next()?, pattern: parts.next()? },
+        NodeKind::Chain => {
+            let field = parts.next()?;
+            parts.next().filter(|&operator| is_assignment(operator))?;
+            ItemPattern { field, pattern: parts.next()? }
+        }
         _ => return None,
     };
-    let (field, pattern) = match *parts.as_slice() {
-        [field, pattern] => (field, pattern),
-        [field, assign, pattern] if tree.tokens.text(tree.main_token(assign), source) == b"=" => (field, pattern),
-        _ => return None,
-    };
-    (tree.kind(field) == NodeKind::Identifier).then_some(ItemPattern { field, pattern })
+    (tree.kind(found.field) == NodeKind::Identifier && parts.next().is_none()).then_some(found)
+}
+
+/// A pattern not yet read: the field it is of and how many names stand above that field.
+struct OpenPattern {
+    pattern: NodeIndex,
+    field: Option<NodeIndex>,
+    names_above: usize,
 }
 
 /// The names `.{ area, volume as size, solid = whole @ .{ cube } }` binds, in source order; `None` for a plain name
@@ -662,22 +671,23 @@ pub(crate) fn pattern_bindings(tree: &SyntaxTree, source: &[u8], pattern: NodeIn
         return None;
     }
     let mut bindings = Vec::new();
-    // The patterns not yet read, the next one last, each with the names above it.
-    let mut open: Vec<(NodeIndex, Vec<NodeIndex>)> = vec![(pattern, Vec::new())];
-    while let Some((pattern, path)) = open.pop() {
+    // The next one last.
+    let mut open = vec![OpenPattern { pattern, field: None, names_above: 0 }];
+    let mut path: Vec<NodeIndex> = Vec::new();
+    while let Some(OpenPattern { pattern, field, names_above }) = open.pop() {
+        path.truncate(names_above);
+        path.extend(field);
         match tree.kind(pattern) {
-            NodeKind::Identifier => bindings.push(PatternBinding { name: pattern, path }),
+            NodeKind::Identifier => bindings.push(PatternBinding { name: pattern, path: path.clone() }),
             NodeKind::WholePattern => {
                 bindings.push(PatternBinding { name: tree.slot(pattern, 0)?, path: path.clone() });
-                open.push((tree.slot(pattern, 1)?, path));
+                open.push(OpenPattern { pattern: tree.slot(pattern, 1)?, field: None, names_above: path.len() });
             }
             NodeKind::Literal if tree.slot(pattern, 0).is_none() => {
                 let first = open.len();
                 for item in tree.children(tree.slot(pattern, 1)?) {
                     let ItemPattern { field, pattern } = item_pattern(tree, source, item)?;
-                    let mut path = path.clone();
-                    path.push(field);
-                    open.push((pattern, path));
+                    open.push(OpenPattern { pattern, field: Some(field), names_above: path.len() });
                 }
                 open[first..].reverse();
             }

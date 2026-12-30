@@ -11334,3 +11334,13 @@ Requirement ids point to where the rule lives now.
   `r257_a_dot_spaced_on_its_left_starts_an_operand_and_a_touching_one_is_member_access`; of `tests/lsp/hints.rs`
   `r437_patterns_and_loops_show_the_types_of_their_names`; of `tests/shaders.rs`
   `r090_each_region_is_one_spirv_construct_with_its_merge_block`.
+- 2026-12-30, what an arm says of tokens it has no place for: decided by the agent, under the principles of R-141, R-142
+  and R-046. Where the `:` of an arm stands further on, as in `case .some (x): x;` and `case 0 1: 1;`, the error is the
+  first token before it that belongs to no pattern or guard, and it has no `certain` fix, since the `:` is there. A
+  second `;` behind an arm is an error whose fix deletes it, also where the body's own statement took the first, and a
+  `,` that ends an arm is one whose fix writes the `;`. A condition of a guard may be a bare `switch`, `if` or `loop`,
+  as a scrutinee may, which the grammar takes too now. A membership test in the parentheses of a guard, `if (x: T)`,
+  stays an error of the hand parser that the grammar lets pass, as in every parentheses outside a clause, R-084: a
+  grammar without context would need each operand twice. Rejected: a `certain` fix that writes a second `:`, which made
+  a wrong program of a slip. Two gate tests of `tests/frontend/syntax.rs` ask this beside what they asked and are hashed
+  again: `r046_a_missing_colon_or_semicolon_is_one_error_with_a_certain_fix` and `r212_a_mark_is_no_name_for_the_whole`.

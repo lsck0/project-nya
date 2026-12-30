@@ -1813,6 +1813,8 @@ enum ListItem {
     AsmOperand,
 }
 
+const BLOCK_TAKES_NO_SEMICOLON: &str = "a statement that ends in a block takes no `;`";
+
 /// What a run of statements is: a file's body, a `scope`'s, a block's, the one statement of a body without braces, whose
 /// `;` ends what holds the body, or the members of a struct, union or enum.
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -2441,6 +2443,9 @@ impl<'source> Parser<'source> {
         if found || self.kind_before() == TokenKind::Semicolon {
             return;
         }
+        if self.arm_comma_stands() {
+            return self.comma_replace();
+        }
         let goes_on = self.line_continues() && !self.next_arm_starts();
         if goes_on && self.kind_here() == TokenKind::Limit {
             self.misplaced_limit_report();
@@ -2463,6 +2468,25 @@ impl<'source> Parser<'source> {
         }
     }
 
+    /// Whether a `,` stands here for the `;` of an arm.
+    fn arm_comma_stands(&self) -> bool {
+        self.in_short_body
+            && self.kind_here() == TokenKind::Comma
+            && matches!(self.kind_ahead(1), TokenKind::Case | TokenKind::BraceClose)
+    }
+
+    /// Takes the `,` here for a `;`, which its fix writes in its place, R-141.
+    fn comma_replace(&mut self) {
+        let span = self.span_here();
+        if self.expected_report("`;`")
+            && let Some(diagnostic) = self.tree.diagnostics.pop()
+        {
+            let fixed = diagnostic.with_help("write `;` for the `,`").with_edit(Applicability::Certain, span, ";");
+            self.tree.diagnostics.push(fixed);
+        }
+        self.token_take();
+    }
+
     /// Whether an arm's short body ends here, before the `case` of the next arm.
     fn next_arm_starts(&self) -> bool {
         self.in_short_body && self.kind_here() == TokenKind::Case
@@ -2482,10 +2506,9 @@ impl<'source> Parser<'source> {
     /// `replacement` for it; the statement keeps the token. Where a form took that block only because an operand before
     /// it failed, `guessed_end`, the `;` may be right and goes unreported, R-142; no other error of the statement, nor
     /// any inside its blocks, excuses it.
-    fn semicolon_refuse(&mut self, replacement: &str) {
+    fn semicolon_refuse(&mut self, message: &str, replacement: &str) {
         if self.guessed_end != self.position && self.is_report_due() {
             let span = self.span_here();
-            let message = "a statement that ends in a block takes no `;`";
             let diagnostic = Diagnostic::error(Code::UnexpectedToken, message)
                 .with_primary(span, "the statement ends before this")
                 .with_help("delete the `;`")
@@ -2848,7 +2871,7 @@ impl<'source> Parser<'source> {
                 let next = self.kind_after_semicolons();
                 let joins = self.tree.kind(node) == NodeKind::Form
                     && matches!(next, Some(TokenKind::Identifier | TokenKind::PrefixedString | TokenKind::With));
-                self.semicolon_refuse(if joins { "\n" } else { "" });
+                self.semicolon_refuse(BLOCK_TAKES_NO_SEMICOLON, if joins { "\n" } else { "" });
             }
             return;
         }
@@ -2883,6 +2906,7 @@ impl<'source> Parser<'source> {
     fn statement_ends(&self) -> bool {
         matches!(self.kind_here(), TokenKind::Semicolon | TokenKind::BraceClose | TokenKind::Eof)
             || self.next_arm_starts()
+            || self.arm_comma_stands()
     }
 
     /// `pub const name: T := value requires ... ;` or `let mut name := value requires ... else { ... };`, R-027, R-210:
@@ -3682,7 +3706,8 @@ impl<'source> Parser<'source> {
         match self.kind_ahead(offset) {
             // A leading word, R-270: a name where a statement or a value starts that a form goes on after.
             TokenKind::Identifier => {
-                all && !self.is_operator_hole(offset) && self.form_continues_with(offset + 1, NORMAL)
+                let names_whole = context.whole_patterns && self.kind_ahead(offset + 1) == TokenKind::At;
+                all && !names_whole && !self.is_operator_hole(offset) && self.form_continues_with(offset + 1, NORMAL)
             }
             TokenKind::If
             | TokenKind::For
@@ -4647,6 +4672,43 @@ impl<'source> Parser<'source> {
         self.skipped_tokens_node_add(start)
     }
 
+    /// Whether the `:` of the arm stands further on, before anything that ends the arm. A label's `:`, which touches the
+    /// word before it, is none.
+    fn arm_colon_follows(&self) -> bool {
+        let mut depth = 0u32;
+        let mut offset = 0;
+        while self.kind_ahead(offset) != TokenKind::Eof {
+            let kind = self.kind_ahead(offset);
+            let is_end = kind.closes_bracket() || matches!(kind, TokenKind::Semicolon | TokenKind::Case);
+            if depth == 0 && is_end {
+                return false;
+            }
+            if depth == 0 && kind == TokenKind::Colon && !self.is_label_colon(offset) {
+                return true;
+            }
+            if kind.opens_bracket() {
+                depth += 1;
+            } else if kind.closes_bracket() {
+                depth -= 1;
+            }
+            offset += 1;
+        }
+        false
+    }
+
+    /// Whether the `:` at `offset` is a label's, `loop:outer`, R-284, R-230.
+    fn is_label_colon(&self, offset: usize) -> bool {
+        let before = self.tree.tokens.kind(TokenIndex(self.token_ahead(offset).saturating_sub(1)));
+        matches!(before, TokenKind::Loop | TokenKind::Block | TokenKind::While | TokenKind::For)
+    }
+
+    /// Skips, balanced, to the `:` of the arm.
+    fn tokens_skip_to_colon(&mut self) -> u32 {
+        let start = self.position;
+        self.tokens_skip_until(|parser| parser.kind_here() == TokenKind::Colon && !parser.is_label_colon(0));
+        self.skipped_tokens_node_add(start)
+    }
+
     /// `case pattern, pattern if guard: body;`, R-046.
     fn case_read(&mut self) -> u32 {
         let first = self.token_take();
@@ -4672,6 +4734,11 @@ impl<'source> Parser<'source> {
             let guard = self.case_guard_read();
             self.stack.push(guard);
         }
+        if self.kind_here() != TokenKind::Colon && self.arm_colon_follows() {
+            self.expected_report("`:`");
+            let skipped = self.tokens_skip_to_colon();
+            self.stack.push(skipped);
+        }
         let has_colon = self.token_take_if(TokenKind::Colon);
         let missing_colon = if has_colon { None } else { self.missing_colon_report() };
         let body = if self.kind_here() == TokenKind::BraceOpen {
@@ -4685,7 +4752,7 @@ impl<'source> Parser<'source> {
             self.stack.push(body);
         }
         if has_colon {
-            self.arm_semicolon_read();
+            self.arm_semicolon_read(body);
         } else {
             self.arm_without_colon_end(missing_colon);
         }
@@ -4744,11 +4811,18 @@ impl<'source> Parser<'source> {
         }
     }
 
-    /// The `;` that ends an arm, unless the statement that is its body holds it.
-    fn arm_semicolon_read(&mut self) {
-        let is_in_short_body = std::mem::replace(&mut self.in_short_body, true);
-        self.semicolon_read();
-        self.in_short_body = is_in_short_body;
+    /// The one `;` that ends an arm, unless the statement that is its `body` took it, or the `,` in its place; any more
+    /// are mistakes.
+    fn arm_semicolon_read(&mut self, body: u32) {
+        let is_taken = body != 0 && matches!(self.kind_before(), TokenKind::Semicolon | TokenKind::Comma);
+        if !is_taken {
+            let is_in_short_body = std::mem::replace(&mut self.in_short_body, true);
+            self.semicolon_read();
+            self.in_short_body = is_in_short_body;
+        }
+        while self.kind_here() == TokenKind::Semicolon {
+            self.semicolon_refuse("an arm ends in one `;`", "");
+        }
     }
 
     /// The end of an arm that lacks its `:`, for which `missing_colon` stands. A `;` that is missing too is the same
@@ -4938,7 +5012,7 @@ impl<'source> Parser<'source> {
         if form.statement && self.kind_here() == TokenKind::Semicolon && self.form_continues_after_semicolon() {
             // `if a { }; else { }`: the form goes on once the `;` is gone, so its word is no second error, R-142.
             while self.kind_here() == TokenKind::Semicolon {
-                self.semicolon_refuse("");
+                self.semicolon_refuse(BLOCK_TAKES_NO_SEMICOLON, "");
             }
         }
         if self.line_breaks_before(0) {

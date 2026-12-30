@@ -1951,6 +1951,8 @@ fn r046_a_missing_colon_or_semicolon_is_one_error_with_a_certain_fix() {
         ("case 1: a() case _: b()", 2, "case 1: a(); case _: b();"),
         ("case 1:; case _: {};", 1, "case 1: {}; case _: {};"),
         ("case 1: case _: {};", 1, "case 1: {}; case _: {};"),
+        ("case 1: a, case 2: return, case _: {},", 3, "case 1: a; case 2: return; case _: {};"),
+        ("case 1: return;; case 2: a = 1;; case _: a();;", 3, "case 1: return; case 2: a = 1; case _: a();"),
     ] {
         let source = body_of_main(&format!("switch x {{ {written} }}"));
         let tree = parse(source.as_bytes(), FileId(0), "main");
@@ -1963,6 +1965,22 @@ fn r046_a_missing_colon_or_semicolon_is_one_error_with_a_certain_fix() {
     for arm in ["[first, ..]: first", "+: { a(); }", "{ a(); }", "]: 1", "\"a\", [b]: 2"] {
         let source = body_of_main(&format!("switch x {{ case {arm}; case _: {{}}; }}"));
         assert_eq!(problems(source.as_bytes()).len(), 1, "{arm}");
+    }
+    // Its `:` stands further on, so what comes before it is the mistake, and nothing says how to mend it.
+    for (arm, token) in [
+        ("case .some (x): x;", "(x)"),
+        ("case .some(x) x > 1: x;", "x > 1"),
+        ("case .none .some(_): 1;", ".some(_)"),
+        ("case 0 1 2: 1;", "1 2"),
+        ("case 0 if a b: 1;", "b: 1"),
+        ("case 0 { a } b: 1;", "{ a } b"),
+    ] {
+        let source = body_of_main(&format!("switch x {{ {arm} case _: {{}}; }}"));
+        let tree = parse(source.as_bytes(), FileId(0), "main");
+        assert_eq!(tree.diagnostics.len(), 1, "{arm}: {:?}", tree.diagnostics);
+        let start = tree.diagnostics[0].primary().expect("a place").span.start as usize;
+        assert_eq!(source[start..].find(token), Some(0), "{arm}: {:?}", tree.diagnostics);
+        assert_eq!(tree.diagnostics[0].edits, [], "{arm}");
     }
     // What stands behind the pattern starts no body, so where the arm goes on is not known.
     let source = body_of_main("switch x { case 1; case _: {}; }");
@@ -2015,5 +2033,16 @@ fn r212_a_name_for_the_whole_over_every_value_is_the_one_name() {
 fn r212_a_mark_is_no_name_for_the_whole() {
     let source = body_of_main("switch x { case a @ .b: {}; case c @(1, 2): {}; case d@ 3: {}; case e @true: {}; }");
     assert_eq!(pattern_name_errors(&source), []);
-    assert_ne!(pattern_name_errors(&body_of_main("switch x { case @inline: {}; }")), []);
+    for statement in [
+        "switch x { case .some(w @L): {}; case (w @true, b): {}; case .{ x = w @LIMIT }: {}; }",
+        "if let .some(w @LIMIT) := x { }",
+        "let (w @LIMIT, b) := x;",
+        "for (w @LIMIT, b) in x { }",
+    ] {
+        let source = body_of_main(&format!("const L := 1;\n    const LIMIT := 2;\n    {statement}"));
+        assert_eq!(pattern_name_errors(&source), [], "{statement}");
+    }
+    for statement in ["switch x { case @inline: {}; }", "f(g @trace(\"a\") { x; });"] {
+        assert_ne!(pattern_name_errors(&body_of_main(statement)), [], "{statement}");
+    }
 }

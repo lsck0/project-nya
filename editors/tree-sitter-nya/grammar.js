@@ -519,7 +519,19 @@ module.exports = grammar({
         $.loop_expression,
       ),
 
-    _guard: ($) => choice($._operand, $.let_condition, alias($._guard_chain, $.operator_chain)),
+    /** Conditions joined by `and`, R-276. */
+    _guard: ($) =>
+      choice(
+        $._operand,
+        $.let_condition,
+        $._guard_form,
+        alias($._guard_chain, $.operator_chain),
+        alias($._guard_joined, $.operator_chain),
+      ),
+    _guard_joined: ($) => seq($._guard_entry, repeat1(seq(alias("and", $.word_operator), $._guard_entry))),
+    _guard_entry: ($) => choice($._operand, $.let_condition, $._guard_form, $._guard_chain),
+    /** A form that is a whole condition of a guard, as it may be a whole scrutinee, R-270. */
+    _guard_form: ($) => choice(alias($._reserved_form_closed, $.form), $.switch_expression, $.loop_expression),
 
     loop_expression: ($) => seq("loop", optional($.label), optional($.limit_clause), field("body", $.block)),
 
@@ -753,7 +765,7 @@ module.exports = grammar({
     ),
     ...chainRules("_form_chain", ($) => choice($._operand, $.let_condition), ["and", "or", "is"]),
     _form_chain_unnamed: ($) => chainStart($, "_form_chain", choice($._operand_unnamed, $.let_condition)),
-    ...chainRules("_guard_chain", ($) => choice($._operand, $.let_condition), ["and", "or", "is", "in"]),
+    ...chainRules("_guard_chain", ($) => $._operand, ["or", "is", "in"]),
     ...chainRules("_let_chain", ($) => $._operand, ["or", "is"]),
     ...chainRules("_shape_chain", ($) => $._operand, ["is"]),
     ...chainRules("_requirement_chain", ($) => choice($._operand, $.type_requirement), ["and", "or", "is", "in"]),
