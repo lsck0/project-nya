@@ -11224,8 +11224,8 @@ Requirement ids point to where the rule lives now.
   operator takes as it is.
 - 2026-12-30, `component.type_checker` raised from 24,448 to 24,900 lines and `component.linking` lowered from 12,000
   to 11,548, the total unchanged, decided by the agent as COMPILER_SPEC, Line budgets, allows. The fixes of programs
-  that ran wrongly bring the checker to 24,585 lines, and the ones reviewed beside them, a type past the largest size
-  and the `defer` that does nothing, stand in the same files. Linking measures 868 and has the most room. Rejected: a
+  that ran wrongly bring the checker to 24,591 lines, and those reviewed beside them, a type past the largest size among
+  them, stand in the same files. Linking measures 868 and has the most room. Rejected: a
   raise of 2%, which would raise the total.
 - 2026-12-30, what `nya bind` does with C that clang or a linker takes badly, decided by the agent under the principles
   of R-304, "nothing is left out in silence", and of R-337, by which a valid header never ends the compiler. A macro

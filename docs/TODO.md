@@ -57,8 +57,7 @@ at once, and with five open all work goes into reviewing and merging them. What 
 place and its test. Steps 1 to 4 are small changes and make the refactor safe; steps 5 and 6 are most of the work.
 
 1. **Crashes, wrong results, red tests.** Bugs, its first three groups, each its own commit with its failing test first:
-   the `b1` literal, A29, A32, A33, memory that is refused, the self call; then the order
-   of `Option`, the arena's alignment; then the red tests.
+   memory that is refused; then the order of `Option`, the arena's alignment; then the red tests.
 2. **Correct programs refused.** One design for how an argument is judged, `check/uses.rs`, `candidates.rs` and
    `operator_uses.rs`: by its place, by the type already bound, with literals kept open until a type is known. It closes
    `a[..]`, the `for` variable, tuples as an index, inherited operators, the branches of an `if`, and the rest of
@@ -191,24 +190,20 @@ order of work.
 
 Crashes, before any other work:
 
-- [ ] A `b1` array literal with an item that never returns, `b1[2].{ true, exit(4) }`, ends `nya build` with "the IR
-  verifier rejects module", exit 4, and `nya check` passes it. `lower/places.rs:348` takes the slot before `values?`:
-  swap the two, and drop the allowance for it at `ir.rs:1662` and the unit test that holds it (BACKEND-1).
-- [ ] A29, a field read through a pointer to an oversized generic struct, and A32 and A33, a `@c_import` whose symbol
-  starts with `__nya_`: `nya check` passes all, the build ends in exit 4. A layout check at the instance, a refusal at
-  the mark (TRIAGE-2).
 - [ ] Memory the machine refuses ends in 30 s of silence and exit 142, or in exit 134 and a core dump, never in the
   report of COMPILER_SPEC, Failure modes 9, and `nya lsp` falls silent for good. `harness/src/trace.rs:412` makes a ring
   of 32 MiB under the lock of all rings, which the crash report then waits for; in the other form the report itself
   allocates. The ring before the lock, a report that tries each lock for a moment, a few MiB kept back for it, and the
   bytes named. Its test: `prlimit` in steps, exit codes 0, 1, 3 and 4 alone (LSP-MEM-1, HARNESS-4).
-- [ ] A self call in `return`, A18: `return triangle(count - 1, total + count);` takes a frame each time and dies by
-  SIGSEGV 3,000,000 deep, in both modes, where R-390 makes it a tail call. The opcode `tail_call` is made by no
-  lowering. Apart from it, a stack overflow is to be reported as a trap, "stack overflow in `triangle`" (PROGRAMS-3,
-  TRIAGE-8).
-
-- [ ] A template with `$bound: meta.Limit` whose quote writes `loop limit $bound {` ends in "the parser puts no `limit`
-  node where a value stands", exit 4; `loop limit iterations $bound` works (LANGUAGE-1, section 7).
+- [ ] A stack overflow is to be reported as a trap, "stack overflow in `triangle`", and not to die by SIGSEGV, R-316,
+  P9 (PROGRAMS-3, TRIAGE-8).
+- [ ] A self call that reads an array parameter taken by value by its index, `return f(table, count - 1, total +
+  table[count % 4]);`, keeps its frame, since the index takes the array's address, and dies by SIGSEGV 3,000,000 deep.
+- [ ] A waiting `defer` that does nothing still holds the frame, R-390, P6: a self call behind `defer nothing(count);`
+  is no tail call. P6 decides when a `defer` counts as live for an argument that is a block or an `if`, for one with
+  arithmetic, which may trap, and for a callee whose side is dropped by a constant that names another constant. It may
+  not ask for the check of the deferred function's body while its caller's input is built: that refused a valid
+  program, now the test `a_constant_that_a_deferred_function_reads_is_no_cycle`.
 
 Wrong code or wrong results, before anything else but a crash:
 
