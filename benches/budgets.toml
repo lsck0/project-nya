@@ -653,7 +653,7 @@ renames = 2000
 
 [scaling.check]
 functions = 475590
-files = 154290
+files = 150290
 instances = 1038250
 held_types = 37330
 captures = 148230
@@ -662,7 +662,7 @@ nested_counts = 262240
 held_generics = 31050
 shaders = 284000
 errors = 69005
-requests = 27000
+requests = 13000
 references = 11000
 renames = 11000
 

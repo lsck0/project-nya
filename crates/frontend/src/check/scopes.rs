@@ -1823,10 +1823,15 @@ pub(crate) fn scope_paths_build(db: Db<'_>) -> BTreeMap<String, SourceFile> {
 }
 
 /// The error of a file whose scope path, R-025, an earlier file by path has, `a/b.c.nl` beside `a/b/c.nl`: their
-/// functions would share symbols and their code an object. Positions are absolute.
+/// functions would share symbols and their code an object. Positions are absolute. Where each file of the program has a
+/// path of its own, no file's is built.
 pub(crate) fn scope_path_diagnostics(db: Db<'_>, file: SourceFile) -> Option<Diagnostic> {
+    let paths = queries::scope_paths(db);
+    if paths.len() == program_files(db).len() {
+        return None;
+    }
     let path = scope_path(db, file);
-    let first = queries::scope_paths(db).get(&path).copied().filter(|&first| first != file)?;
+    let first = paths.get(&path).copied().filter(|&first| first != file)?;
     let stated = |id: FileId, file: SourceFile| {
         let [start, end] = queries::file_head(db, file).scope_name_span;
         Span::new(id, start, end)
