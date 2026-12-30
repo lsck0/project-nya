@@ -291,6 +291,16 @@ pub fn outline_read(source: &[u8]) -> Option<Outline> {
     Some(pass.outline)
 }
 
+/// Whether parentheses hold a name or a path alone, `(count)`, which declares no operator where no owner stands before
+/// it, as in `Score.(_)`.
+fn is_name_in_parentheses(text: &[u8]) -> bool {
+    let is_parenthesis = |byte: &u8| is_whitespace(*byte) || matches!(byte, b'(' | b')');
+    let start = text.iter().position(|byte| !is_parenthesis(byte)).unwrap_or(text.len());
+    let end = text.iter().rposition(|byte| !is_parenthesis(byte)).map_or(start, |last| last + 1);
+    let is_name = |part: &[u8]| !part.is_empty() && part.iter().all(|&byte| is_identifier_continue(byte));
+    text[start..end].split(|&byte| byte == b'.').all(|part| is_name(part.trim_ascii()))
+}
+
 impl<'source> Pass<'source> {
     fn peek(&self) -> Option<u8> {
         self.source.get(self.position).copied()
@@ -784,6 +794,9 @@ impl<'source> Pass<'source> {
         }
         if head.operator {
             self.brackets_skip()?;
+            if head.owner_end == start && is_name_in_parentheses(self.text([start, self.position])) {
+                return None;
+            }
             let mut symbol = NameKey::EMPTY;
             for &byte in self.text([head.owner_end, self.position]).iter().filter(|&&byte| !is_whitespace(byte)) {
                 symbol.push(byte);

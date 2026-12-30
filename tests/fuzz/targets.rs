@@ -188,6 +188,8 @@ const OUTLINE_INPUTS: &[&str] = &[
     "scope outlined;\nconst f := fn() { const inner := scope \"std/io\"; }; const g := fn() -> u8 { return 1; }();\n",
     "scope outlined;\n@lang(.x) pub const T.( _ [ _ ] ) := fn(a: T) {}; const T . (_[_]) := fn(b: T) {};\n",
     "scope outlined;\nconst (_ // _) := fn(a: T) {};\n",
+    "scope outlined;\nconst ( _) := fn(a: T) {}; const (raise _) := fn(a: T) {};\n",
+    "scope outlined;\nconst ((a . b)) := fn(a: T) {};\n",
     "scope outlined;\nconst text := \"; } \\\" \"; const byte := ';'; const raw := raw\"\\\"; // ; }\nconst x := 1;\n",
     "scope outlined;\nconst S := struct(T: type) { a: T = 1; } requires T is .x; const f: fn(a: u8) -> u8;\n",
     "scope outlined;\nconst x: u8[3] = .{ 1, 2, 3 }; const y := if a == b { 1 } else { 2 };\n",
