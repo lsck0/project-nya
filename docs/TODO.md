@@ -261,15 +261,12 @@ Correct programs refused:
 - [ ] The rest of `fix-calls`, see Open branches: `a9b`, `a10b`, `a10c`, `a23`, `a23b`, `a24`, `a84`, `a84b`, `a98`, and
   `a38`, `a20_3`, `a70`, `a71`, which are to be judged first. `a24` is the batch form the Principles ask for:
   `xs[..].hurt(1)` over a method on `Slice(*mut E)` is N0009 (LANGUAGE-1-1).
-- [ ] A `for` variable, a pointer, given where `T` is already bound: `larger(x, 1)` is N0009, "expected `$T`, found
-  `*u32`", R-283. A bare `$T` binds the pointee already; that an argument is judged against the bound type is
-  open, and closes A84 too (PROGRAMS-2).
 - [ ] An argument does not widen into a type that another one bound, R-279: `f(a, b)` over `fn(left: $T, right: T)` with
   a `u32` and a `u8` is to be accepted. The test `an_argument_never_widens_into_a_type_another_one_binds`,
-  `tests/frontend/check/calls.rs`, says the opposite and holds only for two `$T`.
+  `tests/frontend/check/calls.rs`, says the opposite and holds only for two `$T`. It closes A84 (PROGRAMS-2).
 - [ ] An alias of `type` is not followed as the type of a parameter: `const Kind := type; struct(T: Kind)`.
-- [ ] A name taken twice in one parameter list is found only once the function has an instance, R-210,
-  `check/names.rs`.
+- [ ] A run time parameter of a generic function that takes a name again, `fn(T: type, T: s32)`, is found only once the
+  function has an instance, R-210, `check/names.rs`.
 - [ ] `lib/engine/ui/desktop/data_table.nl` binds `$State` four times over its own `State`, an error by R-210 as soon as
   the check reaches it.
 - [ ] An operator attached to a generic type, `V.(_ + _)` over `V($T)`, is refused at its declaration, A92,
@@ -815,7 +812,8 @@ Each settles a question that no reading settles. The first four are cheap and ch
 - [ ] All circles from the syntax alone, before anything is asked: drops the second database and the order.
 - [ ] One lowering that streams: lower a file, hash it, write its module, drop its IR.
 - [ ] A spike of ORC with `std/hot` over two functions, before P4, which joins four absent parts.
-- [ ] `interpret` over the present generators for 100,000 seeds. A9, A10 and A80, fixed since, say that the calls hold more.
+- [ ] `interpret` over the present generators for 100,000 seeds. A9, A10 and A80, fixed since, say that the calls hold
+  more.
 - [ ] Shuffled declarations as a fuzz target: 1,200 programs gave the same outcome in every order. Literals beside
   generic candidates and index pairs in the oracle of `overloads.rs`.
 - [ ] Each `suggested` edit parsed again and dropped when the first error does not move on: it would drop 17 of 23 and
