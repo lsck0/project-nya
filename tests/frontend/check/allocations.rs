@@ -25,6 +25,7 @@ const ITEMS: &[Item] = &[
     Item { name: "a call of an overload", program_of: calls_of_overload, calls_max: 18 },
     Item { name: "an overload of a called name", program_of: overloads, calls_max: 484 },
     Item { name: "a method call", program_of: calls_of_method, calls_max: 21 },
+    Item { name: "a constant a shape states", program_of: reads_among::<1>, calls_max: 8 },
 ];
 
 /// The items a row's smaller program holds.
@@ -119,6 +120,29 @@ fn calls_of_method(count: u32) -> String {
     source
 }
 
+/// A function that reads each of `reads`, untyped constants of its type parameter, whose shape states `constants` of them.
+fn shape_reads(constants: u32, reads: impl Iterator<Item = u32>) -> String {
+    let mut source =
+        "scope main;\n\nconst Byte := struct {\n    value: u8;\n};\n\nconst Measured := struct {};\n\n".to_owned();
+    for index in 0..constants {
+        source.push_str(&format!("const Measured.bits_{index}: u32;\nconst Byte.bits_{index} := {index};\n"));
+    }
+    source.push_str("\nconst sum := fn(T: type) -> u32\n    requires T: Measured\n{\n    let mut total: u32 = 0;\n");
+    reads.for_each(|index| source.push_str(&format!("    total = T.bits_{index};\n")));
+    source.push_str("    return total;\n};\n\nconst last := fn() -> u32 {\n    return sum(Byte);\n};\n");
+    source
+}
+
+/// Reads of the last of `CONSTANTS` constants of a shape.
+fn reads_among<const CONSTANTS: u32>(count: u32) -> String {
+    shape_reads(CONSTANTS, (0..count).map(|_| CONSTANTS - 1))
+}
+
+/// One read of each constant of a shape.
+fn reads_of_each(count: u32) -> String {
+    shape_reads(count, 0..count)
+}
+
 #[test]
 fn an_item_more_adds_no_more_calls_than_its_row() {
     let mut over = Vec::new();
@@ -152,5 +176,19 @@ fn a_type_more_costs_the_same_among_twice_the_types_with_its_members_name() {
     assert!(
         twice <= once + once / 50,
         "a type more adds {once} calls to {ITEM_COUNT} types and {twice} to twice as many"
+    );
+}
+
+/// A read of a shape's constant costs the same however many the shape states, the first read of each one too.
+#[test]
+fn a_read_of_a_shape_s_constant_costs_the_same_among_many_more_of_the_shape() {
+    let (among_one, among_many) =
+        (calls_added(reads_among::<1>, ITEM_COUNT), calls_added(reads_among::<64>, ITEM_COUNT));
+    assert_eq!(among_one, among_many, "a read of the only constant and of the last of 64");
+    let once = calls_added(reads_of_each, ITEM_COUNT);
+    let twice = calls_added(reads_of_each, 2 * ITEM_COUNT);
+    assert!(
+        twice <= once + once / 50,
+        "a constant more and its read add {once} calls to {ITEM_COUNT} of them and {twice} to twice as many"
     );
 }

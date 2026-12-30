@@ -96,6 +96,21 @@ impl BodyChecker<'_> {
         }
     }
 
+    /// `T.zero` at `node`, a number without a type that `found` is for the type `argument` of `T`, as a value of the type
+    /// that a shape of the clause around states for it, R-223; `None` for any other constant.
+    fn shape_constant_check(
+        &mut self,
+        node: NodeIndex,
+        object: NodeIndex,
+        argument: Type,
+        found: &Found,
+    ) -> Option<u32> {
+        let number = self.untyped_number_of(found.declaration()?, node)?;
+        let name = self.member_name(node).0;
+        let stated = self.constant_type_stated(object, argument, name)?;
+        Some(self.untyped_number_into(number, self.view.span(node), Some(stated)))
+    }
+
     /// `object.name`: a declaration of a scope or a type, a field, or a type's parameter read as one, R-277.
     fn member_place(&mut self, node: NodeIndex, writing: bool) -> u32 {
         let Some(object) = self.view.slot(node, 0) else { return self.error_place() };
@@ -117,7 +132,8 @@ impl BodyChecker<'_> {
                 let waiting = self.value_waits("P3");
                 return self.place_of(waiting);
             }
-            let checked = self.declaration_value(found, name, node, None);
+            let of_shape = argument.and_then(|argument| self.shape_constant_check(node, object, argument, &found));
+            let checked = of_shape.unwrap_or_else(|| self.declaration_value(found, name, node, None));
             return self.place_of(checked);
         }
         let start = self.expression_count();

@@ -268,19 +268,29 @@ impl<'checker> BodyChecker<'checker> {
         if walk.steps.len() < names.len() {
             return None;
         }
-        if states_no_number(self.db, named.first()) {
+        self.untyped_number_of(named.first(), node)
+    }
+
+    /// The value of `constant`, which `node` names, `None` for one with a type and for what is no number.
+    pub(super) fn untyped_number_of(&self, constant: Declaration, node: NodeIndex) -> Option<UntypedNumber<'checker>> {
+        if states_no_number(self.db, constant) {
             return None;
         }
-        match queries::declaration_signature(self.db, named.first()).kind {
-            SignatureKind::Integer { value, declared: None } => {
-                self.seen_at(node).uses(self.view.last_token_span(node), Target::Declaration(named.first()));
-                Some(UntypedNumber::Integer(value))
-            }
+        let number = match queries::declaration_signature(self.db, constant).kind {
+            SignatureKind::Integer { value, declared: None } => UntypedNumber::Integer(value),
             SignatureKind::Float { literal, declared: None } => {
-                self.seen_at(node).uses(self.view.last_token_span(node), Target::Declaration(named.first()));
-                Some(UntypedNumber::Written(queries::name_text(self.db, literal)))
+                UntypedNumber::Written(queries::name_text(self.db, literal))
             }
-            _ => None,
+            _ => return None,
+        };
+        self.seen_at(node).uses(self.view.last_token_span(node), Target::Declaration(constant));
+        Some(number)
+    }
+
+    pub(super) fn untyped_number_into(&mut self, number: UntypedNumber<'_>, at: Span, expected: Option<Type>) -> u32 {
+        match number {
+            UntypedNumber::Integer(value) => self.integer_into(value, at, expected),
+            UntypedNumber::Written(literal) => self.number_into(literal, at, expected),
         }
     }
 
@@ -302,8 +312,7 @@ impl<'checker> BodyChecker<'checker> {
             NodeKind::String => self.string_check(node, expected),
             NodeKind::Number => self.number_check(span, node, false, expected),
             NodeKind::Identifier | NodeKind::Member => match self.untyped_constant(node) {
-                Some(UntypedNumber::Integer(value)) => self.integer_into(value, span, expected),
-                Some(UntypedNumber::Written(literal)) => self.number_into(literal, span, expected),
+                Some(number) => self.untyped_number_into(number, span, expected),
                 None => panic!("a literal name names a number constant without a type"),
             },
             _ => match self.negated_number(node) {

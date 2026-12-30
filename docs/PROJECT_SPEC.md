@@ -11199,3 +11199,8 @@ Requirement ids point to where the rule lives now.
   its caller's place. Consequences: a function that wants the pointer's own type of its argument takes it as `T: type`,
   and `grow(&value)` over a bare `$T` calls the same instance, so the tests of R-311 grow by `?T` and by
   `grow(*T, &value)`.
+- 2026-12-30, a constant that a shape states: decided by the agent, under the principles of R-223 and R-261. `T.bits`,
+  where the clause around asks a shape of `T` that states `const Measured.bits: u32;`, is a `u32` wherever the body
+  reads it, though the type declares it without one, `const Byte.bits := 5;`. Shapes that a shape includes count, and
+  so does a clause on `T.Item`. Rejected: the untyped constant's own `s32`, which chose another overload than the clause
+  promises.

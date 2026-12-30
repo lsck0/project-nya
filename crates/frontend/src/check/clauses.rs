@@ -452,6 +452,28 @@ pub(super) fn entry_body(db: Db<'_>, instance: Instance) -> CheckedBody {
 }
 
 impl BodyChecker<'_> {
+    /// The type that the clause around states for the constant `name` of the type parameter `object`, whose argument is
+    /// `member`, by a shape the parameter must meet; `None` where no clause states one.
+    pub(super) fn constant_type_stated(&self, object: NodeIndex, member: Type, name: &str) -> Option<Type> {
+        let mut around = Some(self.holder.declaration(self.db));
+        while let Some(declaration) = around {
+            around = declaration.owner(self.db);
+            if super::is_held_constant(self.db, declaration) {
+                continue;
+            }
+            let signature = queries::declaration_signature(self.db, declaration);
+            let Some(parameter) = subject_read(self.db, &self.view, object, &signature.parameters) else { continue };
+            return signature.requirements.iter().find_map(|requirement| match requirement.asks {
+                Asks::OfType { subject, rule: TypeRule::Shape(shape) } if subject == parameter => {
+                    let stated = queries::shape_constant_type(self.db, shape, name_intern(self.db, name));
+                    stated.map(|stated| stated.substitute(self.db, &[member]))
+                }
+                _ => None,
+            });
+        }
+        None
+    }
+
     fn entry_check(&mut self, entry: &[NodeIndex]) -> u32 {
         let boolean = Some(Type::scalar(Scalar::B8));
         let [first, ..] = *entry else { return self.error_expression() };

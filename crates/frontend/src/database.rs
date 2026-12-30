@@ -556,6 +556,7 @@ queries_asked! {
     language_item_of = language_item_or_phase(program: Program, name: &'static str) -> Option<Declaration>;
     is_language_item = is_language_item_or_phase(declaration: Declaration) -> bool;
     shape_requirement = shape_requirement_or_phase(shape: Declaration) -> Option<Declaration>;
+    shape_constant_type = shape_constant_type_or_phase(shape: Declaration, name: NameId) -> Option<Type>;
     type_parameters = type_parameters_or_phase(declaration: Declaration) -> Arc<TypeParameters>;
     template_table = template_table_or_phase(file: SourceFile) -> Arc<TemplateTable>;
     expansion = expansion_or_phase(declaration: Declaration) -> Option<Arc<Expansion>>;
@@ -1276,11 +1277,19 @@ pub(crate) fn shape_requirement_or_phase(db: &dyn salsa::Database, shape: Declar
     answer_or_phase(Owner::Check, || check::shape_requirement_build(db, shape))
 }
 
-fn shape_requirement_cyclic(
-    _db: &dyn salsa::Database,
-    _id: salsa::Id,
-    _shape: Declaration,
-) -> Kept<Option<Declaration>> {
+fn shape_requirement_cyclic(_: &dyn salsa::Database, _: salsa::Id, _: Declaration) -> Kept<Option<Declaration>> {
+    Ok(None)
+}
+
+/// The type a shape states for its constant `name`, R-223, once for every read of `T.bits` under a clause. A circle
+/// through the constant's own signature states none, and that signature has the error, R-198.
+#[salsa::tracked(returns(clone), cycle_result = shape_constant_type_cyclic)]
+fn shape_constant_type_or_phase(db: &dyn salsa::Database, shape: Declaration, name: NameId) -> Kept<Option<Type>> {
+    let _span = harness::probe!("shape_constant_type");
+    answer_or_phase(Owner::Check, || check::shape_constant_type_build(db, shape, name))
+}
+
+fn shape_constant_type_cyclic(_: &dyn salsa::Database, _: salsa::Id, _: Declaration, _: NameId) -> Kept<Option<Type>> {
     Ok(None)
 }
 

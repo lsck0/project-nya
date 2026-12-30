@@ -6,10 +6,12 @@
 //! 2. `constant_missing`: the constants and types attached to it without a value.
 //! 3. `function_missing`: the functions and operators attached to it without a body, `Self` read as the type.
 
+use harness::intern::NameId;
+
 use super::candidates::{AttachedKey, attached_in};
 use super::clauses::{Asks, Missed, Requirement, SELF_PARAMETER, TypeRule, entry_failure, entry_help, member_missing};
 use super::generics::{Members, function_substitute, members_of};
-use super::names::{Found, attachment_unseen, type_constant_seen, type_member_find};
+use super::names::{Found, Named, attachment_unseen, type_constant_seen, type_member_find};
 use super::operators::{operators_in, shape_constants, shape_functions_build, shape_unvalued_outlined};
 use super::{
     Db, FunctionSignature, Implementation, Owner, Signature, SignatureKind, Type, TypeKey, View, declaration_table,
@@ -411,6 +413,19 @@ fn shapes_included(db: Db<'_>, shape: Declaration) -> Vec<Declaration> {
         next += 1;
     }
     included
+}
+
+/// `shape_constant_type`'s body: the type that a shape, or one it includes, states for the constant `name` of a type that
+/// meets it, in terms of `Self`, R-223.
+pub(crate) fn shape_constant_type_build(db: Db<'_>, shape: Declaration, name: NameId) -> Option<Type> {
+    shapes_included(db, shape).into_iter().find_map(|shape| {
+        let attached_name = format!("{}.{}", declaration_name(db, shape), name_text(db, name));
+        let constant = Named::find(db, shape.file(db), &attached_name, false)?.first();
+        match queries::declaration_signature(db, constant).kind {
+            SignatureKind::RequiredConstant(required) => Some(required),
+            _ => None,
+        }
+    })
 }
 
 /// A function's name as an error names it, `weight` or `(_+_)`.

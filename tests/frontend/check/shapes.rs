@@ -6,6 +6,7 @@ use std::path::Path;
 use harness::sim::{Platform, Seed};
 
 use super::super::check::{check_run, codes_and_lines, platform_with_std};
+use super::generics::assert_prints_ok;
 
 const SHAPES: &str = "scope main;
 
@@ -689,5 +690,74 @@ fn a_shape_whose_requirement_needs_a_body_with_its_literal_is_one_error_in_any_o
         let (_, code, diagnostics) = check_run(&platform_with_std(Seed(0)), source.as_bytes());
         let codes: Vec<&str> = diagnostics.iter().filter_map(|found| found["code"].as_str()).collect();
         assert_eq!((code, codes), (1, vec!["N0041"]), "{source}{diagnostics:?}");
+    }
+}
+
+const MEASURED: &str = "scope main;
+
+const io := scope \"std/io\";
+
+const Measured := struct {};
+const Measured.bits: u32;
+const Measured.scale: f32;
+
+const Wide := struct {} requires Self: Measured;
+
+const Itemed := struct {};
+const Itemed.Item: type;
+
+const Byte := struct { held: u8; };
+const Byte.bits := 5;
+const Byte.scale := 3;
+
+const Page := struct { held: u8; };
+const Page.Item := Byte;
+
+const kind := fn(value: u32) -> u32 { return 32; };
+const kind := fn(value: s32) -> u32 { return 1; };
+const kind := fn(value: f32) -> u32 { return 33; };
+const kind := fn(value: f64) -> u32 { return 2; };
+
+";
+
+/// A constant that a clause asks of `T` has the type its shape states wherever the body reads it, R-223, so a literal
+/// without a type is no `s32` there.
+#[test]
+fn a_constant_of_a_shape_is_read_at_the_type_the_shape_states() {
+    let functions = [
+        (
+            "local",
+            "const f := fn(x: *$T) -> u32 requires T: Measured { let k := T.bits; return kind(k); };",
+            "f(&byte) == 32",
+        ),
+        (
+            "operand",
+            "const f := fn(x: *$T) -> u32 requires T: Measured { let y: u32 = 3; return y + T.bits; };",
+            "f(&byte) == 8",
+        ),
+        ("chain", "const f := fn(x: *$T) -> u32 requires T: Measured { return kind(T.bits + 1); };", "f(&byte) == 32"),
+        (
+            "float",
+            "const f := fn(x: *$T) -> u32 requires T: Measured { let k := T.scale; return kind(k); };",
+            "f(&byte) == 33",
+        ),
+        (
+            "included",
+            "const f := fn(x: *$T) -> u32 requires T: Wide { let k := T.bits; return kind(k); };",
+            "f(&byte) == 32",
+        ),
+        (
+            "attached",
+            "const f := fn(x: *$T) -> u32 requires T: Itemed and T.Item: Measured { \
+             let k := T.Item.bits; return kind(k); };",
+            "f(&page) == 32",
+        ),
+    ];
+    for (name, function, condition) in functions {
+        let source = format!(
+            "{MEASURED}{function}\n\nconst main := fn() {{\n    let byte := Byte.{{ held = 1 }};\n    let page := \
+             Page.{{ held = 1 }};\n    if {condition} {{\n        io.println(\"ok\");\n    }}\n}};\n"
+        );
+        assert_prints_ok(&format!("shape_constant_{name}"), &source);
     }
 }

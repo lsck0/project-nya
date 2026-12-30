@@ -121,7 +121,7 @@ pub use shaders::{
     SampledTexture, ShaderMark, ShaderPlace, ShaderPlaces, ShaderRefusal, ShaderSignature, ShaderStage, texture_of,
 };
 pub(crate) use shaders::{ShaderCode, shader_code_build, shader_diagnostics_build, unlowered_place_find};
-pub(crate) use shapes::shape_requirement_build;
+pub(crate) use shapes::{shape_constant_type_build, shape_requirement_build};
 pub use signatures::{
     AttachedSignature, FieldSignature, FunctionSignature, Implementation, OperatorSignature, Owner, Signature,
     SignatureKind, TypeArgument, VariantSignature,
