@@ -1011,9 +1011,11 @@ impl LanguageServer {
             return BTreeSet::new();
         };
         harness::counter!("lsp.bytes", document.text.len() as u64);
-        // Its check publishes over why it was skipped, or this clears it under another URI.
-        if let Some(uri) = self.documents_skipped.remove(&path).filter(|uri| *uri != document.uri) {
-            self.shared.publish_send(uri, None, Vec::new());
+        if let Some(uri) = self.documents_skipped.remove(&path) {
+            // The client shows why it was skipped, which its check or its end replaces. No running check has it.
+            self.generation += 1;
+            let shown = Checked { uri, root: path.clone(), generation: self.generation, shown: true };
+            lock(&self.shared.checked).insert(path.clone(), shown);
         }
         self.documents.insert(path.clone(), Document::new(document.uri, document.version, document.text));
         BTreeSet::from([path])
@@ -4038,6 +4040,19 @@ mod tests {
                 assert_eq!(shown.last().map(|(uri, _, found)| (uri.as_str(), found)), Some((MAIN, &last)), "{shown:?}");
             }
         }
+    }
+
+    /// Why a change was skipped goes with its document, also where that opens again and closes before its check.
+    #[test]
+    fn a_skipped_change_shows_nothing_once_its_document_opened_again_and_closed() {
+        let mut steps = Steps::start(&platform(&[]), watches());
+        steps.step(open(MAIN, WRONG));
+        steps.step(notify(DOCUMENT_SKIPPED, json!({ "uri": MAIN, "message": "skipped" })));
+        // Its check ends unrun, as one that the next message is faster than.
+        drop(steps.server.handle(open(MAIN, WRONG)));
+        let mut shown = publishes(&steps.client.receiver.try_iter().collect::<Vec<_>>());
+        shown.extend(steps.step(notify("textDocument/didClose", json!({ "textDocument": { "uri": MAIN } }))));
+        assert_eq!(shown.last(), Some(&(MAIN.to_owned(), None, Vec::new())), "{shown:?}");
     }
 
     /// An update that panics halfway says so at the document and is taken with the next message.
