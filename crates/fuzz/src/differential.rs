@@ -4,35 +4,23 @@
 //! clang the C side is built with, held to the release `benches/budgets.toml [tools]` pins.
 
 use std::path::Path;
-#[cfg(feature = "backend")]
 use std::path::PathBuf;
-#[cfg(feature = "backend")]
 use std::sync::Arc;
 
-#[cfg(feature = "backend")]
 use backend::codegen_llvm::{CodegenOptions, Object, modules_generate};
-#[cfg(feature = "backend")]
 use backend::ir::Module;
-#[cfg(feature = "backend")]
 use backend::lower::{function_hash, program_lower};
-#[cfg(feature = "backend")]
 use frontend::diagnostic::{Format, LineIndex, Severity, SourceView, diagnostic_render};
-#[cfg(feature = "backend")]
 use frontend::loader::{self, Layout, Library, Loaded};
-#[cfg(feature = "backend")]
 use frontend::project::Projects;
-#[cfg(feature = "backend")]
 use harness::NotSupported;
-#[cfg(feature = "backend")]
 use harness::jobs::{Executor, SimulatedExecutor};
 use harness::sim::{Platform, ProcessCommand};
 
-#[cfg(feature = "backend")]
 use crate::checkout::SHADER_COMPILER;
 
 const BUDGETS_PATH: &str = "benches/budgets.toml";
 /// The checkout's `lib/`, the last place `loader::library_directory` looks.
-#[cfg(feature = "backend")]
 const LIBRARY_CHECKOUT: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/../../lib");
 /// The clang of the LLVM the compiler links, whatever `PATH` holds.
 pub const CLANG: &str = concat!(env!("LLVM_SYS_231_PREFIX"), "/bin/clang");
@@ -51,7 +39,6 @@ pub enum PlantedBug {
 /// symbol the entry, with `planted` lowered into it when given; an error program's diagnostics as text otherwise. The
 /// jobs run on the `SimulatedExecutor` of the platform's seed, and the objects of several modules are made one by
 /// clang's relocatable link.
-#[cfg(feature = "backend")]
 pub fn object_build(
     platform: &Platform,
     source_path: &Path,
@@ -76,13 +63,11 @@ pub fn object_build(
     process_run(platform, clang, &words, Path::new("."))?.succeeded(clang).map(|_| ())
 }
 
-#[cfg(feature = "backend")]
 fn object_write(platform: &Platform, path: &Path, object: &Object) -> Result<(), String> {
     platform.files.write(path, &object.bytes).map_err(|error| format!("{} does not write: {error}", path.display()))
 }
 
 /// A program loaded and checked without an error.
-#[cfg(feature = "backend")]
 pub struct CheckedProgram {
     pub loaded: Loaded,
     /// Its root file.
@@ -92,7 +77,6 @@ pub struct CheckedProgram {
 }
 
 /// Loads and checks the program at `source_path` on `executor`, or gives its errors in the short form of R-336.
-#[cfg(feature = "backend")]
 pub fn program_load(
     platform: &Platform,
     executor: &dyn Executor,
@@ -125,7 +109,6 @@ pub fn program_load(
 }
 
 /// The objects of the program at `source_path`, one per LLVM module, or its errors in the short form of R-336.
-#[cfg(feature = "backend")]
 fn objects_generate(platform: &Platform, source_path: &Path) -> Result<Vec<Object>, String> {
     let executor = SimulatedExecutor::new(platform.seed);
     let modules = modules_lower(platform, &executor, source_path)?;
@@ -135,7 +118,6 @@ fn objects_generate(platform: &Platform, source_path: &Path) -> Result<Vec<Objec
 
 /// The lowered modules of the program at `source_path`, one per file, checked and lowered on `executor`, or its errors
 /// in the short form of R-336.
-#[cfg(feature = "backend")]
 pub fn modules_lower(
     platform: &Platform,
     executor: &dyn Executor,
