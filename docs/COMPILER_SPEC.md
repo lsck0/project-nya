@@ -2978,7 +2978,7 @@ needs a C and C++ compiler and static LLVM, clang and lld libraries of the pinne
 distribution's shared LLVM does not give. The project's devenv gives them: `devenv.nix` builds LLVM, clang and lld
 23.1.7 from the `llvmorg-23.1.7` release on the nixpkgs revision `devenv.yaml` pins, `devenv.lock` holding its inputs,
 with the shared `libLLVM` and every LLVM, clang and lld component also as a static archive, and exports
-`LLVM_SYS_231_PREFIX`, one prefix holding `bin/llvm-config`, `bin/clang` and the archives. `crates/nya_native/build.rs`, when the
+`LLVM_SYS_231_PREFIX`, with `bin/llvm-config`, `bin/clang` and the archives. `crates/nya_native/build.rs`, when the
 feature of the crate's LLVM parts is on, reads `llvm-config` from that prefix, never from `PATH`, and stops with
 `LLVM_SYS_231_PREFIX unset: enter the devenv, devenv shell` without it and with `LLVM <found> found, 23.1.7 required:
 the devenv's LLVM, PROJECT_SPEC Week 1` on any other version, and `cargo xtask ci` checks it with the tools. Development
