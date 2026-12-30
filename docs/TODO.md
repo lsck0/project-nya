@@ -1028,13 +1028,8 @@ Designer's order of 2026-12-26:
   to PROJECT_SPEC's File system structure, its import rule beside R-403 and R-021, and a Decisions entry; it also
   settles what stays the engine's, since the spec says whatever wraps SDL is the engine's, P12 and P13, and `std/gpu`
   and the GPU device row of the library table (R-406) are the first overlap to decide.
-- [ ] Syntax sugar for a one-line `if` that is a simple guard: `if shown.count == 0 { return; }` carries braces that say
-  nothing. The designer suggests Jai's form, a braceless body after the condition, `if shown.count == 0 return;`
-  (their sketch ended `return _;`, the `_` is theirs to say). There is never an `else` after the shorthand: a guard
-  that needs one takes the braces. Open for the spec before any code: what may stand
-  braceless (one statement, only `return`, `break`, `continue`, or any), how it reads next to a
-  condition that ends in a struct literal, and what the formatter writes. It lands in LANGUAGE_SPEC with a requirement,
-  its tests and a Decisions entry, and the book's chapters and `lib/` follow only when it is accepted.
+- [ ] Syntax sugar for a one-line `if` that is a simple guard: decided on 2026-12-30 with a `:` behind the condition,
+  see Order of work, step 4, where it is being built.
 - [ ] Everything is properly an expression and treated well: `if`, `switch`, blocks, `loop` and the other control forms
   give a value where a value is wanted, in any place an expression may stand (a `let`, an argument, a `return`, the body
   of a braceless guard above), and the checker, the lowering, the interpreter, the formatter and the language server
@@ -1211,6 +1206,8 @@ Tests, gates and tools:
 - A property that applies each edit a diagnostic of an expansion offers and parses again, `tests/properties.rs`.
   `parse_print_parse_equal` over 10,000 seeds of `program_generate`. The `parse` and `format` benches still take one
   hand-made input beside generated ones, and a change of input is a budget change.
+- `[stage.language_server]` stands 9.7% over its budget on `master`, 27,100,379 instructions, and the gate fails at 10%:
+  71,000 are left, so any small rise fails `r378_bench_check_fails_planted_regression`. Find the rise and take it back.
 - `language_server`'s fuzz sessions load a document's program three times, 15 s for a file of `std/`, so it starts from
   `examples/` alone. `cargo xtask fuzz-smoke` keeps what each run found and replays it before it looks at its time, so
   in an old worktree a target meets the kill at 100 s without a fault. It wants a bound.
