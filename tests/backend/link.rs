@@ -690,11 +690,18 @@ impl FileSystem for OvertakenFiles {
 }
 
 /// Another build that comes at any call of this one's fails neither, and an executable that links a library has its
-/// notices whichever of the two came last.
+/// notices whichever of the two came last. Where both link one, `OVERTAKEN_CALLS` counts what is left: the other comes
+/// whole between the renames of this one's notices and of its executable, which then stands beside the other's.
 #[test]
 fn an_overtaken_build_links_and_leaves_the_notices_of_the_other() {
-    for (last, own, other) in [("font", "c", "c"), ("font", "zip", "c"), ("font", "c", "zip"), ("c", "c", "zip")] {
-        let mut at = 0;
+    const OVERTAKEN_CALLS: usize = 2;
+    const ZIP_NOTICES: &[u8] = b"zip's licence\n";
+    // It links zip.
+    const FONT_NOTICES: &[u8] = b"font's licence\n\nzip's licence\n";
+    let builds =
+        [("font", "c", "c"), ("font", "zip", "c"), ("font", "c", "zip"), ("c", "c", "zip"), ("c", "font", "zip")];
+    for (last, own, other) in builds {
+        let (mut at, mut overtaken) = (0, 0);
         loop {
             let platform = archives_simulated();
             library_link(&platform, last).expect("the last build links");
@@ -707,11 +714,15 @@ fn an_overtaken_build_links_and_leaves_the_notices_of_the_other() {
             }
             let executable = platform.files.read(Path::new("/out/bin/main")).expect("an executable stands");
             let notices = platform.files.read(Path::new("/out/bin/main.licenses.txt")).ok();
-            if executable == b"zip" {
-                assert_eq!(notices.as_deref(), Some(&b"zip's licence\n"[..]), "{case}");
+            let is_font = executable == b"font";
+            if is_font && notices.as_deref() == Some(ZIP_NOTICES) {
+                overtaken += 1;
+            } else if executable != b"c" {
+                assert_eq!(notices.as_deref(), Some(if is_font { FONT_NOTICES } else { ZIP_NOTICES }), "{case}");
             }
             at += 1;
         }
+        assert_eq!(overtaken, if own == "font" { OVERTAKEN_CALLS } else { 0 }, "{own} after {last}, {other} beside it");
         assert!(at > 4, "the other build comes at {at} calls alone");
     }
 }

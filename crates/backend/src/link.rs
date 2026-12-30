@@ -415,7 +415,8 @@ fn notices_path(output: &Path) -> PathBuf {
 /// after it, so no executable stands without its own. A rename may report an error after it took effect, so the file it
 /// moved tells whose notices belong there. Another build may do the same meanwhile, so what stands there afterwards is
 /// replaced only where it is what this build expects, `stale`: its own notices after a failed rename, those it found
-/// where it has none, or none where it has some.
+/// where it has none, or none where it has some. Two builds that link different libraries may still leave the executable
+/// of one beside the notices of the other, PROJECT_SPEC, Decisions, 2026-12-30.
 fn executable_place(linked: &OwnFile<'_>, notices: &[u8], output: &Path) -> Result<(), LinkError> {
     let files = &linked.platform.files;
     let own = OwnFile { platform: linked.platform, path: linked.path.with_extension("notices") };
