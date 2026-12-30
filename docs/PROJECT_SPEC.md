@@ -412,11 +412,13 @@ tests/
   backend/lower/enums.rs    generated enums beside their C twins, R-037
   backend/lower/indexing.rs  arrays, slices and ranges through language/core, and the `bounds` trap, R-277
   backend/lower/operands.rs  a template's eager operand beside the same code by hand, R-268
+  backend/lower/scope_parameters.rs  one object for each set of arguments of a scope line, natively, R-229
   backend/lower/twins.rs    floats and vectors beside their C twins, R-042, R-045
   backend/lower/values.rs   `meta.zero`, `meta.default`, `.{}` and `meta.bytes`, natively, R-117, R-331
   frontend/check/allocations.rs  the allocator calls one more of an item adds to a check, R-378
   frontend/check/constants.rs  constants whose value a body gives, R-070
   frontend/check/indexing.rs  arrays, slices and ranges, and the errors of each
+  frontend/check/scope_parameters.rs  the imports that set a scope line's parameters, and the tools, R-229, R-238
   frontend/check/candidates.rs  the functions a use may mean, found once, of one scope or two, R-186, R-222
   frontend/check/attachments.rs  the functions attached to a type: where they are found and refused, R-222
   frontend/check/operator_uses.rs  postfix, index and shift operands that wait, a third scope's attachment, R-116, R-192

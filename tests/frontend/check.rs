@@ -41,6 +41,7 @@ mod operator_uses;
 mod operators;
 mod patterns;
 mod places;
+mod scope_parameters;
 mod scopes;
 mod shaders;
 mod shapes;

@@ -157,6 +157,34 @@ fn twice_rename_answer(platform: &Platform) -> Result<Value, String> {
     transcript.response(renamed).cloned().map_err(str::to_owned)
 }
 
+const RING: &str = "scope ring(slots: u64 = 8) requires slots > 0;\n\npub const total: u64 = slots * 2;\n";
+const RING_URI: &str = "file:///project/ring.nl";
+const RING_IMPORTS: &str = "scope main;
+
+const slots: u64 = 4;
+const small := scope \"ring\"(.{ slots });
+const large := scope \"ring\"(.{ slots = 1024 });
+
+const area := fn() -> u64 {
+    return small.total + large.total;
+};
+";
+
+#[test]
+fn a_scope_line_s_parameter_is_renamed_from_its_file_alone_in_every_import() {
+    let platform = script_platform(&[("main.nl", RING_IMPORTS), ("ring.nl", RING)]);
+    let place = document_place(RING_URI, RING, byte(RING, "(slots: u64", "slots"));
+    let mut script = Script::new();
+    script.open(RING_URI, 1, RING);
+    let renamed = script.rename(place, "places");
+    let transcript = script.run(&platform, Seed(0));
+    transcript.crash_free();
+    let changes = &transcript.result(renamed)["changes"];
+    assert_eq!(edits_apply(RING, &changes[RING_URI]), RING.replace("slots", "places"));
+    let expected = RING_IMPORTS.replace("{ slots }", "{ places = slots }").replace("{ slots = 1024", "{ places = 1024");
+    assert_eq!(edits_apply(RING_IMPORTS, &changes[MAIN_URI]), expected);
+}
+
 fn refusal_of(importer: &str) -> String {
     format!(
         "`{importer}` could use the name and is not read with this file: a `build.nl` beside it makes them one project"

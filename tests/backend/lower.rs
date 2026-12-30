@@ -40,6 +40,7 @@ mod operands;
 mod places;
 mod program;
 mod scalars;
+mod scope_parameters;
 pub mod shader;
 mod twins;
 mod values;

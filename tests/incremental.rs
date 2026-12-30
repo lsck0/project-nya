@@ -846,3 +846,70 @@ fn an_edit_in_a_tag_evaluates_that_tag_alone() {
     assert_eq!(tag_executions("maximum = 1", "maximum = 7"), [1, 1, 2, 1], "the tag and `Square`");
     assert_eq!(tag_executions("maximum = 2", "maximum = 7"), [1, 1, 2, 2], "the tag and `side`");
 }
+
+const RING_PATH: &str = "/project/ring.nl";
+/// Main reaches the scope of `ring.nl` under two sets of arguments, one of them twice.
+const RING_MAIN: &str = "scope main;
+
+const small := scope \"ring\"(.{ slots = 3 });
+const same := scope \"ring\"(.{ slots = 1 + 2 });
+const large := scope \"ring\"(.{ slots = 1024 });
+
+const main := fn() {
+    let sum := small.count() + same.count() + large.count() + small.total;
+};
+";
+const RING: &str = "scope ring(slots: u64 = 8) requires slots > 0;
+
+pub const total: u64 = slots * 2;
+
+pub const count := fn() -> u64 {
+    return slots;
+};
+
+pub const spare := fn() -> u64 {
+    return total;
+};
+";
+const RING_QUERIES: &[&str] = &["file_parse", "import_instance", "declaration_signature", "body_check"];
+
+/// The executions of `RING_QUERIES` when `path` becomes `edited` in the checked program of `RING_MAIN`.
+fn ring_edit(path: &str, edited: &str) -> [usize; 4] {
+    let mut loaded = files_load(&[
+        (MAIN_PATH, RING_MAIN),
+        (RING_PATH, RING),
+        (CORE_PATH, include_str!("../lib/language/core.nl")),
+        ("/toolchain/std/meta.nl", include_str!("../lib/std/meta.nl")),
+    ]);
+    let ask = |database: &Database| assert_eq!(check_diagnostics(database), Vec::<String>::new());
+    ask(&loaded.database);
+    let counts = database_executions_of(RING_QUERIES, || {
+        loaded.database.apply_edit(&[PathBuf::from(path)], vec![SourceText::read(edited.as_bytes().to_vec())]);
+        ask(&loaded.database);
+    });
+    std::array::from_fn(|index| counts[RING_QUERIES[index]])
+}
+
+/// The file as written and its scope under each set of arguments.
+const RING_SCOPES: usize = 3;
+
+#[test]
+fn a_body_edit_in_a_file_with_parameters_checks_that_body_once_for_each_set_of_arguments() {
+    let edited = RING.replacen("return slots;", "return slots + 0;", 1);
+    assert_eq!(ring_edit(RING_PATH, &edited), [1, 0, 0, RING_SCOPES]);
+}
+
+#[test]
+fn an_inserted_line_in_a_file_with_parameters_or_above_its_imports_checks_nothing() {
+    let inserted = RING.replacen("\n\npub const count", "\n\n// A line.\npub const count", 1);
+    assert_eq!(ring_edit(RING_PATH, &inserted), [1, 0, 0, 0]);
+    let inserted = RING_MAIN.replacen("scope main;\n", "scope main;\n\n// A line.\n", 1);
+    assert_eq!(ring_edit(MAIN_PATH, &inserted), [1, 0, 0, 0]);
+}
+
+#[test]
+fn an_import_written_otherwise_with_equal_arguments_checks_no_body_of_the_scope() {
+    let edited = RING_MAIN.replacen("slots = 1 + 2", "slots = 2 + 1", 1);
+    let [parsed, _, _, bodies] = ring_edit(MAIN_PATH, &edited);
+    assert_eq!((parsed, bodies), (1, 1), "the argument's own body alone");
+}
