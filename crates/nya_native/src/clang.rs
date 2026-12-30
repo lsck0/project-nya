@@ -166,11 +166,13 @@ pub struct Enumerator {
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub struct Enum {
     pub symbol: Symbol,
-    /// The integer type clang gives it, `NONE` for one only declared.
-    pub integer: u32,
+    /// The bits of the integer type clang gives it, 0 for one only declared.
+    pub integer_bits: u32,
     pub enumerators_start: u32,
     pub enumerators_count: u32,
     pub is_anonymous: bool,
+    /// Whether its integer type is signed on the target, as `char` may be.
+    pub is_signed: bool,
     /// Whether it names a value past 64 bits, whose row holds 0.
     pub is_wide: bool,
 }

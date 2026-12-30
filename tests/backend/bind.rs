@@ -396,7 +396,7 @@ const EDGES: &[(&str, &[&str], &[&str])] = &[
         &["call: ?c_fn(fn(argument_0: Self) -> c_int) = .none;", "pub const Late := struct {\n    bytes: u8[8] = .{};"],
         &["`Bytes`", "`Late`"],
     ),
-    ("enum Small : char { LOW = -1, NONE = 0 };", &["    LOW = -1;"], &[]),
+    ("enum Small : char { LOW = -1, NONE = 0 };", &["enum open s8 {\n    LOW = -1;"], &[]),
     (
         "enum Wide : unsigned __int128 { ONE = 1, BIG = (unsigned __int128)1 << 100 };\n\
          enum Deep : __int128 { LOW = -((__int128)1 << 64) };\nenum : unsigned __int128 { HUGE = (unsigned __int128)1 << 64 };\n\
@@ -512,17 +512,22 @@ fn r304_no_declaration_is_lost_or_misplaced() {
     }
 }
 
-/// What `clang` tells `-cc1` of a target's `char` and processor.
+/// What `clang` tells `-cc1` of a target's `char`, `long` and processor.
 #[test]
 fn r304_each_target_has_its_own_char() {
     let header = "#define OCTET ((char)200)\n#ifdef __CHAR_UNSIGNED__\n#define UNSIGNED 1\n#endif\n\
-                  #if defined(__ARM_NEON) || defined(__SSE2__)\n#define VECTORS 1\n#endif";
+                  #if defined(__ARM_NEON) || defined(__SSE2__)\n#define VECTORS 1\n#endif\n\
+                  enum Letter : char { FIRST = 97 };\nenum Whole : long { ONE = 1 };";
     for target in &bind_text("characters", header).targets {
         let text: String = target.items.iter().map(|item| target.text_of(item)).collect();
         let is_arm = target.pair.starts_with("aarch64");
         let is_unsigned = (is_arm || target.pair.starts_with("riscv64")) && !target.pair.ends_with("windows");
         let octet = if is_unsigned { "OCTET: c_char = 200;" } else { "OCTET: c_char = -56;" };
         assert!(text.contains(octet) && text.contains("UNSIGNED") == is_unsigned, "{}: {text}", target.pair);
+        let letter = if is_unsigned { "Letter := enum open u8 {" } else { "Letter := enum open s8 {" };
+        let whole =
+            if target.pair.ends_with("windows") { "Whole := enum open s32 {" } else { "Whole := enum open s64 {" };
+        assert!(text.contains(letter) && text.contains(whole), "{}: {text}", target.pair);
         let has_vectors = is_arm || target.pair.starts_with("x86_64");
         assert_eq!(text.contains("VECTORS"), has_vectors, "{}: {text}", target.pair);
     }

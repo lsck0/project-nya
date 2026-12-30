@@ -650,6 +650,20 @@ fn is_signed(kind: TypeKind) -> bool {
     matches!(kind, SignedChar | Short | Int | Long | LongLong | Int128)
 }
 
+/// The integer that backs an enum, `None` for one only declared. It is no C type of the target's, which backs no enum,
+/// and a byte for C's `_Bool`, which is no integer to nya, R-037.
+fn enum_integer(enumeration: &Enum) -> Option<&'static str> {
+    let (signed, unsigned) = match enumeration.integer_bits {
+        8 => ("s8", "u8"),
+        16 => ("s16", "u16"),
+        32 => ("s32", "u32"),
+        64 => ("s64", "u64"),
+        128 => ("s128", "u128"),
+        _ => return None,
+    };
+    Some(if enumeration.is_signed { signed } else { unsigned })
+}
+
 /// An integer's two's complement bits as its literal.
 fn integer_literal(bits: u64, signed: bool) -> String {
     if signed { (bits as i64).to_string() } else { bits.to_string() }
@@ -1163,7 +1177,7 @@ impl<'header> Writer<'header> {
             TypeKind::Enum => {
                 let enumeration = &header.enums[found.first as usize];
                 if enumeration.is_anonymous {
-                    self.integer_fixed(enumeration.integer).map(str::to_owned)
+                    enum_integer(enumeration).map(str::to_owned).ok_or_else(|| "its enum is only declared".to_owned())
                 } else if enumeration.is_wide {
                     Err(WIDE_VALUE_REASON.to_owned())
                 } else {
@@ -1198,21 +1212,6 @@ impl<'header> Writer<'header> {
     /// Whether a record is the one clang's own `va_list` is made of on some targets.
     fn is_argument_list(&self, record: &Record) -> bool {
         record.symbol.file == NONE && self.header.text(record.symbol.name).starts_with("__va_list")
-    }
-
-    /// The fixed integer of an enum's, whose width no target changes.
-    fn integer_fixed(&self, id: u32) -> Result<&'static str, Unbound> {
-        if id == NONE {
-            return Err("its enum is only declared".to_owned());
-        }
-        match self.canonical(id).kind {
-            TypeKind::Int => Ok("s32"),
-            // C's `_Bool` is no integer to nya, R-037, and its values are a byte of 0 or 1.
-            TypeKind::Bool => Ok("u8"),
-            TypeKind::Long => Ok("s64"),
-            TypeKind::UnsignedLong => Ok("u64"),
-            kind => scalar_type(kind).ok_or_else(|| "its enum has no integer type".to_owned()),
-        }
     }
 
     /// C never says whether a pointer may be null, so each may, R-254. `void *` points to bytes, and so does `char *`,
@@ -1465,13 +1464,6 @@ impl<'header> Writer<'header> {
         named.find(|(enumerator, _)| enumerator.value == value).map(|(_, name)| name.as_str())
     }
 
-    /// Whether an enum's values are read as signed; its integer is C's `char`, of either sign, only by its own word.
-    fn enum_is_signed(&self, enumeration: &Enum) -> bool {
-        let kind = self.canonical(enumeration.integer).kind;
-        let has_negative = || self.enumerators(enumeration).iter().any(|row| (row.value as i64) < 0);
-        is_signed(kind) || (kind == TypeKind::Char && has_negative())
-    }
-
     fn enumerators(&self, enumeration: &Enum) -> &'header [clang::Enumerator] {
         &self.header.enumerators[enumeration.enumerators_start as usize..][..enumeration.enumerators_count as usize]
     }
@@ -1480,15 +1472,11 @@ impl<'header> Writer<'header> {
     /// second name of one value is a constant attached to the enum, and an enum without a name is its constants.
     fn enum_write(&mut self, index: usize, enumeration: &Enum) {
         let name = self.enum_names[index].clone();
-        if enumeration.integer == NONE {
+        let Some(integer) = enum_integer(enumeration) else {
             self.name_tell(enumeration.symbol, self.header.text(enumeration.symbol.name), &name);
             return self.opaque_write(enumeration.symbol, &name, ItemKind::Enum);
-        }
-        let signed = self.enum_is_signed(enumeration);
-        let integer = match self.integer_fixed(enumeration.integer) {
-            Ok(integer) => integer,
-            Err(reason) => return self.skip(enumeration.symbol, &name, &reason),
         };
+        let signed = enumeration.is_signed;
         let enumerators = self.enumerators(enumeration);
         if enumeration.is_wide {
             if !enumeration.is_anonymous {
@@ -1748,9 +1736,8 @@ impl<'header> Writer<'header> {
             {
                 return Some((own, format!(".{name}")));
             }
-            let signed = self.enum_is_signed(enumeration);
-            let integer = self.integer_fixed(enumeration.integer).ok()?;
-            return Some((integer.to_owned(), integer_literal(found.bits, signed)));
+            let integer = enum_integer(enumeration)?;
+            return Some((integer.to_owned(), integer_literal(found.bits, enumeration.is_signed)));
         }
         let signed = is_signed(canonical.kind) || (canonical.kind == TypeKind::Char && found.bits as i64 <= 0);
         // `UINT64_C(1)` is a `uint64_t` whichever of C's long types the target's suffix gives it.

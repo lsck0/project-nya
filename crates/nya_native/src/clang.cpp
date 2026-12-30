@@ -745,7 +745,7 @@ private:
         Enum enumeration{};
         enumeration.symbol = symbol_of(tag_name(placed), placed.getLocation());
         enumeration.is_anonymous = enumeration.symbol.name.length == 0;
-        enumeration.integer = NONE;
+
         enumeration.enumerators_start = static_cast<uint32_t>(header.enumerators.size());
         if (complete) {
             for (const auto *enumerator : complete->enumerators()) {
@@ -759,7 +759,9 @@ private:
                 header.enumerators.push_back({header.text_add(enumerator->getName()), bits});
                 enumeration.enumerators_count++;
             }
-            enumeration.integer = type_read(complete->getIntegerType());
+            // An enum over `_Bool` holds a byte in memory, where the type itself says 1 bit of value.
+            enumeration.integer_bits = static_cast<uint32_t>(context->getTypeSize(complete->getIntegerType()));
+            enumeration.is_signed = complete->getIntegerType()->isSignedIntegerType();
         }
         header.enums.push_back(enumeration);
         return row;
