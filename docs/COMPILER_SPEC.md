@@ -171,6 +171,7 @@ so an inserted line leaves every result below it equal and salsa backdates it.
 | import paths     | `import_scope(program, path)`        | the file or directory an import's path names, R-021, cycles allowed, R-024; no query holds the graph | per path, cheap  |
 | directories      | `directory_scopes(directory)`        | the scopes a directory holds by name, R-021, sorted          | per directory    |
 | names bound twice | `scope_diagnostics(file)`           | R-210's errors between a file's names, by declaration, position-free | per file |
+| mistakes of `std`'s names | `name_diagnostics(file, name)`, `outlined_diagnostics(declaration)`, `outlined_duplicate(declaration)` | of an outlined file, the errors of `scope_diagnostics` for one name, what a constant or type has wrong beside its signature, and a second declaration of it, position-free, asked only for a name that an earlier search found clean | per name, then per declaration |
 | file precedence  | `file_precedence(file)`              | the file's group literals and operators' `@precedence`, syntax only | per file  |
 | precedence       | `precedence_table(program)`          | the graph of groups and each symbol's group                  | whole, cheap     |
 | precedence of a copy | `precedence_part(program, operators)` | the part of that table that a copy's operators name, nothing where one is undeclared | per set of operators |

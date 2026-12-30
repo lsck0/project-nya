@@ -457,7 +457,8 @@ pub fn declaration_name(db: &dyn salsa::Database, declaration: Declaration) -> &
 #[derive(Debug, Default)]
 struct NamesNoted {
     keys: BTreeSet<(u32, u64)>,
-    /// Those that have no mistake, which no edit of the project brings one.
+    /// Those in which the last search found no mistake. An edit of the project may still bring one, where a file of it
+    /// takes the symbol of a type's member, R-025, so each is asked again.
     clean: BTreeSet<(u32, u64)>,
 }
 
@@ -2649,6 +2650,8 @@ impl Database {
             let checked = self.names_check(file, &outline, keys);
             if checked.is_whole && checked.diagnostics.is_empty() {
                 names_noted(self).clean.extend(keys);
+            } else {
+                names_noted(self).clean.retain(|name| !keys.contains(name));
             }
             mistakes.insert(id, checked.diagnostics);
         }
@@ -3655,13 +3658,11 @@ impl Database {
         }
         let written: Vec<SourceFile> = changed_files.iter().map(|&(file, ..)| file).collect();
         self.precedence_refresh(&written);
-        // An edit of the project may take the last use of a noted name and gives a clean one no mistake.
+        // An edit may take the last use of a noted name, which matters once that name has a mistake.
         let mut edited = written.iter().chain(&added).peekable();
-        if edited.peek().is_some() {
-            let is_std_edited = edited.any(|&file| check::file_is_std(self, file));
-            if is_std_edited || names_noted(self).is_doubted() {
-                self.names_round_begin();
-            }
+        let is_noted = edited.peek().is_some() && !names_noted(self).keys.is_empty();
+        if is_noted && (names_noted(self).is_doubted() || edited.any(|&file| check::std_may_mistake(self, file))) {
+            self.names_round_begin();
         }
         let mut changed = Vec::new();
         for (file, _, before) in changed_files {

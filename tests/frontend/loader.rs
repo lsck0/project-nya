@@ -2441,29 +2441,39 @@ fn a_program_followed_again_equals_a_fresh_load() {
 }
 
 /// What the names of an outlined file have wrong is kept between edits, so an edit of each thing it is found from leaves
-/// what a fresh load finds: the type a name holds, a declaration of the same name, one of the project that takes the
-/// symbol of one, and the prelude. The root's scope path is that of `std/parts`' `Point`, R-025.
+/// what a fresh load finds. An edit of `std/`, of the prelude or of the root, whose scope path is that of `std/parts`'
+/// `Point`, R-025, forgets which names were clean. One of `held.nl` does not, so its cases alone reach a kept
+/// answer: a field's wrong default that of `outlined_diagnostics`, two functions of one signature that of `outlined_duplicate`, and a
+/// function that takes the symbol of a member that of `name_diagnostics`.
 #[test]
 fn names_of_std_kept_between_edits_equal_a_fresh_load() {
     const PARTS: &str = "/toolchain/std/parts.nl";
     const INNER: &str = "/toolchain/std/inner.nl";
     const PRELUDE: &str = "/toolchain/language/core.nl";
     const ROOT: &str = "/project/std.parts.Point.nl";
-    let parts = "scope parts;\nconst inner := scope \"std/inner\";\npub const Point := struct { held: inner.Inner; };\n\
+    const HELD: &str = "/project/held.nl";
+    let parts = "scope parts;\nconst inner := scope \"std/inner\";\nconst held := scope \"held\";\npub const Point := struct { held: inner.Inner; };\n\
                  pub const Point.area := fn(point: *Point) -> u8 { return 1; };\n\
+                 pub const Point.size := fn(point: *Point, count: u16) -> u8 { return 1; };\n\
+                 pub const Box := struct { held: held.Held; count: u8 = held.START; };\n\
+                 pub const read := fn(value: *held.Held) -> u8 { return 1; };\n\
+                 pub const read := fn(count: *u16) -> u8 { return 2; };\n\
                  pub const grown := fn(count: u8) -> u8 { return count; };\n";
+    let held = "scope held;\nconst parts := scope \"std/parts\";\npub const Held := struct { count: u8; };\n\
+                pub const Count := u8;\npub const START := 1;\n";
     let inner = "scope inner;\nconst parts := scope \"std/parts\";\npub const Inner := struct { count: u8; };\n";
     let root = |number: usize| {
         format!(
-            "scope main;\nconst parts := scope \"std/parts\";\npub const f := fn(point: *parts.Point) -> u8 {{\n    \
-             return parts.grown({number}) + point.area();\n}};\n"
+            "scope main;\nconst parts := scope \"std/parts\";\nconst held := scope \"held\";\n\
+             pub const size := fn(point: *parts.Point, count: held.Count) -> u8 {{ return 2; }};\npub const f := fn(point: *parts.Point, box: *parts.Box) -> u8 {{\n    \
+             return parts.grown({number}) + point.area() + point.size(1) + parts.read(&box.held);\n}};\n"
         )
     };
     let platform = platform_with_std(Seed(0));
     let write = |path: &str, text: &str| {
         platform.files.write(Path::new(path), text.as_bytes()).expect("the simulated file system writes");
     };
-    for (path, text) in [(PARTS, parts), (INNER, inner), (ROOT, &root(0))] {
+    for (path, text) in [(PARTS, parts), (INNER, inner), (HELD, held), (ROOT, &root(0))] {
         write(path, text);
     }
     let prelude = platform.files.read(Path::new(PRELUDE)).expect("the simulated file system reads");
@@ -2503,6 +2513,10 @@ fn names_of_std_kept_between_edits_equal_a_fresh_load() {
         (Code::NameTaken, PARTS, parts, format!("{parts}{grown}\n")),
         (Code::NameTaken, PARTS, parts, format!("{parts}{point}")),
         (Code::SymbolTaken, ROOT, &root(3), format!("{}{area}", root(3))),
+        (Code::NeedsItself, HELD, held, held.replace("count: u8", "count: parts.Box")),
+        (Code::NameTaken, HELD, held, held.replace("struct { count: u8; }", "u16")),
+        (Code::TypeMismatch, HELD, held, held.replace("START := 1", "START := \"one\"")),
+        (Code::SymbolTaken, HELD, held, held.replace("Count := u8", "Count := u16")),
         (Code::NameTaken, PRELUDE, &prelude, format!("{prelude}\n{point}")),
     ] {
         for number in 1..4 {
@@ -2513,6 +2527,9 @@ fn names_of_std_kept_between_edits_equal_a_fresh_load() {
         assert_eq!(found, shown(&load_fresh()), "{broken}");
         assert_eq!(edit(path, whole), shown(&load_fresh()), "after {broken}");
     }
+    // One edit gives a name of `std` a mistake and takes the program's last use of it.
+    let unused = format!("{}{area}", root(5).replace(" + point.area()", ""));
+    assert_eq!(edit(ROOT, &unused), shown(&load_fresh()), "{unused}");
 }
 
 #[test]

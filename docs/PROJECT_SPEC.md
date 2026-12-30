@@ -11479,10 +11479,13 @@ Requirement ids point to where the rule lives now.
 - 2026-12-30, the mistakes of a name of an outlined file are queries of their own, decided by the agent under the
   principles of R-312 and COMPILER_SPEC, Salsa: `name_diagnostics` by file and name, `outlined_diagnostics` and
   `outlined_duplicate` by declaration. The language server found them again for every name after each edit, though no
-  edit of a body in the project changes what they read, which was an eighth of the row `language_server`. They are
-  asked for a name that an earlier search found clean, and the first search runs what they run, since a command
-  searches once and would only pay for the memos. Rejected: to pass over the names that were clean before, since a file
-  of the project may take the symbol of one; and one query for the whole file, since a refused shader is reported by
-  what the program reaches, which stands outside salsa. For them `component.queries` is raised from 3,637 to 3,670
-  lines and `component.linking` lowered from 11,118 to 11,085, the total unchanged, as COMPILER_SPEC, Line budgets,
-  allows; linking measures 868 and has the most room.
+  edit of a body in the project changes what they read: 3.12 of the 26.73 million instructions that the row
+  `language_server` then measured. They are asked for a name that an earlier search found clean, and the first search
+  runs what they run, since a command searches once and would only pay for the memos. Rejected: to pass over the names
+  that were clean before, since a file of the project may take the symbol of one; and one query for the whole file,
+  since a refused shader is reported by what the program reaches, which stands outside salsa. For them
+  `component.queries` is raised from 3,637 to 3,670 lines and `component.linking` lowered from 11,118 to 11,085, the
+  total unchanged, as COMPILER_SPEC, Line budgets, allows; linking measures 868 and has the most room. A name in which
+  the search after an edit finds a mistake is no longer held clean, and an edit of a project file whose scope path
+  stands below that of `std` forgets what was held, since it may take the symbol of a member and the last use of its
+  name at once: the server then reported a mistake of a name that the program no longer read.

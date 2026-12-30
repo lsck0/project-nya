@@ -166,6 +166,14 @@ pub fn file_is_std(db: Db<'_>, file: SourceFile) -> bool {
     layout(db).library.is_std(file.path(db))
 }
 
+/// Whether an edit of the file may give a name of `std` a mistake: it is one of the toolchain's, or its scope path stands
+/// below that of `std`, so that a declaration of it may take the symbol of a type's member there, R-025.
+pub(crate) fn std_may_mistake(db: Db<'_>, file: SourceFile) -> bool {
+    let path = file.path(db);
+    let below = path.strip_prefix(&layout(db).project).map_or(&[][..], |below| below.as_os_str().as_encoded_bytes());
+    file_is_std(db, file) || below.starts_with(b"std.") || below.starts_with(b"std/")
+}
+
 /// Whether a file is the binding of a shipped C library, R-403.
 pub(crate) fn file_is_binding(db: Db<'_>, file: SourceFile) -> bool {
     layout(db).library.is_binding(file.path(db))
