@@ -155,6 +155,47 @@ const both := fn(first: *same.Ring, second: *given.Ring, third: *Ring, other: *l
     assert_eq!(errors(RING_SOURCE, main), [expected]);
 }
 
+/// The padding of a name, R-122, is no part of a parameter, wherever it stands: each program has one scope of 3 slots,
+/// under the arguments that the message names.
+#[test]
+fn a_padded_name_of_a_parameter_is_the_joined_one() {
+    const PADDED: &str = "slot\\   _count";
+    const JOINED: &str = "slot_count";
+    let main_of = |given: &str, also: &str| {
+        format!(
+            "const {also}: u64 = 3;
+const first := scope \"ring\"(.{{ {given} = 3 }});
+const second := scope \"ring\"(.{{ {also} }});
+const other := scope \"ring\"(.{{ {also} = 4 }});
+const take := fn(ring: *first.Ring) -> u64 {{ return ring.{given}; }};
+const both := fn(same: *second.Ring, refused: *other.Ring) {{
+    let known := take(same);
+    let wrong := take(refused);
+}};
+"
+        )
+    };
+    for [declared, read, given, also] in [
+        [PADDED, JOINED, JOINED, PADDED],
+        [JOINED, PADDED, PADDED, JOINED],
+        [PADDED, PADDED, JOINED, JOINED],
+        [JOINED, JOINED, PADDED, PADDED],
+    ] {
+        let ring = format!(
+            "scope ring({declared}: u64 = 8) requires {read} > 0;
+pub const Ring := struct {{ {declared}: u64 = {read}; items: u8[{read}] = .{{}}; }};
+"
+        );
+        let main = main_of(given, also);
+        let expected = "main.nl:9: expected `*ring(slot_count = 3).Ring`, found `*ring(slot_count = 4).Ring`";
+        assert_eq!(errors(&ring, &main), [expected], "{ring}{main}");
+        let files = [(MAIN, format!("scope main;\n{main}")), (RING, ring)];
+        let loaded = program(&files.each_ref().map(|(path, text)| (*path, text.as_str())));
+        loaded.database.files().iter().for_each(|&file| drop(loaded.database.file_check_diagnostics(file)));
+        assert_eq!(loaded.database.scopes_made(), 2, "one scope of 3 slots and one of 4");
+    }
+}
+
 #[test]
 fn a_parameter_of_any_integer_type_counts_an_array() {
     let ring = "scope ring(slots: s32 = 4);\n\npub const Ring := struct {\n    items: u8[slots] = .{};\n};\n";
@@ -667,6 +708,24 @@ fn a_rename_of_a_parameter_changes_the_scope_line_its_uses_and_each_import() {
         let after = renamed(Spot { path, context, inside: "slots" }, "places");
         assert_eq!(after, [expected_main.clone(), expected_ring.clone()], "started at `{context}`");
     }
+}
+
+#[test]
+fn a_rename_of_a_padded_parameter_writes_the_new_name_plain_at_each_import() {
+    let ring = "scope ring(slot\\  _count: u64 = 8);\npub const total: u64 = slot_count;\n";
+    let main = "scope main;\nconst ring := scope \"ring\"(.{ slot\\ _count = 3 });\nconst read := ring.total;\n";
+    let loaded = program(&[(MAIN, main), (RING, ring)]);
+    let (file, offset) = place(&loaded, Spot { path: RING, context: "u64 = slot_count", inside: "slot_count" });
+    let found = name_renamable(&loaded.database, file, offset).expect("it is not refused").expect("a name stands");
+    let replacements = rename_replacements(&loaded.database, &found, "places").expect("it is not refused");
+    let written = |place: &Replacement| {
+        let text = if loaded.database.path(place.location.file) == Path::new(RING) { ring } else { main };
+        text[place.location.start as usize..place.location.end as usize].to_owned()
+    };
+    let mut found: Vec<String> = replacements.iter().map(written).collect();
+    found.sort();
+    assert_eq!(found, ["slot\\  _count", "slot\\ _count", "slot_count"]);
+    assert!(replacements.iter().all(|replacement| replacement.text == "places"), "each is written plain");
 }
 
 #[test]
