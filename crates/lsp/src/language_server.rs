@@ -1199,9 +1199,11 @@ impl LanguageServer {
     /// of it is, R-442: a program of its project, or the one it is the root of where it stands alone. What imports it
     /// from elsewhere has no say.
     fn answers_for(&self, program: &Program, path: &Path) -> bool {
-        if !program.holds(path) {
-            return false;
-        }
+        program.holds(path) && self.is_answered_by(program, path)
+    }
+
+    /// `answers_for` of a file that `program` holds.
+    fn is_answered_by(&self, program: &Program, path: &Path) -> bool {
         let Some(place) = self.file_places.get(path) else { return true };
         if !place.is_in_project {
             return program.root == path;
@@ -1254,7 +1256,7 @@ impl LanguageServer {
             let mut documents_outlined = Vec::new();
             for path in program.files() {
                 let is_skipped = self.documents_skipped.contains_key(&path);
-                if is_skipped || checked.contains_key(&path) || !self.answers_for(program, &path) {
+                if is_skipped || checked.contains_key(&path) || !self.is_answered_by(program, &path) {
                     continue;
                 }
                 let earlier = before.remove(&path);

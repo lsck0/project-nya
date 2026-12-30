@@ -393,8 +393,10 @@ pub fn uri_path(uri: &Uri) -> Option<PathBuf> {
 
 /// The `file` URI of an absolute path, every byte outside RFC 3986's unreserved set and `/` percent encoded.
 pub fn path_uri(path: &Path) -> Option<Uri> {
-    let mut text = FILE_SCHEME.to_owned();
-    for byte in path.to_string_lossy().bytes() {
+    let path = path.to_string_lossy();
+    let mut text = String::with_capacity(FILE_SCHEME.len() + path.len());
+    text.push_str(FILE_SCHEME);
+    for byte in path.bytes() {
         if byte.is_ascii_alphanumeric() || b"-._~/".contains(&byte) {
             text.push(char::from(byte));
         } else {
