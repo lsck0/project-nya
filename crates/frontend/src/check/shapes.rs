@@ -423,6 +423,7 @@ pub(crate) struct StatedConstant {
     pub name: NameId,
     pub stated: Type,
 }
+const _: () = assert!(size_of::<StatedConstant>() == 8);
 
 /// `shape_constant_types`' body: the constants of the shape and of those it includes, sorted by name, R-223. The type
 /// that the shape itself states goes before that of one it includes.
