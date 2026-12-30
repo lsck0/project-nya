@@ -47,8 +47,9 @@ fn an_operand_that_never_returns_ends_the_path_before_the_row_that_takes_it() {
                         const called := fn() -> s32 {\n    return pick(1, exit(42));\n};\n\n\
                         const added := fn() -> s32 {\n    return 1 + pick(exit(42), 2);\n};\n\n\
                         const field := fn() -> s32 {\n    return same(exit(42)).left;\n};\n\n\
-                        const bound := fn() -> s32 {\n    let left: s32 = exit(42);\n    return left;\n};\n";
-    for name in ["called", "added", "field", "bound"] {
+                        const bound := fn() -> s32 {\n    let left: s32 = exit(42);\n    return left;\n};\n\n\
+                        const packed := fn() -> s32 {\n    let bits := b1[2].{ true, exit(42) };\n    return 7;\n};\n";
+    for name in ["called", "added", "field", "bound", "packed"] {
         let source = exiting(declarations, &format!("    exit({name}());\n"));
         let module = program_module(&database_with(source.as_bytes()), &format!("lower_ended_{name}"));
         assert_eq!(module_verify(&module), Ok(()), "{name}");

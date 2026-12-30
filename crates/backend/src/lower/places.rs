@@ -348,8 +348,9 @@ impl Lowerer<'_, '_> {
     fn bits_make(&mut self, storage: Type, items: &[u32]) -> Option<Value> {
         let word_type = Type::class(Class::U64);
         let values: Option<Vec<Value>> = items.iter().map(|&item| self.expression(item)).collect();
+        let values = values?;
         let slot = self.builder.local(storage);
-        for (index, bits) in values?.chunks(64).enumerate() {
+        for (index, bits) in values.chunks(64).enumerate() {
             let mut word = self.builder.integer(Class::U64, 0);
             for (position, &bit) in bits.iter().enumerate() {
                 let bit = self.builder.unary(Opcode::Convert, word_type, bit);
