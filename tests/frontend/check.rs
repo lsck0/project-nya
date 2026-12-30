@@ -49,6 +49,7 @@ mod show;
 mod signatures;
 mod slices;
 mod tags;
+mod tail_calls;
 mod tuples;
 mod types;
 mod union_conversions;

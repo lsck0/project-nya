@@ -203,6 +203,7 @@ crates/
     check/shifts.rs         the shifts over scalars and vectors, and `1 << n` waiting for its place's type, R-116
     check/literals.rs       struct, union and storage literals, field defaults and the `meta` primitives a body calls
     check/slices.rs         a list where a slice is wanted, the constant without a name it is, R-280
+    check/tail_calls.rs     the calls of a function to itself that may take its frame, R-390
     check/tuples.rs         tuples, R-213: the literal, `let` patterns and conversions part by part, R-279
     check/embed.rs          `file.embed`: the bytes the loader read as a slice, and what is refused, R-105
     check/values.rs         a type's zero and default, and a value's bytes, R-117, R-331
@@ -11447,3 +11448,8 @@ Requirement ids point to where the rule lives now.
 - 2026-12-30, the prefix `__nya_`, decided by the agent under the principles of R-057 and R-337: codegen names its own
   functions under it, so a `@c_import` of such a symbol is the error a `llvm.` one is, `N0013`. Rejected: to rename what
   codegen makes where a program takes the name, since the runtime's own symbols would differ by program.
+- 2026-12-30, which self calls take the frame, decided by the agent under the principles of R-390 (every build mode and
+  executor uses the same stack): one function reads the checked rows of the arguments, and its answer stands in the
+  `FunctionInput` that the interpreter and the lowering both read, where each had to decide for itself. What a waiting
+  `defer` holds back is asked by each at the `return`. COMPILER_SPEC, LLVM, says so. Rejected: a list in `CheckedBody`,
+  since a body that a test writes from rows would lack it.

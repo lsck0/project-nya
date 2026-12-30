@@ -8,6 +8,7 @@ use super::function_values::is_adapter_instance;
 use super::generics::{Members, environment_parameter, instance_function, members_of};
 use super::operators::{is_operator_name, operator_form, operator_key, operator_word};
 use super::signatures::{name_written, prelude_operator_read};
+use super::tail_calls::self_tail_calls_find;
 use super::{
     CheckedBody, Db, Expression, FunctionSignature, Implementation, Owner, SampledTexture, ShaderMark, ShaderSignature,
     ShaderStage, Signature, SignatureKind, Statement, Type, TypeKey, TypeList, constant_type, file_broken, file_is_std,
@@ -96,7 +97,8 @@ const _: () = assert!(size_of::<Conversion>() == 8);
 
 /// What the lowering reads for one function, position-free: its stable symbol, the shapes of its result and of each
 /// expression, place and local, its checked body, each callee by the body's callee index, and the layout of every
-/// aggregate it touches, one after the aggregates it holds.
+/// aggregate it touches, one after the aggregates it holds. For R-390 it lists in order `self_tail_calls`, the calls of
+/// the function itself in a `return` that take its frame where no `defer` waits.
 #[derive(Clone, PartialEq, Eq, Debug)]
 pub struct FunctionInput {
     pub symbol: String,
@@ -119,6 +121,7 @@ pub struct FunctionInput {
     /// The shape of what each `Element` and `Dangling` row's pointer points to, by its expression, in order.
     pub pointees: Vec<(u32, Shape)>,
     pub callees: Vec<CalleeInput>,
+    pub self_tail_calls: Vec<u32>,
     /// The value of each callee that is a constant with bytes, by its index among them, in order; empty in the
     /// interpreter's input, which asks for a constant's value where it reads it.
     pub constants: Vec<(u32, Arc<ConstantData>)>,
@@ -143,6 +146,15 @@ impl FunctionInput {
             Ok(at) => &self.constants[at].1,
             Err(_) => panic!("a lowered function has the value of every constant it names"),
         }
+    }
+
+    /// The arguments of an expression that is one of `self_tail_calls`.
+    pub fn self_tail_call_arguments(&self, expression: u32) -> Option<[u32; 2]> {
+        self.self_tail_calls.binary_search(&expression).ok()?;
+        let Expression::Call { arguments, .. } = self.body.expressions[expression as usize] else {
+            panic!("only a call takes its caller's frame")
+        };
+        Some(arguments)
     }
 
     /// The input of the callee at this index where its body stands in the place of its call.
@@ -587,6 +599,7 @@ fn function_shape(
         locals,
         pointees,
         callees,
+        self_tail_calls: self_tail_calls_find(&body, instance),
         constants: Vec::new(),
         inlined: Vec::new(),
         aggregates: std::mem::take(&mut shapes.aggregates),
@@ -665,7 +678,7 @@ pub struct ShaderFunction {
     pub input: FunctionInput,
     pub structs: Vec<StructNames>,
 }
-const _: () = assert!(size_of::<ShaderFunction>() == 392);
+const _: () = assert!(size_of::<ShaderFunction>() == 416);
 
 #[derive(Clone, PartialEq, Eq, Debug)]
 pub struct StructNames {
@@ -1018,7 +1031,7 @@ pub struct SharedImport {
     pub is_variadic: bool,
     pub signature: FunctionInput,
 }
-const _: () = assert!(size_of::<SharedImport>() == 368);
+const _: () = assert!(size_of::<SharedImport>() == 392);
 
 /// Those of `declarations` that import a C function to which another of them gives another nya type, R-057, the imports
 /// of one function side by side and in the order of `place_find`, where each stands in the program.
@@ -1092,6 +1105,7 @@ fn shared_import_read(db: Db<'_>, declaration: Declaration, symbol: &str) -> Opt
         locals: Vec::new(),
         pointees: Vec::new(),
         callees: Vec::new(),
+        self_tail_calls: Vec::new(),
         constants: Vec::new(),
         inlined: Vec::new(),
         aggregates: shapes.aggregates,

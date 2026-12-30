@@ -73,6 +73,7 @@ mod show;
 mod signatures;
 mod slices;
 mod tags;
+mod tail_calls;
 mod tuples;
 mod types;
 mod union_conversions;
@@ -1003,6 +1004,18 @@ impl CheckedBody {
     /// The argument list of a call or intrinsic.
     pub fn list(&self, range: [u32; 2]) -> &[u32] {
         self.arguments.get(range[0] as usize..range[1] as usize).unwrap_or_default()
+    }
+
+    /// The local, constant or value a place is a part of, or the pointee it is a part of.
+    pub(crate) fn place_root(&self, mut place: u32) -> Place {
+        loop {
+            match self.places[place as usize] {
+                Place::Field { place: object, .. }
+                | Place::Lane { place: object, .. }
+                | Place::Swizzle { place: object, .. } => place = object,
+                root => return root,
+            }
+        }
     }
 
     /// What a value that a pattern matches is told by itself, its bits, its truth or its variant's index; `None` for a

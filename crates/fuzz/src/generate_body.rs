@@ -222,7 +222,7 @@ impl<'database> Written<'database> {
     /// Gives a declared function this body in place of its own.
     pub fn write(&mut self, instance: Instance, body: CheckedBody) {
         let input = function_input_of(self.database, instance, Arc::new(body)).expect("the body is a function's");
-        self.functions.push((instance, Arc::new(bytecode_build(self.database, instance, &input))));
+        self.functions.push((instance, Arc::new(bytecode_build(self.database, &input))));
     }
 
     pub fn bytecode(&self, instance: Instance) -> Option<&Bytecode> {

@@ -483,15 +483,8 @@ impl BodyChecker<'_> {
     }
 
     /// The local, constant or value a place is a part of, or the pointee it is a part of.
-    pub(super) fn place_root(&self, mut place: u32) -> Place {
-        loop {
-            match self.body.places[place as usize] {
-                Place::Field { place: object, .. }
-                | Place::Lane { place: object, .. }
-                | Place::Swizzle { place: object, .. } => place = object,
-                root => return root,
-            }
-        }
+    pub(super) fn place_root(&self, place: u32) -> Place {
+        self.body.place_root(place)
     }
 
     /// Whether a place is a vector's lane, a swizzle or a matrix's column, which are written and have no address,

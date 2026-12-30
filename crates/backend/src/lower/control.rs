@@ -182,6 +182,9 @@ impl Lowerer<'_, '_> {
                 }
             }
             Statement::Return(Some(value)) => {
+                if self.self_tail_call(value) {
+                    return;
+                }
                 if let Some(value) = self.expression(value)
                     && let Some(failed) = self.failure(value)
                     && self.cleanups_run(0, failed)

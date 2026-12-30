@@ -356,17 +356,14 @@ struct Open {
 struct Contents {
     /// A block, so statements that may write a local.
     statements: bool,
-    /// A pointer to a local or a held value of the function.
-    addresses: bool,
     /// A call, which may write what a pointer reaches.
     calls: bool,
 }
 
-const _: () = assert!(size_of::<Contents>() == 3);
+const _: () = assert!(size_of::<Contents>() == 2);
 
 struct Compiler<'input> {
     db: Db<'input>,
-    instance: Instance,
     input: &'input FunctionInput,
     body: &'input CheckedBody,
     bytecode: Bytecode,
@@ -391,11 +388,10 @@ struct Compiler<'input> {
 }
 
 /// The bytecode of a function whose body checked clean.
-pub fn bytecode_build(db: Db<'_>, instance: Instance, input: &FunctionInput) -> Bytecode {
+pub fn bytecode_build(db: Db<'_>, input: &FunctionInput) -> Bytecode {
     let body = input.body.as_ref();
     let mut compiler = Compiler {
         db,
-        instance,
         input,
         body,
         bytecode: Bytecode {
@@ -460,13 +456,7 @@ impl ContentsFinder<'_> {
             | Expression::Dangling
             | Expression::Zero
             | Expression::Trap { .. } => {}
-            Expression::Read(place) => {
-                self.add_place(&mut found, place);
-            }
-            Expression::Address(place) => {
-                let root = self.add_place(&mut found, place);
-                found.addresses |= !matches!(root, Place::Pointee(_) | Place::Constant(_) | Place::Named(_));
-            }
+            Expression::Read(place) | Expression::Address(place) => self.add_place(&mut found, place),
             Expression::Struct { fields } => {
                 body.list(fields).as_chunks().0.iter().for_each(|&[_, value]| self.add_operand(&mut found, value));
             }
@@ -525,12 +515,11 @@ impl ContentsFinder<'_> {
     fn add_operand(&mut self, found: &mut Contents, operand: u32) {
         let operand = self.expression_contents(operand);
         found.statements |= operand.statements;
-        found.addresses |= operand.addresses;
         found.calls |= operand.calls;
     }
 
-    /// Adds what a place's operands hold and gives the place its chain of parts begins at.
-    fn add_place(&mut self, found: &mut Contents, mut place: u32) -> Place {
+    /// Adds what a place's operands hold.
+    fn add_place(&mut self, found: &mut Contents, mut place: u32) {
         let body = self.body;
         while let Some(outer) = place_outer(body, place) {
             if let Place::Lane { index, .. } = body.places[place as usize] {
@@ -542,7 +531,6 @@ impl ContentsFinder<'_> {
         if let Place::Pointee(operand) | Place::Value(operand) = root {
             self.add_operand(found, operand);
         }
-        root
     }
 
     fn add_block(&mut self, found: &mut Contents, block: u32) {
@@ -573,14 +561,6 @@ fn place_outer(body: &CheckedBody, place: u32) -> Option<u32> {
         Place::Field { place, .. } | Place::Lane { place, .. } | Place::Swizzle { place, .. } => Some(place),
         _ => None,
     }
-}
-
-/// The place a chain of parts begins at.
-fn place_root(body: &CheckedBody, mut place: u32) -> Place {
-    while let Some(outer) = place_outer(body, place) {
-        place = outer;
-    }
-    body.places[place as usize]
 }
 
 impl Compiler<'_> {
@@ -1031,20 +1011,13 @@ impl Compiler<'_> {
         self.owned = owned;
     }
 
-    /// Compiles a call of the function itself that is a `return`'s operand as one in this frame's place, R-390, unless
-    /// an argument holds a pointer to what the frame ends.
+    /// Compiles a `return`'s operand that calls the function itself as a call in this frame's place, R-390, where the
+    /// input says that it may be one.
     fn tail_call(&mut self, value: u32) -> bool {
-        let Expression::Call { callee, arguments } = self.body.expressions[value as usize] else { return false };
-        let arguments = self.body.list(arguments);
-        if self.body.callees[callee as usize] != self.instance
-            || self.input.conversions[value as usize] != Conversion::Same
-            || arguments.iter().any(|&argument| self.contents[argument as usize].addresses)
-        {
-            return false;
-        }
+        let Some(arguments) = self.input.self_tail_call_arguments(value) else { return false };
         let owned = self.owned;
         let outer = self.site_enter(value);
-        let window = self.arguments(arguments);
+        let window = self.arguments(self.body.list(arguments));
         self.emit_plain(Opcode::TailCall, window, owned, 0);
         self.site = outer;
         self.owned = owned;
@@ -1253,7 +1226,7 @@ impl Compiler<'_> {
                         Place::Local(local) => self.body.locals[local as usize].mutable,
                         _ => false,
                     };
-                    let kept = guarded && written(place_root(self.body, place));
+                    let kept = guarded && written(self.body.place_root(place));
                     if let (Location::Register(register), false) = (self.place_direct(place), kept) {
                         return register;
                     }
@@ -1750,7 +1723,7 @@ impl Compiler<'_> {
 
     /// Whether an operand after another may write what that one read.
     fn may_write(&self, operand: u32) -> bool {
-        let Contents { statements, calls, .. } = self.contents[operand as usize];
+        let Contents { statements, calls } = self.contents[operand as usize];
         statements || calls
     }
 

@@ -1089,9 +1089,9 @@ fn a_type_past_the_largest_size_is_one_error_at_the_first_declaration_that_passe
 fn a_frame_past_the_largest_is_one_error_at_its_function() {
     for function in [
         "const f := fn(value: T28) -> T28 {\n    let mut held := value;\n    return held;\n};\n",
-        "const f := fn(value: *T28) -> T28 {\n    return f(value);\n};\n",
+        "const f := fn(value: *T28) -> T28 {\n    let held := f(value);\n    return held;\n};\n",
         "const f := fn(value: T26) {\n    let mut first := value;\n    let mut second := value;\n    first = second;\n};\n",
-        "const f := fn(value: *T28) -> T28 {\n    return f(value);\n};\nconst waits := fn() {\n    let x := 1 + 2;\n};\n",
+        "const f := fn(value: *T28) -> T28 {\n    let held := f(value);\n    return held;\n};\nconst waits := fn() {\n    let x := 1 + 2;\n};\n",
     ] {
         let source = format!("{}{function}\nconst main := fn() {{ }};\n", doubling_structs(29));
         for command in ["check", "run"] {
@@ -1112,11 +1112,16 @@ fn a_frame_past_the_largest_is_one_error_at_its_function() {
     }
     let small = format!(
         "{}const f := fn(value: *T28, held: T25) -> *T28 {{\n    let mut kept := held;\n    return value;\n}};\n\
-         const passed := fn(value: T28) -> T28 {{\n    return value;\n}};\n",
+         const passed := fn(value: T28) -> T28 {{\n    return value;\n}};\n\
+         const taken := fn(value: *T28) -> T28 {{\n    return taken(value);\n}};\n",
         doubling_structs(29)
     );
     let (_, code, diagnostics) = check_run(&platform_with_std(Seed(0)), small.as_bytes());
-    assert_eq!((code, diagnostics.len()), (0, 0), "a pointer to T28 and 2^29 bytes fit: {diagnostics:?}");
+    assert_eq!(
+        (code, diagnostics.len()),
+        (0, 0),
+        "a pointer to T28, 2^29 bytes and a call that takes the frame fit: {diagnostics:?}"
+    );
 }
 
 #[test]

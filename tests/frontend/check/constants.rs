@@ -585,6 +585,18 @@ fn a_constant_within_a_constant_is_no_cycle() {
     assert_eq!((code, codes_and_lines(&diagnostics)), (1, vec![(Code::NameUnknown.to_string(), 19)]));
 }
 
+/// A constant needs no body of a function that only a `defer` of its value names, where the constant never runs it.
+#[test]
+fn a_constant_that_a_deferred_function_reads_is_no_cycle() {
+    let (code, diagnostics) = rest_run(
+        "const COUNT := size(false);\n\
+         const cleanup := fn(value: u64) { let scratch: u8[COUNT] = u8[4].{ 1, 2, 3, 4 }; };\n\
+         const size := fn(run: b8) -> u64 { if run { defer cleanup(1); return 1; } return 4; };\n\
+         const main := fn() { cleanup(2); size(true); };",
+    );
+    assert_eq!((code, codes_and_lines(&diagnostics)), (0, vec![]));
+}
+
 /// The constants of a scalar type stand in the prelude, whose file declares what no file declares the type of.
 #[test]
 fn a_scalar_type_has_the_constants_of_the_prelude() {

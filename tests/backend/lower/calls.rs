@@ -1,10 +1,12 @@
 //! Calls: a result, an aggregate's bytes included, reaches its caller.
 
-use backend::ir::module_verify;
+use backend::ir::opcode::Opcode;
+use backend::ir::{IrFunction, module_verify};
 use harness::sim::{Random, SeededTest, seeded_run};
 
 use super::{
-    HELLO_OUTPUT, assert_traps, database_with, exiting, module_run, printing, program_module, root_function, source_run,
+    HELLO_OUTPUT, STACK_KIB, assert_traps, database_with, executable_run, exiting, module_run, printing, program_build,
+    program_module, root_function, source_run,
 };
 
 #[test]
@@ -27,7 +29,163 @@ fn a_function_returning_a_function_type_has_its_body() {
     let module = program_module(&database_with(source.as_bytes()), "lower_function_result");
     assert_eq!(module_verify(&module), Ok(()));
     let pick = root_function(&module, "pick");
-    assert_eq!(pick.instructions.len(), 2, "the call of itself and its `return`");
+    let opcodes: Vec<Opcode> = pick.instructions.iter().map(|instruction| instruction.opcode).collect();
+    assert_eq!(opcodes, [Opcode::TailCall], "the call of itself takes its frame, R-390");
+}
+
+fn holds_tail_call(function: &IrFunction) -> bool {
+    function.instructions.iter().any(|instruction| instruction.opcode == Opcode::TailCall)
+}
+
+const FRAMES_TAKEN: &str = "const Pair := struct {
+    left: u64;
+    right: u64;
+};
+
+const triangle := fn(count: u64, total: u64) -> u64 {
+    if count == 0 {
+        return total;
+    }
+    return triangle(count - 1, total + count);
+};
+
+const swapped := fn(count: u64, first: Pair, second: Pair) -> Pair {
+    if count == 0 {
+        return first;
+    }
+    return swapped(count - 1, second, first);
+};
+
+const summed := fn(items: Slice(*u64), rounds: u64, total: u64) -> u64 {
+    if rounds == 0 {
+        return total;
+    }
+    return summed(items[0..], rounds - 1, total + items[1]);
+};
+
+const Pair.moved := fn(pair: Pair, count: u64) -> u64 {
+    if count == 0 {
+        return pair.left;
+    }
+    return Pair.{ left = pair.left + 1, right = pair.right }.moved(count - 1);
+};
+
+const same := fn(value: $T, count: u64) -> T {
+    switch count {
+        case 0: return value;
+        case _: return same(value, count - 1);
+    }
+};
+
+const deferred_before := fn(count: u64) -> u64 {
+    {
+        defer triangle(1, 0);
+    }
+    if count == 0 {
+        return 0;
+    }
+    return deferred_before(count - 1);
+};
+
+const stopped := fn(count: s32) -> s32 {
+    return stopped(exit(42));
+};
+";
+
+/// Each function calls itself a million times on a stack of 64 KiB, R-390.
+#[test]
+fn a_self_call_that_a_return_gives_takes_its_callers_frame() {
+    let body = "    let many: u64[2] = u64[2].{ 1, 2 };
+    let pair := swapped(1000001, Pair.{ left = 1, right = 2 }, Pair.{ left = 3, right = 4 });
+    let nine: u8 = 9;
+    if triangle(1000000, 0) != 500000500000 { exit(1); }
+    if pair.left != 3 or pair.right != 4 { exit(2); }
+    if summed(many[..], 1000000, 0) != 2000000 { exit(3); }
+    if pair.moved(1000000) != 1000003 { exit(4); }
+    if same(nine, 1000000) != 9 { exit(5); }
+    if deferred_before(1000000) != 0 { exit(6); }
+    if counted != 500000500000 { exit(7); }
+    exit(stopped(1));
+";
+    let constant = "\nconst counted := triangle(1000000, 0);\n";
+    let source = exiting(&format!("{FRAMES_TAKEN}{constant}"), body);
+    let module = program_module(&database_with(source.as_bytes()), "lower_frames_taken");
+    assert_eq!(module_verify(&module), Ok(()));
+    for name in ["triangle", "swapped", "summed", "Pair.moved", "deferred_before"] {
+        assert!(holds_tail_call(&root_function(&module, name)), "{name}");
+    }
+    for mode in ["debug", "release"] {
+        let program = program_build(&format!("lower_frames_taken_{mode}"), source.as_bytes(), mode);
+        assert_eq!(executable_run(&program, Some(STACK_KIB)).code, Some(42), "{mode}");
+    }
+}
+
+/// What R-390 names as a reason to keep the frame: a `defer` that waits, an argument that points into the frame, and a
+/// call that is a part of the operand alone.
+#[test]
+fn a_self_call_that_needs_its_callers_frame_keeps_it() {
+    let declarations = "const deferred := fn(count: s32) -> s32 {
+    defer added(0);
+    if count == 0 {
+        return 2;
+    }
+    return deferred(count - 1);
+};
+
+const pointed := fn(value: *s32, count: s32) -> s32 {
+    let next: s32 = value + 1;
+    if count == 0 {
+        return next;
+    }
+    return pointed(&next, count - 1);
+};
+
+const sliced := fn(items: Slice(*s32), count: s32) -> s32 {
+    let next: s32[1] = s32[1].{ items[0] + 1 };
+    if count == 0 {
+        return next[0];
+    }
+    return sliced(next[..], count - 1);
+};
+
+const added := fn(count: s32) -> s32 {
+    if count == 0 {
+        return 0;
+    }
+    return added(count - 1) + 1;
+};
+
+const nothing := fn(value: s32) { };
+
+const passed := fn(count: s32) -> s32 {
+    defer nothing(added(count));
+    if count == 0 {
+        return 0;
+    }
+    return passed(count - 1);
+};
+
+const kept := fn() -> s32 {
+    let one: s32 = 1;
+    let ones: s32[1] = s32[1].{ 1 };
+    return deferred(3) + pointed(&one, 9) + sliced(ones[..], 9) + added(18) + passed(3);
+};
+
+const evaluated := kept();
+";
+    let body = "    if evaluated != kept() { exit(1); }
+    exit(kept());
+";
+    let source = exiting(declarations, body);
+    let module = program_module(&database_with(source.as_bytes()), "lower_frames_kept");
+    assert_eq!(module_verify(&module), Ok(()));
+    for name in ["deferred", "pointed", "sliced", "added", "passed"] {
+        assert!(!holds_tail_call(&root_function(&module, name)), "{name}");
+    }
+    for mode in ["debug", "release"] {
+        let program = program_build(&format!("lower_frames_kept_{mode}"), source.as_bytes(), mode);
+        assert_eq!(executable_run(&program, None).code, Some(42), "{mode}");
+    }
 }
 
 /// Runs a program of `printing` and gives what it printed.

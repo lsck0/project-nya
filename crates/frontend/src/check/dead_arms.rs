@@ -211,38 +211,73 @@ struct ReachedRows {
 }
 
 #[derive(Clone, Copy)]
-enum Row {
+pub(super) enum Row {
     Expression(u32),
     Place(u32),
     Block(u32),
 }
 const _: () = assert!(size_of::<Row>() == 8);
 
-/// Follows the body's rows from its own block. The rows that wait are kept on the heap, so no depth uses the stack.
-fn rows_reach(body: &CheckedBody) -> ReachedRows {
-    let mut reached =
-        ReachedRows { expressions: vec![false; body.expressions.len()], places: vec![false; body.places.len()] };
-    let mut waiting = Vec::new();
-    waiting.extend(body.blocks.len().checked_sub(1).map(|last| Row::Block(last as u32)));
-    if let Some(Failure { local: _, value }) = body.failure {
-        waiting.push(Row::Expression(value));
+/// Follows a body's rows, each expression and place once. The rows that wait are kept on the heap, so no depth uses the
+/// stack.
+pub(super) struct RowWalk<'body> {
+    body: &'body CheckedBody,
+    reached: ReachedRows,
+    waiting: Vec<Row>,
+}
+
+impl<'body> RowWalk<'body> {
+    pub(super) fn new(body: &'body CheckedBody) -> Self {
+        let reached =
+            ReachedRows { expressions: vec![false; body.expressions.len()], places: vec![false; body.places.len()] };
+        Self { body, reached, waiting: Vec::new() }
     }
-    while let Some(row) = waiting.pop() {
-        match row {
-            Row::Expression(index) => {
-                if !std::mem::replace(&mut reached.expressions[index as usize], true) {
-                    expression_follow(body, body.expressions[index as usize], &mut waiting);
+
+    /// Follows `rows` next, in place of those that still wait.
+    pub(super) fn restart<Rows>(&mut self, rows: Rows)
+    where
+        Rows: Iterator<Item = Row>,
+    {
+        self.waiting.clear();
+        self.waiting.extend(rows);
+    }
+}
+
+impl Iterator for RowWalk<'_> {
+    type Item = Row;
+
+    fn next(&mut self) -> Option<Row> {
+        let body = self.body;
+        while let Some(row) = self.waiting.pop() {
+            match row {
+                Row::Expression(index) => {
+                    if std::mem::replace(&mut self.reached.expressions[index as usize], true) {
+                        continue;
+                    }
+                    expression_follow(body, body.expressions[index as usize], &mut self.waiting);
                 }
-            }
-            Row::Place(index) => {
-                if !std::mem::replace(&mut reached.places[index as usize], true) {
-                    place_follow(body.places[index as usize], &mut waiting);
+                Row::Place(index) => {
+                    if std::mem::replace(&mut self.reached.places[index as usize], true) {
+                        continue;
+                    }
+                    place_follow(body.places[index as usize], &mut self.waiting);
                 }
+                Row::Block(index) => block_follow(body, body.blocks[index as usize], &mut self.waiting),
             }
-            Row::Block(index) => block_follow(body, body.blocks[index as usize], &mut waiting),
+            return Some(row);
         }
+        None
     }
-    reached
+}
+
+/// The rows reached from the body's own block.
+fn rows_reach(body: &CheckedBody) -> ReachedRows {
+    let own_block = body.blocks.len().checked_sub(1).map(|last| Row::Block(last as u32));
+    let failure = body.failure.map(|Failure { local: _, value }| Row::Expression(value));
+    let mut walk = RowWalk::new(body);
+    walk.restart(own_block.into_iter().chain(failure));
+    walk.by_ref().for_each(drop);
+    walk.reached
 }
 
 /// Every field is named, so one that is added does not compile until it is followed or left out here.

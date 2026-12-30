@@ -1805,25 +1805,25 @@ the function that reads or in the index operator of the library which that funct
 context and then the arguments in the order of the signature, so those of a `Slice(*mut T)` stand at its place, R-087.
 
 A `tail` call, and a self call R-390 makes one without the word, lowers to an LLVM `musttail` call followed by `ret`;
-`body_check` records which self calls qualify, so the decision is the function's own and needs no call graph. Every
-other call is emitted `notail` and every definition carries `disable-tail-calls`, which turns `tailcallelim` off in the
-`-O2` pipeline and leaves `musttail` alone, so LLVM never drops a frame the crash report needs, R-208; a module test
-finds no `tail` marker on an ordinary call at `-O2`. Caller and callee have equal parameter and return types, R-390, so
-they share one LLVM prototype, context first, R-315, and the default convention; no `tailcc` and no thunk exist. Under
-`nya run` a call through the call table of R-016 is an indirect `musttail` of the same convention. `x86_64` and
-`aarch64` take every case, and `wasm64` sets the `tail-call` feature on each TargetMachine and emits `return_call`,
-which every browser with 64-bit memory ships, R-285. With equal prototypes the incoming argument area fits the outgoing
-arguments on every target. An aggregate argument is the address of bytes the callee owns: a `call` or `call_value`
-copies the aggregate to a slot of the caller's frame and passes that, but passes the slot the aggregate lies in when it
-is the result of a `load`, `call` or `call_value` of the same block and no other operand of the function names it, so
-nothing else reads those bytes and a loop fills them again before it calls again. A `tail_call` writes each new
-aggregate over its own parameter's bytes, which lie in the frame of the last ordinary caller, and passes the address on.
-It copies each parameter it passes at another position to a temporary first, and only then writes. No nya call emits
-`byval`; a C call does where clang says so, R-303. So a `musttail` LLVM refuses is a compiler bug, reported through the
-crash funnel, never a diagnostic. FastISel hands each `musttail` block to SelectionDAG, and on `aarch64`
-each call through a function value, whose environment is a `nest` argument, R-053; those fallbacks are counted
-apart, as Windows' are, R-294. A test runs a tail cycle of 10^8 calls on a 64 KiB thread stack in every mode, under ORC
-and in the interpreter.
+the function's input, which the interpreter reads too, records which self calls qualify, found in its checked body, so
+the decision is the function's own and needs no call graph. Every other call is emitted `notail` and every definition
+carries `disable-tail-calls`, which turns `tailcallelim` off in the `-O2` pipeline and leaves `musttail` alone, so LLVM
+never drops a frame the crash report needs, R-208; a module test finds no `tail` marker on an ordinary call at `-O2`.
+Caller and callee have equal parameter and return types, R-390, so they share one LLVM prototype, context first, R-315,
+and the default convention; no `tailcc` and no thunk exist. Under `nya run` a call through the call table of R-016 is an
+indirect `musttail` of the same convention. `x86_64` and `aarch64` take every case, and `wasm64` sets the `tail-call`
+feature on each TargetMachine and emits `return_call`, which every browser with 64-bit memory ships, R-285. With equal
+prototypes the incoming argument area fits the outgoing arguments on every target. An aggregate argument is the address
+of bytes the callee owns: a `call` or `call_value` copies the aggregate to a slot of the caller's frame and passes that,
+but passes the slot the aggregate lies in when it is the result of a `load`, `call` or `call_value` of the same block
+and no other operand of the function names it, so nothing else reads those bytes and a loop fills them again before it
+calls again. A `tail_call` writes each new aggregate over its own parameter's bytes, which lie in the frame of the last
+ordinary caller, and passes the address on. It copies each parameter it passes at another position to a temporary first,
+and only then writes. No nya call emits `byval`; a C call does where clang says so, R-303. So a `musttail` LLVM refuses
+is a compiler bug, reported through the crash funnel, never a diagnostic. FastISel hands each `musttail` block to
+SelectionDAG, and on `aarch64` each call through a function value, whose environment is a `nest` argument, R-053; those
+fallbacks are counted apart, as Windows' are, R-294. A test runs a tail cycle of 10^8 calls on a 64 KiB thread stack in
+every mode, under ORC and in the interpreter.
 
 The CPU has one lowering through v1, to LLVM IR; SPIR-V is the shader backend. LLVM compiles that IR in every mode and
 on every target, but for `debug` on Linux, which TPDE compiles once its trial passes, R-294. TPDE reads the same LLVM

@@ -1666,7 +1666,7 @@ fn function_bytecode_build(db: &dyn salsa::Database, instance: Instance) -> inte
                 let waits_for = body_check(db, instance).waits_for;
                 return waits_for.map_or(interpret::Code::Broken, interpret::Code::Awaits);
             };
-            let bytecode = interpret::bytecode_build(db, instance, &input);
+            let bytecode = interpret::bytecode_build(db, &input);
             harness::counter!("interpret.instructions", bytecode.instructions.len() as u64);
             interpret::Code::Bytecode(Arc::new(bytecode))
         }

@@ -50,6 +50,23 @@ impl<'input> Lowerer<'input, '_> {
         })
     }
 
+    /// Lowers a `return`'s operand that calls the function itself as a call in this frame's place, R-390, where the input
+    /// says that it may be one and no deferred block waits; `false` when it is lowered as any other value.
+    pub(super) fn self_tail_call(&mut self, value: u32) -> bool {
+        let input = self.input;
+        // The `return` of a body that stands in the place of its call ends no function.
+        if self.inlined.is_some() || !self.cleanups.is_empty() {
+            return false;
+        }
+        let Some(arguments) = input.self_tail_call_arguments(value) else { return false };
+        // An argument that never returns ended the path.
+        let Some(mut values) = self.list(arguments) else { return true };
+        values.retain(|&value| value != Value::NONE);
+        let symbol = self.table.add(SymbolKind::Function, input.symbol.as_bytes());
+        self.builder.tail_call(symbol, &values);
+        true
+    }
+
     fn c_function_address(&mut self, name: &[u8]) -> Value {
         let symbol = self.table.add(SymbolKind::CFunction, name);
         self.builder.address(symbol)
