@@ -2567,7 +2567,7 @@ again in the same commit.
 
 | target, `fuzz/fuzz_targets/` | input                         | property                                     |
 | :--------------------------- | :---------------------------- | :------------------------------------------- |
-| `lex`                        | bytes                         | no panic; the tokens' texts give the input   |
+| `lex`                        | bytes                         | no panic; the tokens' bytes give the input   |
 | `parse`                      | bytes                         | no panic; printing the tree gives the input  |
 | `parse_differential`         | generated and mutated source  | hand parser and tree-sitter accept alike     |
 | `check`                      | mutated source; generated program structure is not written yet | a diagnostic or success, never panic or hang, a later phase's not supported yet leaving out its declaration alone; every span lies inside the file it names and an edit comes with a help, R-140; from week 4 a success is also lowered, LLVM's verifier accepts every module, and each gives one object, a split one an object per part |

@@ -24,7 +24,9 @@ use backend::lower;
 
 use frontend::check::form_find;
 use frontend::check_ahead;
-use frontend::database::{self, Database, DeclarationKind, FormsMet, Instance, SourceFile, SourceText, supported};
+use frontend::database::{
+    self, Database, DeclarationKind, DeclarationSyntax, FormsMet, Instance, SourceFile, SourceText, supported,
+};
 use frontend::diagnostic::{
     Code, Diagnostic, FileId, LineIndex, Position, Severity, SourceView, Span, diagnostic_render, span_json,
 };
@@ -1519,14 +1521,15 @@ fn expansions_dump(loaded: &Loaded, root: &Path, output: &Output<'_>) {
     for &declaration in &database.file_summary(file).declarations {
         let Some(expanded) = database.expanded(declaration) else { continue };
         let Some(start) = database.declaration_start(declaration) else { continue };
-        for (text, origin) in expanded.expansion_tokens() {
+        let DeclarationSyntax { tree, source, .. } = &expanded.syntax;
+        for (token, origin) in expanded.expansion_tokens() {
             let used = expanded.expansions.get((origin.expansion as usize).wrapping_sub(1));
             let written_in = used.map_or(file, |used| used.template.file(database));
             let place = used.map_or(Some(start), |used| database.declaration_start(used.template));
             let Some(start) = place else { continue };
             let bytes = database.text(written_in).bytes();
             let offset = start + origin.start;
-            if !bytes.get(offset as usize..).is_some_and(|rest| rest.starts_with(text)) {
+            if !bytes.get(offset as usize..).is_some_and(|rest| rest.starts_with(tree.tokens.written(token, source))) {
                 // A parenthesis or comma the copy adds stands in no file.
                 continue;
             }
@@ -1536,7 +1539,7 @@ fn expansions_dump(loaded: &Loaded, root: &Path, output: &Output<'_>) {
             });
             let position = line_indices[known].1.position(offset);
             let path = database.path(written_in).to_string_lossy();
-            let text = String::from_utf8_lossy(text);
+            let text = String::from_utf8_lossy(tree.tokens.text(token, source));
             let written_by = if used.is_some() { "template" } else { "operand" };
             let line = format!("{path}:{}:{} {written_by} {}", position.line, position.column, text.escape_debug());
             let mut fields = Map::new();

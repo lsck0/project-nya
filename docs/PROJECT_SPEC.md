@@ -11596,3 +11596,8 @@ Requirement ids point to where the rule lives now.
   `component.generator`, now 12,351, out of the 2,300 of `component.diagnostics`, which counts 1,062, at an unchanged
   total. Rejected: `nya format` aligning padded names, which would need a rule for what belongs together, and names
   compared as written, which would make two names of one.
+- 2026-12-30, a name with several wrong paddings is one error over the whole of it, decided by the agent, under the
+  principles of R-142: `a\_b\_c` gave the second `\` an error of its own.
+  `r122_padding_is_spaces_with_the_rest_of_a_name_behind` asks this beside what it asked and is hashed again. A word
+  that touches a malformed number is that number's suffix, R-262, and takes no padding, and the edit that moves a
+  misplaced scope line moves it as written. Rejected: an error for each `\`, which says one thing twice.

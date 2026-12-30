@@ -565,12 +565,16 @@ fn backslash_scan(source: &[u8], tokens: &mut Tokens) -> ScannedToken {
 
 /// A name with padding, R-122, or one `Invalid` token over all that was to be one, so that a slip in it is one error.
 fn padded_name_scan(source: &[u8], position: usize, joined: &mut JoinedText) -> ScannedToken {
-    let end = padded_name_end(source, position);
-    if source.get(end) == Some(&b'\\') {
+    let mut end = padded_name_end(source, position);
+    let is_wrong = source.get(end) == Some(&b'\\');
+    while source.get(end) == Some(&b'\\') {
         let after = run_end(source, end + 1, |byte| matches!(byte, b' ' | b'\t'));
         let part_end = run_end(source, after, is_identifier_continue);
         // Blanks that no part of a name follows are whitespace, which the formatter may write otherwise.
-        return ScannedToken::new(TokenKind::Invalid, if part_end == after { end + 1 } else { part_end });
+        end = if part_end == after { end + 1 } else { part_end };
+    }
+    if is_wrong {
+        return ScannedToken::new(TokenKind::Invalid, end);
     }
     if source.get(end) == Some(&b'"') || hides_keyword(&source[position..end]) {
         return ScannedToken::new(TokenKind::Invalid, end);
@@ -5745,8 +5749,7 @@ impl NamedItemCheck<'_> {
     /// Whether a constant of `kind` gives the name at the node `name`, as seen from there.
     fn constant_seen(&self, name: NodeIndex, kind: ConstantKind) -> bool {
         let bytes = self.tree.byte_range(name);
-        let text = self.source.get(bytes.start as usize..bytes.end as usize);
-        let given = text.and_then(|text| self.constants.get(text));
+        let given = self.constants.get(self.tree.tokens.text_between(bytes.clone(), self.source));
         given.is_some_and(|given| given.iter().any(|one| one.kind == kind && one.seen.contains(&bytes.start)))
     }
 

@@ -206,10 +206,14 @@ const read := fn(reading: Reading) -> u64 {
 
 /// The hover's text at `inside` in the one place of `context`.
 fn hovered(context: &str, inside: &str) -> String {
-    let platform = script_platform(&[("main.nl", DOCUMENTED)]);
+    hovered_in(DOCUMENTED, context, inside)
+}
+
+fn hovered_in(text: &str, context: &str, inside: &str) -> String {
+    let platform = script_platform(&[("main.nl", text)]);
     let mut script = Script::new();
-    script.open(MAIN_URI, 1, DOCUMENTED);
-    let [hover, ..] = script.place(MAIN_URI, DOCUMENTED, byte(DOCUMENTED, context, inside));
+    script.open(MAIN_URI, 1, text);
+    let [hover, ..] = script.place(MAIN_URI, text, byte(text, context, inside));
     let transcript = script.run(&platform, Seed(0));
     transcript.crash_free();
     transcript.result(hover)["contents"]["value"].as_str().expect("a hover has a text").to_owned()
@@ -239,6 +243,21 @@ fn r439_hover_shows_a_types_size_and_a_fields_text() {
         assert!(field.contains(part), "{part:?} in {field:?}");
     }
     assert_eq!(hovered("return value +", "value"), "value: u64");
+}
+
+#[test]
+fn r122_hover_shows_a_padded_name_without_its_padding() {
+    let padded = DOCUMENTED
+        .replace("const twice := fn(value:", "const twi\\   ce := fn(val\\ ue:")
+        .replace("    place:", "    pla\\   ce:")
+        .replace("const Reading", "const Read\\ ing");
+    let function = hovered_in(&padded, "return twice(", "twice");
+    assert!(function.contains("const twice := fn(value: u64) -> u64"), "{function:?}");
+    let declared = hovered_in(&padded, "reading: Reading", "Reading");
+    assert!(declared.contains("const Reading := struct {"), "{declared:?}");
+    assert!(declared.contains("\n    place: u32;"), "{declared:?}");
+    let field = hovered_in(&padded, "pla\\   ce: u32", "ce");
+    assert!(field.contains("place: u32"), "{field:?}");
 }
 
 /// `asm`, P8's, is the last part of a body to land, and `$T` is P5's: what stands before the first answers, and what

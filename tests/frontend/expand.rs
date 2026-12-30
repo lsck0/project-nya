@@ -458,6 +458,16 @@ const main := fn() {
     assert_eq!(run, passed("the caller's names\n"), "{message}");
 }
 
+/// The dump names an operand as the name it is, where it stands, R-273.
+#[test]
+fn r122_a_padded_operand_of_an_expansion_is_dumped_joined() {
+    let source =
+        "scope main;\n\nconst main := fn() {\n    let is_ready := true;\n    if is\\   _ready { return; }\n};\n";
+    let (_, tokens) = expansion_tokens(source);
+    let operand = tokens.iter().find(|token| token["text"] == "is_ready").expect("the operand is dumped");
+    assert_eq!((&operand["line"], &operand["column"]), (&serde_json::json!(5), &serde_json::json!(8)));
+}
+
 #[test]
 fn r271_attachment_found_at_expansion_site() {
     let source = r#"scope main;

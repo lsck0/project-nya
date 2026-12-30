@@ -585,6 +585,14 @@ fn an_empty_body_offers_the_names_in_scope() {
     }
 }
 
+/// The names offered are the joined ones, and one that the cursor stands in is replaced with its padding.
+#[test]
+fn r122_a_padded_name_is_offered_joined_and_completed_as_a_whole() {
+    let (text, items) = completed("let siz\\   ed: u64 = 1;\n    return si\\  z|;");
+    assert!(accepted(&text, item(&items, "sized")).contains("return sized;"), "{:?}", item(&items, "sized"));
+    assert!(!labels(&items).iter().any(|label| label.contains('\\')), "{:?}", labels(&items));
+}
+
 #[test]
 fn r439_the_preludes_forms_are_offered() {
     let (_, items) = completed("|");

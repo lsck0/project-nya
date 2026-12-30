@@ -548,6 +548,7 @@ const REFUSED: &[&str] = &[
     "switch x { case .a(w @not): w; case _: 2; }",
     // Padding needs spaces and the rest of the name behind it, and stands in names alone, R-122.
     r"let size\_x := 1;",
+    r"let size\_x\_y := 1;",
     r"let size\   := 1;",
     "let size\\\t_x := 1;",
     "let size\\\n_x := 1;",

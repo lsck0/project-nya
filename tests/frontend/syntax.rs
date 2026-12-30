@@ -237,6 +237,8 @@ fn r122_padding_is_spaces_with_the_rest_of_a_name_behind() {
         ("size\\\t_x", "spaces alone pad a name, no tab"),
         ("size\\  \n", "the rest of the name stands behind its padding, on the same line"),
         (r"size\  ", "the rest of the name stands behind its padding, on the same line"),
+        (r"a\_b\_c", "spaces stand behind the `\\` that pads a name"),
+        (r"a\_b\ c\_d", "spaces stand behind the `\\` that pads a name"),
         (r"re\ turn", "a reserved word and the prefix of a literal take no padding"),
     ];
     for (name, message) in cases {
@@ -246,6 +248,25 @@ fn r122_padding_is_spaces_with_the_rest_of_a_name_behind() {
         let messages: Vec<_> = diagnostics.iter().map(|error| &error["message"]).collect();
         assert_eq!(messages, [message], "{name:?} is one error that says why");
     }
+}
+
+/// A pattern compares with a constant that it names, R-212, and binds a name that is none, whichever way it is padded.
+#[test]
+fn r122_a_padded_constant_in_a_pattern_is_the_constant() {
+    let source = |pattern: &str| {
+        format!(
+            "scope main;\n\nconst LIMIT_X: u32 = 3;\nconst Point := struct {{ x: u32; y: u32; }};\nconst f := fn(p: \
+             Point) -> u32 {{\n    return switch p {{ case .{{ x {pattern}, y = _ }}: 1; case _: 2; }};\n}};\n"
+        )
+    };
+    let platform = platform_with_std(Seed(0));
+    for pattern in [r"= LIMIT\ _X", r"= LIM\   IT\ _X", r"= whole @ LIMIT\ _X"] {
+        let source = source(pattern);
+        let (_, _, diagnostics) = check_run(&platform, source.as_bytes());
+        assert_eq!(diagnostics.len(), 0, "`{pattern}` compares with the constant: {diagnostics:?}");
+        assert_eq!(pattern_name_errors(&source), [], "`{pattern}`");
+    }
+    assert_eq!(pattern_name_errors(&source(r"= LIMIT\ _Y")), [Code::PatternNameInvalid], "no constant has the name");
 }
 
 #[test]

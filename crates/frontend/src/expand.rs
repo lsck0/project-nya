@@ -2802,12 +2802,12 @@ impl Expanded {
         Some(self.leaving_blocks[found])
     }
 
-    /// The tokens of the outermost expansions but their trivia, in order, each with its text and origin.
-    pub fn expansion_tokens(&self) -> impl Iterator<Item = (&[u8], TokenOrigin)> {
+    /// The tokens of the outermost expansions but their trivia, in order, each with its origin.
+    pub fn expansion_tokens(&self) -> impl Iterator<Item = (TokenIndex, TokenOrigin)> {
         let tokens = self.regions.iter().flat_map(|&[from, to]| from..to).map(TokenIndex);
         tokens
             .filter(|&token| !self.syntax.tree.tokens.kind(token).is_trivia())
-            .map(|token| (token_text(&self.syntax, token), self.origins[token.0 as usize]))
+            .map(|token| (token, self.origins[token.0 as usize]))
     }
 
     /// The function's body in the canonical layout, `None` for a declaration without one.
@@ -4301,8 +4301,8 @@ mod tests {
         let written = database.declaration_syntax(declaration).expect("main has a copy");
         let expanded = database.expanded(declaration).expect("main expands");
         let mut templates: Vec<Vec<(String, u32)>> = vec![Vec::new(); 2];
-        for (text, origin) in expanded.expansion_tokens() {
-            let text = String::from_utf8_lossy(text).into_owned();
+        for (token, origin) in expanded.expansion_tokens() {
+            let text = String::from_utf8_lossy(token_text(&expanded.syntax, token)).into_owned();
             match origin.expansion {
                 0 => assert!(written.source[origin.start as usize..].starts_with(text.as_bytes()), "{text}"),
                 expansion => templates[expansion as usize - 1].push((text, origin.start)),

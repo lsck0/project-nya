@@ -11,22 +11,23 @@ use std::io;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, OnceLock};
 
-use backend::lower::spirv_compile;
+use backend::lower::{module_lower, spirv_compile};
 use frontend::database::{Database, SourceText};
 use frontend::diagnostic::{Applicability, Code, Diagnostic, FileId};
-use frontend::editor::{HintKinds, HintShown, hints};
+use frontend::editor::{HintKinds, HintShown, hints, user_operators};
 use frontend::exact::{Form, Number, NumberFault};
 use frontend::format::{format, print};
 use frontend::lang::{Integer, Scalar};
 use frontend::loader::{Layout, Library};
 use frontend::query::{definition, name_at, references, symbol_find};
 use frontend::rename::{Replacement, name_renamable, rename_replacements};
-use frontend::syntax::{SyntaxTree, TokenIndex, TokenKind, lex, number_fault, parse};
+use frontend::syntax::{SyntaxTree, TokenIndex, TokenKind, lex, name_joined, number_fault, parse};
 use fuzz::checkout::{std_reached, std_write};
 use fuzz::evaluate::{ExpandCounts, LONG_RUN, Stop, USER_FORMS, expand_compare};
 use fuzz::generate::{GenerateOptions, form_name_generate, program_generate};
 use fuzz::grammar::{Agreement, parse_compare};
 use fuzz::model::first_light_case;
+use fuzz::targets::supported_run;
 use harness::sim::{
     Faults, FileSystem, Platform, ProcessCommand, Random, Seed, SeededTest, SimulatedConsole, SimulatedEnvironment,
     seeded_run,
@@ -1886,6 +1887,97 @@ fn fixable_draw(random: &mut Random) -> Vec<u8> {
         }
     }
     source
+}
+
+/// `source` with one name in three padded, each at a place of its own. A word that touches the number before it is that
+/// number's suffix, R-262, and no name.
+fn names_padded(source: &[u8], random: &mut Random) -> Vec<u8> {
+    let tokens = lex(source);
+    let mut padded = Vec::with_capacity(source.len() * 2);
+    let mut before = TokenKind::Eof;
+    for token in (0..tokens.count()).map(TokenIndex) {
+        let is_suffix = std::mem::replace(&mut before, tokens.kind(token)) == TokenKind::Number;
+        let written = tokens.written(token, source);
+        let next = source.get(tokens.range(token).end as usize);
+        let has_room = tokens.kind(token) == TokenKind::Identifier && written.len() > 1 && !written.contains(&b'\\');
+        if is_suffix || !has_room || matches!(next, Some(b'"' | b'\\')) || random.below(3) > 0 {
+            padded.extend_from_slice(written);
+            continue;
+        }
+        let (part, rest) = written.split_at(1 + random.below(written.len() as u64 - 1) as usize);
+        padded.extend_from_slice(part);
+        padded.push(b'\\');
+        padded.resize(padded.len() + 1 + random.below(4) as usize, b' ');
+        padded.extend_from_slice(rest);
+    }
+    padded
+}
+
+/// A message without the columns of the places it names, `main.nl:8:11`.
+fn columns_drop(message: &str) -> String {
+    let mut pieces = message.split("main.nl:");
+    let mut dropped = pieces.next().unwrap_or_default().to_owned();
+    for piece in pieces {
+        let (line, rest) = piece.split_once(':').unwrap_or((piece, ""));
+        dropped.push_str(&format!("main.nl:{line}{}", rest.trim_start_matches(|digit: char| digit.is_ascii_digit())));
+    }
+    dropped
+}
+
+/// All that a program means, each part as a text without the columns it stands at: its errors with their edits, the
+/// hints of an editor, the operators it marks and the IR of each function. What waits for a later phase is left out.
+fn meaning_read(source: &[u8]) -> Vec<String> {
+    let database = database_with(&String::from_utf8_lossy(source));
+    let file = database.file(Path::new(SOURCE_PATH)).expect("the database holds the source");
+    let whole = [0, u32::try_from(source.len()).expect("the source is short")];
+    let mut meaning = Vec::new();
+    let checked = supported_run(|| database.file_check_diagnostics(file)).unwrap_or_default();
+    for diagnostic in database.file_diagnostics(file).iter().chain(&checked) {
+        let Diagnostic { severity, code, message, labels, notes, edits, .. } = diagnostic;
+        let labels: Vec<&str> = labels.iter().map(|label| label.text.as_str()).collect();
+        // An edit that moves a line moves it as written.
+        let edits = edits.iter().map(|edit| (edit.applicability, name_joined(edit.text.as_bytes())));
+        let edits: Vec<_> = edits.map(|(applicability, text)| (applicability, text.into_owned())).collect();
+        meaning.push(columns_drop(&format!("{severity:?} {code:?} {message:?} {labels:?} {notes:?} {edits:?}")));
+    }
+    let kinds = HintKinds { types: true, arguments: true };
+    for hint in supported_run(|| hints(&database, file, whole, kinds)).unwrap_or_default() {
+        let shown = match &hint.shown {
+            HintShown::Type { text, .. } | HintShown::Argument(text) => text,
+        };
+        meaning.push(shown.clone());
+    }
+    for operator in supported_run(|| user_operators(&database, file, whole)).unwrap_or_default() {
+        meaning.push(String::from_utf8_lossy(&source[operator[0] as usize..operator[1] as usize]).into_owned());
+    }
+    for declaration in database.declarations(file) {
+        let name = &database.declaration_key(declaration).name;
+        let Some(input) = supported_run(|| database.function_input(declaration)).flatten() else {
+            meaning.push(format!("{name} has no code"));
+            continue;
+        };
+        let mut module = module_lower("padded", &[input], None);
+        // A trap's place counts the padding before it.
+        module.functions.iter_mut().for_each(|function| function.sites.clear());
+        let codes = module.functions.iter().map(|function| function.hash(&module.symbols));
+        meaning.push(format!("{name} {:?}", codes.collect::<Vec<_>>()));
+    }
+    meaning
+}
+
+#[test]
+fn r122_a_program_with_padded_names_means_what_the_joined_one_does() {
+    let test = SeededTest::new("properties", "r122_a_program_with_padded_names_means_what_the_joined_one_does", 1_000);
+    seeded_run(&test, |seed| {
+        let mut random = Random::from_seed(seed);
+        let joined = fixable_draw(&mut random);
+        let padded = names_padded(&joined, &mut random);
+        let [expected, found] = [&joined, &padded].map(|source| meaning_read(source));
+        if expected == found {
+            return Ok(());
+        }
+        Err(format!("{}\nmeans {found:#?}\nand joined {expected:#?}", String::from_utf8_lossy(&padded)))
+    });
 }
 
 /// `nya <command>` over `source`: its exit code and the file afterwards.

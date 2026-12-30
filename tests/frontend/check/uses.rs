@@ -577,6 +577,16 @@ fn a_shift_of_an_untyped_number_that_is_a_whole_statement_names_those_that_fit()
 }
 
 #[test]
+fn r122_the_number_that_a_shift_names_is_shown_without_padding() {
+    let body = r"let r := MASK\  _X + 1 << a;";
+    let source = beside_struct("const MASK_X := 1;", "a: u8", body);
+    let (_, _, diagnostics) = check_run(&platform_with_std(Seed(0)), source.as_bytes());
+    let [error] = &diagnostics[..] else { panic!("one error: {diagnostics:?}") };
+    assert_eq!(error["edits"][0]["text"], "u64.(MASK_X + 1)", "{error}");
+    assert!(error["notes"].to_string().contains("`u64.(MASK_X + 1) << ...`"), "{error}");
+}
+
+#[test]
 fn a_count_that_the_shifted_type_does_not_hold_is_an_error_at_the_literal() {
     assert_choice_waits_for_its_place();
     let shift = SIGNED_SHIFT.replace("s32", "s8");

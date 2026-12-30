@@ -782,7 +782,16 @@ cpu_hours = 2
 "tests/checklist.rs::r378_bench_check_fails_planted_regression" = "cf7bb6df66ee5a22ee7717106dadd0c2"
 
 [gate.P1a.tests]
-"tests/frontend/syntax.rs::r122_padding_is_spaces_with_the_rest_of_a_name_behind" = "6d91372d36be11b1b7fccbd66dc068c0"
+"tests/properties.rs::r122_a_program_with_padded_names_means_what_the_joined_one_does" = "c138a84447a13dffe1295f6e79e56073"
+"tests/lsp/rename.rs::r122_a_rename_finds_both_spellings_of_a_padded_name" = "4b80c0484c01dbeb20166e48b3374d44"
+"tests/lsp/rename.rs::r122_a_padded_name_is_marked_as_no_operator" = "350c15ca1fc70ddda04260aed0fe8a6b"
+"tests/lsp/completion.rs::r122_a_padded_name_is_offered_joined_and_completed_as_a_whole" = "02e5bf1025f68fa3db66b195546896f7"
+"tests/lsp/answers.rs::r122_hover_shows_a_padded_name_without_its_padding" = "1140f0a00ca086aea3713e2b69fb9fab"
+"tests/frontend/syntax.rs::r122_a_padded_constant_in_a_pattern_is_the_constant" = "6af48a20619ff5f7a034aaf1759d1601"
+"tests/frontend/expand.rs::r122_a_padded_operand_of_an_expansion_is_dumped_joined" = "4a9de9f91b7c6ae52a39e1e558569c4a"
+"tests/frontend/check/uses.rs::r122_the_number_that_a_shift_names_is_shown_without_padding" = "81cff02fdf0c32c1b02a9a3bf6e7bb0d"
+"tests/backend/lower.rs::r122_padded_names_link_and_lower_as_the_joined_ones" = "8e07e853240538ff41d27e5d491fbb8c"
+"tests/frontend/syntax.rs::r122_padding_is_spaces_with_the_rest_of_a_name_behind" = "57fd7a02d98bc0723db5d4f6a5630f7b"
 "tests/frontend/syntax.rs::r122_a_padded_name_is_the_joined_name" = "db0a6c387ca4c928eff0f87709aab4cc"
 "tests/frontend/format.rs::r004_format_keeps_the_padding_of_a_name" = "3890b2eee2bd90cbaa6adfde1d9f1310"
 "tests/frontend/syntax.rs::r212_a_name_for_the_whole_stands_wherever_a_pattern_does" = "cc89db972f03c95e4c67453d1645d261"

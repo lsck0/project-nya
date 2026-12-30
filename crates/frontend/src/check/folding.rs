@@ -305,7 +305,7 @@ impl BodyChecker<'_> {
     /// Where a tree of a folded chain stands and its text.
     pub(super) fn tree_written(&self, tree: FoldRef) -> Option<(Span, &str)> {
         let [first, last] = self.folded.edges(tree)?.map(|node| self.view.tree.byte_range(node));
-        let bytes = self.view.source.get(first.start as usize..last.end as usize)?;
+        let bytes = self.view.tree.tokens.text_between(first.start..last.end, self.view.source);
         Some((self.fold_span(tree), std::str::from_utf8(bytes).ok()?))
     }
 

@@ -17,7 +17,7 @@ use crate::database::{
 use crate::layout::LayoutKind;
 use crate::loader::import_text;
 use crate::query::{self, DeclarationNames, Holder, Location, Name, Target};
-use crate::syntax::{NodeIndex, NodeKind, SyntaxTree, TokenIndex, TokenKind, Tokens, stem_is_identifier};
+use crate::syntax::{NodeIndex, NodeKind, SyntaxTree, TokenIndex, TokenKind, Tokens, name_joined, stem_is_identifier};
 
 // ------------------------------------------------------------------------------------------------------------- hover
 
@@ -110,9 +110,11 @@ fn describe_declaration(database: &Database, declaration: Declaration, location:
     })
 }
 
-/// A declaration without its body and its `;`, cut past `CODE_LINES_MAX`.
+/// A declaration without its body, its `;` and the padding of its names, cut past `CODE_LINES_MAX`.
 fn declaration_code(syntax: &DeclarationSyntax) -> String {
-    let source = String::from_utf8_lossy(&syntax.source);
+    let tokens = &syntax.tree.tokens;
+    let end = tokens.range(TokenIndex(tokens.count())).end;
+    let source = String::from_utf8_lossy(tokens.text_between(0..end, &syntax.source));
     let source = source.trim_end().trim_end_matches(';').trim_end();
     if source.lines().count() <= CODE_LINES_MAX {
         return source.to_owned();
@@ -474,7 +476,7 @@ pub fn user_operators(database: &Database, file: SourceFile, range: [u32; 2]) ->
     if check::file_broken(database, file) {
         return Vec::new();
     }
-    let text = database.text(file).text();
+    let text = database.text(file).bytes();
     let summary = database.file_summary(file);
     let first = summary.declaration_at(range[0]).unwrap_or(0);
     let mut operators = Vec::new();
@@ -486,7 +488,8 @@ pub fn user_operators(database: &Database, file: SourceFile, range: [u32; 2]) ->
         for name in names.names.iter().filter(|name| !name.declares) {
             let Target::Declaration(used) = name.target else { continue };
             let [start, end] = [entry.start + name.start, entry.start + name.end];
-            let is_symbol = !is_written_name(&text[start as usize..end as usize]);
+            let written = name_joined(&text[start as usize..end as usize]);
+            let is_symbol = !str::from_utf8(&written).is_ok_and(is_written_name);
             if is_symbol && is_operator_with_body(database, used) {
                 operators.push([start, end]);
             }

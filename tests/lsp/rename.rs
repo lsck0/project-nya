@@ -1128,6 +1128,20 @@ fn tokens<'text>(text: &'text str, answer: &Value) -> Vec<(usize, &'text str)> {
     found
 }
 
+/// What a function's name is called by is no operator, padded or not, R-005, R-007.
+#[test]
+fn r122_a_padded_name_is_marked_as_no_operator() {
+    let padded = OPERATORS
+        .replace("scope main;\n", "scope main;\n\nconst u64.add_up := fn(at: u64) -> u64 {\n    return at;\n};\n")
+        .replace("return at + 1", "return ran\\  ges(at.add\\  _up())");
+    let mut script = Script::new();
+    script.open(MAIN_URI, 1, &padded);
+    let marked = script.semantic_tokens(MAIN_URI);
+    let transcript = run(script);
+    let expected = [(byte(&padded, ".. 7", ".."), ".."), (byte(&padded, "..= 9", "..="), "..=")];
+    assert_eq!(tokens(&padded, transcript.result(marked)), expected);
+}
+
 #[test]
 fn a_semantic_token_marks_an_operator_whose_declaration_has_a_body() {
     let mut script = Script::new();

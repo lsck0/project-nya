@@ -49,7 +49,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
-use backend::ir::module_verify;
+use backend::ir::{IrFunction, module_verify};
 use backend::lower::{function_hash, module_lower};
 use frontend::database::{Database, SourceText};
 use frontend::loader::{Layout, Library};
@@ -4467,6 +4467,32 @@ fn function_hash_holds_across_moved_lines_and_changes_with_the_body() {
     assert_eq!(root_hash(&database_with(moved.as_bytes()), "f"), hash, "moving the lines keeps the hash");
     let changed = source.replacen("+ 1", "+ 2", 1);
     assert_ne!(root_hash(&database_with(changed.as_bytes()), "f"), hash, "a changed body changes the hash");
+}
+
+#[test]
+fn r122_padded_names_link_and_lower_as_the_joined_ones() {
+    let joined = "scope main;\n\n@c_import(.{ library = \"c\" })\nconst exit: fn(status: s32) -> noreturn;\n\nconst Point \
+                  := struct { x_1: s32; };\n\nconst Point.add_up := fn(point: Point, by: s32) -> s32 {\n    return \
+                  point.x_1 + by;\n};\n\nconst main := fn() {\n    let point := Point.{ x_1 = 3 };\n    \
+                  exit(point.add_up(4));\n};\n";
+    let padded = joined
+        .replace("const exit", "const ex\\  it")
+        .replace("struct { x_1", "struct { x\\   _1")
+        .replace("Point.add_up", "Po\\ int.add\\   _up")
+        .replace("point.x_1", "poi\\ nt.x\\ _1");
+    let [joined, padded] = [joined, &padded].map(|source| program_module(&database_with(source.as_bytes()), "padded"));
+    let symbols = |module: &backend::ir::Module| -> Vec<String> {
+        module.functions.iter().map(|function| module.symbols.text(function.symbol)).collect()
+    };
+    assert_eq!(symbols(&padded), symbols(&joined));
+    // A trap's place counts the padding before it.
+    let streams = |module: &backend::ir::Module| -> Vec<Vec<u8>> {
+        let placeless = module.functions.iter().map(|function| IrFunction { sites: Vec::new(), ..function.clone() });
+        placeless.map(|function| function.stream(&module.symbols)).collect()
+    };
+    assert!(streams(&padded) == streams(&joined), "every body lowers alike");
+    let output = module_run(padded);
+    assert_eq!(output.code, Some(7), "the C symbol is `exit`");
 }
 
 /// The program's `main` exits with the `s32` the body gives `exit`.
