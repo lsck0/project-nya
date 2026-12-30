@@ -1804,6 +1804,7 @@ impl SignatureReader<'_> {
     /// Reads the marks of R-401, R-247 and R-057; any other mark is an error at it.
     fn marks_read(&mut self, std: bool) -> MarksRead {
         let mut read = MarksRead::default();
+        let mut group_mark = None;
         let view_marks = marks(&self.view);
         for mark in view_marks {
             let span = self.view.token_span(mark.node);
@@ -1860,7 +1861,22 @@ impl SignatureReader<'_> {
                 "precedence" => {
                     let group = argument.filter(|_| one).and_then(|argument| self.view.enum_name(argument));
                     match group {
-                        Some(group) => read.precedence = Some(group.to_owned()),
+                        Some(group) => match &read.precedence {
+                            None => {
+                                read.precedence = Some(group.to_owned());
+                                group_mark = Some(mark.node);
+                            }
+                            Some(first) if first == group => {}
+                            Some(first) => {
+                                let message = format!("this operator joins `.{first}` already, and has one group");
+                                let mut error = Diagnostic::error(Code::PrecedenceInvalid, message)
+                                    .with_primary(span, "a second group");
+                                if let Some(first) = group_mark {
+                                    error = error.with_secondary(self.view.token_span(first), "the first group");
+                                }
+                                self.diagnostics.push(error);
+                            }
+                        },
                         None => {
                             let message = "`@precedence` takes one group name, `@precedence(.add)`".to_owned();
                             self.error(Code::MarkInvalid, message, span, "no group named");

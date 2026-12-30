@@ -81,3 +81,20 @@ fn an_undeclared_prefix_operator_is_an_error() {
         assert_eq!(diagnostics[0]["edits"].as_array().map_or(0, Vec::len), edits, "{diagnostics:?}");
     }
 }
+
+/// One symbol has one group, R-269, so a second mark that names another is an error at it, which names the first.
+#[test]
+fn a_second_group_on_one_operator_is_an_error_naming_both() {
+    let platform = platform_with_std(Seed(0));
+    let marked = |second: &str| {
+        format!(
+            "scope main;\n\n@precedence(.multiply)\n@precedence(.{second})\nconst u32.(_ <+> _) := fn(left: u32, \
+             right: u32) -> u32 {{\n    return left;\n}};\n"
+        )
+    };
+    let (_, code, diagnostics) = check_run(&platform, marked("add").as_bytes());
+    assert_eq!((code, codes_and_lines(&diagnostics)), (1, vec![("N0024".to_owned(), 4)]), "{diagnostics:?}");
+    assert_eq!(diagnostics[0]["spans"][1]["line"].as_u64(), Some(3), "the first mark is named: {diagnostics:?}");
+    let (_, code, diagnostics) = check_run(&platform, marked("multiply").as_bytes());
+    assert_eq!((code, diagnostics.len()), (0, 0), "one group said twice is one group: {diagnostics:?}");
+}

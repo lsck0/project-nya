@@ -11204,3 +11204,7 @@ Requirement ids point to where the rule lives now.
   reads it, though the type declares it without one, `const Byte.bits := 5;`. Shapes that a shape includes count, and
   so does a clause on `T.Item`. Rejected: the untyped constant's own `s32`, which chose another overload than the clause
   promises.
+- 2026-12-30, two `@precedence` marks on one declaration: decided by the agent, under the principles of R-269, one
+  symbol has one group. The second is an error naming both when it names another group; the same group said twice stays
+  legal, as every overload of a symbol may say it. The parse keeps the first. Rejected: to take the last, which the
+  checker did while the parse folded by the first.
