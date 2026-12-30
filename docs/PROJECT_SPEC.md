@@ -11440,14 +11440,16 @@ Requirement ids point to where the rule lives now.
   digits>` files in `out/cache/`, and nothing removes them, so they add up until `out/` is deleted; the cache of R-017,
   which has to know what no build uses any more, is to remove them too.
 - 2026-12-30, where a type of a type constructor past the largest size is reported, decided by the agent under the
-  principles of R-330, R-337 (no crash on a program) and R-142: a pointer to one is no error. A body that reads a part
-  of what it points to, steps over it or gives it to a generic function has the one error, `N0025`. An instance whose
-  arguments or parameters bring such a type has none, since its caller has it, so no error stands in `std` for a type of
-  the program. Rejected: the error wherever such a pointer is written, since a declaration that only passes one on needs
-  no size.
+  principles of R-330, R-337 (no crash on a program) and R-142: a pointer to one is no error, and the body that reads a
+  part of what it points to or steps over it has the error, `N0025`. An instance whose arguments are such a type, or
+  make one of its parameters, or hold a function of which this is true, has none: every body that names the instance has
+  it, whether it calls it, passes it or holds it as a value, and since what is compiled is named from a function without
+  arguments on, one always does. So no error stands in `std` for a type of the program. Rejected: the error wherever
+  such a pointer is written, since a declaration that only passes one on needs no size; and to read the arguments of a
+  call, which one through a function value has not.
 - 2026-12-30, the prefix `__nya_`, decided by the agent under the principles of R-057 and R-337: codegen names its own
-  functions under it, so a `@c_import` of such a symbol is the error a `llvm.` one is, `N0013`. Rejected: to rename what
-  codegen makes where a program takes the name, since the runtime's own symbols would differ by program.
+  functions under it, so a `@c_import` of such a symbol is the error a `llvm.` one is, `N0013`. Rejected: to rename
+  what codegen makes where a program takes the name, since the runtime's own symbols would differ by program.
 - 2026-12-30, which self calls take the frame, decided by the agent under the principles of R-390 (every build mode and
   executor uses the same stack): one function reads the checked rows of the arguments, and its answer stands in the
   `FunctionInput` that the interpreter and the lowering both read, where each had to decide for itself. What a waiting
@@ -11455,6 +11457,6 @@ Requirement ids point to where the rule lives now.
   since a body that a test writes from rows would lack it.
 - 2026-12-30, a `limit` clause as an operand, decided by the agent under the principles of R-067, R-268 and R-337: the
   operand behind the word `limit` of a form is a `$` parameter of type `meta.Limit`, no other operand is one, and a
-  quote writes it as the whole clause, `limit $bound`. Each other use is `N0039` in the template, where a use of it ended
-  the compiler or was told of its `loop`. Rejected: a `limit` clause read as its number, since `none` and `depth 3` have
-  no such reading.
+  quote writes it as the whole clause, `limit $bound`. Each other use is `N0039` in the template, where a use of it
+  ended the compiler or was told of its `loop`. Rejected: a `limit` clause read as its number, since `none` and `depth
+  3` have no such reading.

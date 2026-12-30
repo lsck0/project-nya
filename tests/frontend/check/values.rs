@@ -156,9 +156,48 @@ fn a_part_of_a_type_past_the_largest_size_is_one_error_behind_a_pointer() {
              either: *Either(u8), plain: *u8[18446744073709551615]) {{\n    {statement}\n}};\n"
         );
         let (_, code, diagnostics) = check_run(&platform_with_std(Seed(0)), source.as_bytes());
-        assert_eq!((code, diagnostics.len()), (errors as u8, errors), "{statement}: {diagnostics:?}");
+        assert_eq!((code, diagnostics.len()), (u8::from(errors > 0), errors), "{statement}: {diagnostics:?}");
         let codes = diagnostics.iter().all(|diagnostic| diagnostic["code"] == Code::TypeTooLarge.to_string());
         assert!(codes, "{statement}: {diagnostics:?}");
+    }
+}
+
+/// A call through a function value or a literal with captures names no instance, so the body that takes the value has the
+/// error, R-330.
+#[test]
+fn a_part_of_a_type_past_the_largest_size_is_one_error_behind_a_function_value() {
+    let declarations = "const Large := struct(T: type) {\n    items: T[18446744073709551615];\n    last: u8;\n};\n\n\
+                        const Held := struct {\n    large: *Large(u8);\n};\n\n\
+                        const own_read := fn(large: *Large($T)) -> u8 {\n    return large.last;\n};\n";
+    let bodies = ["let chosen := step;\n    return chosen(held.large);", "return step(held.large);"];
+    let steps = ["own_read", "fn[more](large: *Large(u8)) -> u8 { return large.last + more; }"];
+    for body in bodies {
+        for step in steps {
+            let source = format!(
+                "{TYPES}\n{declarations}\nconst run := fn(held: *Held, $step: fn(large: *Large(u8)) -> u8) -> u8 {{\n    \
+                 {body}\n}};\n\nconst outer := fn(held: *Held, more: u8) -> u8 {{\n    return run(held, {step});\n}};\n"
+            );
+            let (_, code, diagnostics) = check_run(&platform_with_std(Seed(0)), source.as_bytes());
+            assert_eq!((code, diagnostics.len()), (1, 1), "{body} {step}: {diagnostics:?}");
+            assert_eq!(diagnostics[0]["code"], Code::TypeTooLarge.to_string(), "{body} {step}: {diagnostics:?}");
+        }
+    }
+}
+
+/// A literal brings what it captures to each function it is passed to, so the function that writes it has the one error.
+#[test]
+fn a_part_of_a_type_past_the_largest_size_is_one_error_behind_a_capture() {
+    let declarations = "const Large := struct(T: type) {\n    items: T[18446744073709551615];\n    last: u8;\n};\n\n\
+                        const run := fn($step: fn(more: u8) -> u8) -> u8 {\n    return step(1);\n};\n\n\
+                        const relay := fn($step: fn(more: u8) -> u8) -> u8 {\n    return run(step);\n};\n";
+    for called in ["run", "relay"] {
+        let source = format!(
+            "{TYPES}\n{declarations}\nconst outer := fn(large: *Large(u8)) -> u8 {{\n    \
+             return {called}(fn[large](more: u8) -> u8 {{ return large.last + more; }});\n}};\n"
+        );
+        let (_, code, diagnostics) = check_run(&platform_with_std(Seed(0)), source.as_bytes());
+        assert_eq!((code, diagnostics.len()), (1, 1), "{called}: {diagnostics:?}");
+        assert_eq!(diagnostics[0]["code"], Code::TypeTooLarge.to_string(), "{called}: {diagnostics:?}");
     }
 }
 

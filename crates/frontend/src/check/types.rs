@@ -105,6 +105,9 @@ pub fn type_pool_new() -> TypePool<TypeKey> {
     TypePool::new([TypeKey::Error].into_iter().chain(scalars).chain([TypeKey::ListEnd]))
 }
 
+/// The parts of a list that are replaced without a call to the allocator; few lists have more.
+const FEW_PARTS: usize = 8;
+
 impl TypeList {
     pub const EMPTY: TypeList = TypeList(TypeId(Scalar::ALL.len() as u32 + 1));
 
@@ -120,6 +123,16 @@ impl TypeList {
 
     pub fn to_vec(self, db: Db<'_>) -> Vec<Type> {
         self.types(db).collect()
+    }
+
+    fn substitute(self, db: Db<'_>, arguments: &[Type]) -> Self {
+        let mut few = [Type::ERROR; FEW_PARTS];
+        let parts = self.types(db).map(|part| part.substitute(db, arguments));
+        if self.types(db).nth(FEW_PARTS).is_some() {
+            return Self::of(db, &parts.collect::<Vec<Type>>());
+        }
+        let count = few.iter_mut().zip(parts).map(|(place, part)| *place = part).count();
+        Self::of(db, &few[..count])
     }
 
     pub fn types(self, db: Db<'_>) -> impl Iterator<Item = Type> + '_ {
@@ -523,7 +536,7 @@ impl Type {
             return self;
         }
         let of = |part: Type| part.substitute(db, arguments);
-        let list = |parts: TypeList| parts.types(db).map(of).collect::<Vec<Type>>();
+        let list = |parts: TypeList| parts.substitute(db, arguments);
         match *self.key(db) {
             TypeKey::Error
             | TypeKey::Scalar(_)
@@ -532,14 +545,18 @@ impl Type {
             | TypeKey::VariantBare(_)
             | TypeKey::Value(_)
             | TypeKey::KnownFunction(_) => self,
-            TypeKey::Union(variants) => Self::of(db, TypeKey::Union(TypeList::of(db, &list(variants)))),
+            TypeKey::Union(variants) => Self::of(db, TypeKey::Union(list(variants))),
             TypeKey::Variant { name, payload } => Self::of(db, TypeKey::Variant { name, payload: of(payload) }),
             TypeKey::Parameter(index) => arguments.get(index as usize).copied().unwrap_or(self),
             TypeKey::Pointer { pointee, mutable } => of(pointee).pointer_to(db, mutable),
-            TypeKey::Function { parameters, result } => Self::function(db, &list(parameters), of(result)),
+            TypeKey::Function { parameters, result } => {
+                Self::of(db, TypeKey::Function { parameters: list(parameters), result: of(result) })
+            }
             TypeKey::CFunction(function) => Self::c_function(db, of(function)),
-            TypeKey::Tuple(parts) => Self::tuple(db, &list(parts)),
-            TypeKey::Instance { declaration, arguments } => Self::declared(db, declaration, &list(arguments)),
+            TypeKey::Tuple(parts) => Self::of(db, TypeKey::Tuple(list(parts))),
+            TypeKey::Instance { declaration, arguments } => {
+                Self::of(db, TypeKey::Instance { declaration, arguments: list(arguments) })
+            }
             TypeKey::Storage { element, count } => Self::storage(db, of(element), of(count)),
             TypeKey::Member { owner, name } => Self::member(db, of(owner), name),
             TypeKey::ListEnd | TypeKey::List { .. } => panic!("a list's id is no type"),
