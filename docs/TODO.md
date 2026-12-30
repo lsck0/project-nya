@@ -22,6 +22,10 @@ The designer's orders in force, in their own words, and the order of work they g
 - "Move forward mostly independently, [...] do best effort um, decisions for now." So what is open gets decided.
 - "add to the syntax that i want a : behind cases", and `case whole_object @ .ok(asdf):`, of 2026-12-26.
 - "write them into the todo for a later session and stop for now", of the rest of `fix-calls`.
+- "No actually yeah let's do that 5 work trees. 5 features / bugs at once", "Work ONLY on the compiler", "(that includes
+  compiler tooling ofc)", and two special worktrees beside the five, "on the shorthand case and if syntax and then on
+  scope parameters (ie scope name(config: asdf =... );", all of 2026-12-30. So step 4 and scope parameters, R-229, run
+  now, ahead of the refactor.
 - `README.md` is the designer's own.
 
 What stands on `master`:
@@ -75,6 +79,16 @@ place and its test. Steps 1 to 4 are small changes and make the refactor safe; s
      the sweep, which is its test.
    - With it `let a := Type.{ ... }` for `let a: Type = .{ ... }`, about 2,550 places, and `defer call();` without a
      block, which `nya format` folds.
+   - The shorthand `if`, for guards alone, by the designer, 2026-12-30: "Shorthand if should be on the todo", "it's
+     specifically about simple if guards like if cond { return Err....}", "No else", "Yes good" to the form, "Shorthand
+     if is guard only." and "If let can be guard too": `if count == 0: return .error(.empty);` and
+     `if let .error(e) := result: return .error(e);`, one `return`, `break`, `continue` or call that never returns
+     behind the `:`, no value and no `else`; every other `if` keeps its braces. It needs R-270, R-275, R-276, templates
+     beside `core.nl`'s `(if _ {_})`, both grammars, `nya format` and `tests/syntax/exposition.nl`. Built on
+     `feat/short-case-if`, behind the `case` form.
+   - A name padded with `\`, by the designer, 2026-12-30: "Also like jai, asdf_var and asdf\    _var should be the same
+     to allow for nice alignment". The `\` and the spaces behind it are no part of the name, R-122; `nya format` keeps
+     them, and messages print the joined name. Built on `feat/short-case-if`, behind the shorthand `if`.
    - The test that reads `tests/syntax/exposition.nl`, below.
 5. **Ground of the refactor**, wave 0: the corpus that reaches every function, `salsa.bookkeeping_ns`, the spike of
    TPDE, circles from the syntax alone, the line budgets under Accepted on 2026-12-26, and the measurement on a quiet
@@ -1839,8 +1853,8 @@ For the designer. Each has a recommendation, and work that does not depend on on
 
 ## Last stop
 
-2026-12-26. The review of everything but the library is done and this file rewritten from it; the specs were corrected
-where they did not match and hold the designer's answers, PROJECT_SPEC, Decisions. `cargo xtask ci full` on `eae001dcc`
-took 66 minutes and failed twice, on `overload` in `REGRESSION_TARGETS` and on the smoke of `language_server`; its
-wall-time clauses did not run beside other jobs. Both causes are fixed, and `ci full` has not run again since. `master`
-is the only branch, no agent runs. The next session starts at Order of work, step 1.
+2026-12-30, at work. `cargo xtask ci full` ran on `b9a3ff62c`, 83 minutes beside seven agents: one failure, an input of
+the fuzz target `language_server` that passed its limit of 10 s of wall time under that load and takes 4.0 s alone. Its
+wall-time clauses did not run. Step 1 of Order of work stands on `fix/backend-crashes`, `fix/bind-crashes`,
+`fix/memory-refused`, `fix/checker-wrong-code` and `fix/build-races`, the syntax on `feat/short-case-if`, and R-229 on
+`feat/scope-parameters`, each in a worktree under `.claude/worktrees/`. An entry under Bugs goes when its branch lands.
