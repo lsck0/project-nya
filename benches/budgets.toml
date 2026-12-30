@@ -26,7 +26,7 @@ vulkan_validation_layers = "1.4.363.0"
 sources = ["crates/frontend/src/syntax.rs", "crates/frontend/src/diagnostic.rs"]
 bench = "compile_frontend::lex"
 gate = "compile_frontend::lex"
-instructions = 1404892
+instructions = 1390774
 fuzz = "lex"
 tests = { unit = "crates/frontend/src/syntax.rs", property = "tests/properties.rs::lex_lossless", simulation = "tests/simulation/main.rs::lex_schedules" }
 probes = ["lex"]
