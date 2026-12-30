@@ -885,6 +885,13 @@ fn check(
     {
         exit_code = c_imports_check(&loaded.database, row, output);
     }
+    if exit_code == EXIT_SUCCESS && name != "check" {
+        let file = loaded.database.file(root).expect("the root file that checked is loaded");
+        if let Some(unset) = loaded.database.root_unset_diagnostic(file) {
+            root_report(&loaded, root, &unset, output);
+            exit_code = EXIT_PROGRAM;
+        }
+    }
     if exit_code == EXIT_SUCCESS && name != "check" && !lower::entry_declared(&loaded, root) {
         let file = loaded.database.file(root).expect("the root file that checked is loaded");
         let main_without_body = loaded.database.function_type_span(file, "main");

@@ -17,6 +17,7 @@ use super::names::{
     path_read, scope_bound, target_walk, type_members, written_walk,
 };
 use super::operators::attached_named;
+use super::scope_parameters::is_parameter_of_scope;
 use super::signatures::{names_function_type, string_value};
 use super::tags::declaration_tags;
 use super::uses::Scratch;
@@ -57,10 +58,35 @@ pub(crate) fn import_scope_find(db: Db<'_>, text: &str) -> Option<ScopeTarget> {
     file_at(db, path.binding.as_ref()?).map(ScopeTarget::File)
 }
 
+/// A file that another imports directly. An import that sets parameters stands beside the file as written: which file it
+/// names follows from values, and what computes them asks for the imports too, R-229.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub(crate) struct ImportedFile {
+    pub written: SourceFile,
+    pub import: Option<Declaration>,
+}
+const _: () = assert!(size_of::<ImportedFile>() == 16);
+
+impl ImportedFile {
+    /// The file under the import's arguments, `None` where they are in error. What asks needs their values.
+    pub(crate) fn scope(self, db: Db<'_>) -> Option<SourceFile> {
+        match self.import {
+            Some(import) => queries::import_instance(db, import).file,
+            None => Some(self.written),
+        }
+    }
+}
+
+/// The scope an import's path names, and the import where it sets parameters of it.
+struct ImportTarget {
+    written: Option<ScopeTarget>,
+    import: Option<Declaration>,
+}
+
 /// The other files a file imports directly, R-222, each once and in the order of its imports.
 #[derive(Default, PartialEq, Eq)]
 pub(crate) struct ImportedFiles {
-    pub files: Vec<SourceFile>,
+    pub files: Vec<ImportedFile>,
     /// Whether an import names no scope of the program, which is an error of its own.
     pub incomplete: bool,
 }
@@ -68,53 +94,68 @@ pub(crate) struct ImportedFiles {
 /// What a file's imports and its scope patterns over an import name, R-021.
 pub(crate) fn imported_files(db: Db<'_>, file: SourceFile) -> ImportedFiles {
     let mut imported = ImportedFiles::default();
-    import_targets_each(db, file, |target| match target {
-        Some(ScopeTarget::File(target)) if target != file && !imported.files.contains(&target) => {
-            imported.files.push(target);
-        }
-        // A directory's scope holds scopes alone.
-        Some(_) => {}
-        None => imported.incomplete = true,
+    import_targets_each(db, file, |target| {
+        imported.incomplete |= target.written.is_none();
+        let found = imported_file(file, &target).filter(|found| !imported.files.contains(found));
+        imported.files.extend(found);
     });
     imported
 }
 
+/// The declaration of the first name that a declaration's statement binds, which holds the arguments of its import.
+pub(super) fn statement_first(db: Db<'_>, declaration: Declaration) -> Option<Declaration> {
+    let names = declaration_table(db, declaration);
+    names.statement_first(declaration_name(db, declaration), declaration).map(|entry| entry.declaration)
+}
+
+/// The other file that an import of `file` names; a directory's scope holds scopes alone.
+fn imported_file(file: SourceFile, target: &ImportTarget) -> Option<ImportedFile> {
+    let Some(ScopeTarget::File(written)) = target.written else { return None };
+    let is_itself = written == file && target.import.is_none();
+    (!is_itself).then_some(ImportedFile { written, import: target.import })
+}
+
 /// The files a file imports directly, as `imported_files` finds them, in one allocation; none for a file with none.
-pub(crate) fn imported_files_shared(db: Db<'_>, file: SourceFile) -> Option<Arc<[SourceFile]>> {
-    let mut files: Scratch<SourceFile> = Scratch::new();
+pub(crate) fn imported_files_shared(db: Db<'_>, file: SourceFile) -> Option<Arc<[ImportedFile]>> {
+    let mut files: Scratch<ImportedFile> = Scratch::new();
     // A file read whole has at most as many imports as names, which one reserve holds, however many it has.
     if !queries::is_outlined(db, file) {
         files.reserve(queries::scope_declarations(db, file).entries.len());
     }
     import_targets_each(db, file, |target| {
-        if let Some(ScopeTarget::File(target)) = target
-            && target != file
-            && !files.contains(&target)
-        {
-            files.push(target);
-        }
+        let found = imported_file(file, &target).filter(|found| !files.contains(found));
+        files.extend(found);
     });
     (!files.is_empty()).then(|| Arc::from(&files[..]))
 }
 
-/// What each import of a file names, `None` for one that names no scope of the program, one at a time.
+/// What each import of a file names, one at a time.
 fn import_targets_each<Visit>(db: Db<'_>, file: SourceFile, mut visit: Visit)
 where
-    Visit: FnMut(Option<ScopeTarget>),
+    Visit: FnMut(ImportTarget),
 {
     let pattern_target = |target: &str| import_split(target).map(|(path, bound)| pattern_scope(db, path, bound));
+    let bare = |written: Option<ScopeTarget>| ImportTarget { written, import: None };
     // An outlined file is not read whole for its imports.
     if let Some(outline) = queries::file_outline(db, file) {
         let imports = queries::outlined_imports(db, file, &outline).into_iter();
         // One that does not parse names no scope either.
-        imports.filter_map(|import| import.map_or(Some(None), |target| pattern_target(&target))).for_each(visit);
+        let targets = imports.filter_map(|import| import.map_or(Some(None), |target| pattern_target(&target)));
+        targets.for_each(|written| visit(bare(written)));
         return;
     }
     let names = queries::scope_declarations(db, file);
     for entry in &names.entries {
         match entry.kind {
-            DeclarationKind::Import => visit(scope_bound(db, entry).flatten()),
-            DeclarationKind::Alias => pattern_target(names.text_of(entry.target)).into_iter().for_each(&mut visit),
+            DeclarationKind::Import if entry.target[0] == entry.target[1] => {
+                visit(bare(scope_bound(db, entry).flatten()));
+            }
+            DeclarationKind::Import | DeclarationKind::Alias => {
+                let target = names.text_of(entry.target);
+                let Some(written) = pattern_target(target) else { continue };
+                let import = queries::target_gives_arguments(target).then(|| statement_first(db, entry.declaration));
+                visit(ImportTarget { written, import: import.flatten() });
+            }
             _ => {}
         }
     }
@@ -122,7 +163,11 @@ where
 
 /// The scope a name of a pattern over `scope "path"` imports: `.{ io = .{ println } }` over a directory's scope is as
 /// `scope "std/io"`. The names of a file are its symbols, and a scope it binds itself is the import of that file alone.
-fn pattern_scope<'name>(db: Db<'_>, path: &str, names: impl Iterator<Item = &'name str>) -> Option<ScopeTarget> {
+pub(super) fn pattern_scope<'name>(
+    db: Db<'_>,
+    path: &str,
+    names: impl Iterator<Item = &'name str>,
+) -> Option<ScopeTarget> {
     let mut scope = import_scope(db, path)?;
     for name in names {
         let ScopeTarget::Directory(directory) = scope else { break };
@@ -367,10 +412,16 @@ fn attached_elsewhere_error(db: Db<'_>, first: &NameEntry, entry: &NameEntry) ->
     Some(shadowing(db, message, span, first.declaration))
 }
 
-/// The error of a declaration after the first of its name, `None` for an overload of a function.
+/// The error of a declaration after the first of its name, `None` for an overload of a function. A parameter of the scope
+/// line shadows what the file declares, as any parameter does, R-210, and the error is at it.
 fn twice_error(db: Db<'_>, first: &NameEntry, entry: &NameEntry) -> Option<Diagnostic> {
     if entry.kind == DeclarationKind::Function && first.kind == DeclarationKind::Function {
         return None;
+    }
+    let is_parameter = |entry: &NameEntry| is_parameter_of_scope(db, entry.declaration);
+    if is_parameter(first) && !is_parameter(entry) {
+        let message = format!("`{}` shadows a constant of this file", declaration_name(db, first.declaration));
+        return Some(shadowing(db, message, declaration_name_span(db, first.declaration)?, entry.declaration));
     }
     let span = declaration_name_span(db, entry.declaration)?;
     let message = format!("`{}` is declared twice in one scope", declaration_name(db, entry.declaration));
@@ -791,10 +842,10 @@ fn declaration_uses(db: Db<'_>, declaration: Declaration) -> Vec<Use> {
     let paths: Vec<NodeIndex> = match entry.kind {
         DeclarationKind::Alias => {
             let spans = binding_spans(db, &view, node, declaration).map_or(Vec::new(), |binding| binding.path);
-            let steps = target_walk(db, scope, names.text_of(entry.target)).steps;
+            let steps = target_walk(db, declaration, names.text_of(entry.target)).steps;
             // Only a name with a place in the copy is a use.
             steps_add(&steps[..steps.len().min(spans.len())], spans.len().saturating_sub(1), &|index| spans[index]);
-            Vec::new()
+            argument_paths(&view, value)
         }
         DeclarationKind::Constant => {
             let declared_type = view.slot(node, 1);
@@ -847,7 +898,8 @@ fn declaration_uses(db: Db<'_>, declaration: Declaration) -> Vec<Use> {
             let signature = value.into_iter().flat_map(|value| signature_nodes(&view, value)).collect();
             constants_in_types(db, &view, scope, signature, &mut path)
         }
-        DeclarationKind::Import | DeclarationKind::Tag => Vec::new(),
+        DeclarationKind::Import => argument_paths(&view, value),
+        DeclarationKind::Tag | DeclarationKind::Clause => Vec::new(),
     };
     let pointed_to = LazyCell::new(|| value.map_or(Vec::new(), |value| scope.paths_pointed_to(db, &view, value)));
     for (place, written) in paths.into_iter().enumerate() {
@@ -1178,7 +1230,12 @@ pub(super) fn constants_in_types<'syntax>(
 pub(crate) fn declaration_needs_build(db: Db<'_>, declaration: Declaration) -> Vec<Declaration> {
     match declaration_kind(db, declaration) {
         Some(
-            DeclarationKind::Alias | DeclarationKind::Constant | DeclarationKind::Function | DeclarationKind::Type,
+            DeclarationKind::Alias
+            | DeclarationKind::Constant
+            | DeclarationKind::Function
+            | DeclarationKind::Type
+            // One that sets parameters needs what its arguments name.
+            | DeclarationKind::Import,
         ) => declaration_uses(db, declaration).into_iter().map(|(step, _)| step).collect(),
         _ => Vec::new(),
     }
@@ -1219,8 +1276,11 @@ fn needs_of(db: Db<'_>, declaration: Declaration, needs: Needs) -> Cow<'_, [Decl
 
 /// `needs_past`' body: a declaration's run is one longer than the longest of what it needs, each found once, and what a
 /// cycle keeps waiting has no end.
-pub(crate) fn needs_past_build(db: Db<'_>, program: Program, needs: Needs) -> BTreeSet<u32> {
-    runs_past(&NeedsGraph::of_whole_files(db, program, needs))
+pub(crate) fn needs_past_build(db: Db<'_>, program: Program, needs: Needs) -> Option<BTreeSet<u32>> {
+    if queries::program_gives_arguments(db) {
+        return None;
+    }
+    Some(runs_past(&NeedsGraph::of_whole_files(db, program, needs)))
 }
 
 /// The declarations of a graph whose runs are longer than `NEEDS_MAX`.
@@ -1253,6 +1313,14 @@ fn runs_past(graph: &NeedsGraph) -> BTreeSet<u32> {
     (0..count).filter(is_past).map(|index| declaration_index(graph.declarations[index])).collect()
 }
 
+/// The paths that the arguments of an import name, where `value` is one with arguments.
+fn argument_paths(view: &View<'_>, value: Option<NodeIndex>) -> Vec<NodeIndex> {
+    let import = value.filter(|&value| view.kind(value) == NodeKind::ScopeImport);
+    let arguments = import.and_then(|import| view.slot(import, 1));
+    let arguments = arguments.map(|arguments| view.children(arguments)).unwrap_or_default();
+    arguments.into_iter().flat_map(|argument| signature_paths(view, argument, false)).collect()
+}
+
 /// Adds the parameters and the results of the function literals in a value, none within another's body.
 fn literal_signatures_add(view: &View<'_>, value: NodeIndex, signatures: &mut Vec<NodeIndex>) {
     if view.tree.children(value).next().is_none() {
@@ -1280,9 +1348,11 @@ pub(super) fn needs_run_past(db: Db<'_>, declaration: Declaration, needs: Needs)
         return false;
     }
     let index = declaration_index(declaration);
-    match queries::is_outlined(db, declaration.file(db)) {
-        true => runs_past(&NeedsGraph::build(db, vec![declaration], needs)).contains(&index),
-        false => queries::needs_past(db, Program::get(db), needs).contains(&index),
+    let is_outlined = queries::is_outlined(db, declaration.file(db));
+    let past = if is_outlined { None } else { queries::needs_past(db, Program::get(db), needs) };
+    match past {
+        Some(past) => past.contains(&index),
+        None => runs_past(&NeedsGraph::build(db, vec![declaration], needs)).contains(&index),
     }
 }
 
@@ -1319,7 +1389,10 @@ pub(crate) fn needs_too_long_build(db: Db<'_>, declaration: Declaration) -> bool
 /// grows its own argument, and, where each of its own needs is still computed, that it is the first one too far. Any
 /// other says nothing: what it needs is the error.
 pub(super) fn needs_diagnostics(db: Db<'_>, declaration: Declaration) -> Vec<Diagnostic> {
-    let cycles = match queries::is_outlined(db, declaration.file(db)) {
+    let file = declaration.file(db);
+    // The program's cycles are those of its files as written.
+    let is_alone = queries::is_outlined(db, file) || file.is_instance();
+    let cycles = match is_alone {
         true => queries::outlined_cycles(db, declaration),
         false => queries::cycles(db),
     };
@@ -1502,6 +1575,7 @@ fn is_value_cyclic(db: Db<'_>, constant: Declaration) -> bool {
 #[derive(PartialEq, Eq, PartialOrd, Ord)]
 pub(crate) struct StableKey<'db> {
     path: &'db Path,
+    file_arguments: Arc<str>,
     name: &'db str,
     signature: u128,
     ordinal: u32,
@@ -1509,9 +1583,15 @@ pub(crate) struct StableKey<'db> {
     owner: Option<Box<StableKey<'db>>>,
 }
 
+/// The arguments a file stands under as text, which orders the scopes of one file.
+pub(crate) fn arguments_key(db: Db<'_>, file: SourceFile) -> Arc<str> {
+    if file.is_instance() { queries::arguments_symbol(db, file) } else { Arc::default() }
+}
+
 pub(crate) fn stable_key(db: Db<'_>, declaration: Declaration) -> StableKey<'_> {
     StableKey {
         path: declaration.file(db).path(db),
+        file_arguments: arguments_key(db, declaration.file(db)),
         name: declaration_name(db, declaration),
         signature: declaration.signature(db),
         ordinal: declaration.ordinal(db),
@@ -1537,7 +1617,9 @@ impl NeedsGraph {
         let is_listed = |kind: DeclarationKind| match kind {
             DeclarationKind::Alias => true,
             DeclarationKind::Constant | DeclarationKind::Type => needs == Needs::All,
-            DeclarationKind::Function | DeclarationKind::Import | DeclarationKind::Tag => false,
+            DeclarationKind::Function | DeclarationKind::Import | DeclarationKind::Tag | DeclarationKind::Clause => {
+                false
+            }
         };
         let listed = declared.filter(|placed| is_listed(placed.kind));
         Self::build(db, listed.map(|placed| placed.declaration).collect(), needs)
@@ -1813,37 +1895,45 @@ fn cycle_diagnostic(db: Db<'_>, reporter: Declaration, steps: &[Step], needs_fol
 
 // ------------------------------------------------------------------------------------------------------------ symbols
 
-/// The program's files by scope path, R-025: the first by path where several have one. `takes_members` says that one
-/// that is not the toolchain's has a path below that of `std` or `language`, where a type's members have their symbols:
-/// `std.parts.Point.nl` beside `std/parts.nl`.
-#[derive(Clone, PartialEq, Eq, Debug)]
+/// The program's files by scope path, R-025: the first by path where several have one, those others in `taken`, in path
+/// order. `takes_members` says that one that is not the toolchain's has a path below that of `std` or `language`, where a
+/// type's members have their symbols: `std.parts.Point.nl` beside `std/parts.nl`.
+#[derive(Clone, PartialEq, Eq, Debug, Default)]
 pub(crate) struct ScopePaths {
     pub(crate) files: BTreeMap<String, SourceFile>,
+    taken: Vec<ScopePathTaken>,
     pub(crate) takes_members: bool,
 }
 
+/// A file whose scope path is that of `first`, an earlier one by path.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+struct ScopePathTaken {
+    file: SourceFile,
+    first: SourceFile,
+}
+const _: () = assert!(size_of::<ScopePathTaken>() == 16);
+
 /// `scope_paths`' body.
 pub(crate) fn scope_paths_build(db: Db<'_>) -> ScopePaths {
-    let mut files = BTreeMap::new();
-    let mut takes_members = false;
+    let mut paths = ScopePaths::default();
     for &file in program_files(db) {
         let path = scope_path(db, file);
-        takes_members |= (path.starts_with("std.") || path.starts_with("language.")) && !super::file_is_std(db, file);
-        files.entry(path).or_insert(file);
+        paths.takes_members |=
+            (path.starts_with("std.") || path.starts_with("language.")) && !super::file_is_std(db, file);
+        let first = *paths.files.entry(path).or_insert(file);
+        if first != file {
+            paths.taken.push(ScopePathTaken { file, first });
+        }
     }
-    ScopePaths { files, takes_members }
+    paths
 }
 
 /// The error of a file whose scope path, R-025, an earlier file by path has, `a/b.c.nl` beside `a/b/c.nl`: their
 /// functions would share symbols and their code an object. Positions are absolute. Where each file of the program has a
 /// path of its own, none is built again for the file.
 pub(crate) fn scope_path_diagnostics(db: Db<'_>, file: SourceFile) -> Option<Diagnostic> {
-    let paths = &queries::scope_paths(db).files;
-    if paths.len() == program_files(db).len() {
-        return None;
-    }
+    let first = queries::scope_paths(db).taken.iter().find(|taken| taken.file == file)?.first;
     let path = scope_path(db, file);
-    let first = paths.get(&path).copied().filter(|&first| first != file)?;
     let stated = |id: FileId, file: SourceFile| {
         let [start, end] = queries::file_head(db, file).scope_name_span;
         Span::new(id, start, end)

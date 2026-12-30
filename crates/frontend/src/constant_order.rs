@@ -20,7 +20,7 @@
 use std::cmp::Ordering;
 use std::sync::Arc;
 
-use crate::check::{CheckedBody, Db, declares_body, file_broken, is_constant, program_files};
+use crate::check::{self, CheckedBody, Db, declares_body, file_broken, is_constant};
 use crate::database::{self as queries, Instance, SourceFile, declaration_name};
 use crate::instances::{InstanceNumbers, ProgramInstances};
 use crate::interpret::{
@@ -53,7 +53,7 @@ impl ConstantFailures {
 
 /// Evaluates every constant that the program's bodies reach.
 pub(crate) fn program_constants_evaluate(db: Db<'_>) -> ConstantFailures {
-    let bodies: Vec<Instance> = program_files(db).iter().flat_map(|&file| file_bodies(db, file)).collect();
+    let bodies: Vec<Instance> = check::scopes_all(db).iter().flat_map(|&file| file_bodies(db, file)).collect();
     constants_evaluate(db, &bodies)
 }
 
@@ -632,8 +632,10 @@ fn cycle_begin_at_smallest_key(db: Db<'_>, cycle: &mut [Need]) {
 fn constants_order(db: Db<'_>, left: Instance, right: Instance) -> Ordering {
     let (left, right) = (left.declaration(db), right.declaration(db));
     let by_path = left.file(db).path(db).cmp(right.file(db).path(db));
-    if by_path != Ordering::Equal {
-        return by_path;
+    let by_arguments = || check::arguments_key(db, left.file(db)).cmp(&check::arguments_key(db, right.file(db)));
+    let by_scope = by_path.then_with(by_arguments);
+    if by_scope != Ordering::Equal {
+        return by_scope;
     }
     let (mut left_enclosing, mut right_enclosing) = (Some(left), Some(right));
     while let (Some(left), Some(right)) = (left_enclosing, right_enclosing) {

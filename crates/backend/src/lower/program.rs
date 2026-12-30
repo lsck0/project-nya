@@ -49,7 +49,7 @@ pub fn program_lower(loaded: &Loaded, root: &Path, path_shown: impl Fn(&Path) ->
     modules_lower(loaded, root, &reached, path_shown)
 }
 
-/// One module per file that has a function to lower, in load order, its functions in source order and after them the
+/// One module per scope that has a function to lower, a file and it under each set of arguments, in load order, its functions in source order and after them the
 /// instances the walk placed in it, `InstancesReached`; the root file's module carries the entry, its `main`. Each
 /// function's `function_code` is asked first, so the trace counts the query the build loop keys on, COMPILER_SPEC,
 /// Salsa. A trap names its file by what `path_shown` gives its path.
@@ -67,8 +67,7 @@ pub fn modules_lower(
     let entry_declaration = entry_declaration(loaded, root);
     let mut site_files = SiteFiles::new(database, path_shown);
     let mut modules = Vec::new();
-    for loaded_file in &loaded.files {
-        let file = loaded_file.file;
+    for file in scopes_loaded(loaded) {
         let mut inputs = Vec::new();
         let mut declarations = Vec::new();
         let mut entry = None;
@@ -88,7 +87,7 @@ pub fn modules_lower(
         if inputs.is_empty() {
             continue;
         }
-        let name = module_name(database.layout(), database.path(file));
+        let name = scope_module_name(database, file);
         let mut module = module_lower(&name, &inputs, entry);
         site_files.sites_place(&mut module, &declarations);
         modules.push(Arc::new(module));
@@ -124,7 +123,7 @@ impl InstancesReached {
 /// The functions of the files' scopes, called or not.
 fn functions_declared(database: &Database) -> Vec<Instance> {
     let mut functions = Vec::new();
-    for &file in database.files().iter().filter(|&&file| !database.is_outlined(file)) {
+    for file in database.scopes_lowered().into_iter().filter(|&file| !database.is_outlined(file)) {
         let summary = database.file_summary(file);
         for (entry, &declaration) in summary.entries.iter().zip(&summary.declarations) {
             if entry.kind == DeclarationKind::Function {
@@ -133,6 +132,18 @@ fn functions_declared(database: &Database) -> Vec<Instance> {
         }
     }
     functions
+}
+
+/// The scopes whose functions lower, R-229: each file in load order, then it under each set of arguments.
+fn scopes_loaded(loaded: &Loaded) -> Vec<SourceFile> {
+    let database = &loaded.database;
+    let mut scopes = Vec::with_capacity(loaded.files.len());
+    for loaded_file in &loaded.files {
+        let file = loaded_file.file;
+        scopes.extend(Some(file).filter(|&file| database.has_every_parameter(file)));
+        scopes.extend(database.file_instances(file));
+    }
+    scopes
 }
 
 /// What the program's entry reaches; nothing where the root file declares none.
@@ -190,7 +201,7 @@ pub fn program_libraries(loaded: &Loaded, reached: &InstancesReached) -> BTreeSe
     let _owner = owner_enter(Owner::Lower);
     let database = &loaded.database;
     let mut libraries = BTreeSet::new();
-    for instance in loaded.files.iter().flat_map(|loaded_file| file_instances(database, loaded_file.file, reached)) {
+    for instance in scopes_loaded(loaded).into_iter().flat_map(|file| file_instances(database, file, reached)) {
         if database.instance_code(instance).is_none() {
             continue;
         }
@@ -226,6 +237,16 @@ fn instance_assert_checked(database: &Database, instance: Instance) {
 /// `a-b.nl` `a-2db`. One over `MODULE_NAME_BYTES_MAX` keeps its start, cut between two bytes of the path, then `-h`,
 /// which no shorter name holds there, and the 128-bit hash of all of it.
 pub fn module_name(layout: &Layout, path: &Path) -> String {
+    module_name_under(layout, path, "")
+}
+
+/// The module name of a scope: its file's and, under arguments, `-s` and the 128-bit hash of what its symbols write of
+/// them, which no path gives.
+fn scope_module_name(database: &Database, file: SourceFile) -> String {
+    module_name_under(database.layout(), database.path(file), &database.arguments_symbol(file))
+}
+
+fn module_name_under(layout: &Layout, path: &Path, arguments: &str) -> String {
     let library = &layout.library;
     let mut name = String::new();
     let relative = if let Some(shipped) = library.scope_path(path) {
@@ -249,6 +270,9 @@ pub fn module_name(layout: &Layout, path: &Path) -> String {
     }
     if stem.is_none() {
         name.push_str("-_");
+    }
+    if !arguments.is_empty() {
+        name.push_str(&format!("-s{:032x}", xxhash_rust::xxh3::xxh3_128(arguments.as_bytes())));
     }
     if name.len() > MODULE_NAME_BYTES_MAX {
         let hash = xxhash_rust::xxh3::xxh3_128(name.as_bytes());

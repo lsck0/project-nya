@@ -65,6 +65,7 @@ mod operator_uses;
 mod operators;
 mod patterns;
 mod places;
+mod scope_parameters;
 mod scopes;
 mod shaders;
 mod shapes;
@@ -111,12 +112,19 @@ pub(crate) use operators::{
     outlined_attached_build, shape_functions_build,
 };
 pub(crate) use patterns::variant_order_build;
+pub use scope_parameters::{ImportInstance, ProgramScopes, ScopeHead, ScopeParameter, SingleBroken};
+pub(crate) use scope_parameters::{
+    argument_given, arguments_symbol_build, endless_diagnostics, file_instances, has_every_parameter, holds_arguments,
+    import_instance_build, import_prefix_build, program_scopes_build, root_unset_error, scope_head_build,
+    scope_name_shown, scopes_all, single_diagnostics, singles_broken_build,
+};
 pub(crate) use scopes::{
-    Cycles, GenericsHeld, Needs, ScopePaths, cycles_build, declaration_needs_build, directory_diagnostics,
-    directory_scopes_build, generics_held_build, held_parameters, import_scope, import_scope_find, imported_files,
-    imported_files_shared, instance_cycle_diagnostic, is_clause_circular, is_name_of_every_file,
-    is_signature_of_scalars, name_diagnostics, names_told_apart, needs_past_build, needs_too_long_build,
-    outlined_cycles_build, scope_diagnostics_build, scope_path_diagnostics, scope_paths_build, stable_key,
+    Cycles, GenericsHeld, ImportedFile, Needs, ScopePaths, arguments_key, cycles_build, declaration_needs_build,
+    directory_diagnostics, directory_scopes_build, generics_held_build, held_parameters, import_scope,
+    import_scope_find, imported_files, imported_files_shared, instance_cycle_diagnostic, is_clause_circular,
+    is_name_of_every_file, is_signature_of_scalars, name_diagnostics, names_told_apart, needs_past_build,
+    needs_too_long_build, outlined_cycles_build, scope_diagnostics_build, scope_path_diagnostics, scope_paths_build,
+    stable_key,
 };
 pub use shaders::{
     SampledTexture, ShaderMark, ShaderPlace, ShaderPlaces, ShaderRefusal, ShaderSignature, ShaderStage, texture_of,
@@ -222,9 +230,10 @@ fn prelude_broken(db: Db<'_>) -> bool {
         .any(|entry| queries::declaration_syntax(db, queries::outline_declaration(db, core, entry)).is_none())
 }
 
-/// The file's scope path, R-025.
+/// The file's scope path, R-025, with the arguments it stands under, R-229.
 pub fn scope_path(db: Db<'_>, file: SourceFile) -> String {
-    path_scope(db, &file.path(db).with_extension(""))
+    let path = path_scope(db, &file.path(db).with_extension(""));
+    if file.is_instance() { path + &queries::arguments_symbol(db, file) } else { path }
 }
 
 /// The scope path of a file's path without its extension or of a directory's: its path from the project root, a shipped
@@ -1223,6 +1232,7 @@ enum HeldConstant {
     List,
     /// Of an entry of a `requires`.
     Entry,
+    ScopeArgument,
 }
 
 /// Which held constant a declaration is, by its name; `None` for a declaration that a node stands for.
@@ -1231,6 +1241,7 @@ fn held_constant_find(db: Db<'_>, declaration: Declaration) -> Option<HeldConsta
     match declaration_name(db, declaration) {
         slices::LIST_CONSTANT_NAME => Some(HeldConstant::List),
         clauses::ENTRY_NAME => Some(HeldConstant::Entry),
+        scope_parameters::ARGUMENT_NAME => Some(HeldConstant::ScopeArgument),
         _ => None,
     }
 }
@@ -1241,6 +1252,11 @@ pub(crate) fn is_held_constant(db: Db<'_>, declaration: Declaration) -> bool {
 
 pub(crate) fn is_clause_entry(db: Db<'_>, declaration: Declaration) -> bool {
     matches!(held_constant_find(db, declaration), Some(HeldConstant::Entry))
+}
+
+/// Whether a declaration is what an import gives a parameter of a scope line.
+fn is_import_argument(db: Db<'_>, declaration: Declaration) -> bool {
+    matches!(held_constant_find(db, declaration), Some(HeldConstant::ScopeArgument))
 }
 
 /// Whether a declaration is a constant whose value a body gives, a held one among them.
@@ -1260,6 +1276,7 @@ pub(crate) fn constant_type(db: Db<'_>, constant: Instance) -> Option<Type> {
     match held_constant_find(db, declaration) {
         Some(HeldConstant::List) => Some(queries::body_check(db, constant).result()),
         Some(HeldConstant::Entry) => Some(Type::scalar(Scalar::B8)),
+        Some(HeldConstant::ScopeArgument) => scope_parameters::argument_type_of(db, declaration),
         None => queries::declaration_signature(db, declaration).constant(),
     }
 }
@@ -1287,7 +1304,8 @@ pub(crate) fn body_build(db: Db<'_>, instance: Instance) -> CheckedBody {
     let declaration = instance.declaration(db);
     match held_constant_find(db, declaration) {
         Some(HeldConstant::List) => return slices::list_constant_body(db, instance),
-        Some(HeldConstant::Entry) => return clauses::entry_body(db, instance),
+        Some(HeldConstant::Entry) => return clauses::entry_body(db, instance, Seen::NOTHING),
+        Some(HeldConstant::ScopeArgument) => return scope_parameters::argument_body(db, instance, Seen::NOTHING),
         None => {}
     }
     let signature = queries::declaration_signature(db, declaration);
@@ -1301,6 +1319,9 @@ pub(crate) fn instance_read(db: Db<'_>, instance: Instance, seen: Seen<'_>) -> O
     let declaration = instance.declaration(db);
     let signature = signatures::signature_read(db, declaration, seen);
     queries::code_macro_refuse(queries::template(db, declaration).as_deref());
+    if clauses::is_scope_clause(db, declaration) {
+        clauses::scope_clause_read(db, &signature, seen);
+    }
     body_read(db, instance, &signature, seen).waits_for
 }
 
@@ -1518,6 +1539,9 @@ pub(crate) fn body_check_build(db: Db<'_>, instance: Instance) -> CheckedBody {
 /// `constant_body`'s body: the value alone, in a block without statements, checked as its declared type; `seen` records
 /// what it names.
 pub(crate) fn constant_body_build(db: Db<'_>, declaration: Declaration, seen: Seen<'_>) -> CheckedBody {
+    if let Some(given) = scope_parameters::argument_given(db, declaration) {
+        return scope_parameters::given_body(given);
+    }
     let (Some(syntax), Some(expansion)) =
         (queries::declaration_syntax(db, declaration), queries::expansion(db, declaration))
     else {

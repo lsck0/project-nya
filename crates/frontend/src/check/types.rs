@@ -10,6 +10,7 @@ use salsa::{HashEqLike, Lookup};
 
 use super::generics::instance_function;
 use super::names::type_member_find;
+use super::scope_parameters::scope_name_shown;
 use super::{Db, SignatureKind, VariantSignature, instance_symbol, path_named};
 use crate::database::{
     self as queries, Declaration, Instance, declaration_name, declaration_signature, name_text, type_pool,
@@ -982,7 +983,11 @@ pub(super) const NESTED_NAMES_SHOWN: u32 = 4;
 
 /// `type_name`, with `...` for what stands under `depth_max` others.
 pub(super) fn type_name_shown(db: Db<'_>, written: Type, depth_max: u32) -> String {
-    let declared = |declaration: Declaration| declaration_name(db, declaration).to_owned();
+    let declared = |declaration: Declaration| {
+        let (name, file) = (declaration_name(db, declaration), declaration.file(db));
+        // The file under other arguments declares another type of this name, R-229.
+        if file.is_instance() { format!("{}.{name}", scope_name_shown(db, file)) } else { name.to_owned() }
+    };
     let function = |known: Instance| declared(known.declaration(db));
     let names = NameWriting { declared: &declared, function: &function, numbers_repeated: false };
     type_text(db, written, depth_max, &names)

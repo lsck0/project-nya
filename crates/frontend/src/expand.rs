@@ -256,7 +256,17 @@ pub struct TemplateTable {
 #[derive(Clone, PartialEq, Eq, Debug)]
 pub struct DeclaredTemplate {
     declaration: Declaration,
+    import: Option<Declaration>,
     skeleton: Skeleton,
+}
+
+impl DeclaredTemplate {
+    /// The operator in the scope that a use of it means, `None` where the arguments of its import are in error.
+    fn scoped(&self, db: Db<'_>) -> Option<Declaration> {
+        let Some(import) = self.import else { return Some(self.declaration) };
+        let file = queries::import_instance(db, import).file?;
+        Some(self.declaration.within(db, file))
+    }
 }
 
 /// The template a use is of.
@@ -316,14 +326,18 @@ impl TemplateTable {
                 {
                     // Functions of one shape are overloads, among which the checker chooses, R-186, but those of two
                     // imports are the conflict that two templates are, R-270.
-                    let [first, second] = [earlier, known.declaration].map(|declared| declared.file(db));
+                    let known = known.scoped(db)?;
+                    if known == earlier {
+                        continue;
+                    }
+                    let [first, second] = [earlier, known].map(|declared| declared.file(db));
                     let are_imported = first != second && first != around && second != around;
-                    if !are_imported && is_function(db, earlier) && is_function(db, known.declaration) {
+                    if !are_imported && is_function(db, earlier) && is_function(db, known) {
                         continue;
                     }
                     harness::not_supported("P2");
                 }
-                fitting = Some(known.declaration);
+                fitting = Some(known.scoped(db)?);
                 most_blocks = blocks;
             }
         }
@@ -797,13 +811,14 @@ fn templates_of(db: Db<'_>, file: SourceFile, public: bool, declared: &mut Vec<D
             let tokens = tokens_scan(name);
             // Between its parentheses, the last before the end of the text.
             let skeleton = skeleton_read(&tokens, name, 1..tokens.count().saturating_sub(2));
-            DeclaredTemplate { declaration: queries::outline_declaration(db, file, entry), skeleton }
+            DeclaredTemplate { declaration: queries::outline_declaration(db, file, entry), import: None, skeleton }
         }));
         return;
     }
     for entry in queries::scope_declarations(db, file).entries.iter().filter(|it| it.expands == Expands::Operator) {
         if let Some(template) = queries::template(db, entry.declaration).filter(|_| entry.public || !public) {
-            declared.push(DeclaredTemplate { declaration: entry.declaration, skeleton: template.skeleton.clone() });
+            let skeleton = template.skeleton.clone();
+            declared.push(DeclaredTemplate { declaration: entry.declaration, import: None, skeleton });
         }
     }
 }
@@ -827,8 +842,10 @@ pub(crate) fn template_table_build(db: Db<'_>, file: SourceFile) -> Arc<Template
     let mut declared = Vec::new();
     templates_of(db, file, false, &mut declared);
     for target in check::imported_files(db, file).files {
-        if queries::prelude(db) != Some(target) {
-            templates_of(db, target, true, &mut declared);
+        if queries::prelude(db) != Some(target.written) {
+            let first = declared.len();
+            templates_of(db, target.written, true, &mut declared);
+            declared[first..].iter_mut().for_each(|known| known.import = target.import);
         }
     }
     if declared.is_empty() {
@@ -856,7 +873,7 @@ fn form_lost(db: Db<'_>, file: SourceFile) -> bool {
     // An import in error of an outlined file is reported where the program reads its name, so nothing else would say
     // why the form is not found.
     (imported.incomplete && !queries::is_outlined(db, file))
-        || imported.files.iter().any(|&target| check::name_lost(db, target, "_"))
+        || imported.files.iter().any(|target| check::name_lost(db, target.written, "_"))
 }
 
 /// What a template's own quote uses, R-198, and what is wrong with it.
@@ -1524,7 +1541,7 @@ const _: () = assert!(size_of::<ParameterKind>() == 1);
 const _: () = assert!(size_of::<Part>() == 12);
 const _: () = assert!(size_of::<Splice>() == 8);
 const _: () = assert!(size_of::<TemplateEntry>() == 16);
-const _: () = assert!(size_of::<DeclaredTemplate>() == 56);
+const _: () = assert!(size_of::<DeclaredTemplate>() == 64);
 const _: () = assert!(size_of::<Site>() == 12);
 const _: () = assert!(size_of::<Root>() == 8);
 const _: () = assert!(size_of::<Need>() == 12);

@@ -25,8 +25,8 @@ use super::uses::{
 };
 use super::values::is_cyclic;
 use super::{
-    BodyChecker, Db, Expression, FieldSignature, Implementation, Owner, Place, Signature, SignatureKind, Type, TypeKey,
-    declaration_kind, declaration_name_span, prelude,
+    BodyChecker, Db, Expression, FieldSignature, Implementation, ImportedFile, Owner, Place, Signature, SignatureKind,
+    Type, TypeKey, declaration_kind, declaration_name_span, prelude,
 };
 use crate::database::{
     self as queries, Declaration, DeclarationKind, Program, SourceFile, declaration_name, name_text,
@@ -950,10 +950,34 @@ pub(super) fn attached_find(db: Db<'_>, around: SourceFile, key: AttachedKey<'_>
     }
     let mut foreign: Scratch<SourceFile> = Scratch::new();
     foreign.push(around);
-    foreign.extend(queries::file_imports(db, around).iter().flat_map(|files| files.iter()));
+    foreign.extend(imports_attaching(db, around, key));
     foreign.retain(|&file| Some(file) != declaring);
     found.extend(attached_seen(db, SeenFrom { around, files: &foreign }, key).iter().copied());
     found
+}
+
+/// The scopes that `around` imports. One under arguments is among them only where its file attaches the name to a type of
+/// the owner's name, since those arguments may need what asks.
+fn imports_attaching(db: Db<'_>, around: SourceFile, key: AttachedKey<'_>) -> impl Iterator<Item = SourceFile> {
+    let AttachedKey { owner, name } = key;
+    let written_owner = match owner {
+        Owner::Declared(declared) => Owner::Declared(declared.written(db)),
+        Owner::Scalar(_) | Owner::Free => owner,
+    };
+    let may_be_owners = move |spelled: &str, attached: Attached| {
+        spelled == owner_spelled(db, owner)
+            || owner_named(db, attached.declaration, spelled).is_none_or(|named| named == written_owner)
+    };
+    let attaches = move |imported: &ImportedFile| {
+        let attachments = queries::file_attachments(db, imported.written);
+        attachments.find(name).any(|(spelled, attached)| may_be_owners(spelled, attached))
+    };
+    let imports = queries::file_imports(db, around);
+    let count = imports.as_ref().map_or(0, |imports| imports.len());
+    (0..count).filter_map(move |place| {
+        let imported = imports.as_ref()?[place];
+        (imported.import.is_none() || attaches(&imported)).then(|| imported.scope(db)).flatten()
+    })
 }
 
 /// The functions `owner.name` of `files` that `around` sees: its own, and the `pub` ones of any other.
@@ -1032,11 +1056,7 @@ pub(super) fn body_attached(db: Db<'_>, owner: Declaration, name: &str) -> Scrat
 /// more.
 pub(super) fn attached_in(db: Db<'_>, files: &[SourceFile], key: AttachedKey<'_>) -> Scratch<Attached> {
     let AttachedKey { owner, name } = key;
-    let written = match owner {
-        Owner::Free => "",
-        Owner::Scalar(scalar) => scalar.name(),
-        Owner::Declared(declared) => declaration_name(db, declared),
-    };
+    let written = owner_spelled(db, owner);
     let is_owners = |spelled: &str, attached: Attached| {
         // The signature of another type's function may need the constant that asks, R-198.
         if spelled != written && owner_named(db, attached.declaration, spelled).is_some_and(|named| named != owner) {
@@ -1063,6 +1083,15 @@ pub(super) fn attached_in(db: Db<'_>, files: &[SourceFile], key: AttachedKey<'_>
     found
 }
 
+/// The name before the `.` of what is attached to an owner where the owner itself is written.
+fn owner_spelled(db: Db<'_>, owner: Owner) -> &str {
+    match owner {
+        Owner::Free => "",
+        Owner::Scalar(scalar) => scalar.name(),
+        Owner::Declared(declared) => declaration_name(db, declared),
+    }
+}
+
 /// Whether a file other than `language/core` attaches `owner.name`, which `around` sees: `attached_find` of it without the
 /// prelude's own, which most uses have only. What the files that `around` reads attach under the name is looked at
 /// first, since nothing there ends it, and only a name found there is asked again whole.
@@ -1079,13 +1108,13 @@ pub(super) fn attached_beside_core(db: Db<'_>, around: SourceFile, key: Attached
     let attaches = |file: SourceFile| Some(file) != core && file_attaches(db, file);
     if !is_local && !attaches(around) && !declaring.is_some_and(attaches) {
         let imports = file_has_imports(db, around).then(|| queries::file_imports(db, around));
-        if imports.flatten().is_none_or(|imports| !imports.iter().any(|&file| attaches(file))) {
+        if imports.flatten().is_none_or(|imports| !imports.iter().any(|imported| attaches(imported.written))) {
             return false;
         }
     }
     let mut files: Scratch<SourceFile> = Scratch::new();
     files.push(around);
-    files.extend(queries::file_imports(db, around).iter().flat_map(|files| files.iter()));
+    files.extend(imports_attaching(db, around, key));
     files.extend(declaring);
     files.retain(|&file| Some(file) != core);
     if !is_local && attached_in(db, &files, key).is_empty() {
@@ -1102,7 +1131,7 @@ pub(super) fn file_reaches_attachments(db: Db<'_>, file: SourceFile) -> bool {
         return true;
     }
     let imports = file_has_imports(db, file).then(|| queries::file_imports(db, file));
-    imports.flatten().is_some_and(|imports| imports.iter().any(|&file| attaches(file)))
+    imports.flatten().is_some_and(|imports| imports.iter().any(|imported| attaches(imported.written)))
 }
 
 /// Whether a file's scope holds an attached function or an operator, which a use in it or beside it may find. A file

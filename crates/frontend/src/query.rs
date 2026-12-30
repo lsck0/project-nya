@@ -734,7 +734,7 @@ fn written_names(
     let placed = files.iter().flat_map(|file| &file.placed);
     for alias in placed.filter(|placed| placed.kind == DeclarationKind::Alias) {
         let place = || declared_name_place(database, alias.declaration);
-        if supported_at(place, || alias_target(database, alias.declaration).holds(declaration))? {
+        if supported_at(place, || alias_target(database, alias.declaration).means(database, declaration))? {
             written.push(check::written_as(database, alias.declaration));
         }
     }

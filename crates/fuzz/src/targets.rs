@@ -33,7 +33,6 @@ use frontend::exact::Number;
 use frontend::interpret::{Object, Pointer, Value};
 use frontend::lang::{self, Integer, LiteralError, Scalar};
 use frontend::loader::{self, Layout, Library};
-use frontend::outline::OutlineEntry;
 use frontend::precedence::FoldedChains;
 use frontend::query;
 use harness::crash::{NotSupported, not_supported};
@@ -303,15 +302,12 @@ pub fn outline(bytes: &[u8]) {
     }
     assert_eq!(outlined.file_head(file), whole.file_head(whole_file), "the scope name and the imports");
     let (named, summary) = (outlined.file_summary(file), whole.file_summary(whole_file));
-    // The names a pattern binds of an import with arguments are P5's: the tree gives one declaration without a name.
-    let is_nameless_import =
-        |read: &DeclarationEntry| read.kind == DeclarationKind::Import && summary.text_of(read.name).is_empty();
-    let is_awaited = |entry: &OutlineEntry| entry.kind == DeclarationKind::Import && entry.in_pattern;
-    let read = (0..summary.entries.len()).filter(|&index| !is_nameless_import(&summary.entries[index]));
-    let outlined_entries = (0..outline.entries.len()).filter(|&index| !is_awaited(&outline.entries[index]));
-    assert_eq!(outlined_entries.clone().count(), read.clone().count(), "as many declarations");
-    for (index, read_index) in outlined_entries.zip(read) {
-        let entry = &outline.entries[index];
+    // The parameters of a scope line and its clause, which come first in the tree, are P5's in an outline.
+    let is_clause = |read: &DeclarationEntry| read.kind == DeclarationKind::Clause;
+    let of_line =
+        summary.scope_parameter_count as usize + summary.entries.iter().filter(|&read| is_clause(read)).count();
+    assert_eq!(outline.entries.len(), summary.entries.len() - of_line, "as many declarations");
+    for (entry, read_index) in outline.entries.iter().zip(of_line..) {
         let (declaration, copied) = (named.declarations[read_index], summary.declarations[read_index]);
         let read = &summary.entries[read_index];
         assert_eq!((entry.kind, entry.public, entry.span[0]), (read.kind, read.public, read.start), "{entry:?}");

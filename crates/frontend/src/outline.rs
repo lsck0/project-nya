@@ -583,9 +583,6 @@ impl<'source> Pass<'source> {
         if typed || !matches!(kind, DeclarationKind::Alias | DeclarationKind::Import) {
             return None;
         }
-        let is_plain = kind == DeclarationKind::Alias || self.source[end - 2] == b'"';
-        // A name of a scope with arguments waits for the phase of its import, as the import does.
-        let kind = if is_plain { DeclarationKind::Alias } else { DeclarationKind::Import };
         for &name in &head.pattern_names {
             let key = name_key([self.text(name)]);
             let bound = Head {
@@ -597,7 +594,7 @@ impl<'source> Pass<'source> {
                 in_pattern: true,
                 ..Head::default()
             };
-            self.entry_push([start, end], &bound, kind);
+            self.entry_push([start, end], &bound, DeclarationKind::Alias);
         }
         Some(())
     }
@@ -1147,7 +1144,7 @@ mod tests {
         let outline = outline_read(source.as_bytes()).expect("the file has an outline");
         assert!(outline.entries.iter().all(|entry| entry.in_pattern));
         let kinds: Vec<DeclarationKind> = outline.entries[4..].iter().map(|entry| entry.kind).collect();
-        assert_eq!(kinds, [DeclarationKind::Alias, DeclarationKind::Import], "one with arguments waits as its import");
+        assert_eq!(kinds, [DeclarationKind::Alias; 2], "with arguments or without");
     }
 
     #[test]

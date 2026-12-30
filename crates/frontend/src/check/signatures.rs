@@ -19,15 +19,17 @@ use super::names::{
     path_seen, path_texts, path_walk, target_walk,
 };
 use super::operators::operator_name_error;
-use super::scopes::{self, constants_in_types, import_scope, type_head};
+use super::scope_parameters::{ImportLiteral, arguments_seen, bare_import_error};
+use super::scopes::{self, constants_in_types, import_scope, statement_first, type_head};
 use super::shaders::{FunctionMarks, GpuMark, ShaderMark, ShaderSignature, ShaderStage};
 use super::union_conversions::implicit_variants;
 use super::{
     C_LIBRARY, Db, Mark, Type, TypeKey, View, binding_spans, declaration_kind, declaration_name_span,
-    declaration_table, file_is_std, mark_read, marks, path_scope, prelude, prelude_broken, scope_path, type_name,
+    declaration_table, file_is_std, is_import_argument, mark_read, marks, path_scope, prelude, prelude_broken,
+    scope_path, type_name,
 };
 use crate::database::{
-    self as queries, Declaration, DeclarationKind, DeclarationSyntax, Instance, ScopeTarget, SyntaxFault,
+    self as queries, Declaration, DeclarationKind, DeclarationSyntax, Instance, ScopeTarget, SourceFile, SyntaxFault,
     declaration_name, name_intern, name_text,
 };
 use crate::diagnostic::{Applicability, Code, Diagnostic, Span};
@@ -538,7 +540,7 @@ impl SignatureReader<'_> {
         }
         let walk = path_walk(self.db, self.scope, &path_texts(&names));
         path_seen(self.db, self.seen, names.iter().map(|name| name.span), &walk);
-        let is_missing = matches!(walk.found, Found::Nothing { .. } | Found::Private(_));
+        let is_missing = matches!(walk.found, Found::Nothing { .. } | Found::Private(_) | Found::Unset(_));
         if walk.steps.len() < names.len() || is_missing {
             return Err(NotFolded::ConstantMissing(path));
         }
@@ -867,7 +869,7 @@ impl SignatureReader<'_> {
                 self.error(Code::KindWrong, format!("`{name}` is no type"), span, "a type goes here");
                 Type::ERROR
             }
-            missing @ (Found::Private(_) | Found::Nothing { .. }) => {
+            missing @ (Found::Private(_) | Found::Unset(_) | Found::Nothing { .. }) => {
                 if let Some(phase) =
                     lang::later_type_phase(name).filter(|_| missing == Found::Nothing { silent: false })
                 {
@@ -1366,8 +1368,18 @@ impl SignatureReader<'_> {
             self.diagnostics.push(error);
             return SignatureKind::Error;
         }
+        let error = import.and_then(|import| self.bare_import_error(import, self.import_target(import)));
+        if let Some(error) = error {
+            self.diagnostics.push(error);
+            return SignatureKind::Error;
+        }
         let target = names.text_of(entry.target);
-        let walk = target_walk(self.db, self.scope, target);
+        if import.is_some_and(|import| self.view.slot(import, 1).is_some())
+            && self.import_arguments_read(declaration).is_none()
+        {
+            return SignatureKind::Error;
+        }
+        let walk = target_walk(self.db, declaration, target);
         self.alias_seen(node, &spans.path, &walk);
         let name = |index: usize| target.rsplit('.').rev().nth(target.split('.').count() - spans.path.len() + index);
         let last = walk.steps.len().saturating_sub(1);
@@ -1414,14 +1426,59 @@ impl SignatureReader<'_> {
         }
     }
 
+    /// What an import binds: the scope of its path, or with arguments the file under them, R-238.
+    fn import_signature_read(&mut self, declaration: Declaration, import: NodeIndex) -> SignatureKind {
+        if let Some(error) = import_path_error(&self.view, import) {
+            self.diagnostics.push(error);
+            return SignatureKind::Error;
+        }
+        let target = self.import_read(import);
+        if self.view.slot(import, 1).is_none() {
+            let error = self.bare_import_error(import, target);
+            let is_whole = error.is_none();
+            self.diagnostics.extend(error);
+            return SignatureKind::Import(target.filter(|_| is_whole));
+        }
+        let file = self.import_arguments_read(declaration);
+        SignatureKind::Import(file.map(ScopeTarget::File))
+    }
+
+    /// The error of an import without arguments that leaves a parameter without a default unset.
+    fn bare_import_error(&self, import: NodeIndex, target: Option<ScopeTarget>) -> Option<Diagnostic> {
+        if self.view.slot(import, 1).is_some() {
+            None
+        } else {
+            bare_import_error(self.db, target, self.view.span(import))
+        }
+    }
+
+    /// The file under the arguments that the import of a declaration's statement sets, `None` where they are in error.
+    fn import_arguments_read(&mut self, declaration: Declaration) -> Option<SourceFile> {
+        // `body_check` says which constant an argument names is too far.
+        if queries::needs_too_long(self.db, declaration) {
+            return None;
+        }
+        let holder = statement_first(self.db, declaration)?;
+        if let Some(literal) = ImportLiteral::read(holder, &self.view) {
+            arguments_seen(self.db, literal, self.seen);
+        }
+        let instance = queries::import_instance(self.db, holder);
+        self.diagnostics.extend(instance.diagnostics.iter().cloned());
+        instance.file
+    }
+
     /// The scope an import's path names, a use of it recorded.
     fn import_read(&self, import: NodeIndex) -> Option<ScopeTarget> {
         let path = self.view.slot(import, 0)?;
-        let target = import_scope(self.db, &string_value(&self.view, path)?);
+        let target = self.import_target(import);
         if let Some(ScopeTarget::File(file)) = target {
             self.seen.uses(self.view.span(path), Target::Scope(file));
         }
         target
+    }
+
+    fn import_target(&self, import: NodeIndex) -> Option<ScopeTarget> {
+        import_scope(self.db, &string_value(&self.view, self.view.slot(import, 0)?)?)
     }
 
     /// Whether a constant's value is written as a type is: `*u8`, `u64[4]`, `Slice(*T)` or a name that finds one.
@@ -2090,6 +2147,10 @@ pub(crate) fn c_symbol_written(db: Db<'_>, declaration: Declaration) -> Option<S
 
 /// `declaration_signature`'s body.
 pub(crate) fn signature_build(db: Db<'_>, declaration: Declaration) -> Signature {
+    // Its copy is the import's, whose signature asks for the argument's value.
+    if is_import_argument(db, declaration) {
+        return Signature { kind: SignatureKind::Skipped, ..Signature::error() };
+    }
     signature_read(db, declaration, Seen::NOTHING)
 }
 
@@ -2120,7 +2181,19 @@ pub(super) fn signature_copy_read<'read>(
         let kind = reader.constant_untyped_read(declaration);
         return Signature { kind, diagnostics: reader.diagnostics, ..Signature::error() };
     }
-    let Some(node) = view.declaration() else { return Signature::error() };
+    if view.kind(SyntaxTree::ROOT) == NodeKind::Requires {
+        let clause = SyntaxTree::ROOT;
+        let requirements = requirements_read(db, declaration, &view, clause, &[], &mut reader.diagnostics);
+        let kind = SignatureKind::Skipped;
+        return Signature { kind, requirements, diagnostics: reader.diagnostics, ..Signature::error() };
+    }
+    let Some(node) = view.declaration() else {
+        // A mark on a parameter of the scope line.
+        if view.kind(SyntaxTree::ROOT) == NodeKind::Annotated {
+            harness::not_supported("P5");
+        }
+        return Signature::error();
+    };
     for slot in [3, 4] {
         if reader.view.slot(node, slot).is_some() {
             harness::not_supported("P1a");
@@ -2199,6 +2272,13 @@ pub(super) fn signature_copy_read<'read>(
         }
         // `body_check` says which constant is too far, or that it needs itself.
         _ if is_type_too_long => SignatureKind::Error,
+        // Its value is the import's to give, so a literal's type is not its default's.
+        _ if queries::is_scope_parameter(&syntax.tree) => {
+            match declared_type.map_or(Type::ERROR, |written| reader.type_read(written)) {
+                declared if declared.is_error() => SignatureKind::Error,
+                declared => SignatureKind::Constant(declared),
+            }
+        }
         // An attached function without a body is a requirement of its shape, R-223, and one whose type does not mention
         // `Self` a forward declaration, which P5 checks.
         (Some(function), None) if attached.is_some() && marks.implementation_mark.is_none() => {
@@ -2264,16 +2344,10 @@ pub(super) fn signature_copy_read<'read>(
         (None, Some((members, NodeKind::Enum))) => reader.enum_signature_read(members, marks.enumeration),
         (None, Some((import, NodeKind::ScopeImport))) => {
             // Without a path it is the type `scope`, R-238.
-            if reader.view.slot(import, 0).is_none() || reader.view.slot(import, 1).is_some() {
+            if reader.view.slot(import, 0).is_none() {
                 harness::not_supported("P5");
             }
-            match import_path_error(&reader.view, import) {
-                Some(error) => {
-                    reader.diagnostics.push(error);
-                    SignatureKind::Error
-                }
-                None => SignatureKind::Import(reader.import_read(import)),
-            }
+            reader.import_signature_read(declaration, import)
         }
         (_, Some((value, _))) if let Some((negative, number)) = number_literal(&reader.view, value) => {
             let declared = declared_type.map(|node| reader.type_read(node));

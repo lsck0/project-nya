@@ -8,7 +8,7 @@ use std::cell::Cell;
 
 use harness::crash::NotSupported;
 
-use super::{declared_form_span, instance_read, unlowered_place_find};
+use super::{declared_form_span, instance_read, scopes_all, unlowered_place_find};
 use crate::database::{
     Database, Declaration, Instance, file_of_index, is_outlined, outline_declaration, shader_diagnostics, supported,
 };
@@ -64,7 +64,8 @@ fn form_location(database: &Database, declaration: Declaration, form: Option<Spa
 /// All that the files read whole declare, the instances it leads to, and what it names of the files read in outline,
 /// whatever forms of a later phase the program holds.
 fn instances_known(database: &Database) -> Vec<Instance> {
-    let whole = database.files().iter().filter(|&&file| !is_outlined(database, file));
+    let scopes = scopes_all(database);
+    let whole = scopes.iter().filter(|&&file| !is_outlined(database, file));
     let declared = whole.flat_map(|&file| database.declarations(file));
     let mut instances: Vec<Instance> = declared.map(|declaration| Instance::of(database, declaration)).collect();
     instances.extend(database.instances_found().reached.iter().map(|&(_, instance)| instance));

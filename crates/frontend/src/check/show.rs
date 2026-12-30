@@ -13,6 +13,7 @@ use crate::database::{self as queries, Declaration, Instance, name_text};
 use crate::interpret::{Pointer, Value};
 use crate::lang::{Lanes, Scalar};
 use crate::layout::{LayoutKind, type_layout};
+use xxhash_rust::xxh3::Xxh3;
 
 /// The pointers a shown value follows, one into another.
 const DEPTH_MAX: u32 = 8;
@@ -26,6 +27,56 @@ pub(super) fn constant_value_format(db: Db<'_>, declaration: Declaration) -> Opt
     let value = evaluation.outcome.as_ref().ok()?;
     Some(ValueFormatter { db, value }.value_format(written, ValueAddress { object: 0, offset: 0, depth: 0 }))
 }
+
+/// A value as a message writes it: whole where it is short and names no type of a file under arguments, whose name leads
+/// back to the value, else as a symbol does.
+pub(super) fn value_shown(db: Db<'_>, written: Type, value: &Value) -> String {
+    let is_of_instance =
+        |part: Type| part.as_declared(db).is_some_and(|(declaration, _)| declaration.file(db).is_instance());
+    let mut leads_back = is_of_instance(written);
+    written.parts_visit(db, &mut |part| leads_back |= is_of_instance(part));
+    if !leads_back {
+        let text = ValueFormatter { db, value }.value_format(written, ValueAddress { object: 0, offset: 0, depth: 0 });
+        if text.len() <= SYMBOL_VALUE_BYTES_MAX {
+            return text;
+        }
+    }
+    value_symbol(db, written, value)
+}
+
+/// A value as a symbol writes it, R-025: a number, an enum's value or a short string by its text, any other by the hash
+/// of its canonical form, R-289.
+pub(super) fn value_symbol(db: Db<'_>, written: Type, value: &Value) -> String {
+    let is_string = written
+        .as_declared(db)
+        .is_some_and(|(declaration, _)| queries::language_item(db, "string") == Some(declaration));
+    if is_string || matches!(type_layout(db, written).kind, LayoutKind::Scalar(_)) {
+        let text = ValueFormatter { db, value }.value_format(written, ValueAddress { object: 0, offset: 0, depth: 0 });
+        // A string longer than is shown and a number that is none have no text of their own.
+        if text.len() <= SYMBOL_VALUE_BYTES_MAX && !text.contains("...") && text != "NaN" {
+            return text;
+        }
+    }
+    let mut hasher = Xxh3::new();
+    for object in value.objects() {
+        hasher.update(&(object.bytes.len() as u64).to_le_bytes());
+        hasher.update(&object.bytes);
+        object.initialized.iter().for_each(|bits| hasher.update(&bits.to_le_bytes()));
+        hasher.update(&(object.pointers.len() as u64).to_le_bytes());
+        for pointer in &object.pointers {
+            hasher.update(&pointer.offset.to_le_bytes());
+            hasher.update(&pointer.target.to_le_bytes());
+            hasher.update(&pointer.object.to_le_bytes());
+        }
+        let function = object.function.map(|function| instance_symbol(db, function)).unwrap_or_default();
+        hasher.update(&(function.len() as u64).to_le_bytes());
+        hasher.update(function.as_bytes());
+    }
+    format!("#{:032x}", hasher.digest128())
+}
+
+/// The longest text of a value in a symbol.
+const SYMBOL_VALUE_BYTES_MAX: usize = 64;
 
 /// Where a part of the value stands, and how many pointers led there.
 #[derive(Clone, Copy)]

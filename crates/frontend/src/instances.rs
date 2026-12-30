@@ -13,9 +13,7 @@ mod growth;
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
-use crate::check::{
-    CheckedBody, Db, callees_own, declaration_kind, file_broken, is_row_reported, program_files, stable_key,
-};
+use crate::check::{self, CheckedBody, Db, callees_own, declaration_kind, file_broken, is_row_reported, stable_key};
 use crate::database::{
     self as queries, Declaration, DeclarationKind, Instance, SourceFile, declaration_index, instance_index,
 };
@@ -126,7 +124,7 @@ fn program_starts(db: Db<'_>) -> impl Iterator<Item = Declaration> {
         let kind = declaration_kind(db, *declaration);
         matches!(kind, Some(DeclarationKind::Function | DeclarationKind::Constant | DeclarationKind::Alias))
     };
-    let files = program_files(db).iter().copied().filter(is_read_whole);
+    let files = check::scopes_all(db).into_owned().into_iter().filter(is_read_whole);
     files.flat_map(move |file| queries::declarations(db, file)).filter(has_body)
 }
 

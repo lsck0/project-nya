@@ -18,7 +18,7 @@ use crate::database::{
     Declaration, ScopeTarget, SourceFile, SourceText, body_summary, declaration_index, file_outline, file_summary,
     name_interner, outline_declaration,
 };
-use crate::diagnostic::{Code, Diagnostic, FileId};
+use crate::diagnostic::{Code, Diagnostic, FileId, Span};
 use crate::lang::{self, name_prefix};
 use crate::outline::{self, OutlineEntry};
 use crate::precedence::{GROUPS_FUNCTION, RequiresClauses};
@@ -40,6 +40,7 @@ pub enum DeclarationKind {
     Alias,
     /// A tag's value, R-073, which its declaration holds.
     Tag,
+    Clause,
 }
 
 impl DeclarationKind {
@@ -51,6 +52,7 @@ impl DeclarationKind {
             Self::Import => "import",
             Self::Alias => "alias",
             Self::Tag => "tag",
+            Self::Clause => "clause",
         }
     }
 }
@@ -261,6 +263,15 @@ impl DeclarationTable {
         self.named(name).map(|position| self.ordered(position)).find(|entry| entry.declaration == declaration)
     }
 
+    /// The entry of the first name that the statement of a declaration of name `name` binds: of a scope pattern its
+    /// first, which holds what the pattern's import sets once.
+    pub fn statement_first(&self, name: &str, declaration: Declaration) -> Option<&NameEntry> {
+        let indices = self.named(name).map(|position| self.order[position] as usize);
+        let index = indices.into_iter().find(|&index| self.entries[index].declaration == declaration)?;
+        // The names of one pattern stand side by side.
+        Some(&self.entries[index - self.entries[index].binding as usize])
+    }
+
     /// The indices into `order` of the declarations named `name`, by binary search, source order within.
     pub fn named(&self, name: &str) -> std::ops::Range<usize> {
         let prefix = name_prefix(name);
@@ -452,6 +463,9 @@ pub struct FileSummary {
     pub scope_name: [u32; 2],
     /// The stated name's bytes in the file, where a diagnostic about it points.
     pub scope_name_span: [u32; 2],
+    pub scope_parameter_count: u32,
+    pub is_single: bool,
+    pub gives_arguments: bool,
     pub declarations: Vec<Declaration>,
     /// One per declaration, in the same order.
     pub entries: Vec<DeclarationEntry>,
@@ -603,7 +617,7 @@ pub(crate) fn declaration_edited(
 pub(crate) fn text_entries(path: &Path, text: Vec<u8>) -> FileSummary {
     let text = SourceText::read(text);
     let tree = tree_of(path, &text);
-    entries_read(&EntrySource::read(&tree, text.bytes()), true)
+    entries_read(&EntrySource::read(&tree, text.bytes(), true))
 }
 
 /// The tree of a file's text; a file that did not read is an empty file without diagnostics, R-380.
@@ -758,7 +772,17 @@ pub(crate) fn import_target(tree: &SyntaxTree, source: &[u8], value: NodeIndex) 
     let path = tree.slot(value, 0).filter(|_| tree.kind(value) == NodeKind::ScopeImport)?;
     // One that does not decode names no scope, and its error is the declaration's.
     let decoded = lang::string_text(tree.tokens.text(tree.main_token(path), source)).unwrap_or_default();
-    Some(format!("\"{decoded}\""))
+    let arguments = if tree.slot(value, 1).is_some() { ARGUMENTS_MARK } else { "" };
+    Some(format!("\"{decoded}\"{arguments}"))
+}
+
+/// What stands behind the quoted path of an import that sets parameters of what it names, R-229: which file that is
+/// follows from the values of its arguments.
+const ARGUMENTS_MARK: &str = "()";
+
+/// Whether the import that a path, `NameEntry::target`, starts from sets parameters.
+pub(crate) fn target_gives_arguments(target: &str) -> bool {
+    target.rsplit_once('"').is_some_and(|(_, rest)| rest.starts_with(ARGUMENTS_MARK))
 }
 
 /// The aliases a declaration states: its one name over a path, or every name of its scope pattern over a path or an
@@ -774,8 +798,7 @@ pub(crate) fn aliases_of(tree: &SyntaxTree, source: &[u8], declaration: NodeInde
     if tree.kind(name) == NodeKind::Identifier {
         return path.into_iter().map(|target| AliasName { name, target }).collect();
     }
-    let import = || import_target(tree, source, value).filter(|_| tree.slot(value, 1).is_none());
-    let Some(base) = path.or_else(import) else { return Vec::new() };
+    let Some(base) = path.or_else(|| import_target(tree, source, value)) else { return Vec::new() };
     let bindings = pattern_bindings(tree, source, name).unwrap_or_default();
     let under = |binding: PatternBinding| {
         let names = binding.path.iter().map(|&name| text(tree.main_token(name)));
@@ -968,18 +991,20 @@ pub(crate) fn text_push(text: &mut String, pushed: &str) -> [u32; 2] {
 /// when it is valid UTF-8, so no declaration allocates its name here.
 type Ordinals<'source> = BTreeMap<(Cow<'source, str>, u128), u32>;
 
-/// A file's or a copy's tree with its text, and the tokens, in order, that a declaration's entry asks for: where its syntax errors stand, `fault_tokens`, and
-/// where its operator chains begin, `chain_tokens`.
+/// A file's or a copy's tree with its text, and the tokens, in order, that a declaration's entry asks for: where its
+/// syntax errors stand, `fault_tokens`, and where its operator chains begin, `chain_tokens`. `by_name` is for a file of
+/// `std/`, whose declarations' key is their name's.
 struct EntrySource<'text> {
     tree: &'text SyntaxTree,
     source: &'text [u8],
     faults: Vec<u32>,
     chains: Vec<u32>,
+    by_name: bool,
 }
 
 impl<'text> EntrySource<'text> {
-    fn read(tree: &'text SyntaxTree, source: &'text [u8]) -> Self {
-        Self { tree, source, faults: fault_tokens(tree), chains: chain_tokens(tree, source) }
+    fn read(tree: &'text SyntaxTree, source: &'text [u8], by_name: bool) -> Self {
+        Self { tree, source, faults: fault_tokens(tree), chains: chain_tokens(tree, source), by_name }
     }
 
     fn has_chain(&self, first: u32, last: u32) -> bool {
@@ -989,15 +1014,13 @@ impl<'text> EntrySource<'text> {
 }
 
 /// Adds the declaration `statement` holds to a summary, or each name its scope pattern binds, in source order;
-/// `by_name` is for a file of `std/`, whose declarations' key is their name's.
 fn entry_push<'source>(
     summary: &mut FileSummary,
     ordinals: &mut Ordinals<'source>,
     read: &EntrySource<'source>,
     statement: NodeIndex,
-    by_name: bool,
 ) {
-    let (tree, source) = (read.tree, read.source);
+    let EntrySource { tree, source, by_name, .. } = *read;
     let Some(declaration) = declaration_node(tree, statement) else { return };
     let public = tree.tokens.kind(tree.main_token(declaration)) == TokenKind::Pub;
     let start = tree.byte_range(statement).start;
@@ -1072,7 +1095,13 @@ fn entry_push<'source>(
     };
     let declaring = body.or(value_of_constant(tree, declaration));
     let has_declaring_body = fault == SyntaxFault::None && declaring.is_some_and(|node| body_declares(tree, node));
-    push(name.unwrap_or_default(), ("", 0), kind, signature, has_declaring_body || holds_tags);
+    // An import that sets parameters names a file that only its arguments' values give, so its path is at hand here.
+    let arguments_target = tree
+        .slot(declaration, 2)
+        .filter(|&value| kind == DeclarationKind::Import && tree.slot(value, 1).is_some())
+        .and_then(|value| import_target(tree, source, value))
+        .unwrap_or_default();
+    push(name.unwrap_or_default(), (&arguments_target, 0), kind, signature, has_declaring_body || holds_tags);
 }
 
 /// Adds a tag to its declaration's summary, an entry without a pattern, an alias or a signature.
@@ -1133,11 +1162,107 @@ pub(crate) fn literal_declare(tree: &mut SyntaxTree) {
     tree.last_token.push(tree.last_token[0] - 1);
     tree.data.push(tree.data[0]);
 
+    let (no_name, no_type) = (0, 0);
+    root_declare(tree, [no_name, no_type, literal]);
+}
+
+/// Makes the root a declaration of a name, a type and a value, each a node or 0.
+fn root_declare(tree: &mut SyntaxTree, name_type_value: [u32; 3]) {
     let slots_start = tree.extra.len() as u32;
-    let (no_name, no_type, no_operand, no_else) = (0, 0, 0, 0);
-    tree.extra.extend([no_name, no_type, literal, no_operand, no_else]);
+    tree.extra.extend(name_type_value);
+    let (no_operand, no_else) = (0, 0);
+    tree.extra.extend([no_operand, no_else]);
     tree.kinds[0] = NodeKind::Declaration;
     tree.data[0] = [slots_start, tree.extra.len() as u32];
+}
+
+/// Makes a copy whose root is a parameter of a scope line, `slots: u64 = 8`, the declaration of a constant with the
+/// parameter's name, type and default, R-238. No `const` stands before its name, `is_scope_parameter`.
+pub(crate) fn scope_parameter_declare(tree: &mut SyntaxTree) {
+    let slot = |place| tree.slot(SyntaxTree::ROOT, place).map_or(0, |node| node.0);
+    let name_type_default = [0, 1, 2].map(slot);
+    root_declare(tree, name_type_default);
+}
+
+/// Whether a declaration's copy is that of a parameter of a scope line.
+pub(crate) fn is_scope_parameter(tree: &SyntaxTree) -> bool {
+    let is_declaration = tree.kind(SyntaxTree::ROOT) == NodeKind::Declaration;
+    is_declaration && tree.tokens.kind(tree.main_token(SyntaxTree::ROOT)) == TokenKind::Identifier
+}
+
+/// The scope line's name and mark, and an entry for each of its parameters, a constant of the file, and for its
+/// `requires`, R-238.
+fn scope_line_read<'source>(summary: &mut FileSummary, ordinals: &mut Ordinals<'source>, read: &EntrySource<'source>) {
+    let (tree, source) = (read.tree, read.source);
+    let Some(line) = tree.children(SyntaxTree::ROOT).find(|&node| tree.kind(node) == NodeKind::ScopeLine) else {
+        return;
+    };
+    if let Some(name) = tree.slot(line, 0).filter(|&name| tree.kind(name) == NodeKind::Identifier) {
+        let scope_name = String::from_utf8_lossy(tree.tokens.text(tree.main_token(name), source));
+        summary.scope_name = text_push(&mut summary.text, &scope_name);
+        let bytes = tree.byte_range(name);
+        summary.scope_name_span = [bytes.start, bytes.end];
+    }
+    let marks = tree.slot(line, 3).into_iter().flat_map(|marks| tree.children(marks));
+    let mark_name = |mark: NodeIndex| tree.slot(mark, 0).map(|name| tree.tokens.text(tree.main_token(name), source));
+    summary.is_single = marks.filter_map(mark_name).any(|name| name == SINGLE_MARK);
+
+    let clause_name = Cow::Borrowed(CLAUSE_NAME);
+    let clause = tree.slot(line, 2).map(|clause| (clause, clause_name, DeclarationKind::Clause, false));
+    let parameters = tree.slot(line, 1).into_iter().flat_map(|list| tree.children(list));
+    let parameters = parameters.filter_map(|parameter| {
+        let name = scope_parameter_name(tree, parameter)?;
+        let has_functions = tree.slot(parameter, 2).is_some_and(|default| body_declares(tree, default));
+        let name = String::from_utf8_lossy(tree.tokens.text(tree.main_token(name), source));
+        Some((parameter, name, DeclarationKind::Constant, has_functions))
+    });
+    for (node, name, kind, holds_declarations) in parameters.chain(clause) {
+        let (first, last) = (tree.main_token(node).0, tree.last_token(node).0);
+        let fault = fault_within(&read.faults, first, last, None);
+        let signature = if read.by_name { u128::from(outline::name_key([name.as_bytes()])) } else { 0 };
+        let name_range = text_push(&mut summary.text, &name);
+        let ordinal = ordinals.entry((name, signature)).or_insert(0);
+        summary.entries.push(DeclarationEntry {
+            node,
+            name: name_range,
+            target: [name_range[1]; 2],
+            binding: 0,
+            ordinal: *ordinal,
+            signature: signature_split(signature),
+            start: tree.byte_range(node).start,
+            kind,
+            public: false,
+            is_bodiless: false,
+            holds_declarations: holds_declarations && fault == SyntaxFault::None,
+            has_chains: read.has_chain(first, last),
+            fault,
+            expands: Expands::No,
+        });
+        *ordinal += 1;
+        summary.scope_parameter_count += u32::from(kind == DeclarationKind::Constant);
+    }
+}
+
+/// The name of a scope line's parameter that is a name and its type, `None` for any other.
+fn scope_parameter_name(tree: &SyntaxTree, parameter: NodeIndex) -> Option<NodeIndex> {
+    let name = tree.slot(parameter, 0).filter(|_| tree.kind(parameter) == NodeKind::Parameter)?;
+    (tree.kind(name) == NodeKind::Identifier && tree.slot(parameter, 1).is_some()).then_some(name)
+}
+
+/// The errors of the parameters of a scope line that are no name with a type, `$slots: u64` or `slots = 8`, R-238.
+fn scope_parameters_check(tree: &SyntaxTree) -> Vec<Diagnostic> {
+    let line = tree.children(SyntaxTree::ROOT).find(|&node| tree.kind(node) == NodeKind::ScopeLine);
+    let parameters = line.and_then(|line| tree.slot(line, 1)).into_iter().flat_map(|list| tree.children(list));
+    let is_misread = |&parameter: &NodeIndex| {
+        tree.kind(parameter) != NodeKind::Error && scope_parameter_name(tree, parameter).is_none()
+    };
+    let error = |parameter: NodeIndex| {
+        let bytes = tree.byte_range(parameter);
+        let span = Span::new(FileId(0), bytes.start, bytes.end);
+        let message = "a scope's parameter is a name and its type, `name: Type`, with or without a default";
+        Diagnostic::error(Code::UnexpectedToken, message).with_primary(span, "no name with a type")
+    };
+    parameters.filter(is_misread).map(error).collect()
 }
 
 /// Adds a function literal to a body's summary, as `entry_push` adds a declaration.
@@ -1174,7 +1299,7 @@ pub(crate) fn body_summary_build(syntax: &DeclarationSyntax) -> BodySummary {
     let mut summary = BodySummary::default();
     let mut ordinals = Ordinals::new();
     // A body and a tag are read only when the declaration holds no syntax error.
-    let read = EntrySource { tree, source, faults: Vec::new(), chains: chain_tokens(tree, source) };
+    let read = EntrySource { tree, source, faults: Vec::new(), chains: chain_tokens(tree, source), by_name: false };
     if token_within(tree, SyntaxTree::ROOT, TokenKind::Hash) {
         for tag in declaration_tags_collect(tree, source, SyntaxTree::ROOT) {
             tag_entry_push(&mut summary.names, &mut ordinals, &read, tag);
@@ -1226,7 +1351,7 @@ pub(crate) fn body_summary_build(syntax: &DeclarationSyntax) -> BodySummary {
             continue;
         }
         let first = summary.names.entries.len() as u32;
-        entry_push(&mut summary.names, &mut ordinals, &read, node, false);
+        entry_push(&mut summary.names, &mut ordinals, &read, node);
         summary.entry_blocks.resize(summary.names.entries.len(), block);
         let entries = [first, summary.names.entries.len() as u32];
         let Some(constant) = declaration_node(tree, node) else { continue };
@@ -1596,13 +1721,19 @@ fn embed_path(tree: &SyntaxTree, source: &[u8], call: NodeIndex) -> Option<Strin
     lang::string_text(tree.tokens.text(tree.main_token(path), source)).ok()
 }
 
+/// The mark of a scope that a program holds under one set of arguments alone, R-229.
+const SINGLE_MARK: &[u8] = b"single";
+
+/// The name of a scope line's clause, a reserved word, so that no name in the source finds it.
+const CLAUSE_NAME: &str = "requires";
+
 /// The name `std/file` declares `file.embed` by.
 pub(crate) const EMBED_NAME: &[u8] = b"embed";
 
 /// The summary of a file's tree, its declarations not yet interned; `by_name` for a file of `std/`.
 pub(crate) fn summary_build(tree: &SyntaxTree, source: &[u8], by_name: bool) -> FileSummary {
-    let read = EntrySource::read(tree, source);
-    let mut summary = entries_read(&read, by_name);
+    let read = EntrySource::read(tree, source, by_name);
+    let mut summary = entries_read(&read);
     summary.entries_order();
     let mut imports: Vec<(u32, Import)> = Vec::new();
     for (index, kind) in tree.kinds.iter().enumerate() {
@@ -1613,6 +1744,7 @@ pub(crate) fn summary_build(tree: &SyntaxTree, source: &[u8], by_name: bool) -> 
         if *kind != NodeKind::ScopeImport {
             continue;
         }
+        summary.gives_arguments |= tree.slot(node, 1).is_some();
         let Some(path) = tree.slot(node, 0) else { continue };
         let token = tree.main_token(path);
         if tree.tokens.kind(token) != TokenKind::String {
@@ -1628,27 +1760,23 @@ pub(crate) fn summary_build(tree: &SyntaxTree, source: &[u8], by_name: bool) -> 
     summary.imports = imports.into_iter().map(|(_, import)| import).collect();
     let mut diagnostics = tree.diagnostics.clone();
     diagnostics.extend(pattern_names_check(tree, source, FileId(0)));
+    // What the parser reported of the line it does not report twice, R-380.
+    if diagnostics.is_empty() {
+        diagnostics.extend(scope_parameters_check(tree));
+    }
     summary.diagnostics = Arc::new(diagnostics);
     summary.names_lost = Arc::new(names_lost_build(tree, source, &read.faults));
     summary
 }
 
 /// The scope line's name and an entry for each declaration; the rest of a summary is empty.
-fn entries_read(read: &EntrySource<'_>, by_name: bool) -> FileSummary {
-    let (tree, source) = (read.tree, read.source);
+fn entries_read(read: &EntrySource<'_>) -> FileSummary {
+    let tree = read.tree;
     let mut summary = FileSummary::default();
     let mut ordinals = Ordinals::new();
-    for statement in tree.children(SyntaxTree::ROOT) {
-        if tree.kind(statement) == NodeKind::ScopeLine {
-            if let Some(name) = tree.slot(statement, 0).filter(|&name| tree.kind(name) == NodeKind::Identifier) {
-                let scope_name = String::from_utf8_lossy(tree.tokens.text(tree.main_token(name), source));
-                summary.scope_name = text_push(&mut summary.text, &scope_name);
-                let bytes = tree.byte_range(name);
-                summary.scope_name_span = [bytes.start, bytes.end];
-            }
-            continue;
-        }
-        entry_push(&mut summary, &mut ordinals, read, statement, by_name);
+    scope_line_read(&mut summary, &mut ordinals, read);
+    for statement in tree.children(SyntaxTree::ROOT).filter(|&node| tree.kind(node) != NodeKind::ScopeLine) {
+        entry_push(&mut summary, &mut ordinals, read, statement);
     }
     summary
 }
@@ -1975,7 +2103,7 @@ mod tests {
             Layout { library: Library::of_scopes("/", &["engine", "std"]), project: PathBuf::from("/project") };
         let database = Database::new(layout, 1, shaders_refused);
         let input = SourceInput::new(&database, PathBuf::from("/project/main.nl"), SourceText::read(Vec::new()));
-        let file = SourceFile::Written(input);
+        let file = SourceFile::new(&database, input, Vec::new());
         for (ordinal, name) in sorted.iter().enumerate() {
             let name_id = name_intern(&database, name);
             table.entries.push(NameEntry {

@@ -296,6 +296,11 @@ impl<'run> ConstantRun<'run> {
 
     /// The constant's value as it is interned, R-290.
     fn value(&mut self) -> Result<Value, Cause> {
+        // What an import gives a parameter of a scope line is a value already, R-229.
+        if let Code::Constant(given) = &self.interpreter.loaded[self.body as usize].code {
+            let value = given.outcome.as_ref().expect("a constant without a value is `Broken`");
+            return Ok(value.clone());
+        }
         if !self.has_begun {
             self.has_begun = true;
             self.interpreter.call_begin(self.body, None)?;

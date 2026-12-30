@@ -1,6 +1,5 @@
 //! What a file can say once, or only about itself, and exposition.nl therefore cannot: a scope line with parameters and
-//! a requirement, R-229, R-238, and a prelude form declared anew, R-270. The marks are those of exposition.nl, and the
-//! scope line is itself not checked yet: P5.
+//! a requirement, R-229, R-238, and a prelude form declared anew, R-270. The marks are those of exposition.nl.
 scope scope_line(slots: u64 = 8, profiling: b8 = false) requires slots > 0;
 @single
 @override_syntax

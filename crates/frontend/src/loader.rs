@@ -23,7 +23,8 @@ use harness::meter::{Owner, owner_enter};
 use harness::sim::{DirectoryEntry, EntryKind, FileSystem, Platform};
 
 use crate::database::{
-    CheckRun, Database, EmbedContent, EmbedKey, FileHead, FormsMet, ShaderCompiler, SourceFile, SourceText, supported,
+    CheckRun, Database, EmbedContent, EmbedKey, FileHead, FormsMet, ParameterFile, ScopeParameterUse, ShaderCompiler,
+    SourceFile, SourceText, parameter_files, supported,
 };
 use crate::diagnostic::{Code, Diagnostic, FileId, Span};
 use crate::laws::FrontendState;
@@ -566,7 +567,7 @@ impl Loaded {
         let mut database = asked.emptied();
         for round in self.files.chunk_by(|left, right| left.round == right.round) {
             let paths: Vec<PathBuf> = round.iter().map(|loaded| asked.path(loaded.file).to_path_buf()).collect();
-            database.apply_edit(&paths, round.iter().map(|loaded| asked.text(loaded.file).clone()).collect());
+            database.load_edit(&paths, round.iter().map(|loaded| asked.text(loaded.file).clone()).collect());
         }
         let file_of = |file: SourceFile| database.file(asked.path(file)).expect("each file of the program was added");
         let files: Vec<LoadedFile> =
@@ -578,7 +579,10 @@ impl Loaded {
             let place = Location { file: file_of(place.file), ..place };
             LaterForm { phase, place }
         });
+        let parameter_file = |known: &ParameterFile| ParameterFile { file: file_of(known.file), ..*known };
+        let used: Vec<ParameterFile> = parameter_files(asked).iter().map(parameter_file).collect();
         database.program_set(files.iter().map(|loaded| loaded.file).collect(), asked.directories_listed());
+        database.parameter_files_update(&used);
         database.embeds_apply(asked.embeds());
         Self { database, files, imports_refused, roots: self.roots.clone(), import_later }
     }
@@ -735,6 +739,7 @@ impl Loaded {
         let projects = Projects::new(platform.files.as_ref(), &library);
         let prelude = database.layout().library.language_file(crate::check::PRELUDE_FILE);
         let mut files: Vec<LoadedFile> = Vec::new();
+        let mut parameter_files: Vec<ParameterFile> = Vec::new();
         let mut directories: BTreeMap<PathBuf, Vec<PathBuf>> = BTreeMap::new();
         // Why each path that names no file does not, by the path as written.
         let mut problems: BTreeMap<String, ImportProblem> = BTreeMap::new();
@@ -813,9 +818,12 @@ impl Loaded {
                     }
                 }
             }
-            database.apply_edit(&paths, texts);
+            database.load_edit(&paths, texts);
             let read: Vec<SourceFile> = paths.iter().filter_map(|path| database.file(path)).collect();
-            let heads = files_read(&LoadRun { platform, executor }, database, &read);
+            let loads = files_read(&LoadRun { platform, executor }, database, &read);
+            let uses = read.iter().zip(&loads).map(|(&file, load)| ParameterFile { file, used: load.scope_parameters });
+            parameter_files.extend(uses.filter(|known| known.used != ScopeParameterUse::NONE));
+            let heads = loads.into_iter().map(|load| load.head);
             let held = held.keys().filter_map(|path| database.file(path));
             let mut reached: Vec<(SourceFile, FileHead)> =
                 held.map(|file| (file, database.file_head(file))).chain(read.into_iter().zip(heads)).collect();
@@ -866,6 +874,7 @@ impl Loaded {
             round += 1;
         }
         database.program_set(files.iter().map(|loaded| loaded.file).collect(), directories);
+        database.parameter_files_update(&parameter_files);
         embeds_read(platform, executor, database, &calling_files);
         let peak = database.trees_peak();
         harness::counter!("load.rounds", u64::from(round));
@@ -1045,22 +1054,31 @@ struct LoadRun<'run> {
     executor: &'run dyn Executor,
 }
 
-/// Each file's head, in the files' order, through `jobs::map` in batches of one file per thread, the trees past
+/// What a file's job gives the load.
+#[derive(Clone)]
+struct FileLoad {
+    head: FileHead,
+    scope_parameters: ScopeParameterUse,
+}
+
+const _: () = assert!(size_of::<FileLoad>() == 88);
+
+/// Each file's load, in the files' order, through `jobs::map` in batches of one file per thread, the trees past
 /// `file_parse`'s LRU dropped after each batch. The files go largest first, so a batch's files are of like size and
 /// its threads finish together at the barrier the eviction needs.
-fn files_read(run: &LoadRun<'_>, database: &mut Database, files: &[SourceFile]) -> Vec<FileHead> {
+fn files_read(run: &LoadRun<'_>, database: &mut Database, files: &[SourceFile]) -> Vec<FileLoad> {
     let mut order: Vec<usize> = (0..files.len()).collect();
     order.sort_by_key(|&index| std::cmp::Reverse(database.text(files[index]).bytes().len()));
-    let mut heads: Vec<Option<FileHead>> = vec![None; files.len()];
+    let mut loads: Vec<Option<FileLoad>> = vec![None; files.len()];
     let thread_count = run.executor.thread_count().max(1);
     let mut read = Vec::with_capacity(thread_count.min(files.len()));
     // A program loaded before still holds the trees its readers asked for.
     let mut trees_before = database.trees_held().trees;
     for batch in order.chunks(thread_count) {
         let jobs: Vec<(Database, SourceFile)> = batch.iter().map(|&index| (database.clone(), files[index])).collect();
-        let batch_heads = results(map(run.executor, jobs, Arc::new(|(database, file)| file_load(&database, file))));
-        for (&index, head) in batch.iter().zip(batch_heads) {
-            heads[index] = Some(head);
+        let batch_loads = results(map(run.executor, jobs, Arc::new(|(database, file)| file_load(&database, file))));
+        for (&index, load) in batch.iter().zip(batch_loads) {
+            loads[index] = Some(load);
         }
         read.clear();
         read.extend(batch.iter().map(|&index| files[index]));
@@ -1070,17 +1088,19 @@ fn files_read(run: &LoadRun<'_>, database: &mut Database, files: &[SourceFile]) 
         database.trees_evict();
         trees_before = database.trees_cap();
     }
-    heads.into_iter().flatten().collect()
+    loads.into_iter().flatten().collect()
 }
 
 /// One file's job: its head, its diagnostics and each declaration's copies, so its tree is read while it is the
 /// thread's one cached tree and evicting it later costs no second parse. An outlined file has no tree and its
 /// declarations wait for their first use.
-fn file_load(database: &Database, file: SourceFile) -> FileHead {
+fn file_load(database: &Database, file: SourceFile) -> FileLoad {
+    let mut scope_parameters = ScopeParameterUse::NONE;
     let declarations = match database.file_outline(file) {
         Some(outline) => outline.entries.len(),
         None => {
             let summary = database.file_summary(file);
+            scope_parameters = ScopeParameterUse::of_summary(&summary);
             for &declaration in &summary.declarations {
                 database.signature_syntax(declaration);
             }
@@ -1090,7 +1110,7 @@ fn file_load(database: &Database, file: SourceFile) -> FileHead {
     database.file_diagnostics(file);
     harness::log!(Level::Debug, "load.file", database.text(file).bytes().len() as u64, declarations);
     harness::counter!("load.declarations", declarations);
-    database.file_head(file)
+    FileLoad { head: database.file_head(file), scope_parameters }
 }
 
 /// A file to read. One that the program names may be a pipe, whose read may never end; a listing has left those out,

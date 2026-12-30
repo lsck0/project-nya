@@ -12,6 +12,7 @@
 //! declaration by `declaration_file_id`, relative to that declaration, so the result stays position-free; it becomes
 //! the bytes of its file when the diagnostic is printed.
 
+use std::borrow::Cow;
 use std::cell::Cell;
 use std::collections::{BTreeMap, BTreeSet};
 use std::convert::Infallible;
@@ -28,8 +29,9 @@ use salsa::{Durability, Setter as _};
 use serde_json::{Map, Value};
 
 use crate::check::{
-    self, Attached, Attachments, CheckedBody, Cycles, Found, FunctionInput, LanguageItems, MacroNames, Needs,
-    Operators, ScopePaths, ShaderInput, Signature, SignatureKind, StatedConstant, Type, TypeKey, TypeParameters,
+    self, Attached, Attachments, CheckedBody, Cycles, Found, FunctionInput, ImportInstance, ImportedFile,
+    LanguageItems, MacroNames, Needs, Operators, ProgramScopes, ScopeHead, ScopePaths, ShaderInput, Signature,
+    SignatureKind, SingleBroken, StatedConstant, Type, TypeKey, TypeParameters,
 };
 use crate::constant::ConstantData;
 use crate::constant_order::{self, ConstantFailures};
@@ -54,10 +56,11 @@ pub use crate::summary::{
 pub(crate) use crate::summary::{
     EditedDeclaration, FilePart, LITERAL_NAME, TAG_NAME_START, aliases_of, body_declares, body_summary_build,
     declaration_edited, declaration_expands, declaration_node, declarations, declarations_placed, declarations_visit,
-    declarations_within, import_target, literal_declare, literal_is_declared, path_root, path_tokens, path_tokens_walk,
-    pattern_bindings, signature_of, subtree_copy, summary_build, text_entries, text_push, tree_of, value_names,
+    declarations_within, import_target, is_scope_parameter, literal_declare, literal_is_declared, path_root,
+    path_tokens, path_tokens_walk, pattern_bindings, scope_parameter_declare, signature_of, subtree_copy,
+    summary_build, target_gives_arguments, text_entries, text_push, tree_of, value_names,
 };
-use crate::syntax::{NodeKind, SyntaxTree, statement_parse};
+use crate::syntax::{NodeKind, SyntaxTree, TokenKind, statement_parse, tokens_scan};
 
 // ----------------------------------------------------------------------------------------------------------- inputs
 
@@ -147,6 +150,59 @@ const _: () = assert!(size_of::<SourceDirectory>() == 8);
 const _: () = assert!(size_of::<EmbeddedFile>() == 8);
 const _: () = assert!(size_of::<ScopeTarget>() == 12);
 
+/// Whether an import of a file sets parameters of a scope line, and whether the file's own line takes any, R-229.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub struct ScopeParameterUse {
+    pub gives_arguments: bool,
+    pub takes_parameters: bool,
+}
+
+const _: () = assert!(size_of::<ScopeParameterUse>() == 2);
+
+impl ScopeParameterUse {
+    /// What a file with an outline does: its scope line waits for P5.
+    pub(crate) const NONE: Self = Self { gives_arguments: false, takes_parameters: false };
+
+    pub(crate) fn of_summary(summary: &FileSummary) -> Self {
+        Self { gives_arguments: summary.gives_arguments, takes_parameters: summary.scope_parameter_count > 0 }
+    }
+
+    /// What a text that no summary was made of does, by its tokens: a `scope`, its path or name, then a `(`.
+    fn of_text(source: &[u8]) -> Self {
+        let mut used = Self::NONE;
+        let (mut before_previous, mut previous) = (TokenKind::Eof, TokenKind::Eof);
+        for kind in tokens_scan(source).kinds.into_iter().filter(|kind| !kind.is_trivia()) {
+            if kind == TokenKind::ParenOpen && before_previous == TokenKind::Scope {
+                let is_line = previous == TokenKind::Identifier;
+                used.takes_parameters |= is_line;
+                used.gives_arguments |= !is_line;
+            }
+            before_previous = previous;
+            previous = kind;
+        }
+        used
+    }
+}
+
+/// A file that uses the parameters of scope lines.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub struct ParameterFile {
+    pub file: SourceFile,
+    pub used: ScopeParameterUse,
+}
+
+const _: () = assert!(size_of::<ParameterFile>() == 12);
+
+/// The program's files and those among them that use the parameters of scope lines, each sorted by path. Both stand in
+/// one field, so that what reads the files knows without a second question that no scope line has parameters.
+#[derive(Clone, PartialEq, Eq, Debug)]
+pub struct ProgramFiles {
+    files: Vec<SourceFile>,
+    parameter_files: Vec<ParameterFile>,
+}
+
+const _: () = assert!(size_of::<ProgramFiles>() == 48);
+
 /// The program's file set and the directories its imports read, each sorted by path, the one input whole-program
 /// queries read, and the layout its imports resolve under, set once and so of `NEVER_CHANGE` durability. The rest but
 /// the embedded files is of `HIGH` durability: every lookup in the prelude reads it, and an edit of a file's text never
@@ -154,7 +210,7 @@ const _: () = assert!(size_of::<ScopeTarget>() == 12);
 #[salsa::input(singleton, debug)]
 pub struct Program {
     #[returns(ref)]
-    pub files: Vec<SourceFile>,
+    pub held: ProgramFiles,
     #[returns(ref)]
     pub directories: Vec<SourceDirectory>,
     /// Sorted by key.
@@ -165,6 +221,12 @@ pub struct Program {
     /// The files a command names, read whole though they stand in `std/`.
     #[returns(ref)]
     pub roots: Vec<PathBuf>,
+}
+
+impl Program {
+    pub(crate) fn files(self, db: &dyn salsa::Database) -> &Vec<SourceFile> {
+        &self.held(db).files
+    }
 }
 
 /// The file one path of `file.embed` names, when the loader looked it up.
@@ -210,6 +272,11 @@ immortal_id! {
 immortal_id! {
     /// An instance's id: the index of its interned key.
     InstanceId
+}
+
+immortal_id! {
+    /// The id of an `ImportPrefix`: the index of its interned key.
+    ImportPrefixId
 }
 
 /// What an import gives one parameter of a file's scope line, R-229.
@@ -313,6 +380,21 @@ impl Declaration {
         ordinal: u32,
     ) -> Self {
         salsa_ask(|| Self::interned(db, file, owner, name, signature, ordinal))
+    }
+
+    /// The same declaration in `file`, its own file under other arguments, R-229.
+    pub(crate) fn within(self, db: &dyn salsa::Database, file: SourceFile) -> Self {
+        assert_eq!(self.file(db).input(db), file.input(db), "a declaration stands in one source file");
+        if self.file(db) == file {
+            return self;
+        }
+        let owner = self.owner(db).map(|owner| owner.within(db, file));
+        Self::new(db, file, owner, self.name(db), self.signature(db), self.ordinal(db))
+    }
+
+    /// The declaration in its file as written, which has the same syntax.
+    pub fn written(self, db: &dyn salsa::Database) -> Self {
+        self.within(db, self.file(db).written(db))
     }
 }
 
@@ -661,15 +743,18 @@ queries_asked! {
     scope_declarations = scope_declarations_or_phase(file: SourceFile) -> Arc<DeclarationTable>;
     alias_target = alias_target_or_phase(declaration: Declaration) -> Found;
     generics_held = generics_held_or_phase(program: Program) -> Arc<check::GenericsHeld>;
-    needs_past = needs_past_or_phase(program: Program, needs: Needs) -> Arc<BTreeSet<u32>>;
+    needs_past = needs_past_or_phase(program: Program, needs: Needs) -> Option<Arc<BTreeSet<u32>>>;
     growing_types = growing_types_or_phase(program: Program, held_by: HeldBy) -> Arc<GrowingTypes>;
     outlined_cycles = outlined_cycles_or_phase(declaration: Declaration) -> Arc<Cycles>;
     import_scope = import_scope_or_phase(_program: Program, path: Arc<str>) -> Option<ScopeTarget>;
     directory_scopes = directory_scopes_or_phase(directory: SourceDirectory) -> Arc<DirectoryTable>;
     scope_diagnostics = scope_diagnostics_or_phase(file: SourceFile) -> Arc<Vec<Diagnostic>>;
     names_lost = names_lost_or_phase(file: SourceFile) -> Arc<NamesLost>;
+    arguments_symbol = arguments_symbol_or_phase(file: SourceFile) -> Arc<str>;
+    import_instance = import_instance_or_phase(import: Declaration) -> Arc<ImportInstance>;
+    import_prefix = import_prefix_or_phase(prefix: ImportPrefix) -> Arc<Vec<ScopeArgument>>;
     file_attachments = file_attachments_or_phase(file: SourceFile) -> Arc<Attachments>;
-    file_imports = file_imports_or_phase(file: SourceFile) -> Option<Arc<[SourceFile]>>;
+    file_imports = file_imports_or_phase(file: SourceFile) -> Option<Arc<[ImportedFile]>>;
     outlined_attached = outlined_attached_or_phase(program: Program, key: u64) -> Arc<Vec<Attached>>;
     shape_functions = shape_functions_or_phase(shape: Declaration) -> Arc<Vec<(Declaration, String)>>;
     enum_value_names = enum_value_names_or_phase(declaration: Declaration) -> Arc<[NameId]>;
@@ -742,9 +827,36 @@ program_queries_asked! {
     cycles = cycles_or_phase -> Arc<Cycles>;
     scope_paths = scope_paths_or_phase -> Arc<ScopePaths>;
     prelude = prelude_or_phase -> Option<SourceFile>;
+    program_scopes = program_scopes_or_phase -> Arc<ProgramScopes>;
+    singles_broken = singles_broken_or_phase -> Arc<Vec<SingleBroken>>;
     template_cycles = template_cycles_or_phase -> Arc<TemplateCycles>;
     prelude_templates = prelude_templates_or_phase -> Arc<TemplateTable>;
     precedence_table = precedence_table_or_phase -> Arc<PrecedenceTable>;
+}
+
+/// The files that use the parameters of scope lines, which all else about them asks first.
+pub(crate) fn parameter_files(db: &dyn salsa::Database) -> &[ParameterFile] {
+    &Program::get(db).held(db).parameter_files
+}
+
+/// Whether any import of the program sets parameters of a scope line.
+pub(crate) fn program_gives_arguments(db: &dyn salsa::Database) -> bool {
+    parameter_files(db).iter().any(|known| known.used.gives_arguments)
+}
+
+/// Whether a scope line of the program takes parameters, apart from the file set, so that a file added or gone leaves
+/// what asks it for one file alone.
+#[salsa::tracked(returns(copy))]
+fn takes_parameters_or_phase(db: &dyn salsa::Database, _program: Program) -> Kept<bool> {
+    answer_or_phase(Owner::Names, || parameter_files(db).iter().any(|known| known.used.takes_parameters))
+}
+
+/// `scope_head_or_phase` as other code asks it, which a program without parameters never does.
+pub(crate) fn scope_head(db: &dyn salsa::Database, file: SourceFile) -> Option<Arc<ScopeHead>> {
+    if !answer_or_raise(salsa_ask(|| takes_parameters_or_phase(db, Program::get(db)))) {
+        return None;
+    }
+    answer_or_raise(salsa_ask(|| scope_head_or_phase(db, file)))
 }
 
 /// `outline_keys_or_phase` as other code asks it.
@@ -772,6 +884,11 @@ fn file_parse_or_phase(db: &dyn salsa::Database, file: SourceFile) -> Kept<Arc<H
 fn file_summary_or_phase(db: &dyn salsa::Database, file: SourceFile) -> Kept<Arc<FileSummary>> {
     let _span = harness::probe!("file_summary");
     answer_or_phase(Owner::Load, || {
+        if file.is_instance() {
+            let mut summary = FileSummary::clone(&file_summary(db, file.written(db)));
+            summary.declarations_intern(db, file, None);
+            return Arc::new(summary);
+        }
         let parsed = file_parse(db, file);
         let mut summary = summary_build(&parsed.tree, file.text(db).bytes(), check::file_is_std(db, file));
         if let SourceText::Failed(_) = file.text(db) {
@@ -877,9 +994,11 @@ fn outline_named_or_phase(db: &dyn salsa::Database, file: SourceFile, key: u64) 
 
 /// The declaration an outline's entry stands for.
 pub(crate) fn outline_declaration(db: &dyn salsa::Database, file: SourceFile, entry: &OutlineEntry) -> Declaration {
-    let name = match entry.operator {
-        true => String::new(),
-        false => outline_text(db, file, entry.name).split_whitespace().collect(),
+    let written = if entry.operator { "" } else { outline_text(db, file, entry.name) };
+    // Space stands in few names, `Ring . count`, and the others are read where they stand.
+    let name = match written.contains(char::is_whitespace) {
+        true => Cow::Owned(written.split_whitespace().collect()),
+        false => Cow::Borrowed(written),
     };
     Declaration::new(db, file, None, name_intern(db, &name), u128::from(entry.key), entry.ordinal)
 }
@@ -925,13 +1044,13 @@ pub(crate) fn outlined_imports(db: &dyn salsa::Database, file: SourceFile, outli
             targets.push(None);
             continue;
         };
+        if syntax.tree.kind(value) == NodeKind::ScopeImport && syntax.tree.slot(value, 1).is_some() {
+            harness::not_supported("P5");
+        }
         if first.kind == DeclarationKind::Alias {
             let aliases = aliases_of(&syntax.tree, &syntax.source, node);
             targets.extend(aliases.into_iter().map(|alias| Some(alias.target)));
             continue;
-        }
-        if syntax.tree.slot(value, 1).is_some() {
-            harness::not_supported("P5");
         }
         targets.push(import_target(&syntax.tree, &syntax.source, value));
     }
@@ -1041,6 +1160,9 @@ fn declaration_syntax_or_phase(
 ) -> Kept<Option<Arc<DeclarationSyntax>>> {
     let _span = harness::probe!("declaration_syntax");
     answer_or_phase(Owner::Load, || {
+        if declaration.file(db).is_instance() {
+            return declaration_syntax(db, declaration.written(db));
+        }
         if let Some(owner) = declaration.owner(db) {
             if check::is_held_constant(db, declaration) {
                 return declaration_syntax(db, owner);
@@ -1070,7 +1192,10 @@ fn declaration_syntax_or_phase(
         let summary = file_summary(db, file);
         let entry = summary.declared(declaration)?;
         let parsed = file_parse(db, file);
-        let copy = subtree_copy(&parsed.tree, file.text(db).bytes(), entry.node, None);
+        let mut copy = subtree_copy(&parsed.tree, file.text(db).bytes(), entry.node, None);
+        if copy.tree.kind(SyntaxTree::ROOT) == NodeKind::Parameter {
+            scope_parameter_declare(&mut copy.tree);
+        }
         Some(Arc::new(DeclarationSyntax { fault: entry.fault, ..copy }))
     })
 }
@@ -1081,7 +1206,12 @@ fn signature_syntax_or_phase(
     declaration: Declaration,
 ) -> Kept<Option<Arc<DeclarationSyntax>>> {
     let _span = harness::probe!("signature_syntax");
-    answer_or_phase(Owner::Load, || declaration_syntax(db, declaration).map(|syntax| signature_of(&syntax)))
+    answer_or_phase(Owner::Load, || {
+        if declaration.file(db).is_instance() {
+            return signature_syntax(db, declaration.written(db));
+        }
+        declaration_syntax(db, declaration).map(|syntax| signature_of(&syntax))
+    })
 }
 
 /// The declaration table of a file's scope, a file being a scope, R-026: its declarations by name, position-free,
@@ -1095,10 +1225,16 @@ fn scope_declarations_or_phase(db: &dyn salsa::Database, file: SourceFile) -> Ke
 
 /// What an alias names once every alias on the way is followed, R-198; the error's silent nothing for one on a cycle or
 /// past `check::NEEDS_MAX`. It follows them itself, asking no other alias's.
-#[salsa::tracked(returns(clone))]
+#[salsa::tracked(returns(clone), cycle_result = alias_target_cyclic)]
 fn alias_target_or_phase(db: &dyn salsa::Database, declaration: Declaration) -> Kept<Found> {
     let _span = harness::probe!("alias_target");
     answer_or_phase(Owner::Names, || check::alias_target_build(db, declaration))
+}
+
+/// An alias over an import whose arguments need the alias: its signature reports the cycle, R-198.
+fn alias_target_cyclic(db: &dyn salsa::Database, _id: salsa::Id, _declaration: Declaration) -> Kept<Found> {
+    interpret::circle_give_up(db);
+    cycle_member_answer(db, Found::Nothing { silent: true })
 }
 
 /// The declarations a constant's value or a type's layout needs, in source order, each once, R-198.
@@ -1140,11 +1276,12 @@ fn generics_held_or_phase(db: &dyn salsa::Database, program: Program) -> Kept<Ar
 
 /// The constants, aliases and types that more than `check::NEEDS_MAX` needs follow, or needs without end, found by one
 /// pass over the program on no stack of its queries, so it costs what the declarations are, however wide and deep they
-/// stand; asked only for a declaration whose needs pass what is followed for it alone.
+/// stand; asked only for a declaration whose needs pass what is followed for it alone. `None` in a program whose imports
+/// give arguments: such an import names a file that its arguments' values choose, and one of them may be what asks.
 #[salsa::tracked(returns(clone))]
-fn needs_past_or_phase(db: &dyn salsa::Database, program: Program, needs: Needs) -> Kept<Arc<BTreeSet<u32>>> {
+fn needs_past_or_phase(db: &dyn salsa::Database, program: Program, needs: Needs) -> Kept<Option<Arc<BTreeSet<u32>>>> {
     let _span = harness::probe!("needs_past");
-    answer_or_phase(Owner::Names, || Arc::new(check::needs_past_build(db, program, needs)))
+    answer_or_phase(Owner::Names, || check::needs_past_build(db, program, needs).map(Arc::new))
 }
 
 /// Whether the declaration needs itself, needs one that does or needs more than `check::NEEDS_MAX` in a row, so that
@@ -1189,7 +1326,8 @@ fn outlined_cycles_or_phase(db: &dyn salsa::Database, declaration: Declaration) 
     answer_or_phase(Owner::Names, || Arc::new(check::outlined_cycles_build(db, declaration)))
 }
 
-/// The program's files by scope path, R-025, asked again only where the set of files changed.
+/// The program's files by scope path, R-025, asked again only where the set of files changed, and those whose path
+/// another has.
 #[salsa::tracked(returns(clone))]
 fn scope_paths_or_phase(db: &dyn salsa::Database, _program: Program) -> Kept<Arc<ScopePaths>> {
     let _span = harness::probe!("scope_paths");
@@ -1256,6 +1394,88 @@ fn names_lost_or_phase(db: &dyn salsa::Database, file: SourceFile) -> Kept<Arc<N
         }
         file_summary(db, file).names_lost.clone()
     })
+}
+
+/// What a file's scope line takes, R-238; `None` without parameters. An import asks it, so that an edit of the file's
+/// declarations leaves the import's signature unexecuted, R-381.
+#[salsa::tracked(returns(clone))]
+fn scope_head_or_phase(db: &dyn salsa::Database, file: SourceFile) -> Kept<Option<Arc<ScopeHead>>> {
+    let _span = harness::probe!("scope_head");
+    answer_or_phase(Owner::Names, || check::scope_head_build(db, file))
+}
+
+/// The file that an import names under the arguments it sets, R-229, and what is wrong with them. An argument that
+/// needs the import it stands in is on a cycle, which the import's signature reports, R-198.
+#[salsa::tracked(returns(clone), cycle_result = import_instance_cyclic)]
+fn import_instance_or_phase(db: &dyn salsa::Database, import: Declaration) -> Kept<Arc<ImportInstance>> {
+    let _span = harness::probe!("import_instance");
+    answer_or_phase(Owner::Constants, || Arc::new(check::import_instance_build(db, import)))
+}
+
+fn import_instance_cyclic(db: &dyn salsa::Database, _id: salsa::Id, _import: Declaration) -> Kept<Arc<ImportInstance>> {
+    interpret::circle_give_up(db);
+    cycle_member_answer(db, Arc::default())
+}
+
+/// The first `count` parameters of the scope line that an import sets.
+#[salsa::interned(unsafe(no_lifetime), revisions = usize::MAX, id = ImportPrefixId, constructor = interned, debug)]
+pub struct ImportPrefix {
+    #[returns(copy)]
+    pub import: Declaration,
+    #[returns(copy)]
+    pub count: u32,
+}
+
+impl ImportPrefix {
+    pub(crate) fn new(db: &dyn salsa::Database, import: Declaration, count: u32) -> Self {
+        salsa_ask(|| Self::interned(db, import, count))
+    }
+}
+
+/// The values an import gives the first parameters of a scope line, for the type of the one behind them.
+#[salsa::tracked(returns(clone), cycle_result = import_prefix_cyclic)]
+fn import_prefix_or_phase(db: &dyn salsa::Database, prefix: ImportPrefix) -> Kept<Arc<Vec<ScopeArgument>>> {
+    let _span = harness::probe!("import_prefix");
+    answer_or_phase(Owner::Constants, || Arc::new(check::import_prefix_build(db, prefix)))
+}
+
+fn import_prefix_cyclic(
+    db: &dyn salsa::Database,
+    _id: salsa::Id,
+    _prefix: ImportPrefix,
+) -> Kept<Arc<Vec<ScopeArgument>>> {
+    interpret::circle_give_up(db);
+    cycle_member_answer(db, Arc::default())
+}
+
+/// The arguments a file stands under in its symbols, which each function of the file asks for its own.
+#[salsa::tracked(returns(clone))]
+fn arguments_symbol_or_phase(db: &dyn salsa::Database, file: SourceFile) -> Kept<Arc<str>> {
+    let _span = harness::probe!("arguments_symbol");
+    answer_or_phase(Owner::Names, || Arc::from(check::arguments_symbol_build(db, file)))
+}
+
+/// The files under the arguments that the program's imports set, R-229; none in a program that sets none.
+#[salsa::tracked(returns(clone))]
+fn program_scopes_or_phase(db: &dyn salsa::Database, _program: Program) -> Kept<Arc<ProgramScopes>> {
+    let _span = harness::probe!("program_scopes");
+    answer_or_phase(Owner::Names, || Arc::new(check::program_scopes_build(db)))
+}
+
+/// The imports that give a `@single` scope a second set of arguments, R-229.
+#[salsa::tracked(returns(clone))]
+fn singles_broken_or_phase(db: &dyn salsa::Database, _program: Program) -> Kept<Arc<Vec<SingleBroken>>> {
+    let _span = harness::probe!("singles_broken");
+    answer_or_phase(Owner::Names, || Arc::new(check::singles_broken_build(db)))
+}
+
+/// The files a command names, in its order.
+pub(crate) fn program_roots(db: &dyn salsa::Database) -> Vec<SourceFile> {
+    let program = Program::get(db);
+    let files = program.files(db);
+    let file_at =
+        |path: &PathBuf| files.binary_search_by(|file| file.path(db).cmp(path)).ok().map(|index| files[index]);
+    program.roots(db).iter().filter_map(file_at).collect()
 }
 
 /// The prelude, `language/core.nl`, when the program holds it, R-258, found once per file set.
@@ -1364,7 +1584,7 @@ fn file_attachments_or_phase(db: &dyn salsa::Database, file: SourceFile) -> Kept
 
 /// The files a file imports directly, R-222, which a use of an attached function or an operator asks.
 #[salsa::tracked(returns(clone))]
-fn file_imports_or_phase(db: &dyn salsa::Database, file: SourceFile) -> Kept<Option<Arc<[SourceFile]>>> {
+fn file_imports_or_phase(db: &dyn salsa::Database, file: SourceFile) -> Kept<Option<Arc<[ImportedFile]>>> {
     let _span = harness::probe!("file_imports");
     answer_or_phase(Owner::Names, || check::imported_files_shared(db, file))
 }
@@ -1502,7 +1722,8 @@ fn template_cycle_or_phase(db: &dyn salsa::Database, declaration: Declaration) -
     answer_or_phase(Owner::Expand, || {
         Arc::new(match is_outlined(db, declaration.file(db)) {
             true => expand::outlined_cycle_build(db, declaration),
-            false => template_cycles(db).of(declaration),
+            // The file under arguments writes the same templates.
+            false => template_cycles(db).of(declaration.written(db)),
         })
     })
 }
@@ -1615,6 +1836,9 @@ fn precedence_part_or_phase(
 fn expression_fold_or_phase(db: &dyn salsa::Database, declaration: Declaration) -> Kept<Arc<FoldedChains>> {
     let _span = harness::probe!("expression_fold");
     answer_or_phase(Owner::Fold, || {
+        if declaration.file(db).is_instance() {
+            return expression_fold(db, declaration.written(db));
+        }
         let Some(syntax) = declaration_syntax(db, declaration) else { return Arc::default() };
         let folded = precedence::chains_fold(&syntax, &precedence_table(db));
         precedence::table_mistakes_note(db, &syntax, &folded);
@@ -1759,6 +1983,10 @@ fn function_bytecode_build(db: &dyn salsa::Database, instance: Instance) -> inte
     // The walk over the program's instances reports it, so that no evaluation goes on over ever larger types.
     if instances::arguments_nest_past(db, instance.arguments(db)) {
         return interpret::Code::Broken;
+    }
+    if let Some(given) = check::argument_given(db, instance.declaration(db)) {
+        let evaluation = Evaluation { outcome: Ok(given.clone()), steps: 0, bytes: 0 };
+        return interpret::Code::Constant(Arc::new(evaluation));
     }
     let signature = declaration_signature(db, instance.declaration(db));
     match signature.function().map(|function| &function.implementation) {
@@ -1938,10 +2166,10 @@ fn chains_ask(db: &dyn salsa::Database, placed: PlacedDeclaration) {
 
 /// Asks all a check of the program reads: the files read whole, what the language items name and the functions reached.
 #[salsa::tracked(returns(copy))]
-fn program_read_or_phase(db: &dyn salsa::Database, program: Program) -> Kept<()> {
+fn program_read_or_phase(db: &dyn salsa::Database, _program: Program) -> Kept<()> {
     answer_or_phase(Owner::Check, || {
         precedence_table(db);
-        for &file in program.files(db) {
+        for &file in check::scopes_all(db).iter() {
             if let Some(outline) = file_outline(db, file) {
                 items_read(db, file, &outline);
                 continue;
@@ -2208,6 +2436,9 @@ pub struct FormsMet {
     pub passed: Option<NotSupported>,
 }
 
+/// What runs the steps of a file's check one after the other and keeps what they find.
+type StepRun<'run, Stop> = &'run mut dyn FnMut(u32, &mut dyn FnMut(&Database) -> StepFound) -> Result<(), Stop>;
+
 /// What runs the steps of a file's check, `Database::file_check_by`.
 pub type CheckRun<'run, Stop> =
     &'run mut dyn FnMut(u32, &mut dyn FnMut(&Database) -> StepFound) -> Result<Option<StepFound>, Stop>;
@@ -2279,7 +2510,8 @@ impl Database {
             outlined: Arc::default(),
             form_passed: Cell::new(None),
         };
-        let _program = Program::builder(Vec::new(), Vec::new(), Vec::new(), layout, Vec::new())
+        let files = ProgramFiles { files: Vec::new(), parameter_files: Vec::new() };
+        let _program = Program::builder(files, Vec::new(), Vec::new(), layout, Vec::new())
             .durability(Durability::HIGH)
             .layout_durability(Durability::NEVER_CHANGE)
             .new(&database);
@@ -2501,7 +2733,8 @@ impl Database {
     /// instances reached. All that follows the check of the files, the lowering first, starts here, so a form of a later
     /// phase that the check met and no file named ends the run here with its phase.
     pub(crate) fn instances_read(&self) -> Vec<Instance> {
-        let whole = self.files().iter().filter(|&&file| !is_outlined(self, file));
+        let scopes = self.scopes_lowered();
+        let whole = scopes.iter().filter(|&&file| !is_outlined(self, file));
         let declared = whole.flat_map(|&file| self.declarations(file));
         let mut instances: Vec<Instance> = declared.map(|declaration| Instance::of(self, declaration)).collect();
         let reached = self.answer_ask(|| self.program_instances_or_phase());
@@ -2566,7 +2799,7 @@ impl Database {
         if whole.is_some() {
             return;
         }
-        for &file in self.files() {
+        for &file in check::scopes_all(self).iter() {
             if let Some(outline) = self.file_outline(file) {
                 items_read(self, file, &outline);
                 continue;
@@ -2919,7 +3152,7 @@ impl Database {
     /// The imports the program reads whose C function another of them gives another nya type, those of one function side
     /// by side and in the order they stand in the program: what `c_import::imports_compare` asks clang about.
     pub fn imports_shared(&self) -> Vec<check::SharedImport> {
-        let files = self.files();
+        let files = check::scopes_all(self);
         let place_find = |declaration: Declaration| {
             let file = declaration.file(self);
             (files.iter().position(|&held| held == file), self.declaration_start(declaration))
@@ -2932,7 +3165,7 @@ impl Database {
     /// listed twice.
     fn import_candidates(&self) -> Vec<Declaration> {
         let mut found = Vec::new();
-        for &file in self.files() {
+        for &file in check::scopes_all(self).iter() {
             let Some(outline) = self.file_outline(file) else {
                 declarations_visit(self, FilePart { file, range: [0, u32::MAX] }, |placed| {
                     if placed.is_bodiless {
@@ -3084,7 +3317,7 @@ impl Database {
             let body = self.answer_ask(|| self.instance_check_or_phase(instance));
             body.is_some_and(|body| body.shader_entries.contains(&entry))
         };
-        for &file in Program::get(self).files(self) {
+        for &file in check::scopes_all(self).iter() {
             if is_outlined(self, file) || check::file_broken(self, file) {
                 continue;
             }
@@ -3200,7 +3433,8 @@ impl Database {
     /// maybe in another file, and of the cycles that begin at one of them, each once, R-198.
     fn constant_diagnostics(&self, file: SourceFile) -> Vec<Diagnostic> {
         // A constant of a generic function, or of an outlined file, is reached from any file of the program.
-        let is_reached_from_outside = is_outlined(self, file) || self.has_generic_function(file);
+        let is_outlined = is_outlined(self, file);
+        let is_reached_from_outside = is_outlined || self.has_generic_function(file);
         let failures = self.answer_ask(|| {
             self.asked(|database| match is_reached_from_outside {
                 true => salsa_ask(|| constants_failed_or_phase(database, Program::get(database))),
@@ -3217,7 +3451,31 @@ impl Database {
         for cycle in failures.cycles.iter().filter(|cycle| is_own(cycle[0].constant)) {
             found.extend(interpret::cycle_diagnostic(self, cycle));
         }
-        found.into_iter().map(|found| found.reported_by(file)).collect()
+        if !is_outlined {
+            found.extend(self.arguments_failed(file));
+        }
+        found.into_iter().map(|found| found.reported_by(self, file.written(self))).collect()
+    }
+
+    /// The failures of the arguments that the file's imports give, each a constant that no body names.
+    fn arguments_failed(&self, file: SourceFile) -> Vec<interpret::FileDiagnostic> {
+        if !file_summary(self, file).gives_arguments {
+            return Vec::new();
+        }
+        let mut found = Vec::new();
+        for import in self.declarations(file) {
+            if !check::holds_arguments(self, import) {
+                continue;
+            }
+            let kept = self.answer_ask(|| salsa_ask(|| import_instance_or_phase(self, import)));
+            let Some(instance) = kept else { continue };
+            for &constant in &instance.failed {
+                let evaluation = constant_count_value(self, constant);
+                let Err(failure) = &evaluation.outcome else { continue };
+                found.extend(interpret::failure_diagnostic(self, constant, failure, Code::EvaluationFailed));
+            }
+        }
+        found
     }
 
     /// A cached diagnostic with its places in their files: its own copy's moved by `start`, another declaration's by
@@ -3230,7 +3488,7 @@ impl Database {
                 let named: Declaration =
                     salsa::plumbing::FromId::from_id(salsa::Id::from_index(id & !DECLARATION_FILE_BIT));
                 let start = self.declaration_start(named).expect("a checked result names a standing declaration");
-                Span::new(file_id(named.file(self)), span.start + start, span.end + start)
+                Span::new(file_id(named.file(self).written(self)), span.start + start, span.end + start)
             }
             _ => span,
         });
@@ -3318,10 +3576,13 @@ impl Database {
         let _owner = owner_enter(Owner::Check);
         let mut outline = None;
         let mut declarations: Vec<PlacedDeclaration> = Vec::new();
+        // The scopes that the file is under arguments, each checked as the file is, R-229.
+        let mut instances: Vec<SourceFile> = Vec::new();
         run(0, &mut |database| {
             outline = file_outline(database, file);
             if outline.is_none() {
                 declarations = database.declarations_placed(file);
+                instances = check::file_instances(database, file);
             }
             StepFound::default()
         })?;
@@ -3355,32 +3616,8 @@ impl Database {
                 })?;
             }
         }
-        for &PlacedDeclaration { declaration, start, is_bodiless, .. } in &declarations {
-            let mut is_cyclic = false;
-            step_run(start, &mut |database| {
-                let signature = database.declaration_signature(declaration);
-                is_cyclic = signature.is_cyclic;
-                let found = database.signature_diagnostics(declaration, &signature);
-                found.iter().map(|found| database.diagnostic_moved(found, start)).collect()
-            })?;
-            step_run(start, &mut |database| {
-                let clause = database.clause_diagnostics(declaration);
-                clause.iter().map(|found| database.diagnostic_moved(found, start)).collect()
-            })?;
-            // The check of a body reports a signature that needs itself, that of a function without a body too.
-            if is_bodiless && !is_cyclic {
-                continue;
-            }
-            step_run(start, &mut |database| {
-                let body = database.body_check(declaration);
-                let found = database.body_diagnostics(Instance::of(database, declaration), &body);
-                let found = found.iter().map(|found| database.diagnostic_moved(found, start)).collect();
-                StepFound { diagnostics: found, waits_for: body.waits_for }
-            })?;
-            step_run(start, &mut |database| {
-                let found = database.entry_diagnostics(declaration);
-                found.iter().map(|found| database.diagnostic_moved(found, start)).collect()
-            })?;
+        for &placed in &declarations {
+            Self::declaration_steps_run(placed, &mut step_run)?;
         }
         if outline.is_none() {
             step_run(0, &mut |database| {
@@ -3392,6 +3629,24 @@ impl Database {
         }
         step_run(0, &mut |database| database.instance_diagnostics(file).into_iter().collect())?;
         step_run(0, &mut |database| database.constant_diagnostics(file).into_iter().collect())?;
+        for &instance in &instances {
+            let mut placed: Vec<PlacedDeclaration> = Vec::new();
+            step_run(0, &mut |database| {
+                placed = database.declarations_placed(instance);
+                StepFound::default()
+            })?;
+            let mut noted_run = |at: u32, step: &mut dyn FnMut(&Self) -> StepFound| {
+                step_run(at, &mut |database| database.scope_noted(instance, step(database)))
+            };
+            for &placed in &placed {
+                Self::declaration_steps_run(placed, &mut noted_run)?;
+            }
+            noted_run(0, &mut |database| database.instance_diagnostics(instance).into_iter().collect())?;
+            noted_run(0, &mut |database| database.constant_diagnostics(instance).into_iter().collect())?;
+        }
+        if outline.is_none() {
+            step_run(0, &mut |database| database.import_scopes_diagnostics(file).into_iter().collect())?;
+        }
         // It reads the signatures of every function of the name, so its failure is the file's and not the declaration's.
         for &PlacedDeclaration { declaration, .. } in &declarations {
             step_run(0, &mut |database| database.duplicate_diagnostic(declaration).into_iter().collect())?;
@@ -3421,6 +3676,64 @@ impl Database {
             }
         }
         Ok(distinct)
+    }
+
+    /// What a step found in the file under arguments, with a note that names them.
+    fn scope_noted(&self, instance: SourceFile, mut found: StepFound) -> StepFound {
+        if !found.diagnostics.is_empty() {
+            let note = format!("in `{}`", check::scope_name_shown(self, instance));
+            let noted = found.diagnostics.into_iter().map(|diagnostic| diagnostic.with_note(note.clone()));
+            found.diagnostics = noted.collect();
+        }
+        found
+    }
+
+    /// The errors of the file's imports that only the whole program tells, R-229: those that lead to arguments without
+    /// end and those that give a `@single` scope a second set.
+    fn import_scopes_diagnostics(&self, file: SourceFile) -> Vec<Diagnostic> {
+        if !program_gives_arguments(self) {
+            return Vec::new();
+        }
+        let mut found = check::endless_diagnostics(self, file);
+        found.extend(check::single_diagnostics(self, file));
+        found.into_iter().flat_map(|(import, error)| self.diagnostics_move(import, [&error].into_iter())).collect()
+    }
+
+    /// The error of a root file that builds with a parameter of its scope line that nothing sets, R-238.
+    pub fn root_unset_diagnostic(&self, root: SourceFile) -> Option<Diagnostic> {
+        let (parameter, error) = check::root_unset_error(self, root)?;
+        self.diagnostics_move(parameter, [&error].into_iter()).into_iter().next()
+    }
+
+    /// The steps of one declaration's check: its signature, its clause and, unless it has none, its body.
+    fn declaration_steps_run<Stop>(placed: PlacedDeclaration, step_run: StepRun<'_, Stop>) -> Result<(), Stop> {
+        let PlacedDeclaration { declaration, start, is_bodiless, .. } = placed;
+        let mut is_cyclic = false;
+        step_run(start, &mut |database| {
+            let signature = database.declaration_signature(declaration);
+            is_cyclic = signature.is_cyclic;
+            let found = database.signature_diagnostics(declaration, &signature);
+            found.iter().map(|found| database.diagnostic_moved(found, start)).collect()
+        })?;
+        step_run(start, &mut |database| {
+            let clause = database.clause_diagnostics(declaration);
+            clause.iter().map(|found| database.diagnostic_moved(found, start)).collect()
+        })?;
+        // The check of a body reports a signature that needs itself, that of a function without a body too.
+        if is_bodiless && !is_cyclic {
+            return Ok(());
+        }
+        step_run(start, &mut |database| {
+            let body = database.body_check(declaration);
+            let found = database.body_diagnostics(Instance::of(database, declaration), &body);
+            let found = found.iter().map(|found| database.diagnostic_moved(found, start)).collect();
+            StepFound { diagnostics: found, waits_for: body.waits_for }
+        })?;
+        step_run(start, &mut |database| {
+            let found = database.entry_diagnostics(declaration);
+            found.iter().map(|found| database.diagnostic_moved(found, start)).collect()
+        })?;
+        Ok(())
     }
 
     /// The file's declarations in source order, each followed by the constants of its body.
@@ -3463,9 +3776,33 @@ impl Database {
     pub fn diagnostic_file(&self, own: SourceFile, id: FileId) -> SourceFile {
         assert!(id.0 & DECLARATION_FILE_BIT == 0, "a declaration's place is moved into its file before it is shown");
         match id.0.checked_sub(1) {
-            Some(index) => SourceFile::from_index(self, index),
+            Some(index) => SourceFile::from_index(self, index).written(self),
             None => own,
         }
+    }
+
+    /// The scopes whose functions lower: each file with a value for every parameter of its scope line, and it under each
+    /// set of arguments that an import gives, R-229.
+    pub fn scopes_lowered(&self) -> Vec<SourceFile> {
+        let scopes = check::scopes_all(self);
+        let mut lowered = Vec::with_capacity(scopes.len());
+        lowered.extend(scopes.iter().copied().filter(|&file| check::has_every_parameter(self, file)));
+        lowered
+    }
+
+    /// The scopes a file is under the arguments that imports give it, in the order of `scopes_lowered`, R-229.
+    pub fn file_instances(&self, file: SourceFile) -> Vec<SourceFile> {
+        check::file_instances(self, file)
+    }
+
+    /// Whether each parameter of the scope has a value: not of a file as written with one that only an import can set.
+    pub fn has_every_parameter(&self, file: SourceFile) -> bool {
+        check::has_every_parameter(self, file)
+    }
+
+    /// The arguments a scope stands under as its symbols write them; empty for a file as written.
+    pub fn arguments_symbol(&self, file: SourceFile) -> Arc<str> {
+        if file.is_instance() { arguments_symbol(self, file) } else { Arc::default() }
     }
 
     /// The program's files, sorted by path.
@@ -3505,7 +3842,7 @@ impl Database {
                 let path = file.path(self).clone();
                 Arc::make_mut(&mut self.files_left).insert(path, file);
             }
-            Program::get(self).set_files(self).with_durability(Durability::HIGH).to(files);
+            self.files_set(ProgramFiles { files, parameter_files: parameter_files(self).to_vec() });
             self.precedence_trim();
         }
         let known: BTreeMap<PathBuf, SourceDirectory> =
@@ -3695,6 +4032,21 @@ impl Database {
     /// the project, the file set's high, and a path is never written again, so a query over `std` alone verifies in O(1)
     /// after a project edit.
     pub fn apply_edit(&mut self, paths: &[PathBuf], texts: Vec<SourceText>) -> Edit {
+        let edit = self.texts_write(paths, texts);
+        let of_text =
+            |&file: &SourceFile| ParameterFile { file, used: ScopeParameterUse::of_text(file.text(self).bytes()) };
+        let changed = self.parameter_files_changed(edit.added.iter().map(of_text));
+        self.parameter_files_set(changed);
+        edit
+    }
+
+    /// `apply_edit` for a load, which says itself what the files it adds do with the parameters of scope lines, once it
+    /// has read them and before the program is asked anything.
+    pub(crate) fn load_edit(&mut self, paths: &[PathBuf], texts: Vec<SourceText>) {
+        self.texts_write(paths, texts);
+    }
+
+    fn texts_write(&mut self, paths: &[PathBuf], texts: Vec<SourceText>) -> Edit {
         let _span = harness::probe!("apply_edit", paths.len() as u64);
         assert_eq!(paths.len(), texts.len(), "apply_edit takes one text per path");
         let edits: BTreeMap<&PathBuf, SourceText> = paths.iter().zip(texts).collect();
@@ -3727,16 +4079,19 @@ impl Database {
                 let input = SourceInput::builder(path.clone(), text)
                     .path_durability(Durability::NEVER_CHANGE)
                     .text_durability(durability);
-                SourceFile::Written(salsa_ask(|| input.new(self)))
+                let input = salsa_ask(|| input.new(self));
+                SourceFile::Written(input)
             })
             .collect();
         if !added.is_empty() {
             let mut files = self.files().to_vec();
             files.extend_from_slice(&added);
             files.sort_by(|left, right| left.path(self).cmp(right.path(self)));
-            Program::get(self).set_files(self).with_durability(Durability::HIGH).to(files);
+            self.files_set(ProgramFiles { files, parameter_files: parameter_files(self).to_vec() });
         }
         let written: Vec<SourceFile> = changed_files.iter().map(|&(file, ..)| file).collect();
+        let changed = self.parameter_files_changed(written.iter().map(|&file| self.parameter_file(file)));
+        self.parameter_files_set(changed);
         self.precedence_refresh(&written);
         // An edit may take the last use of a noted name, which matters once that name has a mistake.
         let mut edited = written.iter().chain(&added).peekable();
@@ -3749,6 +4104,47 @@ impl Database {
             changed.extend(declarations_changed(self, before, self.declarations_with_syntax(file)));
         }
         Edit { added, changed }
+    }
+
+    /// The files that use the parameters of scope lines once those of `read` do what is told of them; `None` where
+    /// nothing differs from what is held, as in every program that uses none.
+    fn parameter_files_changed<Read>(&self, read: Read) -> Option<Vec<ParameterFile>>
+    where
+        Read: Iterator<Item = ParameterFile> + Clone,
+    {
+        let held = parameter_files(self);
+        let using = read.clone().filter(|known| known.used != ScopeParameterUse::NONE);
+        if held.is_empty() && using.clone().next().is_none() {
+            return None;
+        }
+        let stands = |file: SourceFile| self.file(file.path(self)) == Some(file);
+        let is_read = |file: SourceFile| read.clone().any(|known| known.file == file);
+        let kept = held.iter().copied().filter(|known| stands(known.file) && !is_read(known.file));
+        let mut now: Vec<ParameterFile> = kept.chain(using).collect();
+        now.sort_by(|left, right| left.file.path(self).cmp(right.file.path(self)));
+        (now != held).then_some(now)
+    }
+
+    /// Holds what the files of `read` do with the parameters of scope lines, in place of what is held of them.
+    pub(crate) fn parameter_files_update(&mut self, read: &[ParameterFile]) {
+        let changed = self.parameter_files_changed(read.iter().copied());
+        self.parameter_files_set(changed);
+    }
+
+    fn parameter_files_set(&mut self, changed: Option<Vec<ParameterFile>>) {
+        if let Some(parameter_files) = changed {
+            self.files_set(ProgramFiles { files: self.files().to_vec(), parameter_files });
+        }
+    }
+
+    fn files_set(&mut self, held: ProgramFiles) {
+        Program::get(self).set_held(self).with_durability(Durability::HIGH).to(held);
+    }
+
+    fn parameter_file(&self, file: SourceFile) -> ParameterFile {
+        let is_outlined = self.is_outlined(file);
+        let of_summary = || ScopeParameterUse::of_summary(&file_summary(self, file));
+        ParameterFile { file, used: if is_outlined { ScopeParameterUse::NONE } else { of_summary() } }
     }
 
     /// Holds what each file declares of precedence as an input from here on, for a program that will be edited: called
@@ -4076,15 +4472,36 @@ mod tests {
                 CycleQuestion { name: "WIDTH", ask: ASK_VALUE },
             ],
         ),
+        (
+            "const ring := scope \"ring\"(.{ slots = LENGTH });\nconst LENGTH: u64 = length_of();\n\
+             const length_of := fn() -> u64 { return ring.total; };\n",
+            &[
+                CycleQuestion { name: "ring", ask: ASK_SIGNATURE },
+                CycleQuestion { name: "LENGTH", ask: ASK_VALUE },
+                CycleQuestion { name: "length_of", ask: ASK_BODY },
+            ],
+        ),
+        (
+            "const .{ total } := scope \"ring\"(.{ slots = LENGTH });\nconst LENGTH: u64 = length_of();\n\
+             const length_of := fn() -> u64 { return total; };\n",
+            &[
+                CycleQuestion { name: "total", ask: ASK_SIGNATURE },
+                CycleQuestion { name: "LENGTH", ask: ASK_VALUE },
+                CycleQuestion { name: "length_of", ask: ASK_BODY },
+            ],
+        ),
     ];
 
-    /// The library's files that a literal of a struct needs, in a database that tells `events` what its queries do.
+    const RING: &str = "scope ring(slots: u64 = 8, wide: u8 = 1);\n\npub const total: u64 = slots;\n";
+
+    /// The library's files that a literal of a struct needs and `ring.nl`, in a database that tells `events` what its queries do.
     fn library_database(events: Box<dyn Fn(salsa::Event) + Send + Sync>) -> Database {
         let layout =
             Layout { library: Library::of_scopes("/", &["engine", "std"]), project: PathBuf::from("/project") };
         let mut database = Database::with_events(layout, 2, shaders_refused, events);
-        let texts = [include_str!("../../../lib/language/core.nl"), include_str!("../../../lib/std/meta.nl")];
-        database.apply_edit(&["/language/core.nl", "/std/meta.nl"].map(PathBuf::from), texts.map(read).into());
+        let texts = [include_str!("../../../lib/language/core.nl"), include_str!("../../../lib/std/meta.nl"), RING];
+        let paths = ["/language/core.nl", "/std/meta.nl", "/project/ring.nl"].map(PathBuf::from);
+        database.apply_edit(&paths, texts.map(read).into());
         database
     }
 
@@ -4526,6 +4943,21 @@ mod tests {
             depth == 0
         });
         signature.contains("-> Kept<") && only_traces && closed.is_some_and(|closed| closed + 1 == kept.len())
+    }
+
+    /// A file added outside a load is not parsed for it, so its tokens have to tell what its summary will.
+    #[test]
+    fn the_tokens_of_a_text_tell_what_its_summary_does_with_scope_parameters() {
+        for text in [
+            "scope main;\nconst ring := scope \"ring\";\nconst sum := fn(scopes: u8) {};\n",
+            "scope main(slots: u64 = 8) requires slots > 0;\n",
+            "// scope \"ring\"(\nscope main;\nconst ring := scope \"a(b\"/* ; */(.{ slots = 1 });\n",
+            "scope main // the ring\n;\nconst .{ total } := scope \"ring\"(.{});\n",
+        ] {
+            let source = SourceText::read(text.as_bytes().to_vec());
+            let summary = summary_build(&tree_of(Path::new(MAIN), &source), source.bytes(), false);
+            assert_eq!(ScopeParameterUse::of_text(source.bytes()), ScopeParameterUse::of_summary(&summary), "{text}");
+        }
     }
 
     /// Every query keeps the phase that stops it: one that let it pass as a panic would have a thread that waits for it

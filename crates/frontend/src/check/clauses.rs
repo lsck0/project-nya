@@ -18,18 +18,19 @@ use super::names::{Found, PathName, Scope, attachment_unseen, path_names, path_t
 use super::shapes::Membership;
 use super::{
     Block, BodyChecker, CheckedBody, Db, Expression, FunctionSignature, Signature, SignatureKind, Type, TypeKey, View,
-    scope_name, type_name,
+    declaration_kind, scope_name, type_name,
 };
 use crate::database::{
-    self as queries, Declaration, Instance, ScopeTarget, SourceFile, declaration_name, name_intern, name_text,
+    self as queries, Declaration, DeclarationKind, Instance, ScopeTarget, SourceFile, declaration_file_id,
+    declaration_name, name_intern, name_text,
 };
-use crate::diagnostic::{Code, Diagnostic, Span};
+use crate::diagnostic::{Code, Diagnostic, FileId, Span};
 use crate::expand;
 use crate::interpret::{self, Cause, EntryAnswer, EntryRefusal, Failure};
 use crate::lang::{self, Primitive, Scalar};
 use crate::precedence;
 use crate::query::Seen;
-use crate::syntax::{NodeIndex, NodeKind, TokenIndex, TokenKind};
+use crate::syntax::{NodeIndex, NodeKind, SyntaxTree, TokenIndex, TokenKind};
 use harness::intern::NameId;
 
 /// The name of an evaluated entry, which no name in the source finds and a message shows.
@@ -462,6 +463,10 @@ fn clause_holder(view: &View<'_>) -> Option<NodeIndex> {
 }
 
 fn clause_node(view: &View<'_>) -> Option<NodeIndex> {
+    // The copy of a scope line's clause is the clause alone.
+    if view.kind(SyntaxTree::ROOT) == NodeKind::Requires {
+        return Some(SyntaxTree::ROOT);
+    }
     view.slot(clause_holder(view)?, 3)
 }
 
@@ -480,7 +485,7 @@ pub(super) fn evaluated_nodes(db: Db<'_>, function: Declaration, view: &View<'_>
 
 /// The checked body of an evaluated entry for one instance, whose value is the entry's; refused once an edit removed
 /// the entry.
-pub(super) fn entry_body(db: Db<'_>, instance: Instance) -> CheckedBody {
+pub(super) fn entry_body(db: Db<'_>, instance: Instance, seen: Seen<'_>) -> CheckedBody {
     let constant = instance.declaration(db);
     let holder = constant.owner(db).expect("an entry has the declaration its clause stands on");
     let Some(expanded) = expand::expanded_build(db, holder) else { return CheckedBody::refused(Vec::new()) };
@@ -496,7 +501,7 @@ pub(super) fn entry_body(db: Db<'_>, instance: Instance) -> CheckedBody {
 
     let folded = precedence::copy_chains_fold(db, &expanded.syntax);
     let boolean = Type::scalar(Scalar::B8);
-    let mut checker = BodyChecker::new(db, instance, Scope::of(db, holder), view, &folded, boolean, Seen::NOTHING);
+    let mut checker = BodyChecker::new(db, instance, Scope::of(db, holder), view, &folded, boolean, seen);
     checker.in_constant = true;
     checker.parameters.clone_from(&queries::declaration_signature(db, holder).parameters);
     checker.arguments.clone_from(instance.arguments(db));
@@ -581,6 +586,20 @@ impl BodyChecker<'_> {
     }
 }
 
+/// Whether a declaration is the `requires` of a scope line: the reserved word names no other one of a file's scope.
+pub(super) fn is_scope_clause(db: Db<'_>, declaration: Declaration) -> bool {
+    declaration.owner(db).is_none() && declaration_name(db, declaration) == ENTRY_NAME
+}
+
+/// Records what the evaluated entries of a scope line's clause name.
+pub(super) fn scope_clause_read(db: Db<'_>, signature: &Signature, seen: Seen<'_>) {
+    for requirement in &signature.requirements {
+        if let Asks::Evaluated(constant) = requirement.asks {
+            entry_body(db, Instance::of(db, constant), seen);
+        }
+    }
+}
+
 /// The body of an evaluated entry where it is written, each argument the error type, so what is wrong in it is wrong
 /// for every instance, R-084.
 fn definition_body(db: Db<'_>, constant: Declaration) -> Arc<CheckedBody> {
@@ -616,14 +635,31 @@ fn type_clause_error(db: Db<'_>, signature: &Signature) -> Option<Diagnostic> {
         let Asks::Evaluated(constant) = requirement.asks else { return None };
         let holder = constant.owner(db)?;
         let files = [holder.file(db); 2];
+        // An import that sets the parameters of a scope line is where its clause is checked under them.
+        if holder.file(db).is_instance() {
+            return None;
+        }
         let missed = requirement_missed(db, files, std::slice::from_ref(requirement), &[])?;
-        let syntax = queries::declaration_syntax(db, holder)?;
-        let view = View::new(&syntax);
-        let entries = clause_entries(&view, clause_node(&view)?);
-        let entry = entries.get(constant.ordinal(db) as usize)?;
-        let span = Span { end: view.span(*entry.last()?).end, ..view.span(*entry.first()?) };
-        Some(missed.error(&format!("`{}`", declaration_name(db, holder)), span, "required here"))
+        let span = Span { file: FileId(0), ..entry_span(db, holder, requirement)? };
+        let named = match declaration_kind(db, holder) {
+            Some(DeclarationKind::Clause) => scope_name(db, holder.file(db)),
+            _ => declaration_name(db, holder).to_owned(),
+        };
+        Some(missed.error(&format!("`{named}`"), span, ENTRY_SPAN_LABEL))
     })
+}
+
+pub(super) const ENTRY_SPAN_LABEL: &str = "required here";
+
+/// Where an evaluated entry of the clause of `holder` stands, in the holder's copy.
+pub(super) fn entry_span(db: Db<'_>, holder: Declaration, requirement: &Requirement) -> Option<Span> {
+    let Asks::Evaluated(constant) = requirement.asks else { return None };
+    let syntax = queries::declaration_syntax(db, holder)?;
+    let view = View::new(&syntax);
+    let entries = clause_entries(&view, clause_node(&view)?);
+    let entry = entries.get(constant.ordinal(db) as usize)?;
+    let end = view.span(*entry.last()?).end;
+    Some(Span { file: declaration_file_id(holder), end, ..view.span(*entry.first()?) })
 }
 
 /// Why an evaluated entry does not hold for the arguments; `None` for one that does, for arguments in error or not

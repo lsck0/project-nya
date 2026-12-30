@@ -425,8 +425,12 @@ fn holds_instance(db: Db<'_>, declaration: Declaration) -> bool {
 /// Whether a type holds itself by value over an ever larger argument. That is R-311's error and no cycle of R-198,
 /// since no two of its instances are one.
 pub(crate) fn is_growing_by_value(db: Db<'_>, declaration: Declaration) -> bool {
-    has_grown_argument(db, declaration)
-        && queries::growing_types(db, Program::get(db), HeldBy::Value).growing.contains(&declaration_index(declaration))
+    let is_growing = || {
+        let growing_types = queries::growing_types(db, Program::get(db), HeldBy::Value);
+        // The file under arguments writes the same types.
+        growing_types.growing.contains(&declaration_index(declaration.written(db)))
+    };
+    has_grown_argument(db, declaration) && is_growing()
 }
 
 /// How many of an endless row of arguments a message shows.

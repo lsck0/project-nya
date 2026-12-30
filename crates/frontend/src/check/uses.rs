@@ -25,7 +25,8 @@ use super::candidates::{Binding, CandidateMisfit, FitAsk};
 use super::integers::Operand;
 use super::operators::{Attached, operator_key, operator_shown};
 use super::{
-    BodyChecker, Db, FunctionSignature, Owner, Place, Signature, SignatureKind, Type, declaration_name_span, prelude,
+    BodyChecker, Db, FunctionSignature, ImportedFile, Owner, Place, Signature, SignatureKind, Type,
+    declaration_name_span, prelude,
 };
 use crate::database::{Declaration, Instance, SourceFile, name_text};
 use crate::diagnostic::{Applicability, Code, Diagnostic, Span};
@@ -191,6 +192,7 @@ pooled! {
     Binding => bindings,
     Attached => attached,
     SourceFile => files,
+    ImportedFile => imported_files,
     u32 => indices,
     Scratch<u32> => index_lists,
     ChoiceAbove => choices,

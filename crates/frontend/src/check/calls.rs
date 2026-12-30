@@ -292,7 +292,7 @@ impl BodyChecker<'_> {
                 self.error(Code::KindWrong, format!("`{name}` is no function"), span, "called here");
                 Callees::NoFunction
             }
-            missing @ (Found::Private(_) | Found::Nothing { .. }) => {
+            missing @ (Found::Private(_) | Found::Unset(_) | Found::Nothing { .. }) => {
                 self.body.diagnostics.extend(missing.missing(self.db, "function", name, span));
                 Callees::Unknown
             }
@@ -935,7 +935,9 @@ impl BodyChecker<'_> {
                 match name_find(self.db, self.scope_at(node), self.view.token_text(node)) {
                     Found::Scalar(_) | Found::Lanes(_) => true,
                     Found::Declarations(named) => is_type_declaration(self.db, named.first()),
-                    Found::Scope(_) | Found::Mark(_) | Found::Private(_) | Found::Nothing { .. } => false,
+                    Found::Scope(_) | Found::Mark(_) | Found::Private(_) | Found::Unset(_) | Found::Nothing { .. } => {
+                        false
+                    }
                 }
             }
             NodeKind::Member => self.type_argument_find(node).is_some(),

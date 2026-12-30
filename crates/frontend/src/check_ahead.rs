@@ -356,7 +356,10 @@ impl AheadWorker {
                 is_bodiless: placed.is_bodiless,
                 is_walked: match placed.kind {
                     DeclarationKind::Function | DeclarationKind::Constant | DeclarationKind::Alias => !is_broken,
-                    DeclarationKind::Type | DeclarationKind::Import | DeclarationKind::Tag => false,
+                    DeclarationKind::Type
+                    | DeclarationKind::Import
+                    | DeclarationKind::Tag
+                    | DeclarationKind::Clause => false,
                 },
             });
         });

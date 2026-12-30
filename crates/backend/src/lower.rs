@@ -225,6 +225,7 @@ where
     }
 
     fn file(&mut self, file: SourceFile) -> &SiteFile {
+        let file = file.written(self.database);
         self.files.entry(file_id(file)).or_insert_with(|| SiteFile {
             path: (self.path_shown)(self.database.path(file)),
             lines: LineIndex::new(self.database.text(file).bytes()),

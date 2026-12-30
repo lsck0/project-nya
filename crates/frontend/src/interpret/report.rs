@@ -24,8 +24,9 @@ pub struct FileDiagnostic {
 
 impl FileDiagnostic {
     /// The diagnostic as one of `reporter`'s, whose own id is `FileId(0)`.
-    pub fn reported_by(self, reporter: SourceFile) -> Diagnostic {
+    pub fn reported_by(self, database: &Database, reporter: SourceFile) -> Diagnostic {
         let Self { file, mut diagnostic } = self;
+        let file = file.written(database);
         if file == reporter {
             return diagnostic;
         }

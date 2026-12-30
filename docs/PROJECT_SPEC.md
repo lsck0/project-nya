@@ -185,6 +185,7 @@ crates/
     check/names.rs          names in a body and in scopes, `let`
     check/places.rs         places, fields and pointers
     check/scopes.rs         imports, directories, names bound twice, cycles
+    check/scope_parameters.rs  the parameters of a scope line and the imports that set them, R-229, R-238
     check/calls.rs          what a callee names, the call of one function, and whether a candidate takes its arguments
     check/candidates.rs     the functions a use may mean, whether each takes its arguments, R-186, R-282
     check/uses.rs           overloads chosen in two passes over an expression, its rows and its one error, R-282

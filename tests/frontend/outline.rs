@@ -8,7 +8,7 @@ use backend::lower::spirv_compile;
 use frontend::database::{DeclarationKind, SourceText};
 use frontend::diagnostic::{Code, Diagnostic, FileId};
 use frontend::loader::{self, Layout, Library, Loaded};
-use frontend::outline::{OutlineEntry, outline_read};
+use frontend::outline::outline_read;
 use fuzz::checkout::{library_path, std_sources};
 use harness::jobs::SimulatedExecutor;
 use harness::sim::{Platform, Seed};
@@ -500,16 +500,18 @@ fn the_outline_of_each_std_file_declares_what_its_tree_does() {
         let path = loaded.database.path(file).display();
         let bytes = loaded.database.text(file).bytes();
         let outline = outline_read(bytes).unwrap_or_else(|| panic!("{path} has no outline"));
-        // The names of a pattern over a scope with arguments stand in the outline alone: P5 binds them.
-        let is_awaited = |entry: &&OutlineEntry| entry.in_pattern && entry.kind == DeclarationKind::Import;
-        let outlined = outline.entries.iter().filter(|entry| !is_awaited(entry));
-        let outlined: Vec<_> = outlined.map(|entry| (entry.span[0], entry.key, entry.kind, entry.public)).collect();
+        let outlined: Vec<_> =
+            outline.entries.iter().map(|entry| (entry.span[0], entry.key, entry.kind, entry.public)).collect();
         let summary = loaded.database.file_summary(file);
-        let is_pattern = |name: [u32; 2], kind: DeclarationKind| name[0] == name[1] && kind == DeclarationKind::Import;
+        // The parameters of a scope line and its clause, which come first in the tree, are P5's in an outline.
+        let is_of_line = |place: usize, kind: DeclarationKind| {
+            place < summary.scope_parameter_count as usize || kind == DeclarationKind::Clause
+        };
         let parsed = summary.entries.iter().zip(&summary.declarations);
         let parsed: Vec<_> = parsed
-            .filter(|(entry, _)| !is_pattern(entry.name, entry.kind))
-            .map(|(entry, &declaration)| {
+            .enumerate()
+            .filter(|&(place, (entry, _))| !is_of_line(place, entry.kind))
+            .map(|(_, (entry, &declaration))| {
                 let key = loaded.database.declaration_key(declaration).signature as u64;
                 (entry.start, key, entry.kind, entry.public)
             })

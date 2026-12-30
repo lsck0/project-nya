@@ -618,7 +618,7 @@ fn declarations_meant(database: &Database, declaration: Declaration, kind: Decla
             named.entries().map(|entry| Meant { declaration: entry.declaration, kind: entry.kind }).collect()
         }
         Found::Scalar(_) | Found::Lanes(_) => itself(DeclarationKind::Type),
-        Found::Scope(_) | Found::Mark(_) | Found::Private(_) | Found::Nothing { .. } => itself(kind),
+        Found::Scope(_) | Found::Mark(_) | Found::Private(_) | Found::Unset(_) | Found::Nothing { .. } => itself(kind),
     }
 }
 
@@ -665,7 +665,9 @@ fn value_described(database: &Database, file: SourceFile, named: &NamedDeclarati
 
 fn item_kind(kind: DeclarationKind) -> ItemKind {
     match kind {
-        DeclarationKind::Constant | DeclarationKind::Alias | DeclarationKind::Tag => ItemKind::Constant,
+        DeclarationKind::Constant | DeclarationKind::Alias | DeclarationKind::Tag | DeclarationKind::Clause => {
+            ItemKind::Constant
+        }
         DeclarationKind::Function => ItemKind::Function,
         DeclarationKind::Type => ItemKind::Type,
         DeclarationKind::Import => ItemKind::Scope,

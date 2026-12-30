@@ -12,6 +12,7 @@ use super::clauses::is_declared_as;
 use super::generics::{self, CompileTimeKind, Members, ParameterMeaning, members_of};
 use super::operators::is_alike;
 use super::patterns::variant_find;
+use super::scope_parameters::{has_every_parameter, import_under_arguments, parameters_unset};
 use super::scopes::{self, Told, signature_told};
 use super::shaders::GpuMark;
 use super::{
@@ -235,7 +236,8 @@ impl Named {
     }
 }
 
-/// What a name finds, an alias followed to what it names.
+/// What a name finds, an alias followed to what it names. `Unset` is a file that a directory's scope holds and whose
+/// scope line has a parameter without a default, which an import has to set, R-229.
 #[derive(Clone, PartialEq, Eq, Debug)]
 pub(crate) enum Found {
     Declarations(Named),
@@ -246,6 +248,7 @@ pub(crate) enum Found {
     Lanes(Lanes),
     /// A declaration of an imported file that is not `pub`, R-022.
     Private(Declaration),
+    Unset(SourceFile),
     /// A mark of `std/gpu`, R-092.
     Mark(GpuMark),
     /// Nothing; `silent` when a diagnostic elsewhere says why, a syntax error or a failed read that could have lost it
@@ -281,9 +284,10 @@ impl Found {
         matches!(self, Self::Declarations(named) if named.first_entry().faulty)
     }
 
-    /// Whether `declaration` is this, or one of the overloads it is.
-    pub(crate) fn holds(&self, declaration: Declaration) -> bool {
-        matches!(self, Self::Declarations(named) if named.entries().any(|entry| entry.declaration == declaration))
+    /// Whether `declaration` of a file as written is this under any arguments, or one of the overloads it is.
+    pub(crate) fn means(&self, db: Db<'_>, declaration: Declaration) -> bool {
+        let is_it = |entry: &NameEntry| entry.declaration.written(db) == declaration;
+        matches!(self, Self::Declarations(named) if named.entries().any(is_it))
     }
 
     /// The scope this names, its target `None` when a diagnostic elsewhere says why it has none; `None` for what is no
@@ -318,6 +322,12 @@ impl Found {
                     error = error.with_secondary(declared, "declared here without `pub`");
                 }
                 Some(error)
+            }
+            Self::Unset(file) => {
+                let unset = parameters_unset(db, *file);
+                let message = format!("`{name}` has no value here for {unset}, which only an import sets");
+                let error = Diagnostic::error(Code::FieldMissing, message).with_primary(span, "read without it");
+                Some(error.with_help(format!("import the file of `{name}` by its path with an argument for each")))
             }
             _ => None,
         }
@@ -378,7 +388,10 @@ fn member_declared(db: Db<'_>, target: Option<ScopeTarget>, name: &str) -> Found
         Some(ScopeTarget::Directory(directory)) => {
             let held = queries::directory_scopes(db, directory);
             match held.named(name) {
-                [entry] => Found::Scope(entry.target),
+                [entry] => match entry.target {
+                    ScopeTarget::File(file) if !has_every_parameter(db, file) => Found::Unset(file),
+                    ScopeTarget::File(_) | ScopeTarget::Directory(_) => Found::Scope(entry.target),
+                },
                 [] => Found::Nothing { silent: held.name_lost },
                 // Two scopes of one name are an error at their stated names, R-021.
                 _ => Found::Nothing { silent: true },
@@ -412,7 +425,11 @@ pub(crate) fn scope_bound(db: Db<'_>, entry: &NameEntry) -> Option<Option<ScopeT
             _ => Some(None),
         },
         DeclarationKind::Alias => queries::alias_target(db, entry.declaration).scope(db),
-        DeclarationKind::Function | DeclarationKind::Constant | DeclarationKind::Type | DeclarationKind::Tag => None,
+        DeclarationKind::Function
+        | DeclarationKind::Constant
+        | DeclarationKind::Type
+        | DeclarationKind::Tag
+        | DeclarationKind::Clause => None,
     }
 }
 
@@ -746,21 +763,24 @@ where
 #[derive(Clone, PartialEq, Eq, Debug, Default)]
 pub struct MacroNames {
     paths: Vec<(String, Declaration)>,
-    /// The names of the scopes it binds whose files are outlined, where `queries::macro_at` looks up each name called.
-    unread_scopes: Vec<String>,
+    /// The scopes it binds whose files are outlined or stand under arguments, R-229, and its aliases of what those hold,
+    /// where `queries::macro_at` looks up each name called.
+    unread: Vec<String>,
     /// Whether the file is outlined itself, so that no path is known here.
     is_unread: bool,
 }
 
 impl MacroNames {
     pub(crate) fn is_empty(&self) -> bool {
-        self.paths.is_empty() && self.unread_scopes.is_empty() && !self.is_unread
+        self.paths.is_empty() && self.unread.is_empty() && !self.is_unread
     }
 
-    /// Whether a path leads into an outlined file.
+    /// Whether a path leads through one of `unread`.
     pub(crate) fn is_unread(&self, path: &str) -> bool {
-        let scope = path.split_once('.').map(|(scope, _)| scope);
-        self.is_unread || scope.is_some_and(|scope| self.unread_scopes.iter().any(|unread| unread == scope))
+        let leads_through = |unread: &String| {
+            path.strip_prefix(unread.as_str()).is_some_and(|rest| rest.is_empty() || rest.starts_with('.'))
+        };
+        self.is_unread || self.unread.iter().any(leads_through)
     }
 
     pub(crate) fn find(&self, path: &str) -> Option<Declaration> {
@@ -779,31 +799,66 @@ pub(crate) fn macro_names_build(db: Db<'_>, file: SourceFile) -> MacroNames {
         return MacroNames { is_unread: true, ..MacroNames::default() };
     }
     let mut paths = Vec::new();
-    let mut unread_scopes = Vec::new();
-    macros_add(db, file, None, &mut paths);
+    let mut unread = Vec::new();
+    macros_add(db, file, None, &mut paths, &mut unread);
     let names = queries::scope_declarations(db, file);
     for entry in &names.entries {
-        let Some(Some(ScopeTarget::File(target))) = scope_bound(db, entry) else { continue };
         let scope = names.text_of(entry.name);
+        if leads_through_arguments(&names, entry) {
+            unread.push(scope.to_owned());
+            continue;
+        }
+        let Some(Some(ScopeTarget::File(target))) = scope_bound(db, entry) else { continue };
         if queries::is_outlined(db, target) {
-            unread_scopes.push(scope.to_owned());
+            unread.push(scope.to_owned());
         } else {
-            macros_add(db, target, Some(scope), &mut paths);
+            macros_add(db, target, Some(scope), &mut paths, &mut unread);
         }
     }
     paths.sort_by(|left, right| left.0.cmp(&right.0));
     // A name bound twice means its first, and its second is an error of its own.
     paths.dedup_by(|later, earlier| later.0 == earlier.0);
-    MacroNames { paths, unread_scopes, is_unread: false }
+    MacroNames { paths, unread, is_unread: false }
+}
+
+/// Whether an import sets parameters of what it names, or an alias of the same file starts from one that does. What
+/// such a name means follows from values, and what computes them asks for the file's macros too.
+fn leads_through_arguments(names: &DeclarationTable, entry: &NameEntry) -> bool {
+    let mut entry = entry;
+    // As many aliases follow each other as are followed, or one leads back to itself.
+    for _ in 0..NEEDS_MAX {
+        let target = names.text_of(entry.target);
+        if queries::target_gives_arguments(target) {
+            return true;
+        }
+        if entry.kind != DeclarationKind::Alias {
+            return false;
+        }
+        let first = target.split('.').next().unwrap_or_default();
+        let Some(position) = names.named(first).next() else { return false };
+        entry = names.ordered(position);
+    }
+    false
 }
 
 /// Adds the macros of a file as it calls them itself, or as another file does that binds its scope as `scope`.
-fn macros_add(db: Db<'_>, file: SourceFile, scope: Option<&str>, paths: &mut Vec<(String, Declaration)>) {
-    for entry in &queries::scope_declarations(db, file).entries {
+fn macros_add(
+    db: Db<'_>,
+    file: SourceFile,
+    scope: Option<&str>,
+    paths: &mut Vec<(String, Declaration)>,
+    unread: &mut Vec<String>,
+) {
+    let names = queries::scope_declarations(db, file);
+    for entry in &names.entries {
         if entry.expands != Expands::Call && entry.kind != DeclarationKind::Alias {
             continue;
         }
         let name = declaration_name(db, entry.declaration);
+        if leads_through_arguments(&names, entry) {
+            unread.push(scope.map_or(name.to_owned(), |scope| format!("{scope}.{name}")));
+            continue;
+        }
         let first = Named::find(db, file, name, scope.is_some()).filter(|named| named.first() == entry.declaration);
         let Some(named) = first else { continue };
         if let Some(declaration) = macro_found(&alias_follow(db, Found::Declarations(named))) {
@@ -870,7 +925,7 @@ fn alias_open(db: Db<'_>, alias: Declaration) -> (Found, Vec<String>) {
     let table = declaration_table(db, alias);
     let entry = table.entry(declaration_name(db, alias), alias).filter(|entry| !entry.faulty);
     let Some(entry) = entry else { return (Found::Nothing { silent: true }, Vec::new()) };
-    let (found, names) = target_open(db, Scope::of(db, alias), table.text_of(entry.target));
+    let (found, names) = target_open(db, alias, table.text_of(entry.target));
     (found, names.map(str::to_owned).collect())
 }
 
@@ -885,20 +940,28 @@ pub(super) fn import_split(target: &str) -> Option<(&str, std::str::Split<'_, ch
 
 /// What an alias's path, `NameEntry::target`, starts from, the import it quotes or what its first name declares, and
 /// the names after it.
-fn target_open<'target>(db: Db<'_>, scope: Scope, target: &'target str) -> (Found, std::str::Split<'target, char>) {
+fn target_open<'target>(
+    db: Db<'_>,
+    alias: Declaration,
+    target: &'target str,
+) -> (Found, std::str::Split<'target, char>) {
     if let Some((path, names)) = import_split(target) {
-        let import = scopes::import_scope(db, path).map_or(Found::Nothing { silent: true }, Found::Scope);
-        return (import, names);
+        let import = match queries::target_gives_arguments(target) {
+            true => import_under_arguments(db, alias),
+            false => scopes::import_scope(db, path),
+        };
+        return (import.map_or(Found::Nothing { silent: true }, Found::Scope), names);
     }
+    let scope = Scope::of(db, alias);
     let mut names = target.split('.');
     let first = names.next().map_or(Found::Nothing { silent: true }, |name| name_declared(db, scope, name));
     (first, names)
 }
 
-/// The path an alias states from its scope: after an import's quoted path, the names in it.
-pub(super) fn target_walk(db: Db<'_>, scope: Scope, target: &str) -> Walk {
-    let (first, names) = target_open(db, scope, target);
-    Walk::over(db, scope.file, first, names, !target.starts_with('"'))
+/// The path an alias states, `target`: after an import's quoted path, the names in it.
+pub(super) fn target_walk(db: Db<'_>, alias: Declaration, target: &str) -> Walk {
+    let (first, names) = target_open(db, alias, target);
+    Walk::over(db, alias.file(db), first, names, !target.starts_with('"'))
 }
 
 /// An alias being followed: what its path has found so far, and its names, the ones from `next` on still to find.
@@ -956,7 +1019,7 @@ fn aliases_follow(db: Db<'_>, alias: Declaration, open_max: usize) -> Option<Fou
         }
         // `ORIGIN.x` names a part of a value, so the alias is a constant of its own.
         let mut is_value_member = false;
-        if matches!(path.found, Found::Nothing { .. } | Found::Private(_)) {
+        if matches!(path.found, Found::Nothing { .. } | Found::Private(_) | Found::Unset(_)) {
             path.found = nothing.clone();
         } else if let Some(name) = path.names.get(path.next) {
             // An alias still being followed is taken for none of the type's: it cannot name the type it needs.
@@ -1774,7 +1837,7 @@ impl<'checker> BodyChecker<'checker> {
                 self.error(Code::KindWrong, format!("`{name}` is a mark, used as a value"), span, "a value goes here");
                 return self.error_expression();
             }
-            missing @ (Found::Private(_) | Found::Nothing { .. }) => {
+            missing @ (Found::Private(_) | Found::Unset(_) | Found::Nothing { .. }) => {
                 self.body.diagnostics.extend(missing.missing(self.db, "value", name, span));
                 return self.error_expression();
             }
