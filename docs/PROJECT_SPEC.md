@@ -1621,10 +1621,10 @@ The gate also holds the project to the designer's skills, by commands that build
 - `cargo xtask style` counts in each Rust file outside `vendor/` the places that break a rule of code style, and holds
   them to `benches/style.toml`, a row for each file and rule. The rules are bounds in a `where` clause, at most three
   parameters, no doc comment on a field or a variant, no `_` at the end of a `match` over an enum, no `as` to a type of
-  32 bits or fewer, one fact per assertion, none of the vague names of `AGENTS.md`, ASCII but for the data of a test,
-  and no requirement id in the compiler's messages. A file over its row fails, a file under it rewrites the row, a file
-  without one keeps the rule, and no change raises a row or a rule's total unless a dated Decisions entry names the
-  rule. `--write` counts anew, for code that moves to another file.
+  32 bits or fewer, one fact per assertion, none of the vague names of `AGENTS.md`, ASCII but for the data of a test, no
+  requirement id in the compiler's messages, and no size of a pointer written as a number, R-012. A file over its row
+  fails, a file under it rewrites the row, a file without one keeps the rule, and no change raises a row or a rule's
+  total unless a dated Decisions entry names the rule. `--write` counts anew, for code that moves to another file.
 
 The reference machine is the development desktop: AMD Ryzen 9 9950X3D, 16 cores and 32 threads, 64 GB, Linux as
 installed, idle, no other session's `fence` job running. P0's gate takes 2 CPU hours; for each of P1a to P4 they are
@@ -12311,5 +12311,8 @@ Requirement ids point to where the rule lives now.
     make each product of sizes one that may trap on a small target only.
   - The interpreter's memory holds a pointer, on a target of 4 bytes, as its distance from the start of its allocation,
     and compares distances as that target does, so a constant's bytes and a wrapped pointer are the target's.
+  - The rule `pointer_sizes` of `cargo xtask style` finds a constant named for a pointer's size and the arm of a `match`
+    for the variant `Pointer`, where a number stands. Rejected: every `8` beside a pointer, and `usize` in a layout,
+    which are mostly right. What it misses, the tests over the 32-bit descriptions find, R-330.
   - `nya bind` writes no interface for `riscv32-none` before its code is generated, P8. Rejected: at once, since every
     committed interface would change for a target nothing can link.

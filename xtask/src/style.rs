@@ -45,6 +45,7 @@ const MEMBER_COMMENTS: &str = "member_comments";
 const NARROWING_CASTS: &str = "narrowing_casts";
 const NON_ASCII: &str = "non_ascii";
 const PARAMETERS_OVER_THREE: &str = "parameters_over_three";
+const POINTER_SIZES: &str = "pointer_sizes";
 const REQUIREMENT_IDS: &str = "requirement_ids";
 const VAGUE_NAMES: &str = "vague_names";
 
@@ -56,6 +57,10 @@ const RULES: &[Rule] = &[
     Rule { name: NARROWING_CASTS, instead: "convert with `from` or `try_from`" },
     Rule { name: NON_ASCII, instead: "write ASCII, and an escape in a string" },
     Rule { name: PARAMETERS_OVER_THREE, instead: "take a struct with named fields" },
+    Rule {
+        name: POINTER_SIZES,
+        instead: "ask the target, `Target::pointer_bytes`, since some have pointers of 4 bytes",
+    },
     Rule { name: REQUIREMENT_IDS, instead: "say what is wrong, since a user knows no requirement" },
     Rule { name: VAGUE_NAMES, instead: "say what happens to what" },
 ];
@@ -69,6 +74,12 @@ const VAGUE_FUNCTION_NAMES: &[&str] = &[
     "at", "first",
 ];
 const VAGUE_TYPE_NAME: &str = "Body";
+/// The one file that writes the size of a pointer as a number.
+const TARGETS_PATH: &str = "crates/nya_native/src/target.rs";
+/// What the name of a constant that holds a pointer's size says beside `POINTER`, and the variant that is a pointer.
+const SIZE_WORDS: &[&str] = &["BYTES", "BITS", "SIZE", "ALIGN"];
+const POINTER_WORD: &str = "POINTER";
+const POINTER_VARIANT: &str = "Pointer";
 const ASSERTION_MACROS: &[&str] = &["assert", "debug_assert"];
 /// The variants of the prelude's types, whose other half a `_` does not hide.
 const PRELUDE_VARIANTS: &[&str] = &["Some", "None", "Ok", "Err"];
@@ -151,6 +162,7 @@ fn source_read(path: &str, text: &str) -> Result<Places, Failures> {
         places: finder.places,
         test_literals: Vec::new(),
     };
+    reader.pointer_sizes_keep(path);
     reader.tokens_read(tokens);
     reader.non_ascii_lines_find(text);
     Ok(reader.places)
@@ -267,7 +279,19 @@ impl<'ast> Visit<'ast> for PlaceFinder {
         visit::visit_type_param(self, parameter);
     }
 
+    fn visit_item_const(&mut self, constant: &'ast syn::ItemConst) {
+        let name = constant.ident.to_string();
+        let names = |word: &str| name.split('_').any(|part| part == word);
+        if names(POINTER_WORD) && SIZE_WORDS.iter().any(|word| names(word)) && is_number(&constant.expr) {
+            self.place_add(POINTER_SIZES, constant.ident.span().start());
+        }
+        visit::visit_item_const(self, constant);
+    }
+
     fn visit_expr_match(&mut self, expression: &'ast syn::ExprMatch) {
+        for arm in expression.arms.iter().filter(|arm| pattern_names_pointer(&arm.pat) && is_number(&arm.body)) {
+            self.place_add(POINTER_SIZES, arm.fat_arrow_token.spans[0].start());
+        }
         if let Some((last, others)) = expression.arms.split_last()
             && let Some(start) = pattern_matches_all(&last.pat)
             && others.iter().any(|arm| pattern_names_variant(&arm.pat))
@@ -344,6 +368,22 @@ fn pattern_names_variant(pattern: &syn::Pat) -> bool {
     path_names_variant(&variant.path)
 }
 
+/// `Kind::Pointer`, alone or among others.
+fn pattern_names_pointer(pattern: &syn::Pat) -> bool {
+    if let syn::Pat::Or(alternatives) = pattern {
+        return alternatives.cases.iter().any(pattern_names_pointer);
+    }
+    let syn::Pat::Path(path) = pattern else { return false };
+    path.path.segments.last().is_some_and(|last| last.ident == POINTER_VARIANT)
+}
+
+/// A number written out, other than the 0 and 1 no pointer's size is.
+fn is_number(expression: &syn::Expr) -> bool {
+    let syn::Expr::Lit(literal) = expression else { return false };
+    let syn::Lit::Int(number) = &literal.lit else { return false };
+    !matches!(number.base10_digits(), "0" | "1")
+}
+
 /// `Name`, and neither a binding's `name` nor a constant's `NAME`.
 fn name_is_variant(name: &syn::Ident) -> bool {
     name.to_string().starts_with(|first: char| first.is_ascii_uppercase()) && !is_constant(name)
@@ -363,6 +403,16 @@ struct TokenReader {
 }
 
 impl TokenReader {
+    /// Leaves the sizes of pointers that the compiler's own code writes: a test names the target it checks.
+    fn pointer_sizes_keep(&mut self, path: &str) {
+        let is_compiler = path.starts_with(COMPILER_DIRECTORY) && path != TARGETS_PATH;
+        let Some(mut lines) = self.places.remove(POINTER_SIZES).filter(|_| is_compiler) else { return };
+        lines.retain(|&line| !self.in_test(line));
+        if !lines.is_empty() {
+            self.places.insert(POINTER_SIZES, lines);
+        }
+    }
+
     fn tokens_read(&mut self, tokens: TokenStream) {
         let tokens: Vec<TokenTree> = tokens.into_iter().collect();
         for (index, token) in tokens.iter().enumerate() {
@@ -558,6 +608,10 @@ mod tests {
             (NON_ASCII, "// caf\u{e9}\nfn hold() {}"),
             (NON_ASCII, "const NAME: &str = \"caf\u{e9}\";"),
             (PARAMETERS_OVER_THREE, "impl List { fn hold(&self, a: u32, b: u32, c: u32, d: u32) {} }"),
+            (POINTER_SIZES, "const POINTER_BYTES: u32 = 8;"),
+            (POINTER_SIZES, "const FUNCTION_POINTER_ALIGN: u32 = 8;"),
+            (POINTER_SIZES, "fn hold() { match class { Class::Pointer => 64, Class::U8 => 8 } }"),
+            (POINTER_SIZES, "fn hold() { match class { Class::U64 | Class::Pointer => 8, Class::U8 => 1 } }"),
             (REQUIREMENT_IDS, "fn hold() { print(\"breaks R-123\"); }"),
             (VAGUE_NAMES, "impl List { fn enter(&self) {} }"),
             (VAGUE_NAMES, "struct Body;"),
@@ -581,6 +635,11 @@ mod tests {
             ("crates/cli/src/a.rs", "fn hold<Item>(item: Item) -> impl Fn() where Item: Copy {}"),
             ("crates/cli/src/a.rs", "/// How many, R-123.\nstruct List { count: u32 }"),
             ("crates/cli/src/a.rs", "fn hold() { let wide = small as u64; }"),
+            ("crates/cli/src/a.rs", "const POINTER_BYTES: u32 = TARGET.pointer_bytes();"),
+            ("crates/cli/src/a.rs", "const POINTERS_MAX: u32 = 8;"),
+            ("crates/cli/src/a.rs", "fn hold() { match class { Class::Pointer => 0, Class::U64 => 8 } }"),
+            ("crates/cli/src/a.rs", "#[cfg(test)]\nmod tests {\n    const POINTER_BYTES: u32 = 8;\n}"),
+            (TARGETS_PATH, "const POINTER_BYTES_MAX: usize = 8;"),
             ("crates/cli/src/a.rs", "impl List { fn hold(&self, a: u32, b: u32, c: u32) {} }"),
             ("crates/cli/src/a.rs", "impl Reader for List { fn first(a: u32, b: u32, c: u32, d: u32) {} }"),
             ("crates/cli/src/a.rs", "unsafe extern \"C\" { fn step(a: u32, b: u32, c: u32, d: u32); }"),
