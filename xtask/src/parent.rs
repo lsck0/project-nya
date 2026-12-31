@@ -220,9 +220,11 @@ impl ParentComparison<'_> {
     ) -> Result<Candidates, Failures> {
         let Self { root, tests, targets, .. } = *self;
         let parent_found = parent_tests(root, parent)?;
-        let regressions = regressions_select(self.listed, failing, targets, &parent_found, failures);
         let change_files = rust_files(self.paths, |path| fs::read_to_string(root.join(path)).ok());
-        let added = tests_added(&tests_found(targets, &change_files), &parent_found);
+        let change_found = tests_found(targets, &change_files);
+        let compared = ComparedTests { change: &change_found, parent: &parent_found };
+        let regressions = regressions_select(self.listed, failing, targets, compared, failures);
+        let added = tests_added(&change_found, &parent_found);
         let found = regressions.len() + added.len();
 
         let mut regressions = tier_tests_keep(tests, targets, regressions, |test| &test.function);
@@ -308,13 +310,20 @@ fn parent_slow_tests(root: &Path, parent: &str) -> Result<Vec<String>, Failures>
     Ok(marked.map(|test| test.id).collect())
 }
 
+/// The test functions of both trees, each with the hash of its body.
+#[derive(Clone, Copy)]
+pub struct ComparedTests<'a> {
+    pub change: &'a BTreeMap<TestFunction, String>,
+    pub parent: &'a BTreeMap<TestFunction, String>,
+}
+
 /// The listed tests that failed in the run, the candidates for a regression; one the parent lacks is red there, and
 /// one outside every target is pushed as a failure.
 pub fn regressions_select(
     listed: &[ListedTest],
     failing: &BTreeSet<String>,
     targets: &[TestTarget],
-    parent: &BTreeMap<TestFunction, String>,
+    compared: ComparedTests,
     failures: &mut Failures,
 ) -> Vec<FailedTest> {
     let mut selected = Vec::new();
@@ -326,20 +335,28 @@ pub fn regressions_select(
                 continue;
             }
         };
-        if let Some(function) = test_on_parent_find(&function, parent) {
+        if let Some(function) = test_on_parent_find(&function, compared) {
             selected.push(FailedTest { id: test.id.clone(), function });
         }
     }
     selected
 }
 
-/// The parent's test of the same name, or the one that has moved since, its own target's before another's.
-fn test_on_parent_find(test: &TestFunction, parent: &BTreeMap<TestFunction, String>) -> Option<TestFunction> {
+/// The parent's test of the same name, or the one that has moved since, or the one renamed, which has the same body; its
+/// own target's before another's.
+fn test_on_parent_find(test: &TestFunction, compared: ComparedTests) -> Option<TestFunction> {
+    let ComparedTests { change, parent } = compared;
     if parent.contains_key(test) {
         return Some(test.clone());
     }
     let moved = parent.keys().filter(|function| test_name_last_part(function) == test_name_last_part(test));
-    moved.min_by_key(|function| function.target != test.target).cloned()
+    let moved = moved.min_by_key(|function| function.target != test.target);
+    if moved.is_some() {
+        return moved.cloned();
+    }
+    let body = change.get(test)?;
+    let renamed = parent.iter().filter(|(_, parent_body)| *parent_body == body).map(|(function, _)| function);
+    renamed.min_by_key(|function| function.target != test.target).cloned()
 }
 
 /// The last segment of a test's name, which a move to another file or module keeps.
@@ -755,6 +772,7 @@ mod tests {
             function: name.to_owned(),
             phase: phase.to_owned(),
             slow_mark: None,
+            passed: false,
         }
     }
 
@@ -795,6 +813,7 @@ mod tests {
             listed("tests/cli/commands.rs::r020_later_failing", "P1a"),
             listed("tests/cli/commands.rs::r021_moved_failing", "P2"),
             listed("tests/cli/commands.rs::r022_new_failing", "P2"),
+            listed("tests/cli/commands.rs::r023_renamed_failing", "P2"),
             listed("tests/examples.rs::r030_outside", "P0"),
         ];
         let failing: BTreeSet<String> = [
@@ -802,6 +821,7 @@ mod tests {
             "tests/cli/commands.rs::r020_later_failing",
             "tests/cli/commands.rs::r021_moved_failing",
             "tests/cli/commands.rs::r022_new_failing",
+            "tests/cli/commands.rs::r023_renamed_failing",
             "tests/examples.rs::r030_outside",
         ]
         .into_iter()
@@ -812,15 +832,21 @@ mod tests {
             ("cli", "commands::r020_later_failing", "2"),
             ("simulation", "r021_moved_failing", "3"),
             ("cli", "queries::r021_moved_failing", "3"),
+            ("simulation", "r023_old_name", "4"),
+            ("cli", "queries::r023_old_name", "4"),
         ]);
+        let change =
+            found(&[("cli", "commands::r022_new_failing", "5"), ("cli", "commands::r023_renamed_failing", "4")]);
+        let compared = ComparedTests { change: &change, parent: &parent };
         let mut failures = Failures::default();
-        let selected = regressions_select(&listed, &failing, &targets(), &parent, &mut failures);
+        let selected = regressions_select(&listed, &failing, &targets(), compared, &mut failures);
         assert_eq!(
             selected,
             [
                 failed("tests/cli/commands.rs::r010_now_failing", "commands::r010_now_failing"),
                 failed("tests/cli/commands.rs::r020_later_failing", "commands::r020_later_failing"),
                 failed("tests/cli/commands.rs::r021_moved_failing", "queries::r021_moved_failing"),
+                failed("tests/cli/commands.rs::r023_renamed_failing", "queries::r023_old_name"),
             ]
         );
         assert_eq!(

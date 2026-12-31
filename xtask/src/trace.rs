@@ -727,6 +727,7 @@ mod tests {
             function: function.to_owned(),
             phase: phase.to_owned(),
             slow_mark: None,
+            passed: false,
         }
     }
 

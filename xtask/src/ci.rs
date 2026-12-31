@@ -17,7 +17,8 @@
 //!    bench`, `mutants_check`.
 //! 6. Judge the change by the listed tests that failed: `failing_tests_judge` with `cargo xtask trace` and `cargo xtask
 //!    parent`, then `loosened_rules_check` once more.
-//! 7. Say how the phase stands and what the run took: `timebox_check`, `part_times_print`, `tests_left_out_print`.
+//! 7. Keep what the run saw of the listed tests: `passes_mark`, `open_tests_list`.
+//! 8. Say how the phase stands and what the run took: `timebox_check`, `part_times_print`, `tests_left_out_print`.
 //!
 //! A step the Plan brings later prints `ci: skip <step>`; one that cannot run fails.
 
@@ -33,6 +34,7 @@ use crate::change::{
 };
 use crate::commands::command_usage;
 use crate::failed_tests::{FailedTest, failed_tests_read, output_keep, reason_lines};
+use crate::passes::{OpenTest, open_tests_line, open_tests_write, requirements_mark};
 use crate::queue::{POLL, Queue, Ticket};
 use crate::trace::{
     Mode, TestFunction, TestTarget, line_print, listed_function, manifest_names, table_row_cells, target_is_full,
@@ -142,6 +144,8 @@ const TESTS_PACKAGE: &str = "nya-tests";
 /// How many of a command's last lines a failure shows, and how many characters of each.
 const STDERR_LINES_MAX: usize = 12;
 const STDERR_LINE_LENGTH_MAX: usize = 300;
+/// A panic's place and the first line of its message.
+const OPEN_REASON_LINES_MAX: usize = 2;
 
 /// How the version `[tools]` pins is read: what stands after `before` in what the command prints, up to a space or a `/`,
 /// so that a path of the nix store, whose directory holds its package's version, is read like a printed one.
@@ -317,8 +321,8 @@ fn checkout_root() -> Result<PathBuf, Failures> {
 
 // ----------------------------------------------------------------------------------------------------------------- run
 
-/// `clauses_skipped` and `scaling_said` hold the `ci: skip <test> wall time` and `ci: scaling` lines printed, each
-/// once.
+/// `passing` holds the listed tests that passed in one build at least, by id. `clauses_skipped` and `scaling_said` hold
+/// the `ci: skip <test> wall time` and `ci: scaling` lines printed, each once.
 struct Ci {
     root: PathBuf,
     cargo: PathBuf,
@@ -331,6 +335,8 @@ struct Ci {
     failures: usize,
     /// The listed tests that ran and failed, by id.
     failing: Vec<String>,
+    passing: BTreeSet<String>,
+    open: Vec<OpenTest>,
     /// The slow tests that run beside the steps after they began, until `tests_beside_await`.
     beside: Vec<BesideRun>,
     clauses_skipped: BTreeSet<String>,
@@ -393,6 +399,7 @@ struct GateTest {
     phase: String,
     function: TestFunction,
     slow_mark: Option<SlowMark>,
+    passed: bool,
 }
 
 impl RunInputs {
@@ -487,6 +494,8 @@ impl Ci {
             environment,
             failures: 0,
             failing: Vec::new(),
+            passing: BTreeSet::new(),
+            open: Vec::new(),
             beside: Vec::new(),
             clauses_skipped: BTreeSet::new(),
             scaling_said: BTreeSet::new(),
@@ -575,6 +584,8 @@ impl Ci {
         self.loosened_rules_check(&parent);
         self.part_end("parent");
 
+        self.passes_mark(&inputs)?;
+        self.open_tests_list();
         let today = self.program_run("date", &["+%Y-%m-%d"]).stdout;
         self.timebox_check(&phase.name, &phase.header, today.trim());
         self.part_times_print();
@@ -1006,7 +1017,7 @@ impl Ci {
             if test.contains(' ') {
                 continue;
             }
-            let line = format!("ci: skip {test} wall time");
+            let line = wall_time_skipped_line(test);
             if self.clauses_skipped.insert(line.clone()) {
                 self.print(&line);
             }
@@ -1024,7 +1035,7 @@ impl Ci {
         }
     }
 
-    /// Fails a listed test that is missing, or that fails though its phase has passed; one of a later phase is open.
+    /// Fails a listed test that is missing, or that fails though its phase or it has passed; any other is open.
     /// One that failed on the development build is not said again for the release.
     fn verdict_report(&mut self, step: &str, test: &GateTest, verdict: Verdict, current: usize) {
         if self.failing.contains(&test.id) {
@@ -1032,20 +1043,28 @@ impl Ci {
         }
         match verdict {
             Verdict::Passed if test.slow_mark == Some(SlowMark::WhileOpen) => self.slow_test_passed_report(step, test),
-            Verdict::Passed => {}
+            Verdict::Passed => {
+                self.passing.insert(test.id.clone());
+            }
             Verdict::Stopped => {
                 self.failing.push(test.id.clone());
-                self.print(&format!("ci: open {}, stopped after {} s", test.id, self.open_limit.as_secs()));
+                let reason = format!("stopped after {} s", self.open_limit.as_secs());
+                self.print(&format!("ci: open {}, {reason}", test.id));
+                self.open.push(OpenTest { id: test.id.clone(), phase: test.phase.clone(), reason });
             }
             Verdict::Missing => self.fail(step, &test.id, "is listed but does not exist"),
             Verdict::Failed { output } => {
                 self.failing.push(test.id.clone());
-                if phase_index(&test.phase) >= Some(current) {
-                    return self.print(&format!("ci: open {}", test.id));
-                }
-                self.fail(step, &test.id, format!("fails, and {} has passed", test.phase));
                 let TestFunction { target, name } = test.function.clone();
-                self.failed_test_explain(step, &FailedTest { target, name, output });
+                let failed = FailedTest { target, name, output };
+                let Some(reason) = test_failure_reason(test, current) else {
+                    self.print(&format!("ci: open {}", test.id));
+                    let reason = reason_lines(&failed, OPEN_REASON_LINES_MAX).join(" ");
+                    let reason = reason.chars().take(STDERR_LINE_LENGTH_MAX).collect();
+                    return self.open.push(OpenTest { id: test.id.clone(), phase: test.phase.clone(), reason });
+                };
+                self.fail(step, &test.id, reason);
+                self.failed_test_explain(step, &failed);
             }
         }
     }
@@ -1235,6 +1254,42 @@ impl Ci {
         self.fail("timebox", TODO_PATH, message);
     }
 
+    /// Marks each listed test that this run is the first to see pass, last of all, since the change the steps judged does
+    /// not hold the marks. One that left a clause out did not pass whole, and one that passed in a build failed where
+    /// another build has it failing.
+    fn passes_mark(&mut self, inputs: &RunInputs) -> Result<(), Failures> {
+        let listed = inputs.tests.iter().chain(&inputs.shuttle_tests);
+        let mut first_passes = BTreeSet::new();
+        for test in listed.filter(|test| !test.passed && self.passing.contains(&test.id)) {
+            let function = test.function.name.rsplit("::").next().unwrap_or_default();
+            if !self.failing.contains(&test.id) && !self.clauses_skipped.contains(&wall_time_skipped_line(function)) {
+                first_passes.insert(test.id.as_str());
+            }
+        }
+        if first_passes.is_empty() {
+            return Ok(());
+        }
+        let marked = requirements_mark(&self.file_read(REQUIREMENTS_PATH)?, &first_passes);
+        fs::write(self.root.join(REQUIREMENTS_PATH), marked)
+            .map_err(|error| Failures::one("passed", REQUIREMENTS_PATH, error))?;
+        for test in first_passes {
+            self.print(&format!("ci: passed {test}, marked in {REQUIREMENTS_PATH}"));
+        }
+        Ok(())
+    }
+
+    /// Writes the open tests of the run to their file and counts them.
+    fn open_tests_list(&mut self) {
+        match open_tests_write(&self.root, &self.open) {
+            Ok(path) if !self.open.is_empty() => {
+                let counts = open_tests_line(&self.open);
+                self.print(&format!("ci: open {} listed tests, {counts}: {path}", self.open.len()));
+            }
+            Ok(_) => {}
+            Err(error) => self.fail("open", "target", error),
+        }
+    }
+
     /// What the run took, and each part of a second or more, the longest first.
     fn part_times_print(&mut self) {
         let total: Duration = self.times.iter().map(|time| time.duration).sum();
@@ -1357,6 +1412,18 @@ fn todo_header(text: &str) -> BTreeMap<String, String> {
         .collect()
 }
 
+/// Why the failure of a listed test fails the run; `None` where the test is open.
+fn test_failure_reason(test: &GateTest, current: usize) -> Option<String> {
+    if phase_index(&test.phase) < Some(current) {
+        return Some(format!("fails, and {} has passed", test.phase));
+    }
+    test.passed.then(|| format!("fails, and it passed once, as its row in {REQUIREMENTS_PATH} says"))
+}
+
+fn wall_time_skipped_line(test: &str) -> String {
+    format!("ci: skip {test} wall time")
+}
+
 /// The verdict of a test that ran alone, to its end or to the limit of a hanging one.
 fn alone_verdict(outcome: &Outcome) -> Verdict {
     if !outcome.succeeded() {
@@ -1369,7 +1436,13 @@ fn alone_verdict(outcome: &Outcome) -> Verdict {
 fn gate_tests(targets: &[TestTarget], listed: &[ListedTest]) -> Vec<GateTest> {
     let gate_test = |test: &ListedTest| {
         let function = listed_function(targets, test).ok()?;
-        Some(GateTest { id: test.id.clone(), phase: test.phase.clone(), function, slow_mark: test.slow_mark })
+        Some(GateTest {
+            id: test.id.clone(),
+            phase: test.phase.clone(),
+            function,
+            slow_mark: test.slow_mark,
+            passed: test.passed,
+        })
     };
     listed.iter().filter_map(gate_test).collect()
 }
@@ -1701,7 +1774,13 @@ mod tests {
 
     fn gate_test(name: &str, phase: &str) -> GateTest {
         let function = TestFunction { target: "t".to_owned(), name: name.to_owned() };
-        GateTest { id: format!("tests/t.rs::{name}"), phase: phase.to_owned(), function, slow_mark: None }
+        GateTest {
+            id: format!("tests/t.rs::{name}"),
+            phase: phase.to_owned(),
+            function,
+            slow_mark: None,
+            passed: false,
+        }
     }
 
     fn slow_test(name: &str, phase: &str) -> GateTest {
@@ -2060,6 +2139,66 @@ mod tests {
         assert!(ci.printed[1].starts_with("ci: not run 1 listed tests, slow 1; "), "{:?}", ci.printed);
         ci.tests_run(&inputs.tier(true), &inputs.plan);
         assert_eq!(ci.printed[2..], [failed("optimized"), failed("slow")]);
+    }
+
+    /// The second run is one after a change that broke a test: what the first saw pass and marked is a failure there,
+    /// whatever its phase, and what never passed is open.
+    #[test]
+    fn a_listed_test_that_passed_once_is_marked_and_then_fails_the_run() {
+        let body = "case \"$*\" in\n\
+            *--no-run) ;;\n\
+            *'--exact clause later never') echo 'ci: skip clause wall time'; echo 'test later ... ok'\n\
+                echo 'test never ... FAILED'; echo 'test clause ... ok'; exit 101 ;;\n\
+            *'--exact clause later') echo 'ci: skip clause wall time'; echo 'test later ... ok'\n\
+                echo 'test clause ... ok' ;;\n\
+            *) echo 'ci: ran nya-tests t-0'; echo 'test result: ok. 0 passed' ;;\nesac";
+        let row = |name: &str, mark: &str| format!("    {{ test = \"tests/t.rs::{name}\", phase = \"P2\"{mark} }},\n");
+        let requirements = |mark: &str| {
+            format!("[R-1]\ntests = [\n{}{}{}]\n", row("later", mark), row("never", ""), row("clause", ""))
+        };
+        let inputs = |ci: &Ci| {
+            let listed = listed_tests_parse(&ci.file_read(REQUIREMENTS_PATH).unwrap_or_default());
+            let plan = plan(&[]);
+            let tests = gate_tests(&plan.targets, &listed.unwrap_or_default());
+            RunInputs {
+                plan,
+                tests,
+                shuttle_names: Vec::new(),
+                shuttle_tests: Vec::new(),
+                budgets: toml::Table::new(),
+                temporaries: BTreeMap::new(),
+            }
+        };
+        let end = |ci: &mut Ci, inputs: &RunInputs| {
+            ci.tests_run(&inputs.tier(false), &inputs.plan);
+            assert!(ci.passes_mark(inputs).is_ok());
+            ci.open_tests_list();
+        };
+        let (_scratch, mut ci) = stand_in("ci-passed", Mode::Fast, body, "");
+        write(&ci.root, REQUIREMENTS_PATH, &requirements(""));
+        let read = inputs(&ci);
+        end(&mut ci, &read);
+        assert_eq!(ci.file_read(REQUIREMENTS_PATH).ok(), Some(requirements(", passed = true")));
+        assert!(ci.printed.contains(&"ci: passed tests/t.rs::later, marked in tests/requirements.toml".to_owned()));
+        assert!(
+            ci.printed.contains(&"ci: open 1 listed tests, P2 1: target/ci-open.txt".to_owned()),
+            "{:?}",
+            ci.printed
+        );
+        assert_eq!(
+            ci.file_read("target/ci-open.txt").ok(),
+            Some("P2 tests/t.rs::never: said nothing, or did not build\n".to_owned())
+        );
+
+        let broken = body.replace("test later ... ok", "test later ... FAILED").replace("clause later')", "clause')");
+        let (_scratch, mut ci) = stand_in("ci-passed-broken", Mode::Fast, &broken, "");
+        write(&ci.root, REQUIREMENTS_PATH, &requirements(", passed = true"));
+        let read = inputs(&ci);
+        end(&mut ci, &read);
+        let once = "fails, and it passed once, as its row in tests/requirements.toml says";
+        let failed: Vec<&String> = ci.printed.iter().filter(|line| line.starts_with("ci: FAIL")).collect();
+        assert_eq!(failed, [&format!("ci: FAIL test tests/t.rs::later {once}")]);
+        assert_eq!(ci.file_read(REQUIREMENTS_PATH).ok(), Some(requirements(", passed = true")));
     }
 
     /// The slow test waits for a file that a test after it writes, so it passes only where both run at once.

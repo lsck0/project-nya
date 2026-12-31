@@ -488,11 +488,11 @@ failed in a fresh clone, most likely for want of `cargo xtask archives`: a missi
 - [ ] `r014_cold_debug_build_of_1m_lines_on_8_cores_under_6_s` of `tests/determinism.rs`, in its comment at line 962
   and its message at line 984, says that a first miss of the gate moves `debug` to TPDE. Since TPDE failed its trial on
   2026-12-31, R-294, it does not. The test is a gate test, so its text changes with a dated decision and a new hash.
-- [ ] P1a: the two `r294_debug_...` on `first_light`, a program that `examples/` does not hold yet, step 8;
-  `r346_model_and_generator_read_no_checker`, `r346_model_c_twin_...`, the two `r346_planted_...`,
+- [ ] The open tests of P1a and P1b, which each run of the gate writes to `target/ci-open.txt`, are down to those that
+  wait for something. P1a: the two `r294_debug_...` on `first_light`, a program that `examples/` does not hold yet, step
+  8; `r346_model_and_generator_read_no_checker`, `r346_model_c_twin_...`, the two `r346_planted_...`,
   `r007_parse_differential_...` and `r004_generated_programs_format_...`, which end with the stubs of the generator and
-  the model.
-- [ ] P1b: the five `r271_...`, which wait for the stub `hygiene`.
+  the model. P1b: the five `r271_...`, which wait for the stub `hygiene`.
 - [ ] 145 tests panic where `NYA_BIN` is not set, so `cargo test` alone shows 18 false failures: say so in one line, or
   build it. `cargo xtask test`, below, sets it.
 
@@ -502,8 +502,8 @@ The gate says less than it seems:
   --tier full`, come before the refactor goes on, so that the waves measure against a green base (WORKFLOW-9).
 - [ ] A red listed test of the current phase is `ci: open` and no failure, even in a run with `gate: P0`,
   `xtask/src/ci.rs:1042`. In a gate run it has to fail (GATES-2).
-- [ ] A listed test that once passed and breaks again stays `ci: open`, and `ci fast` leaves 317 listed tests out. A
-  mark "passed once" for each test in `tests/requirements.toml`, set by the run that sees it pass (GATES-3).
+- [ ] The listed tests of the full tier hold no `passed = true` yet: the next `cargo xtask ci full` writes them, to be
+  committed. Until then one of them that breaks is found by `cargo xtask parent --tier full` alone.
 - [ ] The golden document runs 2 of its 3,207 cases, A19. All of them against `master` took five minutes: 825 pass,
   1,471 report a later phase, 498 valid ones fail, mostly for want of `std`, 257 give another diagnostic, 55 are
   accepted and should not be; no crash, no hang, no wrong output. So 823 passing cases guard nothing. A kept list,

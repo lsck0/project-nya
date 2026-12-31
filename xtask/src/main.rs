@@ -42,6 +42,7 @@ mod hook;
 mod layout;
 mod lines;
 mod parent;
+mod passes;
 #[cfg(test)]
 #[path = "../../tests/process.rs"]
 #[allow(dead_code, reason = "these tests start their processes through scripts and cargo's configuration")]
@@ -138,13 +139,15 @@ fn table_header_is(line: &str) -> bool {
     !keys.is_empty() && keys.bytes().all(|byte| byte.is_ascii_alphanumeric() || b"_-.".contains(&byte))
 }
 
-/// A test `tests/requirements.toml` lists: `tests/<name>.rs::<function>` or `tests/<dir>/<part>.rs::<function>`.
+/// A test `tests/requirements.toml` lists: `tests/<name>.rs::<function>` or `tests/<dir>/<part>.rs::<function>`. It has
+/// `passed` once a run saw it pass, `passes::requirements_mark`, and its failure then fails a run whatever its phase.
 struct ListedTest {
     id: String,
     path: String,
     function: String,
     phase: String,
     slow_mark: Option<SlowMark>,
+    passed: bool,
 }
 
 /// How a row marks a test that runs for minutes.
@@ -200,7 +203,11 @@ fn listed_tests_parse(text: &str) -> Result<Vec<ListedTest>, Failures> {
         }
     }
     failures.into_result()?;
-    tests.dedup_by(|left, right| left.id == right.id);
+    tests.dedup_by(|removed, kept| {
+        let is_same = removed.id == kept.id;
+        kept.passed |= is_same && removed.passed;
+        is_same
+    });
     Ok(tests)
 }
 
@@ -214,12 +221,22 @@ fn listed_test_parse(requirement: &str, entry: &toml::Value) -> Result<ListedTes
     let Some((path, function)) = id.split_once("::") else {
         return Err(Failures::one("requirements", id, "is not <path>::<function>"));
     };
+    let slow_mark = slow_mark_parse(id, entry)?;
+    let passed = match entry.get("passed") {
+        None => false,
+        Some(toml::Value::Boolean(true)) => true,
+        Some(_) => return Err(Failures::one("requirements", id, "has a passed that is not true")),
+    };
+    if passed && slow_mark == Some(SlowMark::WhileOpen) {
+        return Err(Failures::one("requirements", id, "is marked slow_while_open and passed"));
+    }
     Ok(ListedTest {
         id: id.to_owned(),
         path: path.to_owned(),
         function: function.to_owned(),
         phase: phase.to_owned(),
-        slow_mark: slow_mark_parse(id, entry)?,
+        slow_mark,
+        passed,
     })
 }
 
@@ -350,7 +367,7 @@ fn unlisted_hashes_push(now: &FrozenGate, failures: &mut Failures) {
     }
 }
 
-/// A test of `parent` that `now` drops, retags or rehashes carries a dated decision naming it.
+/// A test of `parent` that `now` drops, retags, rehashes or no longer marks passed carries a dated decision naming it.
 fn frozen_change_check(parent: &FrozenGate, now: &FrozenGate, decides: impl Fn(&str) -> bool) -> Failures {
     let mut failures = Failures::default();
     let listed: BTreeMap<&str, &ListedTest> = now.tests.iter().map(|test| (test.id.as_str(), test)).collect();
@@ -375,6 +392,9 @@ fn frozen_test_change(
     let Some(after) = after else { return Some("dropped".to_owned()) };
     if after.phase != before.phase {
         return Some(format!("retagged {} to {}", before.phase, after.phase));
+    }
+    if before.passed && !after.passed {
+        return Some("no longer marked passed".to_owned());
     }
     let hash_before = budgets_gate_hash(&parent.budgets, &before.phase, &before.id)?;
     let hash_after = budgets_gate_hash(&now.budgets, &after.phase, &after.id);
@@ -1303,6 +1323,26 @@ mod tests {
         assert!(frozen_lines(&grown, &parent, "").is_empty(), "a later phase adds tests freely");
     }
 
+    /// Marks come from runs, so two branches hold different ones: more of them than the parent's are no change, one less
+    /// is.
+    #[test]
+    fn frozen_check_needs_a_decision_for_a_lost_mark_of_a_pass() {
+        let marked = |names: &[&str]| {
+            let mut gate = gate(&[("tests/a.rs::one", "P0", "1"), ("tests/a.rs::two", "P2", "2")]);
+            gate.tests.iter_mut().for_each(|test| test.passed = names.contains(&test.function.as_str()));
+            gate
+        };
+        let lost = "tests/a.rs::one no longer marked passed without a dated Decisions entry naming it";
+        for kept in [&["one"][..], &["one", "two"]] {
+            assert!(frozen_lines(&marked(kept), &marked(&["one"]), "").is_empty(), "{kept:?}");
+        }
+        assert_eq!(frozen_lines(&marked(&["two"]), &marked(&["one"]), ""), [lost]);
+        assert!(frozen_lines(&marked(&["two"]), &marked(&["one"]), "one").is_empty());
+        let renamed = gate(&[("tests/a.rs::uno", "P0", "1"), ("tests/a.rs::two", "P2", "2")]);
+        let dropped = "tests/a.rs::one dropped without a dated Decisions entry naming it";
+        assert_eq!(frozen_lines(&renamed, &marked(&["one"]), ""), [dropped]);
+    }
+
     #[test]
     fn frozen_check_fails_a_hash_its_phase_does_not_list() {
         let mut now = gate(&[("tests/a.rs::one", "P0", "1"), ("tests/a.rs::two", "P0", "2")]);
@@ -1341,6 +1381,24 @@ mod tests {
         assert_eq!(parse(passing, open), failed("is not marked slow alike in all of its entries"));
         assert_eq!(parse("", ", slow_while_open = false"), failed("has a slow_while_open that is not true"));
         assert_eq!(parse("", &format!("{open}{passing}")), failed("is marked slow_while_open and slow_passing"));
+    }
+
+    #[test]
+    fn listed_tests_parse_takes_a_pass_marked_in_any_entry_of_a_test() {
+        let entry = |mark: &str| format!("tests = [{{ test = \"tests/a.rs::one\", phase = \"P3\"{mark} }}]\n");
+        let parse = |first: &str, second: &str| {
+            let text = format!("[R-001]\n{}[R-002]\n{}", entry(first), entry(second));
+            let tests = listed_tests_parse(&text).map_err(|failures| failures.lines)?;
+            Ok(tests.iter().map(|test| test.passed).collect::<Vec<_>>())
+        };
+        let failed = |message: &str| Err(vec![format!("ci: FAIL requirements tests/a.rs::one {message}")]);
+        let passed = ", passed = true";
+        assert_eq!(parse("", ""), Ok(vec![false]));
+        assert_eq!(parse(passed, ""), Ok(vec![true]));
+        assert_eq!(parse("", passed), Ok(vec![true]));
+        assert_eq!(parse("", ", passed = false"), failed("has a passed that is not true"));
+        let both = [", slow_while_open = true", passed].concat();
+        assert_eq!(parse("", &both), failed("is marked slow_while_open and passed"));
     }
 
     #[test]

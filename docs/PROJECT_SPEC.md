@@ -140,6 +140,7 @@ xtask/                      every project command, cargo xtask <command>, outsid
   src/hook.rs               the spelling and the secrets of a change, for the gate and for git's pre-commit hook
   src/layout.rs             the tracked files against the trees of this section, both ways
   src/lines.rs              the line counter against the budgets of Line budgets, R-378's sources globs
+  src/passes.rs             the listed tests a run saw pass, marked in tests/requirements.toml, and those still open
   src/parent.rs             red on the parent: the parent's worktree under target/, vacuous tests and regressions
   src/scaling.rs            the rows of `[scaling]` in benches/budgets.toml that fell, written back, R-378
   src/queue.rs              the slots of cargo xtask ci: how many runs of a user work at once on a machine
@@ -1541,43 +1542,43 @@ it sees the last commit alone, neither the tests of a commit pushed with it nor 
 in that commit, so only the run before the push judges a change of several commits. A listed test of any phase, a later
 one's too, that failed in the run and passes on the parent, the parent's own test run against the parent's code, fails
 it as a regression, unless a dated Decisions entry the change adds, or a line it adds to one, names it, which prints
-`ci: decided <test>`; a test that moved is run where the parent has it. A test that runs out of time there or has no
-result, or a target of the parent's own that does not build, fails too, since it says nothing. A shuttle test runs there
-under `--cfg shuttle`, as on the change. A test for a fixed hang bounds its own time, so that it fails on the parent
-instead of running into the limit. A test is added when no test of the parent in its target has the last segment of its
-name and none has its body, its tokens hashed as the gate hashes are, so a test renamed or moved is not added. A test
-the change adds under `tests/` runs against the parent's code, the change's `tests/` and `[[test]]` targets laid over
-the parent's tree, and one that passes there is vacuous: it fails the run, `ci: FAIL parent <test> is vacuous, ...`,
-when the change also touches a source outside `tests/`, a file under `crates/`, `lib/`, `xtask/`, `fuzz/` or `editors/`,
-and a change of tests alone gets the report `ci: vacuous <test>` without failing; a unit test inside a source file
-changes with its code and has no parent to run against. `cargo xtask ci fast` checks the fast tier's tests, `cargo xtask
-ci full` the full tier's too, in release, with the parent's own release `nya` as `NYA_BIN`. `cargo xtask ci fast` ends
-by counting the listed tests it did not run, by target, `ci: not run ...`; whoever lands on it runs `cargo xtask parent
---tier full`, which runs the full tier's listed tests on the change and judges them and the tier's added tests against
-the parent, both on the development build with the fast budgets, the shuttle tests left to `cargo xtask ci full`.
-A change that is to keep what the compiler gives, a refactor's, is held to it by `cargo xtask same [--quick] [--parent
-<commit>]`, no step of the gate: the parent's `nya` on one thread and the change's on 1, 8 and 32 give the same reports,
-exit codes, dumps, interface files, objects and executables of both modes, over `lib/`, the
-examples, the golden cases and generated programs, of which some hold an error in every file; `--quick` takes a small
-part of them. It prints how many programs stop early and how many objects it compared, and fails where a run says
-nothing: past its limit, ended by a signal, a wrong command line, or no object at all. It holds both compilers at
-`opt-level` 1 with assertions, not as they ship. It leaves out the language server's frames, `nya run` and `nya
-version`, every stage past `check` of a program with an error in `lib/`, and the dumps on 1 and 32 threads of golden
-cases and generated programs. The objects of R-012's other targets are the full form's alone, for the examples and a
-few generated programs. Every file a run leaves in the project is compared by its bytes, one the change alone writes
-and one it rewrites in place, a source or an interface file, among them, and what the run said on both streams;
-only the files of crash reports, `out/crash/compiler/`, are left out, the file of `-compiler_trace` is compared empty
-since it holds times, and `nya test` and every command that is none of
-the corpus's are not run. Of a line, what differs between two runs of one compiler is left out: the value of
-`"time_ms":`, of `-compiler_threads` and of `-compiler_seed`, and the name of a crash report. What it counts as an
-object is a file of `out/cache/` ending in `.o`, so that `symbols.index` is none, and a run that wrote no object fails.
-Traceability, `cargo xtask trace`: every id `tests/requirements.toml` lists is a requirement the three specs define
-once, and each listed test is a `#[test]` function of a declared target, tagged with a phase of the Plan whose row
-closes its requirement; a tick holds only while every listed test of its requirement passes in the run, and under `cargo
-xtask ci fast`, where the full tier does not run, a tick held by a full-tier test prints `ci: skip trace` and is checked
-by `cargo xtask ci full`; every requirement a phase's row closes, up to the current phase, lists a test of that phase,
-so a gate naming no test fails; and no exit gate up to the current phase names a harness item, a backticked bench, test,
-fuzz target or xtask command, that only a later row's harness column adds.
+`ci: decided <test>`; a test that moved, or was renamed and kept its body, is run where the parent has it. A test that
+runs out of time there or has no result, or a target of the parent's own that does not build, fails too, since it says
+nothing. A shuttle test runs there under `--cfg shuttle`, as on the change. A test for a fixed hang bounds its own time,
+so that it fails on the parent instead of running into the limit. A test is added when no test of the parent in its
+target has the last segment of its name and none has its body, its tokens hashed as the gate hashes are, so a test
+renamed or moved is not added. A test the change adds under `tests/` runs against the parent's code, the change's
+`tests/` and `[[test]]` targets laid over the parent's tree, and one that passes there is vacuous: it fails the run,
+`ci: FAIL parent <test> is vacuous, ...`, when the change also touches a source outside `tests/`, a file under
+`crates/`, `lib/`, `xtask/`, `fuzz/` or `editors/`, and a change of tests alone gets the report `ci: vacuous <test>`
+without failing; a unit test inside a source file changes with its code and has no parent to run against. `cargo xtask
+ci fast` checks the fast tier's tests, `cargo xtask ci full` the full tier's too, in release, with the parent's own
+release `nya` as `NYA_BIN`. `cargo xtask ci fast` ends by counting the listed tests it did not run, by target, `ci: not
+run ...`; whoever lands on it runs `cargo xtask parent --tier full`, which runs the full tier's listed tests on the
+change and judges them and the tier's added tests against the parent, both on the development build with the fast
+budgets, the shuttle tests left to `cargo xtask ci full`. A change that is to keep what the compiler gives, a
+refactor's, is held to it by `cargo xtask same [--quick] [--parent <commit>]`, no step of the gate: the parent's `nya`
+on one thread and the change's on 1, 8 and 32 give the same reports, exit codes, dumps, interface files, objects and
+executables of both modes, over `lib/`, the examples, the golden cases and generated programs, of which some hold an
+error in every file; `--quick` takes a small part of them. It prints how many programs stop early and how many objects
+it compared, and fails where a run says nothing: past its limit, ended by a signal, a wrong command line, or no object
+at all. It holds both compilers at `opt-level` 1 with assertions, not as they ship. It leaves out the language server's
+frames, `nya run` and `nya version`, every stage past `check` of a program with an error in `lib/`, and the dumps on 1
+and 32 threads of golden cases and generated programs. The objects of R-012's other targets are the full form's alone,
+for the examples and a few generated programs. Every file a run leaves in the project is compared by its bytes, one the
+change alone writes and one it rewrites in place, a source or an interface file, among them, and what the run said on
+both streams; only the files of crash reports, `out/crash/compiler/`, are left out, the file of `-compiler_trace` is
+compared empty since it holds times, and `nya test` and every command that is none of the corpus's are not run. Of a
+line, what differs between two runs of one compiler is left out: the value of `"time_ms":`, of `-compiler_threads` and
+of `-compiler_seed`, and the name of a crash report. What it counts as an object is a file of `out/cache/` ending in
+`.o`, so that `symbols.index` is none, and a run that wrote no object fails. Traceability, `cargo xtask trace`: every id
+`tests/requirements.toml` lists is a requirement the three specs define once, and each listed test is a `#[test]`
+function of a declared target, tagged with a phase of the Plan whose row closes its requirement; a tick holds only while
+every listed test of its requirement passes in the run, and under `cargo xtask ci fast`, where the full tier does not
+run, a tick held by a full-tier test prints `ci: skip trace` and is checked by `cargo xtask ci full`; every requirement
+a phase's row closes, up to the current phase, lists a test of that phase, so a gate naming no test fails; and no exit
+gate up to the current phase names a harness item, a backticked bench, test, fuzz target or xtask command, that only a
+later row's harness column adds.
 
 The gate also holds the project to the designer's skills, by commands that build nothing and run first:
 
@@ -1695,6 +1696,19 @@ starts it in a process of its own before the listed tests of the first debug tar
 test's limit, and waits for its result after the `nvim` step, so no release build, wall-time clause or `cargo xtask
 bench` runs beside it. Its result counts as every listed test's does. In release, where the wall-time clauses run, at a
 gate and in a target that `[package.metadata.ci] alone` names, it runs as the tests beside it do.
+
+A test entry holds `passed = true` once a run saw the test pass. `cargo xtask ci` writes the mark itself, as its last
+change, into every row of the test, and prints `ci: passed <test>, marked in tests/requirements.toml`; the mark is
+committed with the change that made the test pass. From then on a failure of the test fails the run whatever its phase,
+`ci: FAIL <test> fails, and it passed once, ...`. A run marks no test that failed in one of its builds, that left out a
+wall-time clause, or that `slow_while_open` still marks. `cargo xtask hash --check` fails a change that takes a mark
+away without a dated Decisions entry naming the test, as it fails one that drops or renames the test, so a mark ends
+only by a decision. Marks the parent lacks are no change of a rule, so branches that hold different ones are judged
+alike.
+
+The listed tests without a mark are the open ones, and nobody keeps a list of them by hand. Each run writes those it saw
+fail to `target/ci-open.txt`, by phase, each with the start of its panic, and counts them in one line, `ci: open <n>
+listed tests, P0 <n>, ...: target/ci-open.txt`.
 
 `[tools]` grows with the phase whose harness column first runs a tool, and that tool joins `devenv.nix` in the phase
 before: `spirv-val`, lavapipe, Chromium and Firefox before P3, the runners of R-287 before P8; `neovim` 0.13.0 is in
@@ -11783,3 +11797,10 @@ Requirement ids point to where the rule lives now.
   a landing broke a test of a dump unseen on 2026-12-30, though the fast gate builds `nya` for the development build
   anyway. Rejected: the tests that spawn it in a target of their own, as `docs/TODO.md` proposed, since it renames
   listed tests, links the compiler once more, and those tests would still be left out of every landing.
+- 2026-12-31, a listed test that passed once is held, decided by the agent, under the first honesty rule: its rows in
+  `tests/requirements.toml` say `passed = true`, which the run that sees it pass writes, and it then fails a run
+  whatever its phase. Before, the failure of a test of the current or a later phase was `ci: open` unless the parent
+  commit passed it, so one that broke in a landing was open for good from the next landing on. The mark stands in the
+  row, so that a conflict of two branches shows it beside its test, and in no file of its own, which a renamed test
+  would leave behind. Rejected: a mark written by hand, which says what somebody believes; and a mark for a test whose
+  wall-time clause did not run, which has not passed whole.
