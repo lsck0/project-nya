@@ -76,7 +76,7 @@ const FRONTEND_STAGES: &[&str] = &["lex", "parse", "load", "summary"];
 const BODY_STAGE: &str = "check";
 /// The lines of the generated corpus each R-014 row's bench input runs over, `nya develop corpus -lines 1000000`.
 const CORPUS_LINES: u64 = 1_000_000;
-const MUTANT_FILES: &[&str] = &["crates/frontend/src/check.rs", "crates/frontend/src/resolve.rs"];
+const MUTANT_FILES: &[&str] = &["crates/frontend/src/check.rs", "crates/frontend/src/check/*.rs"];
 const CI_PATH: &str = "xtask/src/ci.rs";
 /// The call of the mutants step `cargo xtask ci full` makes, inside its block for that mode.
 const CI_MUTANTS_STEP: &str = r#"self.step_xtask(&["mutants", "--check"])"#;

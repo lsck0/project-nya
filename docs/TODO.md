@@ -60,9 +60,9 @@ place and its test. Steps 1 to 4 are small changes and make the refactor safe; s
    `operator_uses.rs`: by its place, by the type already bound, with literals kept open until a type is known. It closes
    `a[..]`, the `for` variable, tuples as an index, inherited operators, the branches of an `if`, and the rest of
    `fix-calls`. Not one point fix for each: a third of the fixes so far repaired a fix.
-3. **A gate that says what is true.** Fail early and `cargo xtask checks`; the hooks installed; `cargo xtask test`; red
-   listed tests fail a gate run; "passed once"; `tests/golden/passing.txt`; the generated programs run three ways and
-   compared; the `interpret` target; the growth gate; then the first `cargo xtask ci full` on `master`.
+3. **A gate that says what is true.** What is left: the hooks installed; the generated programs run three ways and
+   compared; the `interpret` target; the growth gate; then the first `cargo xtask ci full` on `master`, which marks the
+   full tier's passes.
 4. **One sweep of the syntax**, a single branch, the one feature that comes before the refactor, since it touches 400
    files that its lanes would then share:
    - `case pattern: statement;`, `case pattern: { ... };` and `case name @ pattern:`, R-046, R-212, are done. Of the
@@ -507,8 +507,7 @@ The gate says less than it seems:
 - [ ] The differential targets `interpret`, `hygiene`, `expansion` and `implicit_relations`, and `codegen_planted`, are
   stubs that end in "not supported", though all they compare runs today. `interpret` comes first: it is the net under
   the refactor, since `cargo xtask same` cannot see a fault both compilers have (GATES-4, COMPILER-SPEC-6).
-- [ ] `[mutants.frontend]` names `resolve.rs`, which does not exist (COMPILER-SPEC-17). The mutation step fails from P2
-  on (GATES-12).
+- [ ] The mutation step fails from P2 on, since nobody wrote it (GATES-12).
 - [ ] About 14 tests of wall time pass without measuring what their clause says (GATES-9). The ratchet of `benches/`
   lets a row grow 21% in steps (GATES-10).
 - [ ] Stages without a row of their own: `render`, and `speedup_8` for `check_ahead`, `codegen` and `load`; it is 0 for
@@ -1145,7 +1144,7 @@ writes its new hash.
 - FastISel, R-294: `codegen.fastisel_fallbacks_apart` counts the listed shapes, and the tests of
   `tests/backend/codegen_llvm.rs` hold every other at zero. The narrow float conversions run at a wider signed integer,
   and leave the table of shapes with it.
-- Tests: `golden_render` with `std/` and `.read_fails`, R-145; `command_line(input, run)`; `[mutants.backend]`;
+- Tests: `golden_render` with `std/` and `.read_fails`, R-145; `command_line(input, run)`;
   `BENCH_PREFIX` of `tests/checklist.rs` for `compile_<file>::<input>`; `[stage.render]`; the test of `!`'s cold path,
   R-036. The narrower of each doubled pair of P2 goes once both have run, R-003, R-014, R-309, R-346, R-381.
 - The language server is to publish an open file's own errors first and the whole program's after them; today it

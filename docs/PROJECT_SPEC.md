@@ -1450,57 +1450,57 @@ the honesty checks below, frozen gate hashes and the `harness::not_supported` ca
 in the files of the listed gate tests, where a stub stands, a test of the mechanism itself living in neither; the
 temporary markers below; the tool versions of `[tools]` on `PATH`; the structure checks of `cargo xtask structure`: LLVM
 crates only in `crates/nya_native` from P1a, salsa's macros only in `crates/frontend/src/database.rs` from P2, with the
-refactor of R-378 no owned container in a stored type and a size assert on each, every version in `Cargo.toml` an exact
-`=` pin, the `nya` binary under its size budget, the skill's command table equal to the CLI's from P5; `cargo xtask
-archives --pins`: every `vendor/<name>/SOURCE` parses, its trees match their pins and `xtask/archives.toml` names
-exactly the archives they build, R-404; and traceability with the tiers, `cargo xtask trace`, as far as it needs no
-result of a test. These build nothing, so a change they fail learns it at once: all of them run, and if one failed the
-run ends there, without a slot and without a build, `ci: stopped before the first build, ...`. `cargo xtask checks` runs
-them alone. Otherwise the run takes its slot, below, and runs: `cargo clippy --workspace --all-targets -- -D warnings`,
-and `cargo clippy --package fuzz --lib -- -D warnings`, that crate without a feature; `cargo build --profile test
---workspace --bin nya --test <a fast target>`, the executable cargo names exported as `NYA_BIN`, which takes the
-libraries of the tests that follow instead of a second build of the compiler; `cargo test` over every crate's unit tests
-and every fast test target with the fixed seed budget, the unlisted tests of every file among them, passing `--exact
---skip <name>` for every test `tests/requirements.toml` lists, and `--no-fail-fast`, so a target that fails hides none
-behind it, one that ends without its results a `ci: FAIL` that names it, whatever its exit status; then the listed tests
-of each fast target together, `cargo test --workspace --test <file> -- --exact <name>...`, each result line classed by
-the first honesty rule, a listed test without one, each of a target that `[package.metadata.ci] alone` names, and every
-one where the wall-time clauses run or at a gate, run alone and classed by its exit status; `nvim --headless` over
-`editors/nvim/` from P0, R-402, a missing `nvim` a `ci: FAIL`, never a skip, the headless test comparing the diagnostics
-the plugin receives with `nya check -format json`'s for each file, R-402; the tracked files, of which none may have a
-new time or size since the tests began, a test writing only into a copy below `target/`; traceability and the tier check
-through `cargo xtask trace`; red on the parent through `cargo xtask parent`; the frozen gate hashes and the budgets
-again, since the tree may have changed while the run waited or worked; and the days left. `cargo xtask ci full` runs the
-same steps and, before traceability, `cargo build --release --package nya --bin nya`, `NYA_BIN` then the release
-executable cargo names; the reference machine, the host's CPU compared with `[reference_machine]` and no other session's
-`fence` job running, exporting `NYA_REFERENCE=1` when both hold and printing `ci: skip reference` otherwise, since the
-wall-time clauses hold only on the idle reference machine; `cargo xtask archives --check`, the shipped C archives built
-twice and compared with `xtask/archives.toml`, R-404, before the tests that link them; `cargo test --release` over the
-full tier's targets, then their listed tests the same way in release; `nya-sim` built in release with the `simulation`
-feature, which runs through the simulation tier's tests that spawn it, each a replayable seed, with no flag of its own;
-`cargo xtask fuzz-smoke`, every wrapper at once, one process each and four for each of `check`, `expand` and `query`, 30
-s each and longer where its seeds alone take more, an hour at a gate; `cargo xtask bench --check` against
-`benches/budgets.toml`; and `cargo-mutants` from P2, so traceability and red on the parent see every tier's results. Off
-the reference machine the same steps run and the wall-time clauses skip, so `cargo xtask ci full` passes on any host. A
-step the Plan brings later prints `ci: skip <step>`; one that cannot run, its tool failing to build or its files gone,
-fails, a search that errors and a `[tools]` row that is missing among them, as does a gate bench that counts 0
-instructions, which measured nothing; and a budget the bench step writes is a line, `ci: bench <row> budget <n> set to
-<m>`, a ratio's `ci: bench <row> speedup_8 <n> set to <m>`, since it is to be committed. Every failure is one line, `ci:
-FAIL <step> <path or test> <message>`, but that of building xtask itself, which is cargo's own error; behind the failure
-of a cargo that named no finding stand the last twelve lines it wrote to standard error, each `ci: stderr <step>:
-<line>`, which count as no failure, and for a listed target that does not build they stand before its tests' lines, `ci:
-open` ones too; behind a failed test that is not open stand at most twelve such lines, the place and message of its
-panic and the file under `target/ci-failed/` that holds all it printed; and the last lines print the timebox's days
-remaining from `TODO.md`, `ci: took <s>` with each part of the run that took a second or more, the longest first, and
-`ci: PASS` or `ci: FAIL <count>`; the exit code is 0 only on `PASS`. No hosted runner runs it: every check runs locally,
-from the reference machine. A few runs work at once on a machine, one for every ten of its cores and at least one, over
-every checkout of the user, since runs that share the cores each take as long as all of them; the others wait in the
-order they came. A run's ticket is a file under `XDG_RUNTIME_DIR` which it holds locked from its first step that builds
-to its end, so the kernel frees it however the run ends, a kill among them. A run that waits prints one line, `ci:
-waiting until <n> earlier runs end, this machine works on <slots> at once`; no step's limit, no wall-time clause and no
-part of `ci: took` counts the wait. The compiler's builds that a killed run left behind are not counted, and neither is
-a build outside the gate. A waiting run is a `fence` job like any other, so a `full` run that starts beside it skips its
-wall-time clauses.
+refactor of R-378 no owned container in a stored type and a size assert on each, each `files` pattern of a `[mutants.*]`
+row one that matches a file, every version in `Cargo.toml` an exact `=` pin, the `nya` binary under its size budget, the
+skill's command table equal to the CLI's from P5; `cargo xtask archives --pins`: every `vendor/<name>/SOURCE` parses,
+its trees match their pins and `xtask/archives.toml` names exactly the archives they build, R-404; and traceability with
+the tiers, `cargo xtask trace`, as far as it needs no result of a test. These build nothing, so a change they fail
+learns it at once: all of them run, and if one failed the run ends there, without a slot and without a build, `ci:
+stopped before the first build, ...`. `cargo xtask checks` runs them alone. Otherwise the run takes its slot, below, and
+runs: `cargo clippy --workspace --all-targets -- -D warnings`, and `cargo clippy --package fuzz --lib -- -D warnings`,
+that crate without a feature; `cargo build --profile test --workspace --bin nya --test <a fast target>`, the executable
+cargo names exported as `NYA_BIN`, which takes the libraries of the tests that follow instead of a second build of the
+compiler; `cargo test` over every crate's unit tests and every fast test target with the fixed seed budget, the unlisted
+tests of every file among them, passing `--exact --skip <name>` for every test `tests/requirements.toml` lists, and
+`--no-fail-fast`, so a target that fails hides none behind it, one that ends without its results a `ci: FAIL` that names
+it, whatever its exit status; then the listed tests of each fast target together, `cargo test --workspace --test <file>
+-- --exact <name>...`, each result line classed by the first honesty rule, a listed test without one, each of a target
+that `[package.metadata.ci] alone` names, and every one where the wall-time clauses run or at a gate, run alone and
+classed by its exit status; `nvim --headless` over `editors/nvim/` from P0, R-402, a missing `nvim` a `ci: FAIL`, never
+a skip, the headless test comparing the diagnostics the plugin receives with `nya check -format json`'s for each file,
+R-402; the tracked files, of which none may have a new time or size since the tests began, a test writing only into a
+copy below `target/`; traceability and the tier check through `cargo xtask trace`; red on the parent through `cargo
+xtask parent`; the frozen gate hashes and the budgets again, since the tree may have changed while the run waited or
+worked; and the days left. `cargo xtask ci full` runs the same steps and, before traceability, `cargo build --release
+--package nya --bin nya`, `NYA_BIN` then the release executable cargo names; the reference machine, the host's CPU
+compared with `[reference_machine]` and no other session's `fence` job running, exporting `NYA_REFERENCE=1` when both
+hold and printing `ci: skip reference` otherwise, since the wall-time clauses hold only on the idle reference machine;
+`cargo xtask archives --check`, the shipped C archives built twice and compared with `xtask/archives.toml`, R-404,
+before the tests that link them; `cargo test --release` over the full tier's targets, then their listed tests the same
+way in release; `nya-sim` built in release with the `simulation` feature, which runs through the simulation tier's tests
+that spawn it, each a replayable seed, with no flag of its own; `cargo xtask fuzz-smoke`, every wrapper at once, one
+process each and four for each of `check`, `expand` and `query`, 30 s each and longer where its seeds alone take more,
+an hour at a gate; `cargo xtask bench --check` against `benches/budgets.toml`; and `cargo-mutants` from P2, so
+traceability and red on the parent see every tier's results. Off the reference machine the same steps run and the
+wall-time clauses skip, so `cargo xtask ci full` passes on any host. A step the Plan brings later prints `ci: skip
+<step>`; one that cannot run, its tool failing to build or its files gone, fails, a search that errors and a `[tools]`
+row that is missing among them, as does a gate bench that counts 0 instructions, which measured nothing; and a budget
+the bench step writes is a line, `ci: bench <row> budget <n> set to <m>`, a ratio's `ci: bench <row> speedup_8 <n> set
+to <m>`, since it is to be committed. Every failure is one line, `ci: FAIL <step> <path or test> <message>`, but that of
+building xtask itself, which is cargo's own error; behind the failure of a cargo that named no finding stand the last
+twelve lines it wrote to standard error, each `ci: stderr <step>: <line>`, which count as no failure, and for a listed
+target that does not build they stand before its tests' lines, `ci: open` ones too; behind a failed test that is not
+open stand at most twelve such lines, the place and message of its panic and the file under `target/ci-failed/` that
+holds all it printed; and the last lines print the timebox's days remaining from `TODO.md`, `ci: took <s>` with each
+part of the run that took a second or more, the longest first, and `ci: PASS` or `ci: FAIL <count>`; the exit code is 0
+only on `PASS`. No hosted runner runs it: every check runs locally, from the reference machine. A few runs work at once
+on a machine, one for every ten of its cores and at least one, over every checkout of the user, since runs that share
+the cores each take as long as all of them; the others wait in the order they came. A run's ticket is a file under
+`XDG_RUNTIME_DIR` which it holds locked from its first step that builds to its end, so the kernel frees it however the
+run ends, a kill among them. A run that waits prints one line, `ci: waiting until <n> earlier runs end, this machine
+works on <slots> at once`; no step's limit, no wall-time clause and no part of `ci: took` counts the wait. The
+compiler's builds that a killed run left behind are not counted, and neither is a build outside the gate. A waiting run
+is a `fence` job like any other, so a `full` run that starts beside it skips its wall-time clauses.
 
 A gate's run is the `cargo xtask ci full` run made while `TODO.md`'s header holds `gate: <phase>` naming its current
 phase, which the agent writes when it runs the phase's exit gate and which a new phase leaves stale, so no mode or
@@ -1669,7 +1669,8 @@ cpu_hours = 2
 tests = { "tests/diagnostics.rs::r145_runner_reads_every_golden" = "xxh3-128 hex of the test's tokens" }
 [mutants.frontend]
 survivors = 0.0                 # the surviving share, from P2
-files = ["crates/frontend/src/check.rs", "crates/frontend/src/check/*.rs"] # the sources cargo-mutants mutates
+files = ["crates/frontend/src/check.rs", "crates/frontend/src/check/*.rs", "crates/frontend/src/expand.rs"]
+                                # the sources cargo-mutants mutates, each pattern one that matches a file
 [diagnostics]                   # R-309's one-mutation suite, from P2
 one_mutation_pass_rate = 0.9    # the pass rate's budget, raised by dated decisions
 rename_candidate_rate = 0.0     # per rename, the share whose candidates hold the original name, tracked
@@ -11841,3 +11842,9 @@ Requirement ids point to where the rule lives now.
   `cargo xtask checks` runs them alone, `cargo xtask test` the tests of some targets with the `nya` they spawn; both end
   in a line of their own that is no `ci: PASS`. Rejected: a flag of `cargo xtask ci` for either, which has exactly two
   modes; and a stop at the first failed test, since the list of all of them is what a run is for.
+- 2026-12-31, the mutation rows name the files as they stand, decided by the agent, under the rule that `cargo-mutants`
+  covers the checker, the resolver, expansion and lowering: `[mutants.frontend]` named `resolve.rs`, which went into
+  `check/` long ago, and neither `expand.rs` nor, in a row of its own, `lower.rs` and `lower/`. `cargo xtask structure`
+  fails a pattern that matches no file, and `r346_ci_full_fails_a_surviving_mutant_share_over_its_budget` asks for
+  `check/*.rs`, where the resolver is, in place of `resolve.rs`. Rejected: the check in the mutation step itself, which
+  runs from P2 on and only under `cargo xtask ci full`.

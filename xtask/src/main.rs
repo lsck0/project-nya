@@ -1045,8 +1045,14 @@ fn structure_run(arguments: &[String]) -> Result<(), Failures> {
     let mut files = Vec::new();
     files_collect(Path::new("."), &mut files).map_err(|error| Failures::one("structure", ".", error))?;
     let mut failures = layout::layout_check(Path::new("."))?;
+    let mut paths = Vec::new();
     for file in &files {
-        let path = file.strip_prefix(".").unwrap_or(file).to_string_lossy().replace('\\', "/");
+        paths.push(file.strip_prefix(".").unwrap_or(file).to_string_lossy().replace('\\', "/"));
+    }
+    if paths.iter().any(|path| path == BUDGETS_PATH) {
+        mutant_files_check(&toml_parse(BUDGETS_PATH, &file_read(BUDGETS_PATH)?)?, &paths, &mut failures);
+    }
+    for path in paths {
         if path.ends_with(".rs") {
             test_mirror_check(&path, &mut failures);
             disallowed_allow_check(&path, &mut failures);
@@ -1056,6 +1062,23 @@ fn structure_run(arguments: &[String]) -> Result<(), Failures> {
         }
     }
     failures.into_result()
+}
+
+/// Each pattern under `files` in a `[mutants.<crate>]` row matches a file, or the mutation step passes over sources that
+/// moved without a word.
+fn mutant_files_check(budgets: &toml::Table, paths: &[String], failures: &mut Failures) {
+    let Some(rows) = budgets.get("mutants").and_then(toml::Value::as_table) else { return };
+    for (name, row) in rows {
+        let patterns = row.get("files").and_then(toml::Value::as_array).map(Vec::as_slice).unwrap_or_default();
+        if patterns.is_empty() {
+            failures.push("structure", BUDGETS_PATH, format!("[mutants.{name}] names no files"));
+        }
+        for pattern in patterns.iter().filter_map(toml::Value::as_str) {
+            if !paths.iter().any(|path| lines::glob_matches(pattern, path)) {
+                failures.push("structure", pattern, format!("in [mutants.{name}] of {BUDGETS_PATH} matches no file"));
+            }
+        }
+    }
 }
 
 /// Every file under `directory` but hidden ones and build output, in path order.
@@ -1423,6 +1446,24 @@ mod tests {
         assert_eq!(parse("", ", passed = false"), failed("has a passed that is not true"));
         let both = [", slow_while_open = true", passed].concat();
         assert_eq!(parse("", &both), failed("is marked slow_while_open and passed"));
+    }
+
+    #[test]
+    fn mutant_files_check_fails_a_pattern_without_a_file() {
+        let rows =
+            "[mutants.a]\nfiles = [\"a/check.rs\", \"a/check/*.rs\", \"a/resolve.rs\"]\n[mutants.b]\nsurvivors = 0.0\n";
+        let paths = ["a/check.rs", "a/check/uses.rs"].map(str::to_owned);
+        let judged = |rows: &str| {
+            let mut failures = Failures::default();
+            mutant_files_check(&rows.parse().expect("the rows parse"), &paths, &mut failures);
+            failures.lines
+        };
+        let expected = [
+            "ci: FAIL structure a/resolve.rs in [mutants.a] of benches/budgets.toml matches no file",
+            "ci: FAIL structure benches/budgets.toml [mutants.b] names no files",
+        ];
+        assert_eq!(judged(rows), expected);
+        assert!(judged("[mutants.a]\nfiles = [\"a/check/*.rs\"]\n").is_empty());
     }
 
     #[test]

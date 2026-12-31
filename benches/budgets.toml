@@ -914,7 +914,10 @@ cpu_hours = 2
 "tests/backend/c_import.rs::r057_c_import_symbol_names_another_and_scalar_calls_match_c" = "26e4bcb40abca5cc2890a55e5748dec0"
 [mutants.frontend]
 survivors = 0.0
-files = ["crates/frontend/src/check.rs", "crates/frontend/src/check/*.rs", "crates/frontend/src/resolve.rs"]
+files = ["crates/frontend/src/check.rs", "crates/frontend/src/check/*.rs", "crates/frontend/src/expand.rs"]
+[mutants.backend]
+survivors = 0.0
+files = ["crates/backend/src/lower.rs", "crates/backend/src/lower/*.rs"]
 [diagnostics]
 one_mutation_pass_rate = 0.9
 rename_candidate_rate = 0.0
