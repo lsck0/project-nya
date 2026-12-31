@@ -94,10 +94,13 @@ impl SourceText {
 /// A source file as it is on disk, keyed by its path. salsa 0.29's input takes no `id =`, so it holds salsa's 8-byte
 /// id, its generation always 0, since inputs are never deleted. The path is of `NEVER_CHANGE` durability whatever the
 /// text's, since it is never written again and `std`'s queries read every path of the program to find `std`'s files.
+/// So is the scope path it gives in the program's layout, R-025: a file that moves is another input.
 #[salsa::input(debug)]
 pub struct SourceInput {
     #[returns(ref)]
     pub path: PathBuf,
+    #[returns(deref)]
+    pub scope_path: Box<str>,
     #[returns(ref)]
     pub text: SourceText,
 }
@@ -3995,7 +3998,7 @@ impl Database {
 
     /// The scope path of a file, R-025.
     pub fn scope_path(&self, file: SourceFile) -> String {
-        check::scope_path(self, file)
+        check::scope_path(self, file).into_owned()
     }
 
     /// The function's stable symbol, R-025.
@@ -4316,8 +4319,10 @@ impl Database {
                     }
                     return file;
                 }
-                let input = SourceInput::builder(path.clone(), text)
+                let scope_path = check::file_path_scope(self.layout(), path).into();
+                let input = SourceInput::builder(path.clone(), scope_path, text)
                     .path_durability(Durability::NEVER_CHANGE)
+                    .scope_path_durability(Durability::NEVER_CHANGE)
                     .text_durability(durability);
                 let input = salsa_ask(|| input.new(self));
                 SourceFile::Written(input)
@@ -4449,7 +4454,7 @@ impl Database {
         let layout = self.layout();
         if layout.library.is_std(path) {
             Durability::HIGH
-        } else if path.starts_with(layout.project.join(crate::loader::VENDOR_DIRECTORY)) {
+        } else if path.strip_prefix(&layout.project).is_ok_and(|own| own.starts_with(crate::loader::VENDOR_DIRECTORY)) {
             Durability::MEDIUM
         } else {
             Durability::LOW

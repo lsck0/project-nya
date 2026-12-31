@@ -217,7 +217,7 @@ impl BodyChecker<'_> {
         }
         let own = scope_path(self.db, self.scope.file);
         let declaring = scope_path(self.db, declaration.file(self.db));
-        let nested = own.strip_prefix(&declaring);
+        let nested = own.strip_prefix(&*declaring);
         !nested.is_some_and(|below| below.is_empty() || below.starts_with('.'))
     }
 

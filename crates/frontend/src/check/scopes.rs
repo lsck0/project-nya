@@ -2029,7 +2029,7 @@ pub(crate) fn scope_paths_build(db: Db<'_>) -> ScopePaths {
         let path = scope_path(db, file);
         paths.takes_members |=
             (path.starts_with("std.") || path.starts_with("language.")) && !super::file_is_std(db, file);
-        let first = *paths.files.entry(path).or_insert(file);
+        let first = *paths.files.entry(path.into_owned()).or_insert(file);
         if first != file {
             paths.taken.push(ScopePathTaken { file, first });
         }

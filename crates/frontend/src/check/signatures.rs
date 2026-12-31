@@ -355,8 +355,8 @@ impl Signature {
             SignatureKind::Enum(signature) => enum_signature_text(db, signature),
             SignatureKind::Import(target) => {
                 let named = target.map_or("{missing}".to_owned(), |target| match target {
-                    ScopeTarget::File(file) => scope_path(db, file),
-                    ScopeTarget::Directory(directory) => path_scope(db, directory.path(db)),
+                    ScopeTarget::File(file) => scope_path(db, file).into_owned(),
+                    ScopeTarget::Directory(directory) => path_scope(super::layout(db), directory.path(db)),
                 });
                 format!("scope {named}")
             }

@@ -17,7 +17,9 @@
 //! `calls.rs`, `control.rs`, `captures.rs`, `patterns.rs`, `literals.rs`, `integers.rs` and `names.rs`; `shaders.rs`
 //! holds what `@shader` asks of a function and of what it calls, `scopes.rs` what is wrong between declarations.
 
+use std::borrow::Cow;
 use std::collections::{BTreeMap, BTreeSet};
+use std::ffi::OsStr;
 use std::path::Path;
 use std::sync::Arc;
 
@@ -237,30 +239,52 @@ fn prelude_broken(db: Db<'_>) -> bool {
 }
 
 /// The file's scope path, R-025, with the arguments it stands under, R-229.
-pub fn scope_path(db: Db<'_>, file: SourceFile) -> String {
-    let path = path_scope(db, &file.path(db).with_extension(""));
-    if file.is_instance() { path + &queries::arguments_symbol(db, file) } else { path }
+pub fn scope_path(db: Db<'_>, file: SourceFile) -> Cow<'_, str> {
+    let path = file.input(db).scope_path(db);
+    if file.is_instance() {
+        Cow::Owned(format!("{path}{}", queries::arguments_symbol(db, file)))
+    } else {
+        Cow::Borrowed(path)
+    }
+}
+
+/// The scope path of a file in the program's layout, R-025, that of its path without its extension.
+pub(crate) fn file_path_scope(layout: &Layout, path: &Path) -> String {
+    let extension = path.extension().and_then(OsStr::to_str);
+    let stripped = extension.and_then(|extension| path.to_str()?.strip_suffix(extension)?.strip_suffix('.'));
+    match stripped {
+        Some(stripped) => path_scope(layout, Path::new(stripped)),
+        None => path_scope(layout, &path.with_extension("")),
+    }
 }
 
 /// The scope path of a file's path without its extension or of a directory's: its path from the project root, a shipped
 /// binding's from `bindings/` or, in a scope of the toolchain's `lib/`, its path from there, `/` turned into `.`.
-fn path_scope(db: Db<'_>, path: &Path) -> String {
-    let layout = layout(db);
+fn path_scope(layout: &Layout, path: &Path) -> String {
     let (prefix, relative) = match layout.library.scope_path(path) {
-        Some(shipped) => (Some(shipped.scope), shipped.relative),
+        Some(shipped) => (shipped.scope, shipped.relative),
         None => {
             let own = path.strip_prefix(&layout.project).or_else(|_| path.strip_prefix(layout.library.bindings()));
-            (None, own.unwrap_or(path))
+            ("", own.unwrap_or(path))
         }
     };
-    let segments = relative.iter().map(|segment| segment.to_string_lossy().into_owned());
-    prefix.map(str::to_owned).into_iter().chain(segments).collect::<Vec<String>>().join(".")
+    // The load asks this of every file, so the text is made once, at its length.
+    let dot = usize::from(!prefix.is_empty());
+    let mut scope = String::with_capacity(prefix.len() + dot + relative.as_os_str().len());
+    scope.push_str(prefix);
+    for segment in relative {
+        if !scope.is_empty() {
+            scope.push('.');
+        }
+        scope.push_str(&segment.to_string_lossy());
+    }
+    scope
 }
 
 /// The name a message gives a file's scope: the one it states, R-238, or its path when it states none.
 fn scope_name(db: Db<'_>, file: SourceFile) -> String {
     match queries::file_head(db, file).scope_name {
-        name if name.is_empty() => scope_path(db, file),
+        name if name.is_empty() => scope_path(db, file).into_owned(),
         name => name,
     }
 }

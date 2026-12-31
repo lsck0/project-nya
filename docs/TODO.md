@@ -651,13 +651,11 @@ parentheses, a 50 MB string and 5,000 imports in a row. The whole table with pla
 - [ ] `build release` misses its ceiling at 32 threads: the module of `main` takes a copy of every small function it
   calls, one job of 0.9 s in a build of 1.06 s. Count copies toward the split of a module or bound them,
   `codegen_llvm/sharing.rs:86` (PERFORMANCE-5).
-- [ ] Three local steps that end most allocator calls now, wave 1: `function_substitute` gives back a borrow where there
-  are no arguments, `check/generics.rs:116`; one scope path for each file and not for each declaration, `check.rs:222`;
-  symbols written into one buffer, `check/input.rs:185` (PERFORMANCE-1).
+- [ ] Two local steps that end most allocator calls now, wave 1: `function_substitute` gives back a borrow where there
+  are no arguments, `check/generics.rs:116`; symbols written into one buffer, `check/input.rs:185` (PERFORMANCE-1).
 - [ ] A build of 3,000 files with 63,000 small functions, 135,000 lines, takes 1.07 GB, six times the memory a line of
-  the large corpus. A row in `benches/budgets.toml` for many instances (BACKEND-5). 39% of its main thread walks all
-  instances once for each file and builds each scope path anew for every symbol, `lower/program.rs:178`, `check.rs:216`
-  (BACKEND-2, BACKEND-3).
+  the large corpus. A row in `benches/budgets.toml` for many instances (BACKEND-5). Its main thread walks all instances
+  once for each file, `lower/program.rs:178` (BACKEND-2).
 - [ ] A vector goes through memory lane by lane in `debug`: `v.wzyx` is 18 instructions, `f32x4x4 * f32x4x4` 237 lines.
   Rows `lane_get`, `lane_set`, `splat` and `shuffle` in the opcode table, R-045, after the refactor and before P10
   (BACKEND-4).

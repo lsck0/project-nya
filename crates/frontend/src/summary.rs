@@ -2111,7 +2111,8 @@ mod tests {
         let layout =
             Layout { library: Library::of_scopes("/", &["engine", "std"]), project: PathBuf::from("/project") };
         let database = Database::new(layout, 1, shaders_refused);
-        let input = SourceInput::new(&database, PathBuf::from("/project/main.nl"), SourceText::read(Vec::new()));
+        let input =
+            SourceInput::new(&database, PathBuf::from("/project/main.nl"), "main".into(), SourceText::read(Vec::new()));
         let file = SourceFile::new(&database, input, Vec::new());
         for (ordinal, name) in sorted.iter().enumerate() {
             let name_id = name_intern(&database, name);
