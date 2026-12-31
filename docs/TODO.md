@@ -499,6 +499,10 @@ The gate says less than it seems:
   --tier full`, come before the refactor goes on, so that the waves measure against a green base (WORKFLOW-9).
 - [ ] The listed tests of the full tier hold no `passed = true` yet: the next `cargo xtask ci full` writes them, to be
   committed. Until then one of them that breaks is found by `cargo xtask parent --tier full` alone.
+- [ ] A clause of wall time in a test of the fast tier is measured by no run: it runs in release alone, and such a target
+  runs on the development build alone. Among them are `r014_frontend_over_a_million_...`, `r140_renderer_renders_10k_...`,
+  `r032_runtime_release_fails_...`, `r016_hot_reload_bench_...` and two `r016_watcher_...`. The rest of each is held by
+  its mark. Each clause goes to a target that runs in release, or becomes a row of `cargo xtask bench`.
 - [ ] 2,388 of the 3,207 golden cases do not pass and are in no list, A19: on 2026-12-26 1,471 reported a later phase,
   498 valid ones failed, mostly for want of `std`, 257 gave another diagnostic and 55 were accepted and should not be.
   The last two groups are faults to judge (TEST-STRATEGY-1).

@@ -13,6 +13,7 @@
 # `slow_passing = true` is for a test that passes and takes minutes: `cargo xtask ci` runs it to its end in a process
 # of its own, beside the debug steps after it, so it shares no directory on disk with another test.
 # `passed = true` is written by the run that sees the test pass, never by hand: from then on its failure fails the run.
+# `passed = "all but wall time"` is the mark of a pass whose clause of wall time did not run, and holds all but that.
 
 [R-001]
 tests = [

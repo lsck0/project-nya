@@ -385,7 +385,7 @@ fn moved_marks_check(
 ) {
     let ids: BTreeSet<&String> = listed.iter().map(|test| &test.id).collect();
     let mut gone = BTreeMap::new();
-    for test in parent_listed.iter().filter(|test| test.passed && !ids.contains(&test.id)) {
+    for test in parent_listed.iter().filter(|test| test.passed.is_held() && !ids.contains(&test.id)) {
         // A target that the change has not is that of a test which moved with its file.
         for function in compared.parent.keys().filter(|function| test_name_last_part(function) == test.function) {
             let is_its_own = listed_function(targets, test).map_or(true, |own| own == *function);
@@ -395,7 +395,7 @@ fn moved_marks_check(
         }
     }
     let parent_ids: BTreeSet<&String> = parent_listed.iter().map(|test| &test.id).collect();
-    for test in listed.iter().filter(|test| !test.passed && !parent_ids.contains(&test.id)) {
+    for test in listed.iter().filter(|test| !test.passed.is_held() && !parent_ids.contains(&test.id)) {
         let Ok(function) = listed_function(targets, test) else { continue };
         let Some(before) = test_on_parent_find(&function, compared).and_then(|before| gone.get(&before)) else {
             continue;
@@ -798,6 +798,7 @@ pub fn results_read(stdout: &str) -> BTreeMap<String, bool> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::PassMark;
     use crate::change::scratch::{Scratch, directory_create, git_in, write};
     use crate::trace::Tier;
 
@@ -824,7 +825,7 @@ mod tests {
             function: name.to_owned(),
             phase: phase.to_owned(),
             slow_mark: None,
-            passed: false,
+            passed: PassMark::Nothing,
         }
     }
 
@@ -915,7 +916,7 @@ mod tests {
 
     #[test]
     fn a_test_that_moved_or_was_renamed_takes_its_mark_along() {
-        let marked = |id: &str| ListedTest { passed: true, ..listed(id, "P2") };
+        let marked = |id: &str| ListedTest { passed: PassMark::Whole, ..listed(id, "P2") };
         let [moved_from, renamed_from] = ["tests/cli/a.rs::r1_moved", "tests/cli/a.rs::r2_old"];
         let [moved, renamed] = ["tests/cli/b.rs::r1_moved", "tests/cli/a.rs::r2_new"];
         let parent_listed = [marked(moved_from), marked(renamed_from), listed("tests/cli/a.rs::r3_open", "P2")];

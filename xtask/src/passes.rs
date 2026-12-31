@@ -9,7 +9,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::path::Path;
 
-use crate::{Failures, PHASES};
+use crate::{Failures, PHASES, PassMark};
 
 pub const GOLDEN_PASSING_PATH: &str = "tests/golden/passing.txt";
 /// What `tests/golden.rs` prints before the id and the hash of a case that passes and is not listed.
@@ -18,6 +18,7 @@ const GOLDEN_PASSES: &str = "ci: golden passes ";
 const GOLDEN_RAN: &str = "ci: golden ran ";
 const OPEN_PATH: &str = "target/ci-open.txt";
 const TEST_KEY: &str = "test = \"";
+const PASSED_KEY: &str = ", passed = ";
 
 /// A listed test that failed while its phase has not passed. `reason` is the start of its panic, empty where it said
 /// nothing.
@@ -27,8 +28,9 @@ pub struct OpenTest {
     pub reason: String,
 }
 
-/// `text`, a `requirements.toml`, with `passed = true` at the end of every row of the tests that has none.
-pub fn requirements_mark(text: &str, tests: &BTreeSet<&str>) -> String {
+/// `text`, a `requirements.toml`, with the mark of each of the tests at the end of every row of it, in place of one that
+/// says less.
+pub fn requirements_mark(text: &str, tests: &BTreeMap<&str, PassMark>) -> String {
     let mut marked = String::with_capacity(text.len());
     for line in text.split_inclusive('\n') {
         // The header shows rows as an example.
@@ -38,9 +40,13 @@ pub fn requirements_mark(text: &str, tests: &BTreeSet<&str>) -> String {
         }
         let mut rest = line;
         while let Some(row) = row_find(rest) {
-            marked.push_str(&rest[..row.end]);
-            if tests.contains(row.test) && !row.is_marked {
-                marked.push_str(", passed = true");
+            match tests.get(row.test) {
+                Some(mark) => {
+                    marked.push_str(&rest[..row.mark_start]);
+                    marked.push_str(PASSED_KEY);
+                    marked.push_str(mark.value());
+                }
+                None => marked.push_str(&rest[..row.end]),
             }
             rest = &rest[row.end..];
         }
@@ -49,11 +55,12 @@ pub fn requirements_mark(text: &str, tests: &BTreeSet<&str>) -> String {
     marked
 }
 
-/// The first `{ test = "<id>", ... }` of a line; `end` is where its last value ends.
+/// The first `{ test = "<id>", ... }` of a line. Its last value ends at `end`, and its mark, the last key where it has
+/// one, begins at `mark_start`.
 struct Row<'line> {
     test: &'line str,
+    mark_start: usize,
     end: usize,
-    is_marked: bool,
 }
 
 fn row_find(line: &str) -> Option<Row<'_>> {
@@ -61,7 +68,8 @@ fn row_find(line: &str) -> Option<Row<'_>> {
     let (test, _) = line[start..].split_once('"')?;
     let brace = start + line[start..].find('}')?;
     let row = line[start..brace].trim_end();
-    Some(Row { test, end: start + row.len(), is_marked: row.contains("passed = ") })
+    let mark_start = start + row.find(PASSED_KEY).unwrap_or(row.len());
+    Some(Row { test, mark_start, end: start + row.len() })
 }
 
 /// The lines of a `passing.txt` that list a case, `<id> <hash>`.
@@ -148,10 +156,18 @@ mod tests {
                         passed = true },\n    { test = \"a::two\", phase = \"P0\", passed = true },\n    \
                         { test = \"a::one_more\", phase = \"P0\" },\n]\n\n[R-2]\ntests = [{ test = \"a::two\", phase = \"P0\", \
                         passed = true }, { test = \"a::one\", phase = \"P0\", passed = true }]\n";
-        let tests = BTreeSet::from(["a::one", "a::two"]);
+        let tests = BTreeMap::from([("a::one", PassMark::Whole), ("a::two", PassMark::Whole)]);
         assert_eq!(requirements_mark(text, &tests), expected);
         assert_eq!(requirements_mark(expected, &tests), expected);
-        assert_eq!(requirements_mark(text, &BTreeSet::new()), text);
+        assert_eq!(requirements_mark(text, &BTreeMap::new()), text);
+        let partly = text.replace("P0\", passed = true }", "P0\", passed = \"all but wall time\" }");
+        assert_ne!(partly, text);
+        assert_eq!(requirements_mark(&partly, &tests), expected);
+        let mark = BTreeMap::from([("a::two", PassMark::AllButWallTime)]);
+        assert_eq!(
+            requirements_mark("{ test = \"a::two\" }\n", &mark),
+            "{ test = \"a::two\", passed = \"all but wall time\" }\n"
+        );
     }
 
     #[test]

@@ -1706,14 +1706,18 @@ gate and in a target that `[package.metadata.ci] alone` names, it runs as the te
 A test entry holds `passed = true` once a run saw the test pass. `cargo xtask ci` writes the mark itself, as its last
 change, into every row of the test, and prints `ci: passed <test>, marked in tests/requirements.toml`; the mark is
 committed with the change that made the test pass. From then on a failure of the test fails the run whatever its phase,
-`ci: FAIL <test> fails, and it passed once, ...`. A run marks no test that failed in one of its builds, that left out a
-wall-time clause, or that `slow_while_open` still marks. `cargo xtask hash --check` fails a change that takes a mark
-away without a dated Decisions entry naming the test, as it fails one that drops or renames the test, so a mark ends
-only by a decision. A test that moved, or was renamed and kept its body, takes its mark along by hand, and `cargo xtask
-parent` fails its new row without it, whatever entry names the old test. Marks the parent lacks are no change of a rule,
-so branches that hold different ones are judged alike.
+`ci: FAIL <test> fails, and it passed once, ...`. A run marks no test that failed in one of its builds, or that
+`slow_while_open` still marks. One that left its clause of wall time out is marked `passed = "all but wall time"`, which
+holds all but the clause: where the clause ran and the test failed, it runs once more without it, and is `ci: open` if
+it passes then and fails the run if not. A run that sees the clause hold too writes `true` in its place. `cargo xtask
+hash --check` fails a change that takes a mark away without a dated Decisions entry naming the test, as it fails one
+that drops or renames the test, so a mark ends only by a decision. A test that moved, or was renamed and kept its body,
+takes its mark along by hand, and `cargo xtask parent` fails its new row without it, whatever entry names the old test.
+Marks the parent lacks are no change of a rule, so branches that hold different ones are judged alike.
 
-The listed tests without a mark are the open ones, and nobody keeps a list of them by hand. Each run writes those it saw
+A listed test without a mark is one that no run saw pass: it is open, or belongs to the full tier, whose passes `cargo
+xtask ci full` alone marks and which `cargo xtask parent --tier full` judges against the parent until then. Nobody keeps
+a list of the open ones by hand. Each run writes those it saw
 fail to `target/ci-open.txt`, by phase, each with the start of its panic, and counts them in one line, `ci: open <n>
 listed tests, P0 <n>, ...: target/ci-open.txt`.
 
@@ -11828,8 +11832,10 @@ Requirement ids point to where the rule lives now.
   whatever its phase. Before, the failure of a test of the current or a later phase was `ci: open` unless the parent
   commit passed it, so one that broke in a landing was open for good from the next landing on. The mark stands in the
   row, so that a conflict of two branches shows it beside its test, and in no file of its own, which a renamed test
-  would leave behind. Rejected: a mark written by hand, which says what somebody believes; and a mark for a test whose
-  wall-time clause did not run, which has not passed whole.
+  would leave behind. A test that passes all but a clause of wall time that did not run has a mark that says so, since
+  the target of such a test may never run where the clause does, and without a mark nothing held the rest of it.
+  Rejected: a mark written by hand, which says what somebody believes; the mark of a whole pass for such a test; and a
+  failure with the clause counted as one of the test, which would hold a run to a clause that never passed.
 - 2026-12-31, the golden cases that pass are held whatever their phase, decided by the agent, under the principle of the
   golden document that every use case is one that runs: `tests/golden/passing.txt` lists them, 819 of 3,207 cases, each
   run of the gate adds what passes for the first time, and one that fails again is a failure. Two cases of P0 ran before

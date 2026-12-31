@@ -50,7 +50,7 @@ use crate::trace::{
 };
 use crate::tree_writes::TreeTimes;
 use crate::{
-    BUDGETS_PATH, Failures, ListedTest, PHASES, PROJECT_SPEC_PATH, REQUIREMENTS_PATH, SlowMark, TODO_PATH,
+    BUDGETS_PATH, Failures, ListedTest, PHASES, PROJECT_SPEC_PATH, PassMark, REQUIREMENTS_PATH, SlowMark, TODO_PATH,
     arguments_end, listed_tests_parse, phase_index, toml_parse,
 };
 
@@ -434,7 +434,7 @@ struct GateTest {
     phase: String,
     function: TestFunction,
     slow_mark: Option<SlowMark>,
-    passed: bool,
+    passed: PassMark,
 }
 
 impl RunInputs {
@@ -480,6 +480,10 @@ enum Verdict {
     Passed,
     Failed {
         /// What the test printed, empty where it did not build.
+        output: String,
+    },
+    /// It passes without its clause of wall time, and `output` is what it printed with it.
+    ClauseFailed {
         output: String,
     },
     /// It ran past the limit of an open test, so whether it passes is unknown.
@@ -1047,7 +1051,8 @@ impl Ci {
         for listed in listed {
             let name = &listed.function.name;
             let verdict = settled.remove(name);
-            verdicts.push(verdict.unwrap_or_else(|| self.test_run_alone(&test, name)));
+            let verdict = verdict.unwrap_or_else(|| self.test_run_alone(&test, name));
+            verdicts.push(self.clause_judge(&test, listed, verdict));
         }
         verdicts
     }
@@ -1102,6 +1107,20 @@ impl Ci {
             verdicts.insert(name.to_owned(), if passed { Verdict::Passed } else { Verdict::Failed { output } });
         }
         ProcessVerdicts { succeeded: outcome.succeeded(), verdicts }
+    }
+
+    /// A test that passed once but for its clause of wall time runs again without the clause where it failed with it: its
+    /// mark says nothing of the clause and holds all the rest.
+    fn clause_judge(&mut self, test: &[&str], listed: &GateTest, verdict: Verdict) -> Verdict {
+        let Verdict::Failed { output } = verdict else { return verdict };
+        if listed.passed != PassMark::AllButWallTime || !self.environment_holds("NYA_REFERENCE") {
+            return Verdict::Failed { output };
+        }
+        let environment = self.environment.clone();
+        self.environment.insert("NYA_REFERENCE".to_owned(), None);
+        let without_clause = self.test_run_alone(test, &listed.function.name);
+        self.environment = environment;
+        if without_clause == Verdict::Passed { Verdict::ClauseFailed { output } } else { Verdict::Failed { output } }
     }
 
     fn test_run_alone(&mut self, test: &[&str], name: &str) -> Verdict {
@@ -1169,7 +1188,7 @@ impl Ci {
     fn verdict_report(&mut self, run: VerdictOf, test: &GateTest, verdict: Verdict, current: usize) {
         let VerdictOf { step, release } = run;
         let was_said = self.failing.contains(&test.id);
-        if matches!(verdict, Verdict::Stopped | Verdict::Failed { .. }) {
+        if matches!(verdict, Verdict::Stopped | Verdict::Failed { .. } | Verdict::ClauseFailed { .. }) {
             let failing = if release { &mut self.failing.in_release } else { &mut self.failing.in_debug };
             failing.insert(test.id.clone());
         }
@@ -1187,20 +1206,26 @@ impl Ci {
                 self.open.push(OpenTest { id: test.id.clone(), phase: test.phase.clone(), reason });
             }
             Verdict::Missing => self.fail(step, &test.id, "is listed but does not exist"),
-            Verdict::Failed { output } => {
-                let TestFunction { target, name } = test.function.clone();
-                let failed = FailedTest { target, name, output };
-                let is_gate = self.environment_holds("NYA_GATE");
-                let Some(reason) = test_failure_reason(test, current, is_gate) else {
-                    self.open_print(&test.id);
-                    let reason = reason_lines(&failed, OPEN_REASON_LINES_MAX).join(" ");
-                    let reason = reason.chars().take(STDERR_LINE_LENGTH_MAX).collect();
-                    return self.open.push(OpenTest { id: test.id.clone(), phase: test.phase.clone(), reason });
-                };
-                self.fail(step, &test.id, reason);
-                self.failed_test_explain(step, &failed);
+            Verdict::ClauseFailed { output } => {
+                let unheld = GateTest { passed: PassMark::Nothing, ..test.clone() };
+                self.failure_report(step, &unheld, output, current);
             }
+            Verdict::Failed { output } => self.failure_report(step, test, output, current),
         }
+    }
+
+    fn failure_report(&mut self, step: &str, test: &GateTest, output: String, current: usize) {
+        let TestFunction { target, name } = test.function.clone();
+        let failed = FailedTest { target, name, output };
+        let is_gate = self.environment_holds("NYA_GATE");
+        let Some(reason) = test_failure_reason(test, current, is_gate) else {
+            self.open_print(&test.id);
+            let reason = reason_lines(&failed, OPEN_REASON_LINES_MAX).join(" ");
+            let reason = reason.chars().take(STDERR_LINE_LENGTH_MAX).collect();
+            return self.open.push(OpenTest { id: test.id.clone(), phase: test.phase.clone(), reason });
+        };
+        self.fail(step, &test.id, reason);
+        self.failed_test_explain(step, &failed);
     }
 
     fn open_print(&mut self, test: &str) {
@@ -1399,15 +1424,17 @@ impl Ci {
     }
 
     /// Marks each listed test that this run is the first to see pass, last of all, since the change the steps judged does
-    /// not hold the marks. One that left a clause out did not pass whole, and one that passed in a build failed where
-    /// another build has it failing.
+    /// not hold the marks. One that left its clause of wall time out is marked as passed but for that, and one that
+    /// passed in a build failed where another build has it failing.
     fn passes_mark(&mut self, inputs: &RunInputs) -> Result<(), Failures> {
         let listed = inputs.tests.iter().chain(&inputs.shuttle_tests);
-        let mut first_passes = BTreeSet::new();
-        for test in listed.filter(|test| !test.passed && self.passing.contains(&test.id)) {
+        let mut first_passes = BTreeMap::new();
+        for test in listed.filter(|test| self.passing.contains(&test.id) && !self.failing.contains(&test.id)) {
             let function = test.function.name.rsplit("::").next().unwrap_or_default();
-            if !self.failing.contains(&test.id) && !self.clauses_skipped.contains(&wall_time_skipped_line(function)) {
-                first_passes.insert(test.id.as_str());
+            let skipped = self.clauses_skipped.contains(&wall_time_skipped_line(function));
+            let mark = if skipped { PassMark::AllButWallTime } else { PassMark::Whole };
+            if mark > test.passed {
+                first_passes.insert(test.id.as_str(), mark);
             }
         }
         if first_passes.is_empty() {
@@ -1415,8 +1442,9 @@ impl Ci {
         }
         let marked = requirements_mark(&self.file_read(REQUIREMENTS_PATH)?, &first_passes);
         list_replace(&self.root, REQUIREMENTS_PATH, &marked)?;
-        for test in first_passes {
-            self.print(&format!("ci: passed {test}, marked in {REQUIREMENTS_PATH}"));
+        for (test, mark) in first_passes {
+            let left_out = if mark == PassMark::Whole { "" } else { " but for its clause of wall time" };
+            self.print(&format!("ci: passed {test}{left_out}, marked in {REQUIREMENTS_PATH}"));
         }
         Ok(())
     }
@@ -1575,7 +1603,7 @@ fn test_failure_reason(test: &GateTest, current: usize, is_gate: bool) -> Option
     if is_gate && phase == Some(current) {
         return Some(format!("fails, and this run is the gate of {}", test.phase));
     }
-    test.passed.then(|| format!("fails, and it passed once, as its row in {REQUIREMENTS_PATH} says"))
+    test.passed.is_held().then(|| format!("fails, and it passed once, as its row in {REQUIREMENTS_PATH} says"))
 }
 
 fn wall_time_skipped_line(test: &str) -> String {
@@ -1944,7 +1972,7 @@ mod tests {
             phase: phase.to_owned(),
             function,
             slow_mark: None,
-            passed: false,
+            passed: PassMark::Nothing,
         }
     }
 
@@ -2345,7 +2373,8 @@ mod tests {
             *) echo 'ci: ran nya-tests t-0'; echo 'test result: ok. 0 passed' ;;\nesac";
         let row = |name: &str, mark: &str| format!("    {{ test = \"tests/t.rs::{name}\", phase = \"P2\"{mark} }},\n");
         let requirements = |mark: &str| {
-            format!("[R-1]\ntests = [\n{}{}{}]\n", row("later", mark), row("never", ""), row("clause", ""))
+            let clause = if mark.is_empty() { "" } else { ", passed = \"all but wall time\"" };
+            format!("[R-1]\ntests = [\n{}{}{}]\n", row("later", mark), row("never", ""), row("clause", clause))
         };
         let inputs = |ci: &Ci| {
             let listed = listed_tests_parse(&ci.file_read(REQUIREMENTS_PATH).unwrap_or_default());
@@ -2370,7 +2399,10 @@ mod tests {
         let read = inputs(&ci);
         end(&mut ci, &read);
         assert_eq!(ci.file_read(REQUIREMENTS_PATH).ok(), Some(requirements(", passed = true")));
-        assert!(ci.printed.contains(&"ci: passed tests/t.rs::later, marked in tests/requirements.toml".to_owned()));
+        for passed in ["later", "clause but for its clause of wall time"] {
+            let marked = format!("ci: passed tests/t.rs::{passed}, marked in tests/requirements.toml");
+            assert!(ci.printed.contains(&marked), "{:?}", ci.printed);
+        }
         assert!(
             ci.printed.contains(&"ci: open 1 listed tests, P2 1: target/ci-open.txt".to_owned()),
             "{:?}",
@@ -2390,6 +2422,33 @@ mod tests {
         let failed: Vec<&String> = ci.printed.iter().filter(|line| line.starts_with("ci: FAIL")).collect();
         assert_eq!(failed, [&format!("ci: FAIL test tests/t.rs::later {once}")]);
         assert_eq!(ci.file_read(REQUIREMENTS_PATH).ok(), Some(requirements(", passed = true")));
+    }
+
+    /// With its clause of wall time the test fails and so is open; what breaks the rest of it fails the run, though its
+    /// mark says nothing of the clause.
+    #[test]
+    fn a_test_marked_without_its_clause_is_held_to_the_rest() {
+        let judged = |without_clause: &str| {
+            let body = format!(
+                "case \"$*\" in\n*--no-run) ;;\n*'--exact clause')\n\
+                    [ -z \"$NYA_REFERENCE\" ] && {{ echo 'test clause ... ok'; echo '1 passed'; {without_clause}; }}\n\
+                    echo 'test clause ... FAILED'; exit 101 ;;\n\
+                *) echo 'ci: ran nya-tests t-0'; echo 'test result: ok. 0 passed' ;;\nesac"
+            );
+            let (_scratch, mut ci) = stand_in("ci-clause", Mode::Full, &body, "");
+            ci.environment_set("NYA_REFERENCE", "1");
+            listed_run(
+                &mut ci,
+                &[GateTest { passed: PassMark::AllButWallTime, ..gate_test("clause", "P2") }],
+                &plan(&[]),
+            );
+            assert_eq!(failing_in_debug(&ci), ["tests/t.rs::clause"]);
+            assert!(ci.environment_holds("NYA_REFERENCE"));
+            ci.printed.into_iter().filter(|line| !line.starts_with("ci: stderr")).collect::<Vec<_>>()
+        };
+        assert_eq!(judged("exit 0"), ["ci: open tests/t.rs::clause"]);
+        let once = "fails, and it passed once, as its row in tests/requirements.toml says";
+        assert_eq!(judged("exit 101"), [format!("ci: FAIL test tests/t.rs::clause {once}")]);
     }
 
     /// The run of P0's gate holds P0's listed tests, and no later phase's; the same run without the header's line does not.

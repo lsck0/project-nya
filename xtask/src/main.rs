@@ -140,14 +140,41 @@ fn table_header_is(line: &str) -> bool {
 }
 
 /// A test `tests/requirements.toml` lists: `tests/<name>.rs::<function>` or `tests/<dir>/<part>.rs::<function>`. It has
-/// `passed` once a run saw it pass, `passes::requirements_mark`, and its failure then fails a run whatever its phase.
+/// what a run saw of it pass, `passes::requirements_mark`, and its failure then fails a run whatever its phase.
 struct ListedTest {
     id: String,
     path: String,
     function: String,
     phase: String,
     slow_mark: Option<SlowMark>,
-    passed: bool,
+    passed: PassMark,
+}
+
+/// What of a listed test a run saw pass. A row with a mark holds the test from then on, whatever its phase.
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Debug, Default)]
+enum PassMark {
+    #[default]
+    Nothing,
+    /// All but the clause of wall time, which only a release on the idle reference machine measures.
+    AllButWallTime,
+    Whole,
+}
+
+impl PassMark {
+    const WRITTEN: [Self; 2] = [Self::AllButWallTime, Self::Whole];
+
+    /// The value of `passed` in a row, as TOML writes it.
+    fn value(self) -> &'static str {
+        match self {
+            Self::Nothing => "false",
+            Self::AllButWallTime => "\"all but wall time\"",
+            Self::Whole => "true",
+        }
+    }
+
+    fn is_held(self) -> bool {
+        self > Self::Nothing
+    }
 }
 
 /// How a row marks a test that runs for minutes.
@@ -205,7 +232,9 @@ fn listed_tests_parse(text: &str) -> Result<Vec<ListedTest>, Failures> {
     failures.into_result()?;
     tests.dedup_by(|removed, kept| {
         let is_same = removed.id == kept.id;
-        kept.passed |= is_same && removed.passed;
+        if is_same {
+            kept.passed = kept.passed.max(removed.passed);
+        }
         is_same
     });
     Ok(tests)
@@ -223,11 +252,14 @@ fn listed_test_parse(requirement: &str, entry: &toml::Value) -> Result<ListedTes
     };
     let slow_mark = slow_mark_parse(id, entry)?;
     let passed = match entry.get("passed") {
-        None => false,
-        Some(toml::Value::Boolean(true)) => true,
-        Some(_) => return Err(Failures::one("requirements", id, "has a passed that is not true")),
+        None => PassMark::Nothing,
+        Some(value) => {
+            let mark = PassMark::WRITTEN.into_iter().find(|mark| mark.value() == value.to_string());
+            let message = "has a passed that is neither true nor \"all but wall time\"";
+            mark.ok_or_else(|| Failures::one("requirements", id, message))?
+        }
     };
-    if passed && slow_mark == Some(SlowMark::WhileOpen) {
+    if passed.is_held() && slow_mark == Some(SlowMark::WhileOpen) {
         return Err(Failures::one("requirements", id, "is marked slow_while_open and passed"));
     }
     Ok(ListedTest {
@@ -412,8 +444,8 @@ fn frozen_test_change(
     if after.phase != before.phase {
         return Some(format!("retagged {} to {}", before.phase, after.phase));
     }
-    if before.passed && !after.passed {
-        return Some("no longer marked passed".to_owned());
+    if after.passed < before.passed {
+        return Some("no longer marked as before with what passed".to_owned());
     }
     let hash_before = budgets_gate_hash(&parent.budgets, &before.phase, &before.id)?;
     let hash_after = budgets_gate_hash(&now.budgets, &after.phase, &after.id);
@@ -1371,15 +1403,22 @@ mod tests {
     fn frozen_check_needs_a_decision_for_a_lost_mark_of_a_pass() {
         let marked = |names: &[&str]| {
             let mut gate = gate(&[("tests/a.rs::one", "P0", "1"), ("tests/a.rs::two", "P2", "2")]);
-            gate.tests.iter_mut().for_each(|test| test.passed = names.contains(&test.function.as_str()));
+            for test in gate.tests.iter_mut().filter(|test| names.contains(&test.function.as_str())) {
+                test.passed = PassMark::Whole;
+            }
             gate
         };
-        let lost = "tests/a.rs::one no longer marked passed without a dated Decisions entry naming it";
+        let lost =
+            "tests/a.rs::one no longer marked as before with what passed without a dated Decisions entry naming it";
         for kept in [&["one"][..], &["one", "two"]] {
             assert!(frozen_lines(&marked(kept), &marked(&["one"]), "").is_empty(), "{kept:?}");
         }
         assert_eq!(frozen_lines(&marked(&["two"]), &marked(&["one"]), ""), [lost]);
         assert!(frozen_lines(&marked(&["two"]), &marked(&["one"]), "one").is_empty());
+        let mut partly = marked(&["one"]);
+        partly.tests[0].passed = PassMark::AllButWallTime;
+        assert_eq!(frozen_lines(&partly, &marked(&["one"]), ""), [lost]);
+        assert!(frozen_lines(&marked(&["one"]), &partly, "").is_empty());
         let renamed = gate(&[("tests/a.rs::uno", "P0", "1"), ("tests/a.rs::two", "P2", "2")]);
         let dropped = "tests/a.rs::one dropped without a dated Decisions entry naming it";
         assert_eq!(frozen_lines(&renamed, &marked(&["one"]), ""), [dropped]);
@@ -1448,10 +1487,14 @@ mod tests {
         };
         let failed = |message: &str| Err(vec![format!("ci: FAIL requirements tests/a.rs::one {message}")]);
         let passed = ", passed = true";
-        assert_eq!(parse("", ""), Ok(vec![false]));
-        assert_eq!(parse(passed, ""), Ok(vec![true]));
-        assert_eq!(parse("", passed), Ok(vec![true]));
-        assert_eq!(parse("", ", passed = false"), failed("has a passed that is not true"));
+        let partly = ", passed = \"all but wall time\"";
+        assert_eq!(parse("", ""), Ok(vec![PassMark::Nothing]));
+        assert_eq!(parse(passed, ""), Ok(vec![PassMark::Whole]));
+        assert_eq!(parse("", partly), Ok(vec![PassMark::AllButWallTime]));
+        assert_eq!(parse(partly, passed), Ok(vec![PassMark::Whole]));
+        for wrong in [", passed = false", ", passed = \"mostly\""] {
+            assert_eq!(parse("", wrong), failed("has a passed that is neither true nor \"all but wall time\""));
+        }
         let both = [", slow_while_open = true", passed].concat();
         assert_eq!(parse("", &both), failed("is marked slow_while_open and passed"));
     }
