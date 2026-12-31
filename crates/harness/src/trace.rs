@@ -35,6 +35,8 @@ pub const TEXT_CAPACITY: usize = 1 << 20;
 /// The open spans a thread's ring has room for before their list grows, past the 10 000 deep chains of queries a worker's
 /// stack holds.
 const OPEN_SPAN_CAPACITY: usize = 1 << 14;
+/// The names whose lost additions a ring has room for before their list grows, many times those of all call sites.
+const LOST_COUNTER_CAPACITY: usize = 1 << 14;
 /// The events the crash funnel writes, the last ones of all threads' rings together.
 pub const CRASH_EVENT_COUNT: usize = 4096;
 /// The bytes of their texts it writes, the last ones, so that the whole report fits its reserve.
@@ -552,12 +554,15 @@ fn ring_start(kept: usize, capacity: usize, written: u64) -> usize {
     if kept < capacity { 0 } else { (written % capacity as u64) as usize }
 }
 
-/// One thread's events and texts in one session, each a ring overwriting its oldest, and its open spans.
+/// One thread's events and texts in one session, each a ring overwriting its oldest, and its open spans. A counter's
+/// additions outlast their events: `counters_lost` holds the sum of those overwritten, by `TraceName`, and is empty
+/// until the ring is full.
 struct ThreadRing {
     thread: u8,
     event_capacity: usize,
     events: Vec<Event>,
     events_written: u64,
+    counters_lost: Vec<u64>,
     text_capacity: usize,
     text: Vec<u8>,
     text_written: u64,
@@ -574,12 +579,14 @@ impl ThreadRing {
             event_capacity,
             events: Vec::new(),
             events_written: 0,
+            counters_lost: Vec::new(),
             text_capacity,
             text: Vec::new(),
             text_written: 0,
             open_spans: Vec::new(),
         };
         ring.events.try_reserve_exact(event_capacity).ok()?;
+        ring.counters_lost.try_reserve_exact(LOST_COUNTER_CAPACITY).ok()?;
         ring.text.try_reserve_exact(text_capacity).ok()?;
         ring.open_spans.try_reserve_exact(OPEN_SPAN_CAPACITY).ok()?;
         Some(ring)
@@ -609,9 +616,24 @@ impl ThreadRing {
             self.events.push(event);
         } else {
             let slot = (self.events_written % self.event_capacity as u64) as usize;
-            self.events[slot] = event;
+            let lost = std::mem::replace(&mut self.events[slot], event);
+            if lost.kind == EventKind::Counter {
+                self.counter_lost_add(&lost);
+            }
         }
         self.events_written += 1;
+    }
+
+    fn counter_lost_add(&mut self, lost: &Event) {
+        let index = lost.name.0 as usize;
+        if self.counters_lost.len() <= index {
+            self.counters_lost.resize(index + 1, 0);
+        }
+        self.counters_lost[index] = self.counters_lost[index].wrapping_add(lost.arguments[0]);
+    }
+
+    fn events_lost(&self) -> u64 {
+        self.events_written - self.events.len() as u64
     }
 
     /// Appends the last `count` kept events to `events`, oldest first.
@@ -687,6 +709,32 @@ pub struct Trace {
     names: Vec<&'static str>,
     texts: Vec<TextRing>,
     threads_without_ring: usize,
+    pub events_lost: u64,
+    counters_lost: Vec<u64>,
+}
+
+/// What the rings of a session overwrote.
+#[derive(Default)]
+struct EventsLost {
+    count: u64,
+    counters: Vec<u64>,
+}
+
+impl EventsLost {
+    fn sum(rings: &[SharedRing], patience: LockPatience) -> Self {
+        let mut lost = Self::default();
+        for ring in rings {
+            let Some(ring) = patience.lock(ring) else { continue };
+            lost.count += ring.events_lost();
+            if lost.counters.len() < ring.counters_lost.len() {
+                lost.counters.resize(ring.counters_lost.len(), 0);
+            }
+            for (total, added) in lost.counters.iter_mut().zip(&ring.counters_lost) {
+                *total = total.wrapping_add(*added);
+            }
+        }
+        lost
+    }
 }
 
 /// The events of `rings`, thread by thread, or the last `limit` of all, merged by time. After each ring only the last
@@ -733,7 +781,7 @@ struct TraceLimit {
 
 impl Trace {
     /// Every thread's events and texts, or the last of them that `limit` allows, merged by time. A thread whose ring
-    /// stays locked past `patience` has none.
+    /// stays locked past `patience` has none. What the rings overwrote is told where no limit leaves events out.
     fn from_rings(shared: &SessionShared, limit: Option<TraceLimit>, patience: LockPatience) -> Self {
         let rings = shared.rings_registered(patience);
         let events = events_collect(&rings, limit.map(|limit| limit.events), patience);
@@ -747,7 +795,15 @@ impl Trace {
         };
         let texts = rings.iter().zip(&ranges).map(text_read).collect();
         let threads_without_ring = patience.lock(&shared.threads_without_ring).map_or(0, |threads| threads.len());
-        Self { events, names: names_snapshot(patience), texts, threads_without_ring }
+        let lost = if limit.is_none() { EventsLost::sum(&rings, patience) } else { EventsLost::default() };
+        Self {
+            events,
+            names: names_snapshot(patience),
+            texts,
+            threads_without_ring,
+            events_lost: lost.count,
+            counters_lost: lost.counters,
+        }
     }
 
     pub fn name(&self, event: &Event) -> &'static str {
@@ -814,8 +870,21 @@ impl Trace {
         value
     }
 
+    /// The `C` events that begin the trace of the process `process`, one for each counter that lost additions with
+    /// their sum, at the time of the oldest event that is left.
+    fn chrome_counters_lost(&self, process: usize) -> impl Iterator<Item = serde_json::Value> {
+        let start_ns = self.events.iter().map(|event| event.timestamp_ns).min().unwrap_or(0);
+        let lost = self.counters_lost.iter().zip(&self.names).filter(|(total, _)| **total > 0);
+        lost.map(move |(total, name)| {
+            let args = serde_json::json!({ "value": total });
+            let ts = start_ns as f64 / 1000.0;
+            serde_json::json!({ "name": name, "ts": ts, "pid": process, "tid": 0, "ph": "C", "args": args })
+        })
+    }
+
     /// Beside each event, a counter's total once it was added, over every thread's additions by time, those of one time
-    /// by thread and then in ring order, which the stable sort keeps; 0 beside any other event.
+    /// by thread and then in ring order, which the stable sort keeps; 0 beside any other event. A total begins with the
+    /// additions that were lost.
     fn counter_totals(&self) -> Vec<u64> {
         let mut order: Vec<usize> =
             (0..self.events.len()).filter(|&index| self.events[index].kind == EventKind::Counter).collect();
@@ -824,7 +893,8 @@ impl Trace {
         let mut totals = vec![0; self.events.len()];
         for index in order {
             let event = &self.events[index];
-            let total = running.entry(event.name.0).or_default();
+            let lost = self.counters_lost.get(event.name.0 as usize).copied().unwrap_or(0);
+            let total = running.entry(event.name.0).or_insert(lost);
             *total = total.wrapping_add(event.arguments[0]);
             totals[index] = *total;
         }
@@ -867,10 +937,12 @@ impl Trace {
 
 /// The Chrome trace format, which Perfetto loads: spans as `B` and `E`, log events as thread instants, counters as `C`
 /// events of their running total in time order, `ts` in microseconds. Each trace is a process, numbered from 1, and
-/// `otherData` names the build and the seed all of them come from, and how many threads had no ring to record in.
+/// `otherData` names the build and the seed all of them come from, how many threads had no ring to record in, and how
+/// many events the full rings lost, whose counters begin with what was lost.
 pub fn traces_chrome_json(traces: &[Trace], build_line: &str, seed: Seed) -> String {
     let mut events: Vec<serde_json::Value> = Vec::with_capacity(traces.iter().map(|trace| trace.events.len()).sum());
     for (index, trace) in traces.iter().enumerate() {
+        events.extend(trace.chrome_counters_lost(index + 1));
         let totals = trace.counter_totals();
         events
             .extend(trace.events.iter().zip(totals).map(|(event, total)| trace.chrome_event(event, index + 1, total)));
@@ -879,6 +951,10 @@ pub fn traces_chrome_json(traces: &[Trace], build_line: &str, seed: Seed) -> Str
     let threads_without_ring: usize = traces.iter().map(|trace| trace.threads_without_ring).sum();
     if threads_without_ring > 0 {
         run["threads_not_recorded"] = threads_without_ring.into();
+    }
+    let events_lost: u64 = traces.iter().map(|trace| trace.events_lost).sum();
+    if events_lost > 0 {
+        run["events_lost"] = events_lost.into();
     }
     serde_json::json!({ "traceEvents": events, "displayTimeUnit": "ns", "otherData": run }).to_string()
 }
@@ -1109,10 +1185,13 @@ mod tests {
     #[test]
     fn ring_never_grows_while_it_records() {
         let mut ring = ring_of(1000, 1000);
-        let places = |ring: &ThreadRing| (ring.events.as_ptr(), ring.text.as_ptr(), ring.open_spans.as_ptr());
+        let places = |ring: &ThreadRing| {
+            (ring.events.as_ptr(), ring.text.as_ptr(), ring.open_spans.as_ptr(), ring.counters_lost.as_ptr())
+        };
         let reserved = places(&ring);
-        for timestamp in 0..2000 {
-            ring.event_push(event_at(timestamp));
+        for name in 0..2000 {
+            let timestamp = u64::from(name);
+            ring.event_push(Event { kind: EventKind::Counter, name: TraceName(name), ..event_at(timestamp) });
             ring.text_push("text");
         }
         for _ in 0..10_000 {
@@ -1120,6 +1199,25 @@ mod tests {
         }
         assert_eq!(places(&ring), reserved);
         assert_eq!((ring.events.len(), ring.text.len()), (1000, 1000));
+    }
+
+    /// A thread that fills its ring keeps the totals of its counters, one whose every event is gone included, and the
+    /// trace says how many events are lost.
+    #[test]
+    fn a_full_ring_keeps_the_totals_and_counts_the_events_it_lost() {
+        let session =
+            session_begin(SessionOptions { clock: Arc::new(ZeroClock), fault_probe: None, log_level: Level::Trace });
+        let thread_id = std::thread::current().id();
+        let ring = Arc::new(Mutex::new(ring_of(4, 4)));
+        lock(&session.shared.rings).push(RegisteredRing { thread_id, ring });
+        let [early, late] = ["trace.unit.lost_early", "trace.unit.lost_late"].map(name_register);
+        counter_record(early, 5);
+        (0..9).for_each(|_| counter_record(late, 2));
+        let trace: serde_json::Value =
+            serde_json::from_str(&session.end().chrome_json("", Seed(0))).expect("the trace is JSON");
+        assert_eq!(chrome_counter_total(&trace, "trace.unit.lost_early"), Some(5));
+        assert_eq!(chrome_counter_total(&trace, "trace.unit.lost_late"), Some(18));
+        assert_eq!(trace["otherData"]["events_lost"], 6);
     }
 
     #[test]

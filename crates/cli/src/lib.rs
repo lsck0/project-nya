@@ -579,6 +579,11 @@ fn invocation_run(
             EXIT_INTERNAL
         }
     };
+    if let Some((path, trace)) = &traced
+        && trace.events_lost > 0
+    {
+        output.error(&format!("nya {name}: {}", trace_lost_message(path, trace.events_lost)));
+    }
     if let Some((path, trace)) = traced
         && let Err(error) =
             platform.files.write(Path::new(path), trace.chrome_json(&context.compiler_version, seed).as_bytes())
@@ -589,6 +594,14 @@ fn invocation_run(
         }
     }
     exit_code
+}
+
+/// What a trace that a full ring left incomplete says of it.
+fn trace_lost_message(path: &str, events_lost: u64) -> String {
+    format!(
+        "the trace {path} lacks its {events_lost} oldest events: a thread keeps its last {}, and each counter is whole",
+        trace::RING_CAPACITY
+    )
 }
 
 /// The `SimulatedExecutor` from `-compiler_seed`, else from the platform's seed on a simulated platform, else a

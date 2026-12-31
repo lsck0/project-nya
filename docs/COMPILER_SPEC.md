@@ -2599,8 +2599,11 @@ The laws that compare a run with another one, or need the whole run, are held by
 `crates/harness/src/trace.rs` records spans into per-thread ring buffers of 32-byte events: timestamp, name id, argument
 and kind. Every query, job, phase and top-level evaluation is a span. The probe macro that injects faults also opens the
 span, so instrumentation costs one call site. `-compiler_trace out/trace.json` writes the Chrome trace format, which
-Perfetto loads, and query execution counts come from the same events. The probe is the first statement of each tracked
-function's body in `database.rs`, so a memo hit records nothing and the counters of R-381 count executions.
+Perfetto loads, and query execution counts come from the same events. A thread keeps its last 1,048,576 events. A trace
+of a run with more says how many are gone, `events_lost` in the file and a line on standard error, and holds each
+counter's whole total, which begins at the time of the oldest event left with what was lost. The probe is the first
+statement of each tracked function's body in `database.rs`, so a memo hit records nothing and the counters of R-381
+count executions.
 
 No `tracing` crate is used. Its per-span field handling costs more than the queries it would measure, and the virtual
 clock must plug in. The build loop's messages and the trace share stable keys, so a trace event names the message it

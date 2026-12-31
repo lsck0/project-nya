@@ -11907,3 +11907,8 @@ Requirement ids point to where the rule lives now.
   `speed` of `physics.nl` as `physics.geometry.Point.speed`, `geometry.Point.speed` and `Point.speed`: so `Point.*`
   lists every attachment. `shapes` is no longer all of `shapes.nl`, which is `shapes.*`. Rejected: any scope left out in
   part, `b.f` for `a.b.f`, which R-340 does not give and `*.f` finds.
+- 2026-12-31, a trace that lost events, decided by the agent, under COMPILER_SPEC, Tracing, and R-378: each thread's
+  ring adds up the counter additions that it overwrites, in one array of 16,384 names reserved with it, so a counter of
+  `-compiler_trace` is whole however long the run was, and the file and standard error say how many events are gone.
+  Rejected: a larger ring, 32 MiB a thread now, which only moves the length at which events go; and writing full rings
+  to the file while the run goes on, whose writes would stand in the times that the trace shows.

@@ -248,9 +248,6 @@ Wrong behaviour of a command:
   which root was taken and why (PROGRAMS-8).
 - [ ] A program under `nya run` never sees a terminal on its output, so colour, prompts and `std/terminal` cannot be
   tried with it, R-336 (HARNESS-6).
-- [ ] `-compiler_trace` loses events without a word once a thread wrote 1,048,576 of them: a check of 225,000 lines on
-  one thread keeps no `parse` event, and counters come out too small. Totals beside the ring, and the number lost in the
-  file and on standard error. A107 (HARNESS-8).
 - [ ] `resolve::r186_return_type_overloads_carry_their_return_type_in_the_stable_symbol` expects one event for each
   write and fails when two arrive as one: join the texts first.
 
