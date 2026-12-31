@@ -12398,7 +12398,13 @@ Requirement ids point to where the rule lives now.
 - 2026-12-31, `scaling.salsa` raised, `captures` from 24,425 to 24,440, `errors` from 16,455 to 16,460, `functions` from
   46,640 to 46,650, `held_generics` from 22,405 to 22,425, `nested_counts` from 80,740 to 80,755, `references` from
   41,470 to 41,510, `renames` from 41,460 to 41,500, `shaders` from 19,560 to 19,680, decided by the agent, under R-378.
-  No item of these axes makes a call more: the rows of all other owners stand or fall, and the difference is under 0.2
-  calls for each item. What rose was not traced; most likely it is the query engine's tables, which hold the prelude's
-  new declarations beside the items and so grow at other counts of them. Rejected: rows that are red with every
-  declaration `language/core` gains.
+  No item makes a call more. What moves is how often salsa's tables of interned values double: they are split into
+  shards, an entry's shard follows from the hash of its key, and the ids in the keys follow from the order of the
+  prelude's declarations. Measured by taking declarations out of `language/core` and running the axes again: without all
+  of the new ones each row is what it was; without the mark `@lang(.char)` alone `shaders` falls by 60 while `captures`
+  rises by 25; without the range operator of `char` `shaders` falls by 20 and `captures` rises by 20; and with the same
+  declarations in another order, `char` moved down the file, `shaders` falls by 80 and `functions` rises by 15. Of five
+  private functions renamed one at a time, one moves `references` and `renames` by 10 and four move no row. callgrind
+  counts 580 growths of `RawTable<salsa::interned::ValueKey>` over the four runs of `shaders` in the one order and 584
+  in the other, and no other caller in the compiler differs. Rejected: an order of the prelude chosen for its rows,
+  which the next declaration undoes, and rows that are red with every declaration `language/core` gains.
