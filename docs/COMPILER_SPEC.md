@@ -38,7 +38,7 @@ Phases, says what each phase closes, and a form of a later phase is a reported e
 | the scheduler | none, an edit asks through the program's files | the project's scheduler with its reverse index and `schedule.asked`, and `salsa.bookkeeping_ns`, P4 |
 | loops over flat arrays | scalar, the outline in blocks of 64 bytes | `crates/frontend/src/blocks.rs`: the refactor of R-378, P0 |
 | gates of memory and threads | the counting allocator, the scaling gate but for LLVM's own calls, stored types, salsa's macros in one file, and `cargo xtask same` | overlap by a meeting point, growth, reservation, cache, the ceilings and the check of `cycle_result` over spans: the refactor of R-378, P0 |
-| TPDE | none, `debug` through LLVM `-O0` everywhere | `debug` on Linux through TPDE, R-294, after its trial, ahead of P4 |
+| TPDE | none, `debug` through LLVM `-O0` everywhere | `debug` on Linux through TPDE, R-294, once it passes its trial, which it failed on 2026-12-31 |
 | `nya doc` | the command's row | `crates/documentation`, P2 |
 | caches on disk | none, objects written under `out/cache/` for the link alone | the machine code cache of R-017, mapped by `memmap2`, P4 |
 | ORC and hot reload | none, `nya run` building ahead of time | ORC under `nya run`, tier-up, the watcher, the agent `std/hot` and `nya watch`, P4 |
@@ -1870,7 +1870,7 @@ each program's C twin a second time with both flags and reports the ratio of the
       TPDE's LLVM-IR backend compiles `debug` ahead of time behind the same `function_code` query, consuming the same
       IR, so one lowering stays, and LLVM `-O0` takes each module TPDE refuses. It becomes the default once its trial
       shows that it builds against the pinned LLVM, gives lines and variables to a debugger, and compiles faster; until
-      then LLVM `-O0` compiles every `debug` build.
+      then LLVM `-O0` compiles every `debug` build. The trial of 2026-12-31 failed on the second, below.
 
 A `b1` value is an `i8` holding 0 or 1, and an `i1` lives only between a compare or an overflow flag and its branch or
 its byte, combined with others on the way by `and`, `or`, `xor` and `select` where a conversion or a range has two ends;
@@ -2012,13 +2012,22 @@ every mode, under ORC and in the interpreter.
 
 The CPU has one lowering through v1, to LLVM IR; SPIR-V is the shader backend. LLVM compiles that IR in every mode and
 on every target, but for `debug` on Linux, which TPDE compiles once its trial passes, R-294. TPDE reads the same LLVM
-IR, so no `Backend` trait is kept for a Cranelift or hand-written debug backend. Its trial, which comes after the memory
-of R-378 and the parallel checks of R-015 and before P4, settles five things: whether it builds against LLVM 23.1.7;
-whether it writes debug information; how a module is told apart that holds what it refuses, block addresses, which the
-trap records use, inline assembly, `musttail`, calling conventions other than C, `half` and vector intrinsics among it;
-whether ORC can load what it writes, since `nya run` compiles `debug` through LLVM's ORC JIT until then; and its speed,
-in lines per second and in the run time of `debug` programs, at most twice that of a C debug build, R-014. It is
-Apache-2.0 with the LLVM exception, and joins Dependencies, pinned by commit and hash, with the trial.
+IR, so no `Backend` trait is kept for a Cranelift or hand-written debug backend. Its trial ran on 2026-12-31, ahead of
+the memory of R-378 and the parallel checks of R-015, over commit `0f48fc63dad71364ad91c10c6de69cd56e7fc6da` of
+`github.com/tpde2/tpde`, and failed, so nothing of TPDE is in the compiler. PROJECT_SPEC, Decisions, has the numbers.
+
+| question | answer |
+| :------- | :----- |
+| does it build against LLVM 23.1.7 | yes, unchanged; 23.1 is the version its authors name first |
+| does it write debug information | no: neither lines nor variables, and it reads none of what the IR holds |
+| how is a module it refuses told apart | by trying: its call returns false. The trap records, by their block addresses and `!associated`, have it refuse 446 of 1,036 modules, which hold 94% of the instructions; without them it refuses 2 |
+| can ORC load what it writes | yes, on `x86_64` |
+| is it faster | not shown for the IR as nya writes it, most of which it refuses; with the addresses of the trap records removed, 9 to 16 times LLVM `-O0` in code generation, and its programs run as fast |
+
+A new trial waits for a TPDE that writes debug information. Its pull request 41, "Add support for debug line info", open
+since 2026-05-15, writes lines and no variables. A new trial then needs trap records that TPDE accepts too, on `aarch64`
+without `udf` as inline assembly. TPDE is Apache-2.0 with the LLVM exception, its encoders `fadec` and `disarm` are
+under the BSD licence of three clauses, and all join Dependencies, pinned by commit and hash, once a trial passes.
 `benches/compile_cold` runs from week 5, P1a's first week, so the trend is visible long before P4.
 
 lld is linked in through the facade's C++ shim in `crates/nya_native`, built by `build.rs` with the `cc` crate, calling
@@ -2703,8 +2712,10 @@ lands and by the arena's counters after that, and clang's over n and 2n distinct
 bound and not ratcheted, since the refactor adds a fixed number of calls by design, a handle and a state for each
 worker, and an exact number would refuse the steps that remove the growth.
 
-The ceiling of a `debug` program against C, 2.0, is reported and fails nothing until TPDE's trial, R-294, has an answer:
-`debug` was measured at 2.58 in instructions on 2026-12-24.
+The ceiling of a `debug` program against C, 2.0 for each program, is reported and fails nothing until the designer
+answers what becomes of the 6 of 19 programs that broke it on 2026-12-31, `TODO.md`, Questions. `debug` was measured at
+2.58 in instructions on 2026-12-24 and at 2.09 on 2026-12-31, and then at 1.57 in run time on a loaded machine, all
+three geometric means.
 
 `cargo xtask same --parent` compares a change with the commit before it, in output, exit codes, dumps, objects and
 interface files, at 1, 8 and 32 threads. Every step of the refactor passes it. It lands before the first step that needs
@@ -2863,9 +2874,9 @@ ended by `SIGALRM`, whose handler writes one fixed line and exits 4.
 The spec budgets are the table under Compile speed, in Toolchain and build. Its frontend and warm rows are fixed budgets
 and its cold debug row a 3 s target with a 6 s gate, R-014. The ceilings of R-014 against C and `clang` are gates of
 `cargo xtask ci full` from the refactor of R-378 on, Gates of memory and threads, that of a `debug` program reported
-alone until TPDE's trial has an answer; the rest are targets. The stage and memory budgets below are targets from P0 and
-gates from P4, where the speed phase's measurements on the corpus confirm or raise them by dated decisions. R-085's
-instance counts are reported from that phase on. Measured 2026-12-22 on a generated corpus with generics (design repo:
+alone, as said there; the rest are targets. The stage and memory budgets below are targets from P0 and gates from P4,
+where the speed phase's measurements on the corpus confirm or raise them by dated decisions. R-085's instance counts are
+reported from that phase on. Measured 2026-12-22 on a generated corpus with generics (design repo:
 `experiments/mini-d/`): 100k lines made 6 535 instances, 444 of generic declarations, and instantiated `language/core` 9
 times in all, since instances intern by declaration and arguments; 830 122 IR instructions, 765 041 bytecode operations,
 7.6 MB of `-O0` objects and a 5.9 MB executable. 1M lines made 65 620 instances, 8.2 M IR instructions, 76 MB of objects
@@ -2873,14 +2884,14 @@ and a 59 MB executable.
 
 Stage budgets, from which the cold debug build lands between 3 and 6 s for a million lines on 8 cores under LLVM `-O0`,
 R-014's 3 s target as the best case and inside its 6 s gate. The goal of one million lines per second lies past them,
-and TPDE, R-294, the memory of R-378 and parallel checks, R-015, are the way there. Of a debug build of 84 100 lines in
-288 ms, 199 ms ran on one thread, measured under load with 32 threads. The refactor is estimated to bring it to 130 to
-190 ms at 8 threads by parallel checks and lowering, its memory to speed up one thread by less than 1.15 times, and to
-save 12,000 to 19,000 of a check's 38,670 instructions a line by doing equal work once, the weakest of the three
-estimates. It does not promise the goal. Measured 2026-12-24 on the reference machine, under load, with checking and
-lowering on one thread: a debug build of 843k generated lines took 2.71 s, 311k lines per second, with a peak of 1.18
-GB. Comparable compilers spend 90 to 98 percent of a debug build in LLVM and the link, so the codegen and link rows
-decide it:
+and the memory of R-378 and parallel checks, R-015, are the way there, with TPDE once it passes its trial, R-294. Of a
+debug build of 84 100 lines in 288 ms, 199 ms ran on one thread, measured under load with 32 threads. The refactor is
+estimated to bring it to 130 to 190 ms at 8 threads by parallel checks and lowering, its memory to speed up one thread
+by less than 1.15 times, and to save 12,000 to 19,000 of a check's 38,670 instructions a line by doing equal work once,
+the weakest of the three estimates. It does not promise the goal. Measured 2026-12-24 on the reference machine, under
+load, with checking and lowering on one thread: a debug build of 843k generated lines took 2.71 s, 311k lines per
+second, with a peak of 1.18 GB. Comparable compilers spend 90 to 98 percent of a debug build in LLVM and the link, so
+the codegen and link rows decide it:
 
 | stage                         | per core               | 100k lines, 1 core | 100k lines, 8 cores | grounding                                        |
 | :---------------------------- | :--------------------- | :----------------- | :------------------ | :----------------------------------------------- |

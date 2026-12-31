@@ -71,9 +71,9 @@ place and its test. Steps 1 to 4 are small changes and make the refactor safe; s
    - `let a := Type.{ ... }` for `let a: Type = .{ ... }`, about 2,550 places, and `defer call();` without a
      block, which `nya format` folds.
    - The test that reads `tests/syntax/exposition.nl`, below.
-5. **Ground of the refactor**, wave 0: the corpus that reaches every function, `salsa.bookkeeping_ns`, the spike of
-   TPDE, circles from the syntax alone, the line budgets under Accepted on 2026-12-26, and the measurement on a quiet
-   machine. Each may change what the waves do, so none is skipped.
+5. **Ground of the refactor**, wave 0: the corpus that reaches every function, `salsa.bookkeeping_ns`, circles from the
+   syntax alone, the line budgets under Accepted on 2026-12-26, and the measurement on a quiet machine. Each may change
+   what the waves do, so none is skipped.
 6. **The refactor**, waves 1 to 6, its nine lanes joined into at most five branches: harness and driver; syntax and
    fold; names and check; constants; lowering and code generation. Interleaving and ThreadSanitizer tests of the pool
    before wave 2 goes on. The quadratic costs of Speed and memory go with the lane that owns the file.
@@ -485,6 +485,9 @@ the phases that are said to stand, 12 of P0 fail, see Bugs, 10 of P1a and 14 of 
 `a_window_opens_through_the_binding_of_sdl` and `r403_a_library_only_a_function_main_never_reaches_calls_costs_nothing`,
 failed in a fresh clone, most likely for want of `cargo xtask archives`: a missing archive is to be told as one.
 
+- [ ] `r014_cold_debug_build_of_1m_lines_on_8_cores_under_6_s` of `tests/determinism.rs`, in its comment at line 962
+  and its message at line 984, says that a first miss of the gate moves `debug` to TPDE. Since TPDE failed its trial on
+  2026-12-31, R-294, it does not. The test is a gate test, so its text changes with a dated decision and a new hash.
 - [ ] P1a: the two `r294_debug_...` on `first_light`, a program that `examples/` does not hold yet, step 8;
   `r346_model_and_generator_read_no_checker`, `r346_model_c_twin_...`, the two `r346_planted_...`,
   `r007_parse_differential_...` and `r004_generated_programs_format_...`, which end with the stubs of the generator and
@@ -644,6 +647,11 @@ forms; 16 operands of a template; 10^7 rows of a `switch`; integers of 65,536 bi
 parentheses, a 50 MB string and 5,000 imports in a row. The whole table with places is in
 `.git/findings-2026-12-26/lsp-memory.md`, 2b.
 
+- [ ] 6 of the 19 programs of `benches/runtime_release` break the ceiling of a `debug` program, 2.0 times the run time
+  of C at `-O0`, R-014, each program for itself. Measured 2026-12-31 on a loaded machine, in brackets C with the same
+  checks for overflow and division: `scan` 3.09 (2.01), `sieve` 2.50 (1.74), `sum` 2.42 (1.73), `bodies` 2.07 (1.65),
+  `sort` 2.06 (1.76), `collatz` 2.05 (1.65). The checked C of `hash` takes 2.33, where nya takes 1.71. The ceiling is
+  reported and fails nothing until the designer answers question 4. First measure them on the quiet reference machine.
 - [ ] About a dozen of these limits stand in no spec: one table in COMPILER_SPEC, and a test that compares it with the
   constants.
 - [ ] The corpus reaches 843 of 2,689 functions, where COMPILER_SPEC says all, so every number of a build on it leaves
@@ -774,8 +782,13 @@ Each settles a question that no reading settles. The first four are cheap and ch
 - [ ] `salsa.bookkeeping_ns`, which the exit criterion is to be read from and which does not exist. A check runs 10.6
   spans for each declaration where the measurement that chose salsa had 3.7 queries. Above 15%, fuse the small queries
   before views are built on them (COMPILER-SPEC-5).
-- [ ] TPDE for `debug`, as a spike, R-294: does it build against LLVM 23.1.7, and what does it refuse? LLVM is 97% of a
-  debug build's CPU by COMPILER_SPEC's own measure, so this answer weighs more than all waves.
+- [ ] A second trial of TPDE, R-294, once it writes debug information. The first, of 2026-12-31, failed on that,
+  PROJECT_SPEC, Decisions. That it compiles faster is unproven too for the IR as nya writes it, of which it refuses 94%
+  of the instructions: its speed was measured with the addresses of the trap records removed. So it also needs records
+  without block addresses and `!associated`, and on `aarch64` a trap that is no inline assembly. What to watch is its
+  pull request 41, `github.com/tpde2/tpde/pull/41`, "Add support for debug line info", open since 2026-05-15: lines and
+  no variables. A maintainer wrote there on 2026-11-18 that they "really want to have something along these lines", with
+  no date.
 - [ ] All circles from the syntax alone, before anything is asked: drops the second database and the order.
 - [ ] One lowering that streams: lower a file, hash it, write its module, drop its IR.
 - [ ] A spike of ORC with `std/hot` over two functions, before P4, which joins four absent parts.
@@ -1871,6 +1884,16 @@ For the designer. Each has a recommendation, and work that does not depend on on
    is; a write through a `mut` capture checks the variable's clause as any write does; the own scope's attachment wins
    over a new one of the prelude, with a warning; a table of the three brackets after a type in the spec; and as they
    are, the options of a scope and of a type, `@c_import` on each function, `b1` beside `b8`.
+3. nya writes no debug information of its own before P10. May `debug` on Linux go through TPDE until then, R-294? As nya
+   writes its IR today, TPDE refuses the modules that hold 94% of the instructions, so it would bring next to nothing.
+   With trap records of another form, code generation was 9 to 16 times as fast, measured with the addresses of the
+   records removed, and that would save at most 30 to 43% of a build's CPU time. Recommended: no, since P10 would take
+   it away again.
+4. Your ceiling of 2.0 times the run time of C for a `debug` program, R-014, stands for each program, and 6 of the 19 of
+   `benches/runtime_release` break it: `scan` 3.09, `sieve` 2.50, `sum` 2.42, `bodies` 2.07, `sort` 2.06 and `collatz`
+   2.05, measured on 2026-12-31 on a loaded machine. `scan` may not be able to meet it, since C with the same checks
+   takes 2.01. May the six stay reported without failing the gate until they are fixed? Recommended: yes, each named
+   with its measured value, which may only fall, while every other program is held at 2.0.
 
 ## Last stop
 
