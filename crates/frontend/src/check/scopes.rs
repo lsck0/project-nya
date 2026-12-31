@@ -988,7 +988,7 @@ fn types_held_by(db: Db<'_>, constant: Declaration, mut written_in: usize) -> Ve
 /// Every declaration of the program that a declaration names in its signature, a constant's value, a tag's or a
 /// function's body, each once: all that its check may read, and some it does not, as a type behind a pointer. A constant
 /// or a function that its body declares, a literal among them, is one of these where it stands, and what that names is
-/// its own.
+/// its own. An import that sets parameters names what is evaluated of the scope line.
 fn declaration_names(db: Db<'_>, declaration: Declaration) -> Vec<Use> {
     let syntax = queries::declaration_syntax(db, declaration).filter(|syntax| syntax.fault == SyntaxFault::None);
     let Some(syntax) = syntax else { return Vec::new() };
@@ -1000,7 +1000,13 @@ fn declaration_names(db: Db<'_>, declaration: Declaration) -> Vec<Use> {
     } else {
         return Vec::new();
     };
-    names_within(db, declaration, &view, open)
+    let mut named = names_within(db, declaration, &view, open);
+    for (need, span) in scope_line_uses(db, declaration, &view) {
+        if named.iter().all(|&(known, _)| known != need) {
+            named.push((need, Span { file: declaration_file_id(declaration), ..span }));
+        }
+    }
+    named
 }
 
 /// `declaration_names`' of the entries of a function's `requires` that a call evaluates, R-084.
@@ -1817,6 +1823,8 @@ fn cycles_of(db: Db<'_>, graph: &NeedsGraph) -> Cycles {
         let step = |(index, place): (u32, u32)| (graph.declarations[index as usize], place);
         let mut ways: Vec<Vec<Step>> = Vec::new();
         let mut reported = vec![start];
+        let uses = if holds_parameters { declaration_uses(db, graph.declarations[start as usize]) } else { Vec::new() };
+        let mut import_told: Option<Span> = None;
         for way in graph.ways_back(start, &knot) {
             let steps: Vec<Step> = way.iter().copied().map(step).collect();
             let through_type = way.iter().zip(&steps).filter(|&(_, &step)| needs_by_declared_type(db, step));
@@ -1824,7 +1832,12 @@ fn cycles_of(db: Db<'_>, graph: &NeedsGraph) -> Cycles {
             // A type in error has no length, whatever else in it leads back to it.
             let is_told = !ways.is_empty() && in_error.iter().any(|index| reported.contains(index));
             reported.extend(in_error);
-            if !is_told {
+            // `s.v` through an import that is on a cycle itself is one mistake, told at `s`.
+            let first_use = steps.first().and_then(|&(_, place)| uses.get(place as usize));
+            let is_behind_import =
+                first_use.is_some_and(|(_, span)| import_told.is_some_and(|import| import.end + 1 == span.start));
+            import_told = first_use.filter(|&&(need, _)| holds_arguments(db, need)).map(|&(_, span)| span);
+            if !is_told && !is_behind_import {
                 ways.push(steps);
             }
         }

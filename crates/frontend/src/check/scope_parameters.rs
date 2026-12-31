@@ -1157,6 +1157,13 @@ pub(crate) fn has_every_parameter(db: Db<'_>, file: SourceFile) -> bool {
     file.is_instance() || queries::scope_head(db, file).is_none_or(|head| head.has_every_default())
 }
 
+/// Whether `endless_diagnostics` has the error of an import, whatever its arguments come to on the way.
+pub(crate) fn is_import_endless(db: Db<'_>, import: Declaration) -> bool {
+    let written = import.written(db);
+    queries::program_scopes(db).endless.iter().any(|endless| endless.import == written)
+        || imports_circled(db).contains(&written)
+}
+
 /// The errors of a file's imports of a scope that has no end of arguments, and of those that give what they need again
 /// under other arguments, R-198.
 pub(crate) fn endless_diagnostics(db: Db<'_>, file: SourceFile) -> Vec<DeclarationError> {

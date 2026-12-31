@@ -3686,7 +3686,8 @@ impl Database {
         found.into_iter().map(|found| found.reported_by(self, file.written(self))).collect()
     }
 
-    /// The failures of the arguments that the file's imports give, each a constant that no body names.
+    /// The failures of the arguments that the file's imports give, each a constant that no body names. One without an end
+    /// has that error alone.
     fn arguments_failed(&self, file: SourceFile) -> Vec<interpret::FileDiagnostic> {
         if !file_summary(self, file).gives_arguments {
             return Vec::new();
@@ -3698,6 +3699,9 @@ impl Database {
             }
             let kept = self.answer_ask(|| query_read(|| import_instance_or_phase(self, import)));
             let Some(instance) = kept else { continue };
+            if instance.failed.is_empty() || check::is_import_endless(self, import) {
+                continue;
+            }
             for &constant in &instance.failed {
                 let evaluation = constant_count_value(self, constant);
                 let Err(failure) = &evaluation.outcome else { continue };

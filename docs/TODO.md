@@ -931,13 +931,6 @@ Left of the scope parameters, R-229, all small:
 - [ ] `parameter_set_by` and `item_parameter`, `check/scope_parameters.rs`, search the literal's names once for each
   argument, and `import_prefix_build` copies the arguments before it once for each parameter whose type names another:
   a scope line of many parameters costs their square.
-- [ ] One mistake is two errors in three programs whose scopes need themselves: a default that needs its own parameter
-  through an import, `scope ring(n: u64 = s.v); const s := scope "ring"(.{ n = 4 }); pub const v: u64 = n;`, gives two
-  N0041; growth by `n = n * 2` gives N0050 and, once the number overflows, N0048; and a macro that calls itself through
-  an import that grows gives N0050 and N0004.
-- [ ] A default that needs its own import only through a branch nothing takes, `scope ring(n: u64 = if true { 3 } else {
-  s.v }); const s := scope "ring"(.{ n = 4 });`, is refused, as R-229 says, but the error is "`s` needs itself to be
-  computed" without the steps of R-198.
 - [ ] An edit that makes a circle may leave `nya lsp` with other errors of it than `nya check` gives, or without an
   N0009, N0030 or N0050 beside it, and further edits need not mend it, against R-081: 19 of 3000 random sessions of six
   edits over files with parameters. In circles without parameters none of 6000 had one, where the compiler before scope

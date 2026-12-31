@@ -738,6 +738,23 @@ pub const w: u64 = if n == 0 {{ 1 }} else {{ next.w }};
     assert_eq!(errors_of(&[("left.nl", &left), ("right.nl", &right), ("main.nl", main)]), [through_both]);
 }
 
+/// One mistake is one error, R-142: a default that needs its own parameter through an import, which has an argument for
+/// it, and growth that overflows before it meets a bound.
+#[test]
+fn a_scope_that_needs_itself_is_one_error_with_its_steps() {
+    let main = "const ring := scope \"ring\";\n";
+    let circle = "`n` needs itself to be computed: `n` needs `s`, `s` needs `n`";
+    for default in ["s.v", "if true { 3 } else { s.v }"] {
+        let ring = format!(
+            "scope ring(n: u64 = {default});\nconst s := scope \"ring\"(.{{ n = 4 }});\npub const v: u64 = n;\n"
+        );
+        assert_eq!(errors(&ring, main), [format!("ring.nl:1: {circle}")], "{default}");
+    }
+    let doubled = "scope ring(n: u64 = 1);\nconst s := scope \"ring\"(.{ n = n * 2 });\npub const v: u64 = s.v;\n";
+    let endless = "ring.nl:2: what this import gives needs the import again under other arguments";
+    assert_eq!(errors(doubled, "const ring := scope \"ring\"(.{ n = 3 });\n"), [endless]);
+}
+
 const SINGLE: &str = "scope ring(slots: u64 = 8);\n@single\n\npub const total: u64 = slots;\n";
 const SINGLE_MESSAGE: &str = "`ring` is `@single`, and this import gives it a second set of arguments";
 

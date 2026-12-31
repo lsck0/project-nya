@@ -12080,3 +12080,8 @@ Requirement ids point to where the rule lives now.
   the second import led to a scope that the first had made. `program_scopes` follows such an import again by itself, in
   a program with more than 256 sets of arguments for one file only. Its error, N0050, names the bound that was met.
   Rejected: a count for each written import in the one walk, which would follow every shared scope once for each.
+- 2026-12-31, one mistake of a scope that needs itself is one error, decided by the agent, under R-142 and R-198.
+  `scope ring(n: u64 = s.v)` with `const s := scope "ring"(.{ n = 4 });` has the N0041 at `s` and none more at `v`,
+  with its steps also where only a branch that nothing takes leads there. Growth by `n = n * 2` has its N0050 and no
+  N0048 of the number that overflows on the way. A macro that calls itself through an import that grows keeps two
+  errors, an N0050 and an N0041: each stays when the other is mended.
