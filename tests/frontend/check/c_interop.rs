@@ -228,6 +228,21 @@ drawing.line_print(\"%Lf\", held.value);";
     }
 }
 
+/// The error of an operator over a `c_longdouble` says once that C has to convert it.
+#[test]
+fn an_operator_on_a_c_longdouble_says_that_c_converts_it() {
+    for operation in ["zero + zero", "zero * 2.0", "-zero", "zero == zero", "zero < zero"] {
+        let source = format!(
+            "scope main;\n\nconst meta := scope \"std/meta\";\n\nconst main := fn() {{\n    let zero := \
+             meta.zero(c_longdouble);\n    let result := {operation};\n}};\n"
+        );
+        let (_, _, diagnostics) = check_run(&platform_with_std(Seed(0)), source.as_bytes());
+        assert_eq!(codes_and_lines(&diagnostics), found("N0015", 7), "{operation}");
+        let told = format!("{diagnostics:?}").matches("a C function has to convert it").count();
+        assert_eq!(told, 1, "{operation}: {diagnostics:?}");
+    }
+}
+
 #[test]
 fn a_c_union_is_read_by_a_members_type_alone() {
     for (statement, code) in [

@@ -250,6 +250,14 @@ impl SignatureReader<'_> {
     }
 }
 
+/// The error of an operator over `operands`, with what a program does instead where one is a `c_longdouble`.
+pub(super) fn long_double_help(db: Db<'_>, error: Diagnostic, operands: &[Type]) -> Diagnostic {
+    if !operands.iter().any(|&operand| is_long_double(db, operand)) {
+        return error;
+    }
+    error.with_help("nya has no number of `long double`'s format: a C function has to convert it, to a `c_double`")
+}
+
 /// Whether `written` is C's `long double`, `c_longdouble`, R-304.
 pub(super) fn is_long_double(db: Db<'_>, written: Type) -> bool {
     let holds_storage = |named: &Declaration| {

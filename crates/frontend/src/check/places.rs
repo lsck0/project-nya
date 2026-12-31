@@ -1,6 +1,7 @@
 //! Places and structs: a member of a value or an import, an index, and the place an expression names, which it reads,
 //! writes or points to, R-047, R-113, R-278. The item "structs and places" of P1a is this file's.
 
+use super::c_interop::long_double_help;
 use super::calls::Receiver;
 use super::candidates::WaitingCall;
 use super::generics::{Members, members_of, parameter_field};
@@ -804,7 +805,9 @@ impl BodyChecker<'_> {
             return self.value_waits(phase);
         }
         let message = format!("no operator `{symbol}` takes `{}`", self.name(written));
-        self.error(Code::OperatorUnknown, message, self.view.token_span(operator), "this operator");
+        let span = self.view.token_span(operator);
+        let error = Diagnostic::error(Code::OperatorUnknown, message).with_primary(span, "this operator");
+        self.body.diagnostics.push(long_double_help(self.db, error, &[written]));
         self.error_expression()
     }
 

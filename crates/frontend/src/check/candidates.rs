@@ -11,6 +11,7 @@ use std::sync::Arc;
 
 use harness::intern::NameId;
 
+use super::c_interop::long_double_help;
 use super::calls::{CallArguments, Candidate, Receiver, ReceiverTaken};
 use super::clauses::{Missed, open_requirement_missed, requirement_missed};
 use super::generics::{Members, function_substitute, is_parameter_around, members_of, pattern_name};
@@ -896,6 +897,9 @@ impl BodyChecker<'_> {
             ),
         };
         let mut error = Diagnostic::error(code, message).with_primary(checked.site.span, label);
+        if code == Code::OperatorUnknown {
+            error = given.iter().fold(error, |error, operand| long_double_help(self.db, error, operand));
+        }
         for (index, candidate) in checked.candidates.iter().enumerate() {
             if Some(candidate.declaration.file(self.db)) != core && !self.is_brought_by_literal(checked, index, given) {
                 error = self.candidate_named(error, candidate);

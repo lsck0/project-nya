@@ -1,6 +1,7 @@
 //! Literals, conversions and operator chains, R-261, R-310, R-044, R-269. The item "integers, conversions and traps" of
 //! P1a is this file's.
 
+use super::c_interop::{is_long_double, long_double_help};
 use super::folding::NotFolded;
 use super::names::Found;
 use super::open_values::{OpenPart, is_number};
@@ -1096,6 +1097,7 @@ impl<'checker> BodyChecker<'checker> {
                 if left_type.is_optional_pointer(self.db) || right_type.is_optional_pointer(self.db) {
                     error = error.with_help("test a pointer that may be absent by pattern, `case .none`");
                 }
+                let error = long_double_help(self.db, error, &[left_type, right_type]);
                 self.body.diagnostics.push(error);
                 self.error_expression()
             }
@@ -1112,6 +1114,10 @@ impl<'checker> BodyChecker<'checker> {
     fn comparison_phase(&self, symbol: &str, left: Type, right: Type) -> Option<&'static str> {
         let is_equality = matches!(symbol, "==" | "!=");
         if !is_equality && !matches!(symbol, "<" | "<=" | ">" | ">=") {
+            return None;
+        }
+        // C's `long double` never has one, R-304: its bytes compare no numbers.
+        if is_long_double(self.db, left) || is_long_double(self.db, right) {
             return None;
         }
         let string = queries::language_item(self.db, "string");
