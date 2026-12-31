@@ -1,6 +1,8 @@
 //! Every control form in every place an expression stands, R-061, with what each program gives: `FORMS` are the forms,
 //! `PLACES` the places, and `form_program` writes one form into all its places. Each has its meaning beside it as a
-//! function in Rust, so the interpreter and the compiled program are held to a third reading, never to each other alone.
+//! function in Rust, so the interpreter and the compiled program are held to a third reading, never to each other
+//! alone. `UNTYPED_FORMS` and `TYPED_PLACES` do the same where only the place says the type, and `FORMS_WITHOUT_RESULT`
+//! are the forms that no program here can run, for the parsers and the formatter alone.
 
 use std::fmt::Write;
 
@@ -58,6 +60,30 @@ pub const FORMS: &[Form] = &[
     form_leaving("switch_return", "switch n { case 0: 4; case 1: return 6; case _: n; }", |n| {
         if n == 1 { Err(6) } else { Ok([4, 6, 2][n as usize]) }
     }),
+];
+
+/// A form that gives no `s32`, or that a later phase of the Plan checks, over the parameter `n`. A statement of one
+/// that `ends_statement` needs no `;`, R-027.
+pub struct FormWithoutResult {
+    pub name: &'static str,
+    pub text: &'static str,
+    pub ends_statement: bool,
+}
+
+const fn form_without_result(name: &'static str, text: &'static str, ends_statement: bool) -> FormWithoutResult {
+    FormWithoutResult { name, text, ends_statement }
+}
+
+pub const FORMS_WITHOUT_RESULT: &[FormWithoutResult] = &[
+    form_without_result("loop", "loop { break; }", true),
+    form_without_result("while", "while n < 0 { exit(1); }", true),
+    form_without_result("for", "for i in 0..n { second(i, n); }", true),
+    form_without_result("unroll_for", "unroll for i in 0..2 { second(i, n); }", true),
+    form_without_result("with", "with context.clock = n { n }", true),
+    form_without_result("tail", "tail second(n, n)", false),
+    form_without_result("asm", "asm(.x86_64)[out low: s32 = eax] { \"rdtsc\" }", true),
+    form_without_result("marked_block", "@trace(\"a\") { n }", true),
+    form_without_result("quote", "quote { n }", false),
 ];
 
 const fn form_place(
@@ -169,19 +195,161 @@ pub fn form_places(form: &Form) -> impl Iterator<Item = &'static FormPlace> {
     PLACES.iter().filter(|place| !(place.defers && form.leaves))
 }
 
+/// A program with a form in every place, for a parser and the formatter to read.
+pub fn form_without_result_program(form: &FormWithoutResult) -> String {
+    let mut source = DECLARATIONS.to_owned();
+    for place in PLACES {
+        let is_statement = place.defers || place.name == "statement";
+        let end = if is_statement && !form.ends_statement { ";" } else { "" };
+        let body = place.text.replace('@', &format!("{}{end}", form.text));
+        write!(source, "\nconst in_{} := fn(n: s32) -> s32 {{\n    {body}\n}};\n", place.name)
+            .expect("a `String` takes text");
+    }
+    source
+}
+
+/// What an untyped form or a place of a type comes to, wide enough for every type of `TYPES`.
+pub type WideOutcome = Result<i64, i64>;
+
+/// A form all of whose values are literals, so that its place says its type, R-061, R-261. A `#` stands behind each
+/// literal, for the `.0` of a float's, and one that `is_wide` needs 64 bits.
+pub struct UntypedForm {
+    pub name: &'static str,
+    pub text: &'static str,
+    pub outcome: fn(n: i32) -> WideOutcome,
+    pub is_wide: bool,
+}
+
+const fn untyped_form(name: &'static str, text: &'static str, outcome: fn(i32) -> WideOutcome) -> UntypedForm {
+    UntypedForm { name, text, outcome, is_wide: false }
+}
+
+const WIDE_VALUE: i64 = 5_000_000_000;
+
+pub const UNTYPED_FORMS: &[UntypedForm] = &[
+    untyped_form("block", "{ 7# }", |_| Ok(7)),
+    untyped_form("capture_block", "[n] { 7# }", |_| Ok(7)),
+    untyped_form("labelled_block", "block:out { if n == 1 { break out 5#; } 7# }", |n| Ok(if n == 1 { 5 } else { 7 })),
+    untyped_form("block_around_loop", "block:out { loop { break out 4#; } }", |_| Ok(4)),
+    untyped_form("if_else", "if n == 0 { 5# } else { 2# }", |n| Ok(if n == 0 { 5 } else { 2 })),
+    untyped_form("else_if", "if n == 0 { 4# } else if n == 1 { 6# } else { 2# }", |n| Ok([4, 6, 2][n as usize])),
+    untyped_form("if_let", "if let .some(a) := found(n) { 7# } else { 9# }", |n| {
+        Ok(if found(n).is_some() { 7 } else { 9 })
+    }),
+    untyped_form("switch", "switch n { case 0: 4#; case 1: { 6# }; case _: 2#; }", |n| Ok([4, 6, 2][n as usize])),
+    untyped_form("nested", "{ if n == 0 { { 4# } } else { switch n { case _: 7#; } } }", |n| {
+        Ok(if n == 0 { 4 } else { 7 })
+    }),
+    untyped_form("if_return", "if n == 1 { return 7#; } else { 2# }", |n| if n == 1 { Err(7) } else { Ok(2) }),
+    UntypedForm { name: "wide", text: "{ 5_000_000_000# }", outcome: |_| Ok(WIDE_VALUE), is_wide: true },
+];
+
+/// A type that a place wants; `literal_end` stands behind the digits of its literals, and one that `is_wide` has 64
+/// bits.
+pub struct PlaceType {
+    pub name: &'static str,
+    pub literal_end: &'static str,
+    pub is_wide: bool,
+}
+
+pub const TYPES: &[PlaceType] = &[
+    PlaceType { name: "s32", literal_end: "", is_wide: false },
+    PlaceType { name: "u8", literal_end: "", is_wide: false },
+    PlaceType { name: "u64", literal_end: "", is_wide: true },
+    PlaceType { name: "s64", literal_end: "", is_wide: true },
+    PlaceType { name: "f32", literal_end: ".0", is_wide: false },
+];
+
+/// Statements that end in a `return` of a `$`, the type that the place wants, with the form at the `@` and a `#`
+/// behind each literal of that type.
+pub struct TypedPlace {
+    pub name: &'static str,
+    pub text: &'static str,
+    pub outcome: fn(form: i64) -> i64,
+}
+
+const fn typed_place(name: &'static str, text: &'static str, outcome: fn(i64) -> i64) -> TypedPlace {
+    TypedPlace { name, text, outcome }
+}
+
+pub const TYPED_PLACES: &[TypedPlace] = &[
+    typed_place("let", "let v: $ = @;\n    return v;", |form| form),
+    typed_place("let_wrapped", "let v: ?$ = @;\n    return if let .some(x) := v { x } else { 0# };", |form| form),
+    typed_place("return", "return @;", |form| form),
+    typed_place("argument", "return typed(@);", |form| form),
+    typed_place("field", "let p := Typed.{ value = @ };\n    return p.value;", |form| form),
+    typed_place("element", "let a := $[2].{ @, 1# };\n    return a[0];", |form| form),
+    typed_place("tuple", "let t: ($, $) = (1#, @);\n    return t.1;", |form| form),
+    typed_place("assignment", "let mut v: $ = 0#;\n    v = @;\n    return v;", |form| form),
+    typed_place("compound_assignment", "let mut v: $ = 1#;\n    v += @;\n    return v;", |form| form + 1),
+    typed_place("behind_literal", "let v: $ = 3# + @;\n    return v;", |form| 3 + form),
+    typed_place("behind_literals", "return 3# * 2# + @;", |form| 6 + form),
+    typed_place("before_literal", "return (@) + 3#;", |form| form + 3),
+    typed_place("between_forms", "return (@) + @;", |form| form + form),
+    typed_place("behind_value", "let y: $ = 7#;\n    return y + @;", |form| 7 + form),
+    typed_place("before_value", "let y: $ = 2#;\n    return (@) * y;", |form| form * 2),
+    typed_place("compared", "let y: $ = 7#;\n    return if y == (@) { 1# } else { 0# };", |form| i64::from(form == 7)),
+    typed_place(
+        "compared_before",
+        "let y: $ = 4#;\n    let t := (@) > y;\n    return if t { 1# } else { 0# };",
+        |form| i64::from(form > 4),
+    ),
+    typed_place("branch", "return 1# + if n > 5 { typed(2#) } else { @ };", |form| 1 + form),
+];
+
+/// The forms whose values fit `place_type`.
+pub fn untyped_forms(place_type: &PlaceType) -> impl Iterator<Item = &'static UntypedForm> {
+    UNTYPED_FORMS.iter().filter(|form| place_type.is_wide || !form.is_wide)
+}
+
+/// A program as `form_program` writes one, with an untyped form in the places of one type.
+pub fn untyped_form_program(form: &UntypedForm, place_type: &PlaceType) -> String {
+    let functions = TYPED_PLACES.iter().map(|place| {
+        let outcome = move |argument| (form.outcome)(argument).map_or_else(|returned| returned, place.outcome);
+        FormFunction { name: place.name, body: place.text.replace('@', form.text), outcome }
+    });
+    let typed =
+        "\nconst Typed := struct {\n    value: $;\n};\n\nconst typed := fn(value: $) -> $ {\n    return value;\n};\n";
+    let source = format!("{DECLARATIONS}{}", typed.replace('$', place_type.name));
+    functions_program(source, functions, place_type)
+}
+
+/// A function of a program and what it gives for an argument.
+struct FormFunction<Outcome> {
+    name: &'static str,
+    body: String,
+    outcome: Outcome,
+}
+
 /// A program with a function for each of the form's places. It exits with 0 when each gives its outcome for each of
 /// `ARGUMENTS` in a compile-time run and in the built program, and otherwise with the place's index, from 1.
 pub fn form_program(form: &Form) -> String {
-    let mut source = DECLARATIONS.to_owned();
+    let functions = form_places(form).map(|place| {
+        let outcome = |argument| {
+            let given = (place.outcome)(argument, &|| (form.outcome)(argument));
+            i64::from(given.unwrap_or_else(|returned| returned))
+        };
+        FormFunction { name: place.name, body: place.text.replace('@', form.text), outcome }
+    });
+    functions_program(DECLARATIONS.to_owned(), functions, &TYPES[0])
+}
+
+fn functions_program<Functions, Outcome>(mut source: String, functions: Functions, place_type: &PlaceType) -> String
+where
+    Functions: Iterator<Item = FormFunction<Outcome>>,
+    Outcome: Fn(i32) -> i64,
+{
+    let PlaceType { name: type_name, literal_end, .. } = place_type;
     let mut checks = String::new();
-    for (index, place) in form_places(form).enumerate() {
-        let (name, body) = (place.name, place.text.replace('@', form.text));
-        write!(source, "\nconst in_{name} := fn(n: s32) -> s32 {{\n    {body}\n}};\n").expect("a `String` takes text");
+    for (index, function) in functions.enumerate() {
+        let (name, body) = (function.name, function.body.replace('$', type_name).replace('#', literal_end));
+        write!(source, "\nconst in_{name} := fn(n: s32) -> {type_name} {{\n    {body}\n}};\n")
+            .expect("a `String` takes text");
         for argument in ARGUMENTS {
-            let given = (place.outcome)(argument, &|| (form.outcome)(argument)).unwrap_or_else(|returned| returned);
+            let given = format!("{}{literal_end}", (function.outcome)(argument));
             let call = format!("in_{name}({argument})");
             let evaluated = format!("AT_{index}_{argument}");
-            writeln!(source, "const {evaluated}: s32 = {call};").expect("a `String` takes text");
+            writeln!(source, "const {evaluated}: {type_name} = {call};").expect("a `String` takes text");
             let code = index + 1;
             writeln!(checks, "    if {evaluated} != {given} or {call} != {given}: exit({code});")
                 .expect("a `String` takes text");
@@ -194,7 +362,7 @@ pub fn form_program(form: &Form) -> String {
 const HOLES_FILLED: usize = 6;
 
 /// A file with one statement of forms in one another and behind operators, right ones and such as only parentheses
-/// make clear, for the two parsers of R-007 to agree on.
+/// make clear, for the two parsers of R-007 to agree on. A `%` stands for the `@` of a mark, since an `@` is a hole.
 pub fn statement_nested_generate(random: &mut Random) -> String {
     const STATEMENTS: &[&str] = &[
         "let v := @;",
@@ -202,6 +370,11 @@ pub fn statement_nested_generate(random: &mut Random) -> String {
         "return @;",
         "go(@, @);",
         "if @ { @ } else { @ }",
+        "if @\n    { @ }",
+        "if @ // {\n    { @ } else { @ }",
+        "for x in @\n    { go(); }",
+        "switch @\n    { case _: @; }",
+        "let v := @\n    + @;",
         "if @: return @;",
         "if let v := @ { go(); }",
         "while @ { go(); }",
@@ -224,6 +397,10 @@ pub fn statement_nested_generate(random: &mut Random) -> String {
         "[v] { @ }",
         "block:out { break out @; }",
         "loop { @ }",
+        "quote { @ }",
+        "%trace(\"a\") { @ }",
+        "with v = @ { @ }",
+        "unroll for v in @ { @ }",
         "if @ { @ } else { @ }",
         "if let .some(v) := @ { @ } else if @ { @ } else { @ }",
         "switch @ { case v if @: @; case _: @; }",
@@ -238,5 +415,5 @@ pub fn statement_nested_generate(random: &mut Random) -> String {
         let start = holes[random.below(holes.len() as u64) as usize];
         statement.replace_range(start..=start, draw(random, OPERANDS));
     }
-    format!("scope main;\n\nconst main := fn() {{\n    {}\n}};\n", statement.replace('@', "a"))
+    format!("scope main;\n\nconst main := fn() {{\n    {}\n}};\n", statement.replace('@', "a").replace('%', "@"))
 }

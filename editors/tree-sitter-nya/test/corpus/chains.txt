@@ -372,6 +372,8 @@ scope t;
 const a := 1 + if b { c } else { d };
 const e := not switch b { case _: c; };
 const f := b - { c };
+const g := b - @trace("c") { d };
+const h := b - quote { c };
 
 --------------------------------------------------------------------------------
 
@@ -405,4 +407,24 @@ const f := b - { c };
       (identifier)
       (operator)
       (block
-        (identifier)))))
+        (identifier))))
+  (const_declaration
+    (identifier)
+    (operator_chain
+      (identifier)
+      (operator)
+      (marked_block
+        (mark
+          (identifier)
+          (arguments
+            (string)))
+        (block
+          (identifier)))))
+  (const_declaration
+    (identifier)
+    (operator_chain
+      (identifier)
+      (operator)
+      (quote_expression
+        (block
+          (identifier))))))

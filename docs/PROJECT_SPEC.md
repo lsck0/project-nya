@@ -12455,24 +12455,37 @@ Requirement ids point to where the rule lives now.
 - 2026-12-31, every control form is an expression in every place, by the designer's order of 2026-12-26, "Everything is
   properly an expression and treated well: `if`, `switch`, blocks, `loop` and the other control forms give a value where
   a value is wanted, in any place an expression may stand". How, decided by the agent, under R-061, R-257 and R-270. The
-  audit ran 12 forms in 38 places through a compile-time run, a `debug` and a `release` build and `nya format`: the
-  values, the order of operands, the defers and the labels were right everywhere, and what was missing was the parser's,
-  a form behind an operator, `1 + if c { a } else { b }`. It stands there now as the last operand of its chain. Going on
-  behind its last `}` takes parentheses, and so does a form in the head of another, since a reader could not tell whose
-  block the next one is; each is an error whose fix writes them. A whole scrutinee and a whole condition of a guard stay
-  as decided on 2026-12-30. The table of forms and places is `crates/fuzz/src/control_forms.rs`, which the tests of both
-  parsers, the formatter, the compile-time run and both builds read. In `tests/fuzz/grammar.rs`, `xs.map(fn(p) p + if a
-  { b });` moves from the programs both parsers refuse to those they accept, and `if switch a { case _: { b }; } { c }`
-  the other way: it parsed, but no form `(if _)` made it a program. Rejected: a chain that goes on behind a block, `if c
-  { a } else { b } + 1`, which as a statement would read otherwise than as a value; reading a form in a head up to where
-  it still fits, a guess the reader would have to repeat.
+  audit ran 12 forms of the type `s32` in 38 places through a compile-time run, a `debug` and a `release` build and `nya
+  format`: the values, the order of operands, the defers and the labels were right everywhere, and what was missing was
+  the parser's, a form behind an operator, `1 + if c { a } else { b }`. It stands there now as the last operand of its
+  chain. Going on behind its last `}` takes parentheses, on a later line too, and so does a form in the head of another,
+  since a reader could not tell whose block the next one is; each is an error whose fix writes them. A whole scrutinee
+  and a whole condition of a guard stay as decided on 2026-12-30. The table of forms and places is
+  `crates/fuzz/src/control_forms.rs`, which the tests of both parsers, the formatter, the compile-time run and both
+  builds read. Beside those 12 forms it holds the nine that give no `s32` or that a later phase checks, `loop`, `while`,
+  `for`, `unroll for`, `with`, `tail`, `asm`, a marked block and `quote`, for the parsers and the formatter, and the
+  table above R-050 names each. A test reads which forms the parser opens, by trying each reserved word, and which the
+  grammar lists, and wants each in the table. The value of a `with` is its block's, built before the field is restored,
+  as a block's is before its defers run, R-056. A third part of the table holds forms of literals in places that want
+  `s32`, `u8`, `u64`, `s64` and `f32`, R-261. In `tests/fuzz/grammar.rs`, `xs.map(fn(p) p + if a { b });` moves from the
+  programs both parsers refuse to those they accept, and `if switch a { case _: { b }; } { c }` the other way: it
+  parsed, but no form `(if _)` made it a program. Rejected: a chain that goes on behind a block, `{ a } + 1`, which as a
+  statement would read otherwise than as a value; reading a form in a head up to where it still fits, a guess the reader
+  would have to repeat.
+- 2026-12-31, a marked block and a `quote` stand behind an operator and in parentheses in a head as the other forms do,
+  and an operator behind a form is found on a later line too, as is the outer block of a form in a head, decided by the
+  agent, under R-061 and R-270: `r061_both_parsers_and_the_formatter_take_a_form_in_every_place`,
+  `r061_a_form_ends_the_operators_it_stands_behind` and
+  `r270_a_form_that_only_parentheses_make_clear_is_one_error_that_writes_them` hold these beside what they held, and are
+  hashed again. The chain is read on behind the error, so what follows gives no second one. Rejected: a form that ends
+  its expression at the line's end, whose fix would write a `;` and leave an operator without its left operand.
 - 2026-12-31, `return`, `break` and `continue` stay statements, whose type is `noreturn`, and `defer` and an assignment
   stay statements without a value, decided by the agent, under R-056, R-060, R-116 and R-269. Where a value goes, `{
   return x; }` stands for one that leaves, which every executor already takes, so nothing is out of reach, and an exit
   always begins a statement, where a reader looks for it. Branches that end differently: one that never reaches its end
   gives no type, `void` stands only beside `void`, and a value beside `void` is an error, as the checker already had it.
   Rejected: `a or return`, a second way to write a guard, which has one short form, R-275.
-- 2026-12-31, `component.generator` raised from 12,351 to 12,600 lines and `component.linking` lowered from 7,011 to
-  6,762, the total unchanged, decided by the agent as COMPILER_SPEC, Line budgets, allows. The table of control forms
-  and places brings the generator to 12,552 lines. Rejected: the table twice, in the tests of the parsers and of the
-  backend.
+- 2026-12-31, `component.generator` raised from 12,351 to 12,800 lines and `component.linking` lowered from 7,011 to
+  6,522, with 40 more for `component.syntax`, 6,940, the total unchanged, decided by the agent as COMPILER_SPEC, Line
+  budgets, allows. The tables of control forms and places bring the generator to about 12,750 lines. Rejected: the table
+  twice, in the tests of the parsers and of the backend.

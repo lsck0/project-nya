@@ -803,9 +803,7 @@ module.exports = grammar({
         alias($._user_form_closed, $.form),
         alias($._user_form_open, $.form),
         $._control_form,
-        $.quote_expression,
         $.function_literal,
-        $.marked_block,
       ),
 
     /** What gives a value by its blocks, which stands behind an operator as it stands alone, R-061. */
@@ -819,6 +817,8 @@ module.exports = grammar({
         $.block,
         $.capture_block,
         $.asm_expression,
+        $.quote_expression,
+        $.marked_block,
       ),
 
     _type: ($) =>

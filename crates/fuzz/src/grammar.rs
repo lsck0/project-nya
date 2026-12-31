@@ -288,6 +288,22 @@ fn is_blank(byte: u8) -> bool {
     matches!(byte, b' ' | b'\t' | b'\n' | b'\r')
 }
 
+/// How many bytes of blanks `source` starts with, on its first line or, with the comments between them, on all.
+fn blank_length(source: &[u8], crosses_lines: bool) -> usize {
+    let mut length = 0;
+    loop {
+        let rest = &source[length..];
+        match rest.first() {
+            Some(b'\n') if !crosses_lines => return length,
+            Some(&byte) if is_blank(byte) => length += 1,
+            Some(b'/') if crosses_lines && rest.starts_with(b"//") => {
+                length += rest.iter().take_while(|&&byte| byte != b'\n').count();
+            }
+            _ => return length,
+        }
+    }
+}
+
 /// Parses `source` with the grammar of R-007 into its flat summary of named nodes; `Err` when the runtime takes no
 /// such language or gives no tree, never for a source it finds an error in.
 pub fn tree_sitter_parse(source: &[u8]) -> Result<GrammarTree, String> {
@@ -929,9 +945,12 @@ impl GrammarTree {
         misses_digit.then(|| format!("the `.` at {} misses its digit, R-262", self.ends[index]))
     }
 
-    /// Whether one of a form's `children` is a form behind another word than `else` that a block or an operator follows
-    /// on its line, so that it stood in the head, R-270. The grammar reads a next statement or a word there.
-    fn holds_form_in_head(&self, children: &[usize], source: &[u8]) -> bool {
+    /// Whether one of the `children` of `form` is a form behind another word than `else` that a block or an operator
+    /// follows, so that it stood in the head, R-270. The grammar reads a next statement or a word there. Only a form
+    /// that needs a block of its own goes on with it on a later line.
+    fn holds_form_in_head(&self, form: usize, children: &[usize], source: &[u8]) -> bool {
+        let leading = self.text(form, source).split(|byte| !byte.is_ascii_lowercase()).next();
+        let needs_block = matches!(leading, Some(b"if" | b"while" | b"for" | b"unroll"));
         children.iter().enumerate().any(|(position, &form)| {
             let follows_else = position > 0 && self.text(children[position - 1], source) == b"else";
             let is_form = matches!(self.name(form), "form" | "switch_expression" | "loop_expression");
@@ -939,8 +958,7 @@ impl GrammarTree {
                 return false;
             }
             let behind = source.get(self.ends[form] as usize..).unwrap_or_default();
-            let blanks = behind.iter().take_while(|&&byte| byte != b'\n' && is_blank(byte)).count();
-            let next = &behind[blanks..];
+            let next = &behind[blank_length(behind, needs_block)..];
             let name_length = next.iter().take_while(|byte| byte.is_ascii_alphanumeric() || **byte == b'_').count();
             next.starts_with(b"{") || next.starts_with(b"[") || matches!(&next[..name_length], b"and" | b"or" | b"is")
         })
@@ -953,7 +971,7 @@ impl GrammarTree {
         if children.first().is_some_and(|&first| self.name(first) == "limit_clause") {
             return Some(format!("no operand before the limit clause of the form at {}, R-270", self.starts[index]));
         }
-        if self.holds_form_in_head(&children, source) {
+        if self.holds_form_in_head(index, &children, source) {
             return Some(format!("a form stands in the head of the one at {} without parentheses", self.starts[index]));
         }
         children.windows(2).enumerate().find_map(|(position, pair)| {

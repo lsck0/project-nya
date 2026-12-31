@@ -475,6 +475,7 @@ tests = [
     { test = "tests/frontend/check.rs::r061_else_takes_a_block_or_another_if_and_a_chain_used_as_a_value_needs_its_final_else", phase = "P6", passed = true },
     { test = "tests/frontend/control_forms.rs::r061_both_parsers_and_the_formatter_take_a_form_in_every_place", phase = "P6", passed = true },
     { test = "tests/frontend/control_forms.rs::r061_a_form_ends_the_operators_it_stands_behind", phase = "P6", passed = true },
+    { test = "tests/frontend/control_forms.rs::r061_the_table_of_forms_holds_each_form_of_both_parsers", phase = "P6", passed = true },
     { test = "tests/backend/lower/control_forms.rs::r061_a_form_gives_its_value_in_every_place_of_an_expression", phase = "P6", passed = true },
     { test = "tests/backend/lower/control_forms.rs::r061_a_block_builds_its_value_before_its_defers_run", phase = "P6", passed = true },
 ]

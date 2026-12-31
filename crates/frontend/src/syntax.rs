@@ -3667,8 +3667,10 @@ impl<'source> Parser<'source> {
             {
                 self.standalone_expression_push(&expression);
                 // A statement that ends in a block ends there, R-027, and what follows is another.
-                if !expression.place.statement && self.kind_before() == TokenKind::BraceClose {
-                    self.operator_after_block_report(context);
+                let is_value = !expression.place.statement && self.kind_before() == TokenKind::BraceClose;
+                expression.place.standalone = Standalone::None;
+                if is_value && self.operator_after_block_report(context) && self.next_operator_push(&mut expression) {
+                    continue;
                 }
                 break;
             }
@@ -3780,7 +3782,8 @@ impl<'source> Parser<'source> {
             return is_whole_value;
         }
         let opens_form = matches!(kind, TokenKind::If | TokenKind::For | TokenKind::While | TokenKind::Unroll)
-            || matches!(kind, TokenKind::Tail | TokenKind::Switch | TokenKind::Loop);
+            || matches!(kind, TokenKind::Tail | TokenKind::Switch | TokenKind::Loop | TokenKind::Quote)
+            || (kind == TokenKind::At && self.mark_starts(0));
         opens_form && !context.takes_type() && (is_whole_value || context.in_ends || !context.whole_patterns)
     }
 
@@ -3795,18 +3798,23 @@ impl<'source> Parser<'source> {
         }
         let form = self.operand_read(Context { statement: false, assigns: Assigns::Never, ..context });
         self.stack.push(form);
-        self.operator_after_block_report(context);
-        false
+        self.operator_after_block_report(context)
     }
 
     /// A form in the head of another, reported, since its block would read as the one that follows the head, R-270.
     #[cold]
     fn head_form_read(&mut self) -> u32 {
         let reported = self.tree.diagnostics.len();
-        let form = self.operand_read(FORM);
-        let is_whole = self.tree.diagnostics.len() == reported;
+        let form = self.operand_read(Context { standalone: Standalone::All, ..FORM });
+        let is_whole = self.tree.diagnostics.len() == reported && self.head_goes_on();
         self.parentheses_report(form, "a form in the head of another stands in parentheses", is_whole);
         form
+    }
+
+    /// Whether a form goes on here behind another in its head, with its block or with more of its operand.
+    fn head_goes_on(&self) -> bool {
+        let follows = [TokenKind::BraceOpen, TokenKind::BracketOpen, TokenKind::Limit, TokenKind::Colon];
+        follows.contains(&self.kind_here()) || self.infix_operator_starts(FORM)
     }
 
     /// Reports `form`, which reads as one operand only in the parentheses that the fix writes.
@@ -3826,21 +3834,23 @@ impl<'source> Parser<'source> {
         self.tree.diagnostics.push(diagnostic);
     }
 
-    /// Reports an operator, a call or a member on the line of the `}` that ends the operand pushed last, the last of its
-    /// chain, R-061.
+    /// Reports an operator, a call or a member behind the `}` that ends the operand pushed last, the last of its chain,
+    /// R-061. Of these only an infix operator may stand on a later line. Whether there is one, so that the chain is
+    /// read on as the parentheses would have it.
     #[cold]
-    fn operator_after_block_report(&mut self, context: Context) {
-        let Some(&form) = self.stack.last() else { return };
-        if self.line_breaks_before(0) {
-            return;
-        }
+    fn operator_after_block_report(&mut self, context: Context) -> bool {
+        let Some(&form) = self.stack.last() else { return false };
         let is_infix = self.infix_operator_starts(context);
         let is_postfix = !self.is_spaced_left(0) && self.is_spaced_right(0) && self.is_operator(0);
-        if !self.tree.ends_in_block(NodeIndex(form)) || !(is_infix || is_postfix || self.suffix_starts()) {
-            return;
+        let is_quote = self.tree.kind(NodeIndex(form)) == NodeKind::Quote;
+        if !(is_quote || self.tree.ends_in_block(NodeIndex(form))) || !(is_infix || is_postfix || self.suffix_starts())
+        {
+            return false;
         }
-        let is_certain = !is_infix || self.operand_starts(1, OPERAND);
+        let is_followed = self.operand_starts(1, OPERAND) || self.standalone_expression_starts(1, context);
+        let is_certain = !is_infix || is_followed;
         self.parentheses_report(form, "a form that ends in a block is no left operand", is_certain);
+        true
     }
 
     /// Whether the operand just read is the name of a `name @ pattern`. An `@` that touches the word behind it is a mark's
@@ -5559,9 +5569,14 @@ impl<'source> Parser<'source> {
             }
             TokenKind::If | TokenKind::For | TokenKind::While | TokenKind::Unroll | TokenKind::Tail if after_word => {
                 let context = Context { statement: form.statement, ..FORM };
-                Some(self.nested_form_read(context, FormElement::NestedForm))
+                Some(self.nested_form_read(form, context, FormElement::NestedForm))
             }
-            TokenKind::Switch | TokenKind::Loop if after_word => Some(self.nested_form_read(FORM, FormElement::Block)),
+            TokenKind::Switch | TokenKind::Loop if after_word => {
+                Some(self.nested_form_read(form, FORM, FormElement::Block))
+            }
+            TokenKind::Quote | TokenKind::At if form.lacks_body && after_word && self.is_form_operand(FORM) => {
+                Some(FormPart { node: self.head_form_read(), element: FormElement::Operand })
+            }
             _ if after_word && self.operand_starts(0, FORM) => Some(self.form_operand_read(form)),
             _ => None,
         }
@@ -5570,19 +5585,14 @@ impl<'source> Parser<'source> {
     /// A form behind a word, which ends the outer one behind `else`, `else if`, or as a last operand. Where the outer
     /// form goes on behind its block, it stood in the head and needs parentheses, R-270.
     #[inline(never)]
-    fn nested_form_read(&mut self, context: Context, element: FormElement) -> FormPart {
+    fn nested_form_read(&mut self, outer: &FormRead, context: Context, element: FormElement) -> FormPart {
         let follows_else = self.kind_before() == TokenKind::Else;
         let reported = self.tree.diagnostics.len();
         let node = self.operand_read(context);
-        let follows = [TokenKind::BraceOpen, TokenKind::BracketOpen, TokenKind::Limit, TokenKind::Colon];
-        let goes_on = follows.contains(&self.kind_here()) || self.infix_operator_starts(FORM);
         let is_whole = self.tree.diagnostics.len() == reported;
-        if follows_else
-            || !goes_on
-            || !is_whole
-            || self.line_breaks_before(0)
-            || !self.tree.ends_in_block(NodeIndex(node))
-        {
+        // On a later line a block is the outer form's only where that one still lacks its own.
+        let is_apart = !outer.lacks_body && self.line_breaks_before(0);
+        if follows_else || !self.head_goes_on() || !is_whole || is_apart || !self.tree.ends_in_block(NodeIndex(node)) {
             return FormPart { node, element };
         }
         self.parentheses_report(node, "a form in the head of another stands in parentheses", true);
