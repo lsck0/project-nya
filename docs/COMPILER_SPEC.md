@@ -1591,43 +1591,56 @@ Ada's does, R-282, and never backtracks.
     all arguments of a use lie in one flat list, a range for each argument, with no limit on their count.
   - Open: its own literals leave its type to its place: a number, a string, `true`, `.none`, `.{ ... }`, a shift of a
     number, R-116, a tuple with such a part, an `if`, a `switch`, a `loop` or a labelled block all of whose values are
-    such, R-061, and a call whose result names a compile time parameter that only such an argument or nothing binds,
-    `id(3)` and `none()`. Its typed parts are checked once, before the choice, and only what is open waits.
+    such, R-061, an operator of the language over untyped operands that such branches keep from folding, R-261, and a
+    call whose result names a compile time parameter that only such an argument or nothing binds, `id(3)` and `none()`.
+    Its typed parts are checked once, before the choice, and only what is open waits.
   - Postponed: a function's name or a literal without parameter types, R-313, which takes no part. As a part of a tuple
     or the value of a branch, where no `$` parameter takes it, a function of one type is typed, and one of several or a
     generic one open.
 - An open argument answers two questions, and nothing else is asked of it: whether it takes a type, and how, exactly or
   by a conversion; and its default type, R-261. A literal answers by its number, a tuple by each part, a join by each
-  value, a call by its own candidates under that type as what its place wants. An answer of a call is kept by its use
-  and the type asked, so a nest of calls is asked once for each type and never once for each path to it.
+  value, an operator by each operand, a call by its own candidates under that type as what its place wants. An answer of
+  a call is kept by its use and the type asked, so a nest of calls is asked once for each type and never once for each
+  path to it.
   A receiver and a call that is an operand take their default at once, R-261, since the type that a place wants reaches
-  through neither, R-282. Branches that are an operand are untyped as a number is, R-061, and take the type of the
-  operand beside them.
+  through neither, R-282. Branches that are an operand are untyped as a number is, R-061: they take the type of the
+  operand beside them, and where that is untyped too the operator is open as they are, `let half: f32 = 0.5 * (if c {
+  1.0 } else { 2.0 });` being an `f32`. Its default is that of its operands, `f64` where one is no whole number,
+  whichever side it stands on, and a comparison takes it at once, since its own type is a `b8`. Branches whose default
+  is a pointer are read through it at once, as an operand of that type is, R-283.
 - The value of a branch is read as an argument is. Where a branch has a type, the open values of the others take it as
-  they would a parameter's, and a `.name` that this type does not have makes it `?T`, R-120. Where neither a branch nor
-  a default says one, the first value that turns out to have a type says it for the others, so branches are in error
-  only where one of their values is, whose own error says why. An open value waits in its block, its row kept free,
-  until all branches are read. One that holds a `.{ ... }` waits only where its block declares no name, since its own
-  check would look them up when they are gone; elsewhere the literal needs its type written.
+  they would a parameter's, and a `.name` that this type does not have makes it `?T`, R-120. Branches that are the value
+  of a branch count as those of one join do, so where a `.name` is among them they wait with their typed values and pass
+  their type on, and `if c { v } else if d { .none } else { v }` is what its three values are as arms of one `switch`.
+  Where neither a branch nor a default says one, the first value that turns out to have a type says it for the others,
+  so branches are in error only where one of their values is, whose own error says why. An open value waits in its
+  block, its row kept free, until all branches are read. One that holds a `.{ ... }` waits only where its block declares
+  no name, since its own check would look them up when they are gone; elsewhere the literal needs its type written.
 - A candidate is judged in this order, R-084, and drops out at the first that fails: the count of its parameters; the
-  typed arguments, left to right, each binding the `$T` it meets first; what the place wants, for what the result names;
-  the open arguments, left to right, each a `$T` still free by its default; the postponed ones; that nothing is left
-  unbound, else it is a misfit as any other, never a stop; that each open argument takes its parameter's type; the
-  clauses. A parameter that writes `$T` again binds by equality alone, so `fn(a: $T, b: $T)` never widens; a signature
-  keeps a bit for each parameter that does, the last of its 128 for all from there on, which then widen only where the
-  call converts them. One that writes the bound `T` is judged as the type it is bound to, by the conversions of the
-  second tier too, R-279. Until P5 a `.{ ... }` that is to bind one itself, the anonymous struct of a `$T`, R-102, or
-  the count of an `Array($T, $count)`, R-051, ends the check as what is not supported yet.
+  typed arguments and what has a type in an open one, left to right, each binding the `$T` it meets first; what the
+  place wants, for what the result names; the open arguments, those with a call in them first, R-084, each a `$T` still
+  free by the default that the open arguments of that `$T` join in as branches do, so `pair(3, 2.5)` over `fn(a: $T, b:
+  T)` is an `f64` as `3 + 2.5` is and `pair(3, some(3))` a `?s32`; the postponed ones; that nothing is left unbound,
+  else it is a misfit as any other, never a stop; that each open argument takes its parameter's type; the clauses. A
+  parameter that writes `$T` again binds by equality alone, so `fn(a: $T, b: $T)` never widens; a signature keeps a bit
+  for each parameter that does, the last of its 128 for all from there on, which then widen only where the call converts
+  them. One that writes the bound `T` is judged as the type it is bound to, by the conversions of the second tier too,
+  R-279. Until P5 a `.{ ... }` that is to bind one itself, the anonymous struct of a `$T`, R-102, or the count of an
+  `Array($T, $count)`, R-051, ends the check as what is not supported yet.
 - An index over a range gives a reading and a writing view, and both stay as types of the argument where the receiver
   can be written. Pass two takes the writing one only where the place takes no other: "anything else reads". That is a
   default of the reading view, taken over the whole expression after the places have dropped what they do not take and
   before a literal takes its default. Where the receiver cannot be written the fit is the one that is unwritable, and
   the error names the receiver, "`values` must be `let mut`". A field of a view is of the view that its place takes,
-  `values[..].start` for a `*mut T` of the writing one, so it waits with the index as a use of its own.
+  `values[..].start` for a `*mut T` of the writing one, so it waits with the index as a use of its own. The two views
+  are one type to a conversion, `Slice(*T)` into a `?Slice(*T)`, and to an error, which names the reading one. No other
+  reading and writing pair is, R-282: it fits exactly, its receiver picks between two whose results differ, and an error
+  names both.
 - An operator that no declaration writes is a candidate as one that a program declares: the operators that a distinct
   type inherits, R-033, with that type in the place of its base, the language's own over vectors and matrices, R-045,
   and the comparisons of an enum, R-110, each over the types its operands may have. One that is declared for the same
-  types stands in its place. So a use whose operands wait is decided in one place.
+  types stands in its place. So `k * k` over a distinct type finds the inherited one beside a declared `(_ * _)` as
+  `make(1) * make(1)` does, whether an operand waits or not.
 - What a choice costs: each candidate reads each argument's types once, so a use costs the candidates times the types
   its arguments may have, and an open call costs that once for each type it is asked for. All lists are on loan from the
   worker's pools, R-378, which a process fills for one kind of item when a program first needs it, so a use calls the

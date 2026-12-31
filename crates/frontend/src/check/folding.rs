@@ -288,7 +288,7 @@ impl BodyChecker<'_> {
             Operand::Negated { operator, number } => {
                 prefix_operator_fold("-", &self.untyped_value(number.into())?, operator)
             }
-            Operand::Checked(_) | Operand::Node(_) | Operand::Open(_) | Operand::Branches { .. } | Operand::Use(_) => {
+            Operand::Checked(_) | Operand::Node(_) | Operand::Open(_) | Operand::Group { .. } | Operand::Use(_) => {
                 Err(NotFolded::HasType)
             }
         }
@@ -299,12 +299,8 @@ impl BodyChecker<'_> {
         match operand {
             Operand::Literal(node) => Some((self.view.span(node), self.view.text(node))),
             Operand::Folded(folded) => self.tree_written(self.untyped[folded as usize].tree),
-            Operand::Negated { .. }
-            | Operand::Checked(_)
-            | Operand::Node(_)
-            | Operand::Open(_)
-            | Operand::Branches { .. }
-            | Operand::Use(_) => None,
+            Operand::Checked(_) | Operand::Node(_) | Operand::Open(_) | Operand::Group { .. } | Operand::Use(_) => None,
+            Operand::Negated { .. } => None,
         }
     }
 

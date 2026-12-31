@@ -114,3 +114,66 @@ const main := fn() { if COMPILED and right() { io.println("right"); } };
 fn r282_operators_of_the_language_over_operands_that_wait_evaluate_as_over_typed_ones() {
     errors_run_prints("waiting_operators", OPERATORS, "right\n");
 }
+
+const UNTYPED_OPERATORS: &str = r#"scope main;
+
+const io := scope "std/io";
+
+const Meters := distinct u32;
+const count := fn(n: *mut u32) -> b8 { *n = *n * 10 + 1; return true; };
+const count_2 := fn(n: *mut u32) -> b8 { *n = *n * 10 + 2; return false; };
+const id := fn(a: $T) -> T { return a; };
+const sum := fn(values: Slice(*$T)) -> T { return values[0] + values[1]; };
+const fill := fn(values: Slice(*mut $T), value: T) { for slot in values { *slot = value; } };
+const make := fn(a: s32) -> s32 { return a + 1; };
+const make := fn(a: u64) -> u64 { return a + 2; };
+
+const optional := fn(c: b8, d: b8, v: u32) -> u32 {
+    let x := if c { v } else if d { .none } else { 7 };
+    return switch x { case .some(p): p; case .none: 99; };
+};
+const optional_below := fn(c: b8, d: b8, v: u32) -> u32 {
+    let x := if c { 3 } else { if d { v } else { { .none } } };
+    return switch x { case .some(p): p; case .none: 98; };
+};
+
+const SMALL: u8 = 3 + (if true { 2 } else { 1 });
+const right := fn() -> b8 {
+    let mut n: u32 = 0;
+    let c := count(&mut n);
+    let half := 0.5 * (if c { 2.5 } else { 1.5 });
+    let single: f32 = 0.5 * (if not c { 2.5 } else { 1.5 });
+    let mixed := (if c { 1 } else { 2 }) + 1.5;
+    let ordered := (if count(&mut n) { 7 } else { 8 }) - (if count_2(&mut n) { 1 } else { 2 });
+    let byte: u8 = 1 + (if c { 3 } else { 4 }) * 5;
+    let meters: Meters = 2 * (if c { 3 } else { 4 });
+    let wrapped: ?u16 = 2 * (if c { 4 } else { 5 });
+    let held := switch wrapped { case .some(p): p; case .none: 0; };
+    let mut values: u32[3] = .{ 1, 2, 3 };
+    let total: u32 = sum(if c { values[1..] } else { values[..] });
+    fill(if c { values[1..] } else { values[..] }, 9);
+    let first := id((values[..], 1)).0;
+    let start := 1 + ({ values[1..].start });
+    let wide: s64 = 1 + ({ 5_000_000_000 });
+    let mut grown: u64 = 7;
+    grown += { 5 };
+    grown *= if c { 2 } else { 3 };
+    let made := id((make(3), 1)).0;
+    return half == 1.25 and single == 0.75 and mixed == 2.5 and ordered == 5 and n == 112 and byte == 16
+        and u32.(meters) == 6 and held == 8 and total == 5
+        and values[0] == 1 and values[2] == 9 and first[1] == 9 and made == 4
+        and (if c { 1.0 } else { 2.0 }) == 1.0
+        and start == 10 and wide == 5_000_000_001 and grown == 24 and SMALL == 5
+        and optional(true, true, 5) == 5 and optional(false, true, 5) == 99 and optional(false, false, 5) == 7
+        and optional_below(true, true, 5) == 3 and optional_below(false, true, 5) == 5
+        and optional_below(false, false, 5) == 98;
+};
+
+const COMPILED: b8 = right();
+const main := fn() { if COMPILED and right() { io.println("right"); } };
+"#;
+
+#[test]
+fn r261_operators_over_open_branches_and_branches_of_branches_evaluate_at_compile_time_and_at_run_time() {
+    errors_run_prints("untyped_operators", UNTYPED_OPERATORS, "right\n");
+}

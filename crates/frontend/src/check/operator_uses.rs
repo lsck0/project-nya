@@ -28,17 +28,17 @@ use crate::precedence::FoldRef;
 use crate::syntax::{NodeIndex, NodeKind};
 
 /// The symbols that `std/core` declares over the scalars, R-116.
-const CORE_SYMBOLS: &[&str] =
+pub(super) const CORE_SYMBOLS: &[&str] =
     &["+", "-", "*", "/", "%", "&", "|", "^", "~", "<<", ">>", "==", "!=", "<", "<=", ">", ">="];
 
 /// Those of them that compare two values.
-const COMPARISONS: &[&str] = &["==", "!=", "<", "<=", ">", ">="];
+pub(super) const COMPARISONS: &[&str] = &["==", "!=", "<", "<=", ">", ">="];
 
 /// An operand with the tree it was folded from.
 #[derive(Clone, Copy)]
-struct OperandRead {
-    operand: Operand,
-    side: FoldRef,
+pub(super) struct OperandRead {
+    pub(super) operand: Operand,
+    pub(super) side: FoldRef,
 }
 const _: () = assert!(size_of::<OperandRead>() == 16);
 
@@ -78,16 +78,10 @@ pub(super) struct OperatorWritten<'name> {
 }
 
 impl BodyChecker<'_> {
-    /// `left symbol right` as an operand, which waits where its operands leave several operators.
-    pub(super) fn binary_symbol_operand(
-        &mut self,
-        operands: [Operand; 2],
-        sides: [FoldRef; 2],
-        written: OperatorWritten<'_>,
-    ) -> Operand {
+    /// `left symbol right` over operands already reached, which waits where they leave several operators.
+    pub(super) fn binary_symbol_operand(&mut self, read: [OperandRead; 2], written: OperatorWritten<'_>) -> Operand {
         let OperatorWritten { name: symbol, operator } = written;
-        let [left, right] = operands.map(|operand| self.operand_reach(operand));
-        let read = [OperandRead { operand: left, side: sides[0] }, OperandRead { operand: right, side: sides[1] }];
+        let [left, right] = read.map(|read| read.operand);
         if let (Operand::Checked(left), Operand::Checked(right)) = (left, right)
             && [left, right].into_iter().all(|value| self.type_of(value).is_never(self.db))
         {
@@ -109,31 +103,25 @@ impl BodyChecker<'_> {
     }
 
     /// `symbol operand` as an operand, `None` for the operator of `std/core` that `prefix_operator_check` finds.
-    pub(super) fn prefix_symbol_operand(
-        &mut self,
-        operand: Operand,
-        side: FoldRef,
-        written: OperatorWritten<'_>,
-    ) -> Option<Operand> {
+    pub(super) fn prefix_symbol_operand(&mut self, read: OperandRead, written: OperatorWritten<'_>) -> Option<Operand> {
         let name = operator_name_key(&format!("({} _)", written.name));
         let named = OperatorWritten { name: &name, ..written };
-        self.operator_use(named, UseForm::Operator, &[OperandRead { operand, side }])
+        self.operator_use(named, UseForm::Operator, &[read])
     }
 
     /// `operand symbol` as an operand where the operand has no type yet, `None` for one that has: `postfix_operator_call`
     /// takes that one, and an operator whose result is a `Branch` too, whose value its `switch` takes apart, R-215.
     pub(super) fn postfix_symbol_operand(
         &mut self,
-        operand: Operand,
-        side: FoldRef,
+        read: OperandRead,
         written: OperatorWritten<'_>,
     ) -> Option<Operand> {
-        if matches!(operand, Operand::Checked(_)) {
+        if matches!(read.operand, Operand::Checked(_)) {
             return None;
         }
         let name = operator_name_key(&format!("(_ {})", written.name));
         let named = OperatorWritten { name: &name, ..written };
-        self.operator_use(named, UseForm::Operator, &[OperandRead { operand, side }])
+        self.operator_use(named, UseForm::Operator, &[read])
     }
 
     /// An operator over operands already reached, `None` where the choice is not one of here or nothing is declared
@@ -161,12 +149,8 @@ impl BodyChecker<'_> {
             return Some(Operand::Checked(self.error_expression()));
         }
         let given = self.arguments_given(&checked);
-        // The language compares the values of an enum itself, R-110, where no declared operator takes them.
         let waits = checked.arguments.iter().any(|argument| matches!(argument, Argument::Use(_)));
         let is_fitting = || !self.fits_find(&checked, &given, None).is_empty();
-        if !waits && self.is_enum_comparison(name, &given) && !is_fitting() {
-            return None;
-        }
         if !checked.candidates.is_empty() || waits && is_fitting() {
             return Some(self.use_check(checked, None));
         }
@@ -178,11 +162,6 @@ impl BodyChecker<'_> {
         }
         self.operands_refused_report(&checked, &given);
         Some(Operand::Checked(self.error_expression()))
-    }
-
-    fn is_enum_comparison(&self, name: &str, given: &GivenTypes) -> bool {
-        COMPARISONS.contains(&name.trim_matches('_'))
-            && given.iter().flatten().any(|&written| self.enum_of_value(written).is_some())
     }
 
     fn is_operand_in_error(&self, operand: Operand) -> bool {
@@ -300,11 +279,14 @@ impl BodyChecker<'_> {
     pub(super) fn operand_reach(&mut self, operand: Operand) -> Operand {
         match operand {
             Operand::Node(node) if self.is_branching(node) => {
-                let read = self.argument_read(node.into());
-                if let Argument::Group(group) = read {
-                    return Operand::Branches { node, group };
+                let part = OpenPart { node: node.into(), argument: self.argument_read(node.into()) };
+                // A pointer is read as an operand's own is, R-283.
+                if let Argument::Group(group) = part.argument
+                    && !self.open_default(part).is_some_and(|default| default.is_pointer(self.db))
+                {
+                    return Operand::Group { node: node.into(), group };
                 }
-                Operand::Checked(self.open_value(OpenPart { node: node.into(), argument: read }, None))
+                Operand::Checked(self.open_value(part, None))
             }
             Operand::Node(node) if !self.takes_its_type(node) => {
                 let operand = self.waiting_check(node, None);
@@ -316,7 +298,7 @@ impl BodyChecker<'_> {
             | Operand::Negated { .. }
             | Operand::Folded(_)
             | Operand::Open(_)
-            | Operand::Branches { .. }
+            | Operand::Group { .. }
             | Operand::Use(_)) => self.operand_close(operand),
         }
     }
@@ -344,7 +326,7 @@ impl BodyChecker<'_> {
                 | Operand::Literal(_)
                 | Operand::Negated { .. }
                 | Operand::Folded(_)
-                | Operand::Branches { .. }
+                | Operand::Group { .. }
                 | Operand::Open(_) => {
                     continue;
                 }
@@ -514,7 +496,7 @@ impl BodyChecker<'_> {
             Operand::Checked(value) => Argument::Place(self.operand_receiver(value, read.side, operator)),
             Operand::Use(waiting) => Argument::Use(waiting),
             Operand::Open(open) => Argument::Open(open),
-            Operand::Branches { group, .. } => Argument::Group(group),
+            Operand::Group { group, .. } => Argument::Group(group),
             Operand::Node(_) | Operand::Literal(_) | Operand::Negated { .. } | Operand::Folded(_) => Argument::Untyped,
         }
     }
@@ -597,17 +579,12 @@ impl BodyChecker<'_> {
 
     // --------------------------------------------------------------------------------- the operators of the language
 
-    /// Adds the operators that the language itself has over the types that operands which wait may have, R-282: those
-    /// that a distinct type inherits, R-033, those over lanes, R-045, and the comparisons of an enum, R-110. An operator
-    /// that is declared for the same types stands in their place.
+    /// Adds the operators that the language itself has over the types that the operands may have, R-282: those that a
+    /// distinct type inherits, R-033, those over lanes, R-045, and the comparisons of an enum, R-110. An operator that is
+    /// declared for the same types stands in their place.
     pub(super) fn language_fits_add(&self, checked: &Use, given: &GivenTypes, fits: &mut Vec<Fit>) {
         let symbol = checked.name.trim_matches('_');
-        let waits = checked.arguments.iter().any(|argument| matches!(argument, Argument::Use(_)));
-        if !waits
-            || !checked.form.is_operator()
-            || !CORE_SYMBOLS.contains(&symbol)
-            || is_postfix_operator(&checked.name)
-        {
+        if !checked.form.is_operator() || !CORE_SYMBOLS.contains(&symbol) || is_postfix_operator(&checked.name) {
             return;
         }
         let declared = fits.len();

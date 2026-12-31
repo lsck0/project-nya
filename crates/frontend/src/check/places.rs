@@ -6,7 +6,7 @@ use super::candidates::WaitingCall;
 use super::generics::{Members, members_of, parameter_field};
 use super::integers::Operand;
 use super::names::{Found, type_constant_seen};
-use super::operator_uses::OperatorWritten;
+use super::operator_uses::{OperandRead, OperatorWritten};
 use super::operators::operators_find;
 use super::uses::{Argument, CallSite, Fit, FitFunction, Scratch, Use, UseForm, row_count};
 use super::{Block, BodyChecker, Expression, FieldSignature, Place, SITE_NONE, Statement, Type, scope_path};
@@ -308,73 +308,50 @@ impl BodyChecker<'_> {
         self.index_reached(node, receiver, &arguments, writing)
     }
 
-    /// An index as a value: a view that its place chooses waits, R-278, and any other is what stands at its place.
-    pub(super) fn index_waiting(&mut self, node: NodeIndex) -> Operand {
-        let indexed = self.index_operand(node, false);
-        if let Indexed::Waiting(waiting) = indexed
-            && self.gives_values(waiting)
-        {
-            self.uses[waiting as usize].node = Some(node);
-            return Operand::Use(waiting);
-        }
-        let place = self.indexed_place(indexed);
-        Operand::Checked(self.place_value(place))
-    }
-
-    /// Whether an index that waits gives values, not pointers to the places that it names.
-    fn gives_values(&self, waiting: u32) -> bool {
-        self.uses[waiting as usize].fits.iter().all(|fit| !fit.function.result().is_pointer(self.db))
-    }
-
-    /// A member as a value: a field of a view that its place chooses waits as the view does, R-278, and any other is what
-    /// stands at its place.
+    /// An index or a member as a value: a view that its place chooses waits, R-278, and so does a field of one, and any
+    /// other is what stands at its place.
     pub(super) fn member_waiting(&mut self, node: NodeIndex) -> Operand {
-        let Some(index) = self.member_index(node) else {
+        let path = self.members_from_index(node);
+        let Some((&index, members)) = path.as_ref().and_then(|path| path.split_first()) else {
             let place = self.place_check(node, false);
             return Operand::Checked(self.place_value(place));
         };
         let start = self.expression_count();
         let indexed = self.index_operand(index, false);
-        let members = self.members_below(node);
+        // One that gives pointers names the places that they point to.
         if let Indexed::Waiting(waiting) = indexed
-            && self.gives_values(waiting)
-            && let Some(fits) = self.member_fits(waiting, &members)
+            && self.uses[waiting as usize].fits.iter().all(|fit| !fit.function.result().is_pointer(self.db))
         {
-            let (_, span) = self.member_name(node);
-            let mut member = Use::new(UseForm::Member, CallSite { named: node, span, trap: span.start });
-            member.nodes.push(FoldRef::syntax(index));
-            member.arguments.push(Argument::Use(waiting));
-            member.fits = fits;
-            member.node = Some(node);
-            self.uses.push(member);
-            return Operand::Use(row_count(self.uses.len()) - 1);
+            if members.is_empty() {
+                self.uses[waiting as usize].node = Some(node);
+                return Operand::Use(waiting);
+            }
+            if let Some(fits) = self.member_fits(waiting, members) {
+                let (_, span) = self.member_name(node);
+                let mut member = Use::new(UseForm::Member, CallSite { named: node, span, trap: span.start });
+                member.nodes.push(FoldRef::syntax(index));
+                member.arguments.push(Argument::Use(waiting));
+                member.fits = fits;
+                member.node = Some(node);
+                self.uses.push(member);
+                return Operand::Use(row_count(self.uses.len()) - 1);
+            }
         }
-        let mut place = self.indexed_place(indexed);
-        for &member in &members {
-            place = self.member_reached(member, place, start);
-        }
-        Operand::Checked(self.place_value(place))
+        let place = self.indexed_place(indexed);
+        Operand::Checked(self.members_value(members, place, start))
     }
 
-    /// The index whose value a member, or a member of a member, is of.
-    pub(super) fn member_index(&self, member: NodeIndex) -> Option<NodeIndex> {
+    /// The index that a member, or a member of a member, is of, and after it those members, the one beside it first.
+    pub(super) fn members_from_index(&self, member: NodeIndex) -> Option<Scratch<NodeIndex>> {
+        let mut path: Scratch<NodeIndex> = Scratch::new();
         let mut node = member;
         while self.view.kind(node) == NodeKind::Member {
+            path.push(node);
             node = self.node_named(self.view.slot(node, 0)?.into())?;
         }
-        (self.view.kind(node) == NodeKind::Index).then_some(node)
-    }
-
-    /// The members that `member` is written as, the one beside the index first.
-    fn members_below(&self, member: NodeIndex) -> Scratch<NodeIndex> {
-        let mut members: Scratch<NodeIndex> = Scratch::new();
-        let mut node = Some(member);
-        while let Some(member) = node.filter(|&node| self.view.kind(node) == NodeKind::Member) {
-            members.push(member);
-            node = self.view.slot(member, 0).and_then(|object| self.node_named(object.into()));
-        }
-        members.reverse();
-        members
+        path.push(node);
+        path.reverse();
+        (self.view.kind(node) == NodeKind::Index).then_some(path)
     }
 
     /// What `members` name in each view that an index may give; `None` where they name no field or the same in all of
@@ -403,11 +380,9 @@ impl BodyChecker<'_> {
         (!self.is_layout_hidden(object)).then_some(field.field_type)
     }
 
-    /// The value of a member of an index, `view` the value that was chosen for the index.
-    pub(super) fn member_build(&mut self, member: NodeIndex, view: u32) -> u32 {
-        let start = self.expression_count();
-        let mut place = self.place_of(view);
-        for &member in &self.members_below(member) {
+    /// The value of members of members, the first of what stands at `place`, which is checked from the row `start` on.
+    pub(super) fn members_value(&mut self, members: &[NodeIndex], mut place: u32, start: u32) -> u32 {
+        for &member in members {
             place = self.member_reached(member, place, start);
         }
         self.place_value(place)
@@ -457,7 +432,7 @@ impl BodyChecker<'_> {
             | Operand::Negated { .. }
             | Operand::Folded(_)
             | Operand::Open(_)
-            | Operand::Branches { .. }) => Indexed::Place(self.index_called(called)),
+            | Operand::Group { .. }) => Indexed::Place(self.index_called(called)),
         }
     }
 
@@ -588,11 +563,11 @@ impl BodyChecker<'_> {
         let read = self.push(Expression::Read(place), place_type);
         let operand = self.fold_operand(right, None);
         let operand = self.paren_open(operand);
-        let joined = self.binary_symbol_operand(
-            [Operand::Checked(read), operand],
-            [left, right],
-            OperatorWritten { name: symbol, operator },
-        );
+        let read = [
+            OperandRead { operand: Operand::Checked(read), side: left },
+            OperandRead { operand: self.operand_reach(operand), side: right },
+        ];
+        let joined = self.binary_symbol_operand(read, OperatorWritten { name: symbol, operator });
         let joined = self.operand_place(joined, Some(place_type));
         self.coerce_at(joined, span, place_type);
         joined
@@ -745,8 +720,10 @@ impl BodyChecker<'_> {
                 return folded;
             }
             let operand = self.operand_reach(operand);
-            if let Some(chosen) = self.prefix_symbol_operand(operand, side, OperatorWritten { name: symbol, operator })
-            {
+            let read = OperandRead { operand, side };
+            let named = OperatorWritten { name: symbol, operator };
+            let open = self.untyped_operator_open(&[read], root, named);
+            if let Some(chosen) = open.or_else(|| self.prefix_symbol_operand(read, named)) {
                 return chosen;
             }
             let checked = self.operand_value(operand, None);

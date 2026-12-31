@@ -22,7 +22,7 @@ use super::operators::{
 };
 use super::uses::{
     Argument, CallSite, Fit, FitFunction, GivenTypes, Passing, Scratch, Use, UseForm, UseName, WidenAsk, is_integer,
-    is_one_but_for_writing, row_count,
+    row_count,
 };
 use super::values::is_cyclic;
 use super::{
@@ -160,6 +160,9 @@ impl BodyChecker<'_> {
         let may_wait = matches!(self.view.kind(node), NodeKind::Call | NodeKind::Chain);
         may_wait.then(|| {
             let operand = self.waiting_check(object, None);
+            if matches!(operand, Operand::Group { .. }) {
+                return Operand::Checked(self.operand_place(operand, None));
+            }
             self.operand_close(operand)
         })
     }
@@ -382,7 +385,7 @@ impl BodyChecker<'_> {
             if types.is_empty() {
                 continue;
             }
-            let is_one = is_one_but_for_writing(self.db, types);
+            let is_one = self.is_of_one_type(checked.arguments[position], types);
             let widens =
                 self.operand_widens(WidenAsk { form: checked.form, given, parameters: &function.parameters, position });
             let mut closest: Option<Passing> = None;
@@ -446,7 +449,7 @@ impl BodyChecker<'_> {
             && signature.function().is_some_and(|shift| matches!(shift.implementation, Implementation::Intrinsic(_)));
         let parameters = signature.function().map_or(&[][..], |function| &function.parameters);
         let widens = self.operand_widens(WidenAsk { form: checked.form, given, parameters, position });
-        let is_one = is_one_but_for_writing(self.db, types);
+        let is_one = self.is_of_one_type(checked.arguments[position], types);
         let is_binding = signature.is_binding(position);
         let mut bindings: Scratch<Binding> = Scratch::new();
         for binding in &before {
@@ -584,7 +587,13 @@ impl BodyChecker<'_> {
         }
         let result_names = |index: usize| function.result.names(self.db, Type::parameter(self.db, row_count(index)));
         let mut is_open = false;
-        for (position, &parameter) in function.parameters.iter().enumerate() {
+        let part = |position: usize| OpenPart { node: checked.nodes[position], argument: checked.arguments[position] };
+        // What a call gives says a `$T` before a literal does, R-084.
+        let positions = 0..function.parameters.len();
+        let calls = positions.clone().filter(|&position| self.holds_call(part(position)));
+        let ordered = calls.chain(positions.filter(|&position| !self.holds_call(part(position))));
+        for position in ordered.clone() {
+            let parameter = function.parameters[position];
             if !given[position].is_empty() && !given[position][0].is_never(self.db)
                 || signature.known_function_taken(self.db, parameter).is_some()
             {
@@ -604,10 +613,15 @@ impl BodyChecker<'_> {
                 }
                 continue;
             }
-            let part = OpenPart { node: checked.nodes[position], argument: checked.arguments[position] };
+            // Arguments of one `$T` default together, as operands do, R-282.
+            let is_free = (0..bound.len()).any(|index| pattern == Type::parameter(self.db, row_count(index)));
+            let told = told.or_else(|| {
+                let is_beside = |&other: &usize| function.parameters[other] == parameter && given[other].is_empty();
+                self.defaults_join(ordered.clone().filter(|other| is_free && is_beside(other)).map(part))
+            });
             let bound_by_default = match told {
                 Some(told) => self.value_bind(pattern, told, &mut bound),
-                None => self.default_bind(part, pattern, &mut bound),
+                None => self.default_bind(part(position), pattern, &mut bound),
             };
             let Some(bound_by_default) = bound_by_default else {
                 return Err(Misfit::Argument { position, wanted: pattern });
@@ -625,10 +639,13 @@ impl BodyChecker<'_> {
         // One that the result does not name is told by no place, so it is the one that the error names.
         let mut unbound = (0..bound.len()).filter(|&index| bound[index].is_none());
         if let Some(first) = unbound.next() {
-            if (0..checked.nodes.len()).any(|position| self.is_literal_binding(ask, position, &bound)) {
+            let named = [first].into_iter().chain(unbound).find(|&index| !result_names(index));
+            // A result that is not of the type wanted is a misfit, whatever a literal would bind.
+            if (expected.is_none() || named.is_some())
+                && (0..checked.nodes.len()).any(|position| self.is_literal_binding(ask, position, &bound))
+            {
                 harness::not_supported("P5");
             }
-            let named = [first].into_iter().chain(unbound).find(|&index| !result_names(index));
             return Err(Misfit::Unbound(named.unwrap_or(first)));
         }
         Ok(Completed { arguments: bound.iter().copied().flatten().collect(), passing, is_open })
@@ -983,18 +1000,22 @@ impl BodyChecker<'_> {
             Some(name) => format!("`{name}`, a {shown}"),
             None => shown,
         };
-        let because = self.binding_shown(signature, position).filter(|_| taken.is_none()).unwrap_or_default();
+        let because = self.binding_shown(signature, given, position).filter(|_| taken.is_none()).unwrap_or_default();
         format!("expected `{wanted}`{when}, found {found}{because}")
     }
 
-    /// Which earlier parameter bound a variable that the one at `position` names, R-120.
-    fn binding_shown(&self, signature: &Signature, position: usize) -> Option<String> {
+    /// Which parameter bound a variable that the one at `position` names, R-120: the first with a typed argument, of
+    /// those before a typed one, else the first before it.
+    fn binding_shown(&self, signature: &Signature, given: &GivenTypes, position: usize) -> Option<String> {
         let function = signature.function()?;
         let parameter = function.parameters[position];
         signature.parameters.iter().enumerate().find_map(|(index, declared)| {
             let variable = Type::parameter(self.db, row_count(index));
             let names = |written: &Type| written.names(self.db, variable);
-            let first = function.parameters[..position].iter().position(names).filter(|_| names(&parameter))?;
+            let binds = |other: &usize| *other != position && names(&function.parameters[*other]);
+            let told = if given[position].is_empty() { function.parameters.len() } else { position };
+            let typed = (0..told).filter(binds).find(|&other| !given[other].is_empty());
+            let first = typed.or_else(|| (0..position).find(binds)).filter(|_| names(&parameter))?;
             let [variable, first] = [declared.name, function.names[first]].map(|name| name_text(self.db, name));
             Some(format!(": `{first}` says what `{variable}` is"))
         })
@@ -1487,7 +1508,7 @@ impl BodyChecker<'_> {
             Operand::Use(waiting) if self.uses[waiting as usize].is_open => Argument::Asked(waiting),
             Operand::Use(waiting) => Argument::Use(waiting),
             Operand::Open(open) => Argument::Open(open),
-            Operand::Branches { group, .. } => Argument::Group(group),
+            Operand::Group { group, .. } => Argument::Group(group),
             Operand::Node(_) | Operand::Literal(_) | Operand::Negated { .. } | Operand::Folded(_) => Argument::Untyped,
         }
     }

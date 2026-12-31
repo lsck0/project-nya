@@ -303,7 +303,7 @@ const main := fn() { let c: s32 = 1; let d: u32 = 1; let e := max(c, d); };
 # bound_text: N0009
 const max := fn(a: $T, b: T) -> T { return b; };
 const main := fn() { let c: s32 = 1; let f := max(c, "x"); };
-# range_mixed: N0009
+# range_mixed: N0012
 const main := fn() { for i in 0..5.5 { } };
 # bound_widens: ok
 const larger := fn(a: $T, b: T) -> T { return b; };
@@ -569,7 +569,7 @@ const S := struct { x: u32; };
 const S.g := fn(self: *S, a: ?u32) -> R1 { return .{}; };
 const S.g := fn(self: *S, a: u64) -> R2 { return .{}; };
 const main := fn() { let s := S.{ x = 1 }; let r := s.g(3); is_2(r); };
-# bound_mismatches: N0009 N0009 N0009
+# bound_mismatches: N0009 N0009 N0012
 const max := fn(a: $T, b: T) -> T { return b; };
 const main := fn() { let c: s32 = 1; let d: u32 = 1; let e := max(c, d); let f := max(c, "x"); for i in 0..5.5 { } };
 # branch_typed_first: ok
@@ -856,6 +856,221 @@ const main := fn() { g(id(3)); };
 const s32.twice := fn(a: s32) -> s32 { return a * 2; };
 const id := fn(a: $T) -> T { return a; };
 const main := fn() { let x := id(3).twice(); let y: s32 = x; let z: s32 = id(3) + 4; };
+# pair_never_converts: N0009
+const L := struct { a: u32; };
+const L.at := fn(x: *L) -> *u32 { return &x.a; };
+const L.at := fn(x: *mut L) -> *mut u32 { return &mut x.a; };
+const main := fn() { let mut p := L.{ a = 1 }; let y: u64 = p.at(); };
+# pair_inverted_never_converts: N0009
+const L := struct { a: *mut u32; };
+const L.at := fn(x: *mut L) -> *u32 { return x.a; };
+const L.at := fn(x: *L) -> *mut u32 { return x.a; };
+const main := fn() { let mut n: u32 = 1; let mut p := L.{ a = &mut n }; let y: s128 = p.at(); };
+# pair_argument_never_converts: N0012
+const L := struct { a: u32; };
+const L.at := fn(x: *L) -> *u32 { return &x.a; };
+const L.at := fn(x: *mut L) -> *mut u32 { return &mut x.a; };
+const wide := fn(x: u64) { };
+const wide := fn(x: String) { };
+const main := fn() { let mut p := L.{ a = 1 }; wide(p.at()); };
+# pair_receiver_picked: ok
+const P := struct { x: u64; };
+const u64.m := fn(x: *mut u64) -> *mut P { return m_of(x); };
+const u64.m := fn(x: *u64) -> *P { return r_of(x); };
+const m_of := fn(x: *mut u64) -> *mut P { return m_of(x); };
+const r_of := fn(x: *u64) -> *P { return r_of(x); };
+const P.s := fn(x: *mut P) -> s32 { return 1; };
+const P.s := fn(x: *P) -> u32 { return 1; };
+const main := fn() { let mut p: u64 = 1; let y := p.m().s(); let written: s32 = y; };
+# join_floats_untyped: ok
+const f := fn(c: b8, k: u32, v: f64) {
+    let a: f64 = 0.5 * (if c { 2.5 } else { 1.5 });
+    let b := 0.5 * (if c { 2.5 } else { 1.5 }); let b_known: f64 = b;
+    let d := (if c { 2.5 } else { 1.5 }) * (if c { 1.0 } else { 2.0 }); let d_known: f64 = d;
+    let e: b8 = (if c { 1.0 } else { 2.0 }) == 1.0;
+    let g := 2.0 * (switch k { case 0: 1.0; case _: 2.0; }); let g_known: f64 = g;
+    let h := v + 0.5 * (if c { 1.0 } else { 2.0 }); let h_known: f64 = h;
+};
+const main := fn() { f(true, 1, 2.0); };
+# join_number_classes: ok
+const f := fn(c: b8) {
+    let a := 2 * (if c { 2.5 } else { 1.5 }); let a_known: f64 = a;
+    let b := (if c { 2.5 } else { 1.5 }) * 2; let b_known: f64 = b;
+    let d := (if c { 1 } else { 2 }) + 1.5; let d_known: f64 = d;
+    let e := 1.5 + (if c { 1 } else { 2 }); let e_known: f64 = e;
+    let g: b8 = (if c { 1 } else { 2 }) < 1.5;
+    let h: b8 = 1.5 > (if c { 1 } else { 2 });
+    let i := (if c { 1 } else { 2 }) + (if c { 1.5 } else { 2.5 }); let i_known: f64 = i;
+};
+const main := fn() { f(true); };
+# join_operator_takes_place: ok
+const M := distinct u32;
+const over := fn(a: f32) -> R1 { return .{}; };
+const over := fn(a: String) -> R2 { return .{}; };
+const same := fn(a: $T, b: T) -> T { return b; };
+const f := fn(c: b8, v: f32, w: u8) {
+    let a: f32 = 0.5 * (if c { 2.5 } else { 1.5 });
+    let b: u8 = 1 + (if c { 1 } else { 2 });
+    let d: ?u16 = 1 + (if c { 1 } else { 2 }) * 3;
+    let e: M = 2 * (if c { 1 } else { 2 });
+    let g := v + 0.5 * (if c { 1.0 } else { 2.0 }); let g_known: f32 = g;
+    is_1(over(0.5 * (if c { 1.0 } else { 2.0 })));
+    let h := same(w, 1 + (if c { 1 } else { 2 })); let h_known: u8 = h;
+    let i := if c { w } else { 1 + (if c { 1 } else { 2 }) }; let i_known: u8 = i;
+    let j := (1 + (if c { 1 } else { 2 }), 2);
+    let k := w << (if c { 1 } else { 2 });
+};
+const main := fn() { f(true, 1.0, 1); };
+# join_operator_misfits: N0010
+const main := fn() { let c := true; let b: u8 = 1 + (if c { 1 } else { 300 }); };
+# join_operator_not_of_place: N0009
+const main := fn() { let c := true; let b: String = 1 + (if c { 1 } else { 2 }); };
+# join_operator_of_floats: N0015
+const main := fn() { let c := true; let b := 5.5 % (if c { 1.5 } else { 2.5 }); };
+# view_in_open_value: ok
+const id := fn(a: $T) -> T { return a; };
+const sum := fn(x: Slice(*$T)) -> u64 { return 1; };
+const f := fn(x: Slice(*$T), v: T) -> T { return v; };
+const last := fn(v: $T, x: Slice(*T)) -> T { return v; };
+const part := fn(v: $T, x: (Slice(*T), s32)) -> T { return v; };
+const mk := fn(a: s32) -> s32 { return a; };
+const mk := fn(a: u64) -> u64 { return a; };
+const main := fn() {
+    let c := true; let mut a: u32[2] = .{ 1, 2 };
+    let t := id((a[..], 1)); let t0: Slice(*u32) = t.0;
+    let s := id((a[..].start, 1)); let s0: *u32 = s.0;
+    let b := id(if c { a[..] } else { a[1..] }); let b0: Slice(*u32) = b;
+    let n: u64 = sum(if c { a[..] } else { a[1..] });
+    let v: u32 = f(if c { a[..] } else { a[1..] }, 3);
+    let w: u32 = last(3, if c { a[..] } else { a[1..] });
+    let x: u32 = part(3, (a[..], 1));
+    let m := id((mk(3), 1)); let m0: s32 = m.0;
+    let k := id(if c { mk(3) } else { mk(4) }); let k0: s32 = k;
+};
+# view_in_open_value_writes: ok
+const fill := fn(x: Slice(*mut $T), v: T) { };
+const main := fn() {
+    let c := true; let mut a: u32[2] = .{ 1, 2 };
+    fill(if c { a[..] } else { a[1..] }, 3);
+    let o: ?Slice(*u32) = if c { a[..] } else { a[1..] };
+};
+# view_in_open_value_reads: N0009
+const id := fn(a: $T) -> T { return a; };
+const main := fn() {
+    let c := true; let mut a: u32[2] = .{ 1, 2 };
+    let b := id(if c { a[..] } else { a[1..] }); let w: Slice(*mut u32) = b;
+};
+# call_in_open_value_untold: N0042
+const id := fn(a: $T) -> T { return a; };
+const mk := fn(a: u8) -> u8 { return a; };
+const mk := fn(a: u64) -> u64 { return a; };
+const main := fn() { let m := id((mk(3), 1)); };
+# option_whatever_order: ok
+const f := fn(c: b8, d: b8, v: u32, k: u32) {
+    let a := if c { v } else if d { .none } else { v }; let a_known: ?u32 = a;
+    let b := if c { .none } else if d { v } else { v }; let b_known: ?u32 = b;
+    let e := if c { v } else if d { v } else { .none }; let e_known: ?u32 = e;
+    let g := if c { 1 } else if d { .none } else { 2 }; let g_known: ?s32 = g;
+    let h := if c { v } else { { .none } }; let h_known: ?u32 = h;
+    let i := if c { 3 } else { if d { v } else { .none } }; let i_known: ?u32 = i;
+    let j := if c { if d { v } else { .none } } else { 3 }; let j_known: ?u32 = j;
+    let l := if c { { .none } } else { switch k { case 0: 1; case _: { if d { v } else { .none } }; } };
+    let l_known: ?u32 = l;
+    let m := if c { if d { .none } else { v } } else { if d { v } else { .none } }; let m_known: ?u32 = m;
+};
+const main := fn() { f(true, true, 1, 2); };
+# option_of_variants: ok
+const E := enum { none; some_other; };
+const f := fn(c: b8, d: b8, v: E) { let a := if c { v } else if d { .none } else { v }; let a_known: E = a; };
+const main := fn() { f(true, true, .none); };
+# option_of_two_types: N0009
+const f := fn(c: b8, d: b8, v: u32, w: String) { let a := if c { v } else if d { .none } else { w }; };
+const main := fn() { f(true, true, 1, "a"); };
+# language_operator_beside_free: ok
+const M := distinct u32;
+const (_ * _) := fn(a: s64, b: M) -> M { return b; };
+const mk := fn(a: M) -> M { return a; };
+const mk := fn(a: u32) -> u32 { return a; };
+const main := fn() {
+    let k: M = 3; let a: M = mk(1) * mk(1); let b: M = mk(k) * mk(k); let c: M = k * k; let d: M = k * 3;
+    let g: s64 = 2; let h: M = g * k;
+};
+# language_operator_or_free: N0018 N0018
+const M := distinct u32;
+const (_ * _) := fn(a: s64, b: M) -> M { return b; };
+const mk := fn(a: M) -> M { return a; };
+const mk := fn(a: String) -> String { return a; };
+const main := fn() { let k: M = 3; let a: M = 3 * k; let b: M = 3 * mk(1); };
+# language_operator_other_distinct: N0015
+const M := distinct u32;
+const N := distinct u32;
+const (_ * _) := fn(a: s64, b: M) -> M { return b; };
+const main := fn() { let k: M = 3; let n: N = 3; let a := n * k; };
+# literal_told_by_payload: N0009
+const some := fn(a: $T) -> ?T { return a; };
+const main := fn() { let x: ?u32 = some(.{ a = 1 }); };
+# literal_told_by_no_place: stop
+const some := fn(a: $T) -> ?T { return a; };
+const main := fn() { let x := some(.{ a = 1 }); };
+# widened_beside_bound: ok
+const f := fn(a: $T, b: T, c: T) { };
+const main := fn() { let v: u8 = 1; let w: u32 = 2; f(3, w, v); };
+# narrowed_beside_bound: N0009
+const f := fn(a: $T, b: T, c: T) { };
+const main := fn() { let v: u8 = 1; let w: u32 = 2; f(3, v, w); };
+# free_parameter_joins: ok
+const pair := fn(a: $T, b: T) -> T { return b; };
+const some := fn(a: $T) -> ?T { return a; };
+const id := fn(a: $T) -> T { return a; };
+const f := fn(c: b8) {
+    let a: f64 = pair(3, 2.5); let b: f64 = pair(2.5, 3); let d: f64 = pair(3, if c { 2.5 } else { 2 });
+    let e := pair(3, some(3)); let e_known: ?s32 = e; let g := pair(some(3), 3); let g_known: ?s32 = g;
+    let h := pair(3, id(2.5)); let h_known: f64 = h; let i := pair(2.5, id(3)); let i_known: f64 = i;
+    let j := pair(3, some(some(3))); let j_known: ??s32 = j;
+};
+# free_parameter_joins_no_two_types: N0009 N0009
+const pair := fn(a: $T, b: T) -> T { return b; };
+const f := fn() { let a := pair(3, "s"); let b := pair(true, 3); };
+# operand_branches_in_place: ok
+const f := fn(n: s32) -> s32 {
+    let a: u8 = 3 + (if n == 0 { 5 } else { 2 }); let b: u8 = 3 + ({ 2 }); let d: s64 = 1 + ({ 5_000_000_000 });
+    let e: u8 = (switch n { case 0: 5; case _: 2; }) - 1;
+    let g: u8 = 3 + (block:here { if n == 0 { break here 5; } 2 });
+    let h: u8 = 3 + (block:here { loop { if n == 0 { break here 5; } break here 2; } }); let i: f32 = 1 + ({ { 2.5 } });
+    let j: u8 = 3 + (if n == 0 { if n == 1 { 5 } else { { 2 } } } else { switch n { case 0: 1; case _: { 2 }; } });
+    return n;
+};
+# operand_branches_beside_typed: ok
+const f := fn(n: s32) -> s32 {
+    let y: u64 = 7; let a: u64 = y + (if n == 0 { 5 } else { 2 }); let b := y == ({ 7 }); let d := ({ 7 }) == y;
+    let z: f32 = 7.0; let e: f32 = z * (if n == 0 { 5.0 } else { 2.0 });
+    let g: f32 = (if n == 0 { 5 } else { 2.5 }) / z;
+    let mut x: u64 = 1; x += { 5 }; x *= if n == 0 { 5 } else { 2 }; x -= switch n { case 0: 5; case _: { 2 }; };
+    x += block:here { if n == 0 { break here 5; } 2 };
+    let h := y < (if n == 0 { { 5 } } else { 2 }); let i := y << ({ 3 });
+    return n;
+};
+# operand_branches_constant: ok
+const K: u8 = 3 + ({ 2 });
+const L: f32 = 0.5 * (if true { 2.5 } else { 1 });
+const N: s64 = 1 + (switch 3 { case 3: { 5_000_000_000 }; case _: 2; });
+const O: u64 = K + (if false { 5 } else { { 2 } });
+const P := ({ 2 }) + 3;
+const Q: s32 = P;
+# operand_branches_too_large: N0010 N0010 N0010
+const f := fn(y: u8, n: s32) -> s32 {
+    let a: u8 = 3 + ({ 300 }); let b := y + (if n == 0 { 300 } else { 2 }); let d := y == ({ 300 });
+    return n;
+};
+# operand_branches_of_pointers: ok
+const L := struct { z: u32; };
+const L.at := fn(s: *L) -> *u32 { return &s.z; };
+const L.at := fn(s: *mut L) -> *mut u32 { return &mut s.z; };
+const f := fn(c: b8, v: u64) {
+    let mut l := L.{ z = 1 }; let mut a: u32[2] = .{ 1, 2 };
+    let b := 1 + ({ a[..].start }); let b_known: u32 = b; let d := v + (if c { l.at() } else { l.at() });
+    let e := 1 < (if c { a[..].start } else { a[1..].start });
+};
 "#;
 
 /// One program of the table.
@@ -929,6 +1144,17 @@ fn an_argument_is_judged_by_its_place_and_by_what_is_bound() {
         }
     }
     assert!(wrong.is_empty(), "{SOURCE_PATH}\n{}", wrong.join("\n"));
+}
+
+/// A `$T` binds left to right among the typed arguments, R-084, so the error at one names the first of them.
+#[test]
+fn an_argument_that_misses_a_bound_type_names_the_one_that_bound_it() {
+    let platform = platform_with_std(Seed(0));
+    let source =
+        "const f := fn(a: $T, b: T, c: T) { };\nconst g := fn(v: u8, w: u32) { f(3, v, w); f(\"s\", v, v); };\n";
+    let told = "`b` says what `T` is";
+    let messages = [format!("expected `u8`, found `u32`: {told}"), format!("expected `u8`, found a literal: {told}")];
+    assert_eq!(outcome(&platform, source), ("N0009 N0009".to_owned(), messages.join("; ")));
 }
 
 #[test]

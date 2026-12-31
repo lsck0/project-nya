@@ -2159,12 +2159,8 @@ impl BodyChecker<'_> {
             NodeKind::Boolean => self.boolean_check(node, expected),
             _ if self.is_control(node) => {
                 let joined = self.control_check(node, control::Wanted::Value(expected));
-                match self.branches_open(joined) {
-                    Some(argument) => {
-                        self.open_value(open_values::OpenPart { node: FoldRef::syntax(node), argument }, None)
-                    }
-                    None => joined,
-                }
+                let argument = self.branches_open(joined).unwrap_or(uses::Argument::Value(joined));
+                self.open_value(open_values::OpenPart { node: FoldRef::syntax(node), argument }, None)
             }
             NodeKind::Identifier => self.identifier_check(node, expected),
             NodeKind::Member if let Some(functions) = self.functions_named_by(node) => {
@@ -2172,13 +2168,9 @@ impl BodyChecker<'_> {
                 self.path_find(node);
                 self.function_name_check(&functions, node, expected)
             }
-            NodeKind::Member => {
+            NodeKind::Member | NodeKind::Index => {
                 let member = self.member_waiting(node);
                 self.operand_place(member, expected)
-            }
-            NodeKind::Index => {
-                let indexed = self.index_waiting(node);
-                self.operand_place(indexed, expected)
             }
             NodeKind::Call => self.call_check(node, expected),
             NodeKind::Convert => self.convert_check(node),

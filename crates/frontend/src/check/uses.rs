@@ -1007,9 +1007,12 @@ impl BodyChecker<'_> {
 
     /// Of functions of one name that differ in their receiver's pointer, whose results are no reading and writing pair,
     /// the one that the receiver's place picks, R-194: `walk` over a `mut` array gives `*mut` entries.
-    /// One that may be read or written, a view, picks none: it reads where nothing else writes, R-278.
+    /// A view that may be read or written picks none: it reads where nothing else writes, R-278.
     fn receiver_pair_pick(&self, checked: &mut Use, given: &GivenTypes) {
-        if checked.form != UseForm::Method || checked.fits.len() < 2 || given[0].len() > 1 {
+        if checked.form != UseForm::Method
+            || checked.fits.len() < 2
+            || given[0].len() > 1 && self.is_of_one_type(checked.arguments[0], &given[0])
+        {
             return;
         }
         let picks = |reading: &Fit, writing: &Fit| {
@@ -1086,12 +1089,12 @@ impl BodyChecker<'_> {
     }
 
     /// The one type a root gives where its place takes neither it nor a conversion of it, which no choice below mends. Of
-    /// a reading and a writing one the error names the reading one.
+    /// a view that reads and one that writes the error names the reading one.
     fn root_unwanted(&self, root: u32, expected: Option<Type>) -> Option<Undecided> {
         let checked = &self.uses[root as usize];
         let (given, expected) = (checked.results(), expected?);
         let passes = |&given: &Type| given.is_never(self.db) || self.value_converts(given, expected);
-        if !is_one_but_for_writing(self.db, &given) || given.iter().any(passes) {
+        if !checked.is_of_one_type(self.db, &given) || given.iter().any(passes) {
             return None;
         }
         let is_named = |&fit: &u32| {
@@ -1104,6 +1107,25 @@ impl BodyChecker<'_> {
     /// Whether a value of a type stands where another is wanted, by a conversion too.
     fn value_converts(&self, given: Type, wanted: Type) -> bool {
         self.value_bind(wanted, given, &mut Vec::new()).is_some()
+    }
+
+    /// Whether the types that an argument may have convert as one does, `Use::is_of_one_type`.
+    pub(super) fn is_of_one_type(&self, argument: Argument, types: &[Type]) -> bool {
+        if let Argument::Use(waiting) = argument {
+            return self.uses[waiting as usize].is_of_one_type(self.db, types);
+        }
+        types.len() == 1
+    }
+
+    /// The type of a use that gives several where nothing says one, R-261, R-278; `None` where the defaults leave
+    /// several.
+    pub(super) fn use_default(&self, waiting: u32) -> Option<Type> {
+        let checked = &self.uses[waiting as usize];
+        if checked.fits.is_empty() || self.shifts_untyped(checked) {
+            return None;
+        }
+        let chosen = self.fits_choose(&self.uses_below(waiting), None).ok()?;
+        Some(checked.fits[*chosen.last()? as usize].function.result())
     }
 
     /// The uses of a tree, ascending: an argument was added before the use it stands in.
@@ -1302,7 +1324,10 @@ impl BodyChecker<'_> {
         if checked.form == UseForm::Member
             && let [Argument::Use(waiting)] = checked.arguments[..]
         {
-            return self.member_build(checked.site.named, below.row_of(waiting));
+            let start = self.expression_count();
+            let place = self.place_of(below.row_of(waiting));
+            let path = self.members_from_index(checked.site.named).unwrap_or_default();
+            return self.members_value(&path[1..], place, start);
         }
         let mut operands: Scratch<u32> = Scratch::new();
         for (position, &argument) in checked.arguments.iter().enumerate() {
@@ -1499,16 +1524,6 @@ pub(super) fn is_integer(written: Type) -> bool {
     written.as_scalar().is_some_and(Scalar::is_integer)
 }
 
-/// Whether the types that an argument may have are one, but that one writes through the pointer that the other reads:
-/// it converts as one type does, where of several others none does, R-282.
-pub(super) fn is_one_but_for_writing(db: Db<'_>, types: &[Type]) -> bool {
-    match types {
-        [_] => true,
-        &[left, right] => left.narrows_to(db, right) || right.narrows_to(db, left),
-        _ => false,
-    }
-}
-
 /// Whether two results are one, or the second the first with its pointer writing, R-278.
 fn is_read_as(db: Db<'_>, reading: Type, writing: Type) -> bool {
     reading == writing || writing.narrows_to(db, reading)
@@ -1547,6 +1562,18 @@ impl Use {
     fn is_index(&self, db: Db<'_>) -> bool {
         let Some(first) = self.candidates.first().filter(|_| self.form == UseForm::Method) else { return false };
         matches!(&first.signature.kind, SignatureKind::Attached(attached) if name_text(db, attached.name) == "_[_]")
+    }
+
+    /// Whether the `types` that it may give convert as one type does, where of several none does, R-282: one alone, and
+    /// the reading and the writing one of an index or of a field of what it views, of which the place takes the one that
+    /// writes or reads, R-278.
+    fn is_of_one_type(&self, db: Db<'_>, types: &[Type]) -> bool {
+        let is_view = || self.form == UseForm::Member || self.is_index(db);
+        match types {
+            [_] => true,
+            &[left, right] => (left.narrows_to(db, right) || right.narrows_to(db, left)) && is_view(),
+            _ => false,
+        }
     }
 
     /// The types that its fits give, each once, but for that of a view that cannot be written.
@@ -1654,12 +1681,12 @@ impl<'uses> FitChooser<'uses> {
         picked
     }
 
-    /// The fits of a use that gives a reading and a writing type whose result converts into what is wanted, the reading
-    /// one's where both do; none of a use that gives other types, R-282.
+    /// The fits of an index that gives a reading and a writing view whose result converts into what is wanted, the
+    /// reading one's where both do; none of a use that gives other types, R-282.
     fn fits_converting(&self, index: u32, wanted: Type) -> Scratch<u32> {
         let allowed = &self.allowed[self.position(index)];
         let results = self.uses[index as usize].results_of(true);
-        if results.len() != 2 || !is_one_but_for_writing(self.db, &results) {
+        if results.len() != 2 || !self.uses[index as usize].is_of_one_type(self.db, &results) {
             return Scratch::new();
         }
         let is_reading = |&result: &Type| results.iter().any(|other| other.narrows_to(self.db, result));

@@ -342,10 +342,7 @@ impl Type {
 
     /// The parts of a tuple.
     pub fn as_tuple(self, db: Db<'_>) -> Option<Vec<Type>> {
-        match *self.key(db) {
-            TypeKey::Tuple(parts) => Some(parts.to_vec(db)),
-            _ => None,
-        }
+        self.tuple_parts(db).map(|parts| parts.to_vec(db))
     }
 
     /// The type a pointer points to and whether the pointer is `*mut`.

@@ -2,7 +2,7 @@
 //! used as values. The item "control flow" of P1a is this file's and `patterns.rs`'s, which holds `switch`.
 
 use super::calls::Receiver;
-use super::open_values::{BranchFound, JoinedValues};
+use super::open_values::{BranchFound, JoinedValues, OpenBranches};
 use super::uses::row_count;
 use super::{
     Block, BodyChecker, CheckedBody, DeferWhen, Expression, Failure, Guard, Place, Statement, Target, Type, View,
@@ -14,13 +14,27 @@ use crate::expand::{LeavingBehind, LeavingBlock};
 use crate::lang::Scalar;
 use crate::syntax::{NodeIndex, NodeKind, TokenKind};
 
-/// What a place takes of a block, a `switch` or a `loop` that stands in it.
+/// What a place takes of a block, a `switch` or a `loop` that stands in it. As the value of a `Branch` around it, its
+/// type may be said by the other values of that one.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub(super) enum Wanted {
     /// Nothing: it is a statement, and a value it ends in is dropped.
     Nothing,
     /// Its value, of a type when the place has one, R-061.
     Value(Option<Type>),
+    Branch,
+}
+
+impl Wanted {
+    /// The type that it says for a value.
+    fn told(self) -> Option<Type> {
+        if let Self::Value(expected) = self { expected } else { None }
+    }
+
+    /// Whether it takes a value and says no type for it.
+    fn is_untold(self) -> bool {
+        self != Self::Nothing && self.told().is_none()
+    }
 }
 
 /// Where the paths out of a block, a `switch` or a `loop` meet: whether any does, and without a type of the place, the
@@ -179,8 +193,10 @@ impl BodyChecker<'_> {
         let join = self.join_pop();
         let mut open = None;
         let mut found = None;
-        if let Some(Join { wanted: Wanted::Value(None), found: typed, reached, .. }) = join {
-            match self.join_values_close(typed) {
+        let mut typed = None;
+        if let Some(Join { wanted, found: written, reached, .. }) = join.filter(|join| join.wanted.is_untold()) {
+            typed = written;
+            match self.join_values_close(typed, wanted == Wanted::Branch) {
                 JoinedValues::Typed(written) => found = written,
                 JoinedValues::Open(values) if reached => open = Some(values),
                 JoinedValues::Open(values) => {
@@ -192,7 +208,7 @@ impl BodyChecker<'_> {
             Some(Join { reached: true, wanted, reported, .. }) => match wanted {
                 Wanted::Nothing if reported => None,
                 Wanted::Nothing => self.void().or_else(|| self.item_missing(node, "void")),
-                Wanted::Value(expected) => expected.or(found),
+                Wanted::Value(_) | Wanted::Branch => wanted.told().or(found),
             },
             Some(Join { refused: true, .. }) => {
                 self.path_ended = true;
@@ -206,7 +222,7 @@ impl BodyChecker<'_> {
         let joined = self.push_at(row, joined.unwrap_or(Type::ERROR), self.view.start(node));
         if let Some(values) = open {
             let is_logic = self.view.expanded.is_some_and(|expanded| expanded.is_logic(node));
-            self.branches_push(joined, values, is_logic);
+            self.branches_push(OpenBranches { joined, values, found: typed, is_logic });
         }
         joined
     }
@@ -241,12 +257,9 @@ impl BodyChecker<'_> {
 
     /// Checks a value handed to a join, which its type then agrees with the join's others.
     fn join_value(&mut self, join: usize, node: NodeIndex) -> u32 {
-        let expected = match self.joins[join].wanted {
-            Wanted::Nothing => None,
-            Wanted::Value(expected) => expected,
-        };
-        if self.joins[join].wanted != Wanted::Value(None) {
-            return self.expression_check(node, expected);
+        let wanted = self.joins[join].wanted;
+        if !wanted.is_untold() {
+            return self.expression_check(node, wanted.told());
         }
         let read = self.branch_value(join, node);
         if let Some(given) = read.written.filter(|given| !given.is_never(self.db)) {
@@ -341,7 +354,8 @@ impl BodyChecker<'_> {
             }
             self.path_ended = true;
         }
-        if let Wanted::Value(expected) = wanted
+        let expected = wanted.told();
+        if wanted != Wanted::Nothing
             && value.is_none()
             && !self.path_ended
             && !reported
@@ -633,9 +647,10 @@ impl BodyChecker<'_> {
         }
         self.joins[target.join].reached = true;
         // A block a bare `break` leaves has the value `void`.
-        if let (Wanted::Value(expected), Some(void)) = (self.joins[target.join].wanted, self.void()) {
+        let wanted = self.joins[target.join].wanted;
+        if let Some(void) = self.void().filter(|_| wanted != Wanted::Nothing) {
             let span = self.view.token_span(statement);
-            match expected {
+            match wanted.told() {
                 None => self.join_type(target.join, void, span),
                 Some(expected) if expected == void || expected.is_error() => {}
                 Some(expected) => {

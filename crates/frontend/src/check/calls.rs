@@ -799,15 +799,7 @@ impl BodyChecker<'_> {
             }
             return self.use_check(waiting, expected);
         }
-        let values = checked.iter().filter_map(|argument| match *argument {
-            Argument::Value(value) => Some(value),
-            Argument::Place(_)
-            | Argument::Untyped
-            | Argument::Open(_)
-            | Argument::Use(_)
-            | Argument::Asked(_)
-            | Argument::Group(_) => None,
-        });
+        let values = checked.iter().filter_map(|&argument| self.argument_value(argument));
         let mut values: Scratch<u32> = values.collect();
         for &argument in &arguments[function.parameters.len()..] {
             values.push(self.variadic_argument_check(argument));

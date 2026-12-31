@@ -463,12 +463,9 @@ impl BodyChecker<'_> {
     /// Whether an argument is a function that has one type wherever it stands: one known, or the only one of its name,
     /// without compile time parameters.
     pub(super) fn is_typed_function(&self, argument: FoldRef) -> bool {
-        if self.known_function_argument(argument).is_some() {
-            return true;
-        }
         let functions = self.node_named(argument).and_then(|node| self.functions_named_by(node));
         let candidates = self.candidates_of(functions.unwrap_or_default().into_iter());
-        candidates.len() == 1 && !candidates[0].is_compile_time()
+        self.known_function_argument(argument).is_some() || candidates.len() == 1 && !candidates[0].is_compile_time()
     }
 
     /// Whether an argument names a function whose own declaration is in error, which has been reported there.

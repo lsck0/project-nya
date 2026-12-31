@@ -1,8 +1,9 @@
 //! Values whose type their place says, R-061, R-261: an untyped literal, and a tuple, a block, a `switch` or an `if` made
-//! of such values. For an argument, the value of a branch and a part of a tuple:
+//! of such values, and an operator over such branches. For an argument, the value of a branch and a part of a tuple:
 //!
-//! 1. `argument_read` checks what has a type of its own, once, and leaves what is open: a tuple by `tuple_read`, and
-//!    what gives its value by branches by `control_read`, whose join is closed by `join_values_close`.
+//! 1. `argument_read` checks what has a type of its own, once, and leaves what is open: a tuple by `tuple_read`, what
+//!    gives its value by branches by `control_read`, whose join is closed by `join_values_close`, and an operator by
+//!    `untyped_operator_open`.
 //! 2. `open_passes` answers whether an open value takes a type, `open_default` which one it has where nothing says one,
 //!    and `parts_bind` which types the typed parts of a tuple bind.
 //! 3. `open_value` makes the rows of an open value, once, now that its type is known.
@@ -10,10 +11,13 @@
 //! The value of a branch stands in its block before its type is known, so its row is kept free and filled by step 3.
 
 use super::control::Wanted;
+use super::integers::Operand;
 use super::names::Scope;
+use super::operator_uses::{COMPARISONS, CORE_SYMBOLS, OperandRead, OperatorWritten};
+use super::shifts::is_shift;
 use super::union_conversions::wrap_plans_find;
 use super::uses::{Argument, Passing, Scratch, row_count};
-use super::{BodyChecker, Expression, Type};
+use super::{BodyChecker, Db, Expression, Type};
 use crate::database as queries;
 use crate::diagnostic::Span;
 use crate::lang::Scalar;
@@ -28,8 +32,8 @@ pub(super) struct OpenPart {
 }
 
 impl OpenPart {
-    pub(super) fn group(node: NodeIndex, group: u32) -> Self {
-        Self { node: node.into(), argument: Argument::Group(group) }
+    pub(super) fn group(node: FoldRef, group: u32) -> Self {
+        Self { node, argument: Argument::Group(group) }
     }
 }
 
@@ -43,16 +47,27 @@ pub(super) struct BranchValue {
     join: u32,
 }
 
-/// Several values that are open as one, by a range of `OpenValues::parts` or of `OpenValues::branches`; those of
-/// branches meet in the row `joined`, and are of an `and` or an `or` where it `is_logic`.
+/// Several values that are open as one, by a range of `OpenValues::parts` or of `OpenValues::branches`: a tuple, the
+/// numbers that the token `operator` of the language takes, or branches.
 #[derive(Clone, Copy)]
 pub(super) enum OpenGroup {
     Tuple { parts: [u32; 2] },
-    Branches { joined: u32, values: [u32; 2], is_logic: bool },
+    Operator { operator: NodeIndex, operands: [u32; 2] },
+    Branches(OpenBranches),
 }
 
-/// The values of a body that wait for a type: the tuples and the branches as `groups`, the `parts` of those tuples, the
-/// values of those `branches`, and the values of joins that are still open, `unjoined`.
+/// Branches whose `values` meet in the row `joined`, those of an `and` or an `or` where it `is_logic`. `found` is the
+/// type of the first typed one, which waits only as the value of another branch, for a `.name` beside it, R-120.
+#[derive(Clone, Copy)]
+pub(super) struct OpenBranches {
+    pub(super) joined: u32,
+    pub(super) values: [u32; 2],
+    pub(super) found: Option<BranchFound>,
+    pub(super) is_logic: bool,
+}
+
+/// The values of a body that wait for a type: the tuples, the operators and the branches as `groups`, the `parts` of
+/// those tuples and operators, the values of those `branches`, and the values of joins still open, `unjoined`.
 pub(super) struct OpenValues {
     parts: Scratch<OpenPart>,
     groups: Scratch<OpenGroup>,
@@ -72,9 +87,21 @@ impl OpenValues {
 }
 
 impl BodyChecker<'_> {
-    /// Keeps branches that are all open as one, the value of the row `joined`.
-    pub(super) fn branches_push(&mut self, joined: u32, values: [u32; 2], is_logic: bool) {
-        self.open_values.groups.started().push(OpenGroup::Branches { joined, values, is_logic });
+    /// Keeps branches that wait as one.
+    pub(super) fn branches_push(&mut self, branches: OpenBranches) {
+        self.open_values.groups.started().push(OpenGroup::Branches(branches));
+    }
+
+    /// Keeps the parts of a tuple or the operands of an operator, and gives the range they stand in.
+    fn parts_push(&mut self, parts: &[OpenPart]) -> [u32; 2] {
+        let start = row_count(self.open_values.parts.len());
+        self.open_values.parts.started().extend_from_slice(parts);
+        [start, row_count(self.open_values.parts.len())]
+    }
+
+    fn group_push(&mut self, group: OpenGroup) -> u32 {
+        self.open_values.groups.started().push(group);
+        row_count(self.open_values.groups.len()) - 1
     }
 
     // ------------------------------------------------------------------------------------------------- what is open
@@ -92,7 +119,7 @@ impl BodyChecker<'_> {
                 return self.tuple_read(node);
             }
             if self.is_control(node) {
-                return self.control_read(node);
+                return self.control_read(node, Wanted::Value(None));
             }
         }
         self.argument_alone_read(argument)
@@ -101,7 +128,11 @@ impl BodyChecker<'_> {
     /// A part of a tuple or the value of a branch. A function of one type is a value of that type there, since no `$`
     /// parameter takes it out of either; one that its place chooses, of several or a generic one, is open.
     fn part_read(&mut self, node: FoldRef) -> OpenPart {
-        let mut argument = self.argument_read(node);
+        let argument = self.argument_read(node);
+        self.part_read_as(node, argument)
+    }
+
+    fn part_read_as(&mut self, node: FoldRef, mut argument: Argument) -> OpenPart {
         if matches!(argument, Argument::Untyped) && self.is_typed_function(node) {
             argument = Argument::Value(self.fold_check(node, None));
         }
@@ -129,23 +160,50 @@ impl BodyChecker<'_> {
             return Argument::Value(self.error_expression());
         }
         let is_typed = parts.iter().all(|part| matches!(part.argument, Argument::Value(_)));
-        let start = row_count(self.open_values.parts.len());
-        self.open_values.parts.started().extend_from_slice(&parts);
-        self.open_values
-            .groups
-            .started()
-            .push(OpenGroup::Tuple { parts: [start, row_count(self.open_values.parts.len())] });
-        let argument = Argument::Group(row_count(self.open_values.groups.len()) - 1);
+        let parts = self.parts_push(&parts);
+        let argument = Argument::Group(self.group_push(OpenGroup::Tuple { parts }));
         if is_typed {
             return Argument::Value(self.open_value(OpenPart { node: FoldRef::syntax(node), argument }, None));
         }
         argument
     }
 
+    /// An operator of the language over numbers that are untyped and do not fold, `0.5 * (if c { 1.0 } else { 2.0 })`,
+    /// which is as untyped as they are, R-061, R-261. A comparison of two is a `b8`, so they take their default. `None`
+    /// where no operand is of branches or one is no number.
+    pub(super) fn untyped_operator_open(
+        &mut self,
+        operands: &[OperandRead],
+        root: FoldRef,
+        written: OperatorWritten<'_>,
+    ) -> Option<Operand> {
+        if !CORE_SYMBOLS.contains(&written.name) || is_shift(written.name) {
+            return None;
+        }
+        let has_branches = operands.iter().any(|read| matches!(read.operand, Operand::Group { .. }));
+        if !has_branches || !operands.iter().all(|read| self.is_untyped_operand(read.operand)) {
+            return None;
+        }
+        let part = |read: &OperandRead| {
+            let group = if let Operand::Group { group, .. } = read.operand { Some(group) } else { None };
+            OpenPart { node: read.side, argument: group.map_or(Argument::Untyped, Argument::Group) }
+        };
+        let parts: Scratch<OpenPart> = operands.iter().map(part).collect();
+        if !parts.iter().all(|&part| self.open_default(part).is_some_and(|default| is_number(self.db, default))) {
+            return None;
+        }
+        let operands = self.parts_push(&parts);
+        if COMPARISONS.contains(&written.name) {
+            return Some(Operand::Checked(self.operator_build(written.operator, operands, None)));
+        }
+        let group = self.group_push(OpenGroup::Operator { operator: written.operator, operands });
+        Some(Operand::Group { node: root, group })
+    }
+
     /// A block, a `switch` or an `if` as a value whose place says no type.
-    fn control_read(&mut self, node: NodeIndex) -> Argument {
+    fn control_read(&mut self, node: NodeIndex, wanted: Wanted) -> Argument {
         let around = self.seen.form_begin(|| self.view.span(node));
-        let joined = self.control_check(node, Wanted::Value(None));
+        let joined = self.control_check(node, wanted);
         self.seen.form_end(around);
         if let Some(open) = self.branches_open(joined) {
             return open;
@@ -155,11 +213,10 @@ impl BodyChecker<'_> {
         Argument::Value(joined)
     }
 
-    /// The branches that meet in a row just made, where all of their values are open.
+    /// The branches that meet in a row just made, where they wait.
     pub(super) fn branches_open(&self, joined: u32) -> Option<Argument> {
         let last = self.open_values.groups.len().checked_sub(1)?;
-        let is_joined =
-            matches!(self.open_values.groups[last], OpenGroup::Branches { joined: row, .. } if row == joined);
+        let is_joined = matches!(self.open_values.groups[last], OpenGroup::Branches(last) if last.joined == joined);
         is_joined.then(|| Argument::Group(row_count(last)))
     }
 
@@ -174,14 +231,7 @@ impl BodyChecker<'_> {
                 parts.all(|(&node, &argument)| self.is_open_past_block(OpenPart { node, argument }, sees_block))
             }
             Argument::Untyped => !sees_block || self.is_literal(part.node) || self.is_plain_word(part.node),
-            Argument::Group(group) => match self.open_values.groups[group as usize] {
-                OpenGroup::Tuple { parts } => {
-                    self.parts(parts).iter().all(|&part| self.is_open_past_block(part, sees_block))
-                }
-                OpenGroup::Branches { values, .. } => {
-                    self.branches(values).iter().all(|value| self.is_open_past_block(value.part, sees_block))
-                }
-            },
+            Argument::Group(group) => self.group_parts(group).all(|part| self.is_open_past_block(part, sees_block)),
         }
     }
 
@@ -191,20 +241,39 @@ impl BodyChecker<'_> {
         node.is_some_and(|node| matches!(self.view.kind(node), NodeKind::Boolean | NodeKind::EnumLiteral))
     }
 
-    fn is_bare_variant(&self, part: OpenPart) -> bool {
-        let node = self.node_named(part.node).filter(|_| matches!(part.argument, Argument::Untyped));
-        node.is_some_and(|node| self.view.kind(node) == NodeKind::EnumLiteral)
+    /// The first `.name` without a payload that a branch gives, of branches in the branches too, and that `is_sought`.
+    fn bare_variant_find(&self, values: [u32; 2], is_sought: &dyn Fn(OpenPart) -> bool) -> Option<OpenPart> {
+        self.branches(values).iter().find_map(|&BranchValue { part, .. }| match part.argument {
+            Argument::Group(group) => {
+                let OpenGroup::Branches(below) = self.open_values.groups[group as usize] else { return None };
+                self.bare_variant_find(below.values, is_sought)
+            }
+            Argument::Untyped => {
+                let node = self.node_named(part.node)?;
+                (self.view.kind(node) == NodeKind::EnumLiteral && is_sought(part)).then_some(part)
+            }
+            Argument::Value(_) | Argument::Place(_) | Argument::Open(_) | Argument::Use(_) | Argument::Asked(_) => None,
+        })
     }
 
     /// Whether a part has an error of its own, which is the only one.
     fn is_part_in_error(&mut self, part: OpenPart) -> bool {
-        match part.argument {
-            Argument::Value(value) => self.type_of(value).is_error(),
-            Argument::Untyped => self.literal_refused(part.node),
-            Argument::Place(_) | Argument::Open(_) | Argument::Use(_) | Argument::Asked(_) | Argument::Group(_) => {
-                false
-            }
-        }
+        self.argument_value(part.argument).is_some_and(|value| self.type_of(value).is_error())
+            || matches!(part.argument, Argument::Untyped) && self.literal_refused(part.node)
+    }
+
+    /// The value of an argument that is one by itself.
+    pub(super) fn argument_value(&self, argument: Argument) -> Option<u32> {
+        if let Argument::Value(value) = argument { Some(value) } else { None }
+    }
+
+    /// The parts of a tuple, the operands of an operator or the values of branches.
+    fn group_parts(&self, group: u32) -> impl Iterator<Item = OpenPart> {
+        let (parts, values) = match self.open_values.groups[group as usize] {
+            OpenGroup::Tuple { parts } | OpenGroup::Operator { operands: parts, .. } => (parts, [0, 0]),
+            OpenGroup::Branches(OpenBranches { values, .. }) => ([0, 0], values),
+        };
+        self.parts(parts).iter().copied().chain(self.branches(values).iter().map(|value| value.part))
     }
 
     pub(super) fn parts(&self, range: [u32; 2]) -> &[OpenPart] {
@@ -230,13 +299,15 @@ impl BodyChecker<'_> {
                 let results = self.uses[waiting as usize].results();
                 let passes = |&given: &Type| self.value_bind(wanted, given, &mut Vec::new());
                 // One of several types passes only as it is, R-282.
-                let is_taken = |&passing: &Passing| results.len() == 1 || passing == Passing::Exact;
+                let is_one = self.is_of_one_type(part.argument, &results);
+                let is_taken = |&passing: &Passing| is_one || passing == Passing::Exact;
                 return results.iter().filter_map(passes).filter(is_taken).min();
             }
             Argument::Group(group) => match self.open_values.groups[group as usize] {
-                OpenGroup::Branches { values, .. } => {
-                    let values = self.branches(values).iter();
-                    return passing_farthest(values.map(|value| self.open_passes(value.part, wanted, has_choice)));
+                OpenGroup::Operator { .. } if !is_number(self.db, wanted) => {}
+                OpenGroup::Operator { .. } | OpenGroup::Branches(_) => {
+                    let parts = self.group_parts(group);
+                    return passing_farthest(parts.map(|part| self.open_passes(part, wanted, has_choice)));
                 }
                 OpenGroup::Tuple { parts } => {
                     let parts = self.parts(parts);
@@ -255,32 +326,45 @@ impl BodyChecker<'_> {
                 }
             }
         }
-        let is_tuple = matches!(part.argument, Argument::Group(_));
         let wraps = |payload: Type| {
-            if is_tuple {
-                return payload.tuple_parts(self.db).is_some() && self.open_takes(part, payload, has_choice);
+            if let Argument::Group(group) = part.argument {
+                return self.is_built_as(group, payload) && self.open_takes(part, payload, has_choice);
             }
             self.untyped_fits(part.node, payload) && !(has_choice && self.is_unbuildable(part.node, payload))
         };
         (!wrap_plans_find(self.db, wanted, &wraps).is_empty()).then_some(Passing::Converted)
     }
 
+    /// Whether a type is one that a group is built as: a tuple's a tuple, an operator's a number.
+    fn is_built_as(&self, group: u32, written: Type) -> bool {
+        match self.open_values.groups[group as usize] {
+            OpenGroup::Tuple { .. } => written.tuple_parts(self.db).is_some(),
+            OpenGroup::Operator { .. } => written.is_error() || is_number(self.db, written),
+            OpenGroup::Branches(_) => true,
+        }
+    }
+
     fn open_takes(&self, part: OpenPart, wanted: Type, has_choice: bool) -> bool {
         self.open_passes(part, wanted, has_choice).is_some()
     }
 
-    /// The type of an open value where nothing says one, R-261: of a call the result under the defaults of its arguments,
-    /// of a tuple the tuple of its parts', and of branches the one that they join in.
+    /// The type of an open value where nothing says one, R-261: of a call or an index the result under the defaults of
+    /// its arguments, R-278, of a tuple the tuple of its parts', and of branches and operands the one that they join in.
     pub(super) fn open_default(&self, part: OpenPart) -> Option<Type> {
         match part.argument {
             Argument::Value(value) => Some(self.type_of(value)),
             Argument::Asked(waiting) | Argument::Use(waiting) => match self.uses[waiting as usize].results()[..] {
                 [only] => Some(only),
-                _ => None,
+                _ => self.use_default(waiting),
             },
             Argument::Group(group) => match self.open_values.groups[group as usize] {
-                OpenGroup::Branches { is_logic: true, .. } => Some(Type::scalar(Scalar::B8)),
-                OpenGroup::Branches { values, .. } => self.branches_default(self.branches(values)),
+                OpenGroup::Branches(OpenBranches { is_logic: true, .. }) => Some(Type::scalar(Scalar::B8)),
+                OpenGroup::Branches(OpenBranches { values, found, .. }) => {
+                    let found = found.map(|found| found.written);
+                    let found = found.or_else(|| self.defaults_join(self.group_parts(group)));
+                    found.map(|found| self.branches_type(found, values))
+                }
+                OpenGroup::Operator { .. } => self.defaults_join(self.group_parts(group)),
                 OpenGroup::Tuple { parts } => {
                     let defaults: Option<Vec<Type>> =
                         self.parts(parts).iter().map(|&part| self.open_default(part)).collect();
@@ -291,38 +375,82 @@ impl BodyChecker<'_> {
         }
     }
 
-    /// The type of untyped branches: `f64` for whole numbers beside one that is not, else the first that a branch has,
-    /// where another differs and is the mistake; `?T` where a `.none` stands beside values of `T`, R-120.
-    fn branches_default(&self, values: &[BranchValue]) -> Option<Type> {
+    /// Whether an open value has a call or a typed value in it, and is no untyped literal through and through.
+    pub(super) fn holds_call(&self, part: OpenPart) -> bool {
+        let Argument::Group(group) = part.argument else {
+            return matches!(part.argument, Argument::Value(_) | Argument::Use(_) | Argument::Asked(_));
+        };
+        self.group_parts(group).any(|part| self.holds_call(part))
+    }
+
+    /// The type of untyped values of which one is wanted: `f64` for whole numbers beside one that is not, else the first
+    /// that a value has, where another differs and is the mistake.
+    pub(super) fn defaults_join<Parts>(&self, parts: Parts) -> Option<Type>
+    where
+        Parts: Iterator<Item = OpenPart>,
+    {
         let [whole, broken] = [Scalar::S32, Scalar::F64].map(Type::scalar);
         let mut found: Option<Type> = None;
-        for default in values.iter().filter_map(|value| self.open_default(value.part)) {
+        for default in parts.filter_map(|part| self.open_default(part)) {
             if found.is_none() || found == Some(whole) && default == broken {
                 found = Some(default);
             }
         }
-        found.map(|found| self.branches_type(found, values))
+        found
     }
 
     /// `found`, or `?found` where a branch is a `.name` that `found` has no variant of and an option has, R-120.
-    fn branches_type(&self, found: Type, values: &[BranchValue]) -> Type {
-        let is_missed =
-            |value: &BranchValue| self.is_bare_variant(value.part) && !self.open_takes(value.part, found, true);
-        let missed = values.iter().find(|value| is_missed(value));
+    fn branches_type(&self, found: Type, values: [u32; 2]) -> Type {
+        let missed = self.bare_variant_find(values, &|part| !self.open_takes(part, found, true));
         let (Some(missed), Some(option)) = (missed, queries::language_item(self.db, "option")) else { return found };
         let optional = Type::declared(self.db, option, &[found]);
-        if self.open_takes(missed.part, optional, true) { optional } else { found }
+        if self.open_takes(missed, optional, true) { optional } else { found }
     }
 
-    /// Binds the parameters that the pattern of a tuple names from the typed parts of an open one, left to right, `false`
-    /// where one does not pass.
+    /// Binds the parameters that a pattern names from what has a type in an open value, left to right, before any
+    /// literal takes its default, R-261. `false` where a typed part of a tuple does not pass.
     pub(super) fn parts_bind(&self, argument: Argument, pattern: Type, bound: &mut Vec<Option<Type>>) -> bool {
-        let Some((parts, patterns)) = self.parts_of_pattern(argument, pattern) else { return true };
-        parts.iter().zip(patterns.iter()).all(|(part, &pattern)| match part.argument {
+        match argument {
             Argument::Value(value) => self.value_bind(pattern, self.type_of(value), bound).is_some(),
-            Argument::Group(_) => self.parts_bind(part.argument, pattern, bound),
-            Argument::Place(_) | Argument::Untyped | Argument::Open(_) | Argument::Use(_) | Argument::Asked(_) => true,
-        })
+            Argument::Use(waiting) => {
+                self.results_bind(&self.uses[waiting as usize].results(), pattern, bound);
+                true
+            }
+            Argument::Group(group) => match self.open_values.groups[group as usize] {
+                // Beside a `.name` the branches may be a `?T` of what they give.
+                OpenGroup::Branches(OpenBranches { values, .. }) => {
+                    self.bare_variant_find(values, &|_| true).is_some()
+                        || self
+                            .branches(values)
+                            .iter()
+                            .all(|value| self.parts_bind(value.part.argument, pattern, bound))
+                }
+                OpenGroup::Operator { .. } => true,
+                OpenGroup::Tuple { .. } => {
+                    let Some((parts, patterns)) = self.parts_of_pattern(argument, pattern) else { return true };
+                    parts.iter().zip(&patterns).all(|(part, &pattern)| self.parts_bind(part.argument, pattern, bound))
+                }
+            },
+            Argument::Place(_) | Argument::Untyped | Argument::Open(_) | Argument::Asked(_) => true,
+        }
+    }
+
+    /// Binds what a pattern names from the types that a value may have, where each that passes binds the same.
+    fn results_bind(&self, results: &[Type], pattern: Type, bound: &mut Vec<Option<Type>>) {
+        let mut found: Option<Scratch<Option<Type>>> = None;
+        for &given in results {
+            let mut tried: Scratch<Option<Type>> = bound.iter().copied().collect();
+            if self.value_bind(pattern, given, &mut tried).is_none() {
+                continue;
+            }
+            if found.as_ref().is_some_and(|found| **found != *tried) {
+                return;
+            }
+            found = Some(tried);
+        }
+        if let Some(found) = found {
+            bound.copy_from_slice(&found);
+        }
     }
 
     /// Binds the parameters that `pattern` still names from the default of an open value, of a tuple part by part. `None`
@@ -371,8 +499,15 @@ impl BodyChecker<'_> {
             Argument::Open(open) => self.open_operator_check(open, wanted),
             Argument::Use(waiting) | Argument::Asked(waiting) => self.use_decide(waiting, wanted),
             Argument::Group(group) => match self.open_values.groups[group as usize] {
-                OpenGroup::Tuple { parts } => self.tuple_build(part, parts, wanted),
-                OpenGroup::Branches { joined, values, .. } => {
+                OpenGroup::Tuple { parts } => {
+                    let written = wanted.and_then(|wanted| self.group_type(part, group, wanted));
+                    self.tuple_build(parts, written)
+                }
+                OpenGroup::Operator { operator, operands } => {
+                    let written = wanted.and_then(|wanted| self.group_type(part, group, wanted));
+                    self.operator_build(operator, operands, written)
+                }
+                OpenGroup::Branches(OpenBranches { joined, values, .. }) => {
                     let of_branches = wanted.or_else(|| self.open_default(part));
                     // In error only where each value is, whose own error says why.
                     let filled = self.branches_fill(values, of_branches, None).unwrap_or(Type::ERROR);
@@ -385,14 +520,31 @@ impl BodyChecker<'_> {
         }
     }
 
-    /// A tuple of open parts, each into the part of `wanted` that it stands for, or of the tuple that is the payload of
-    /// its `@implicit` variant, R-120.
-    fn tuple_build(&mut self, tuple: OpenPart, parts: [u32; 2], wanted: Option<Type>) -> u32 {
-        let takes = |payload: Type| payload.tuple_parts(self.db).is_some() && self.open_takes(tuple, payload, false);
-        let built = wanted.and_then(|wanted| match &wrap_plans_find(self.db, wanted, &takes)[..] {
+    /// The type that a group is built as where `wanted` stands, that or the payload of its `@implicit` variant, R-120.
+    fn group_type(&self, part: OpenPart, group: u32, wanted: Type) -> Option<Type> {
+        let takes = |payload: Type| self.is_built_as(group, payload) && self.open_takes(part, payload, false);
+        match &wrap_plans_find(self.db, wanted, &takes)[..] {
             [plan] => Some(plan.built_type),
-            _ => Some(wanted).filter(|wanted| wanted.tuple_parts(self.db).is_some()),
-        });
+            _ => Some(wanted).filter(|&wanted| self.is_built_as(group, wanted)),
+        }
+    }
+
+    /// An operator over untyped operands, each as a value of the type `written`, or of the one that they join in.
+    fn operator_build(&mut self, operator: NodeIndex, operands: [u32; 2], written: Option<Type>) -> u32 {
+        let written = written.or_else(|| self.defaults_join(self.parts(operands).iter().copied()));
+        let mut values: Scratch<u32> = Scratch::new();
+        for position in operands[0]..operands[1] {
+            values.push(self.open_value(self.open_values.parts[position as usize], written));
+        }
+        let symbol = self.view.token_text(operator);
+        match values[..] {
+            [left, right] => self.binary_values_check(left, right, symbol, operator),
+            _ => self.prefix_operator_check(values[0], symbol, operator),
+        }
+    }
+
+    /// A tuple of open parts, each into the part of the tuple `built` that it stands for.
+    fn tuple_build(&mut self, parts: [u32; 2], built: Option<Type>) -> u32 {
         let taken: Scratch<Type> = built
             .and_then(|built| built.tuple_parts(self.db))
             .filter(|taken| taken.types(self.db).count() == (parts[1] - parts[0]) as usize)
@@ -418,8 +570,15 @@ impl BodyChecker<'_> {
     /// The value of a branch whose place says no type, and the type that it has, if any. An open one leaves its row free
     /// until the other branches are known.
     pub(super) fn branch_value(&mut self, join: usize, node: NodeIndex) -> BranchRead {
+        let control = self.is_branching(node).then(|| self.unwrapped(node));
         let node = FoldRef::syntax(node);
-        let part = self.part_read(node);
+        let part = match control {
+            Some(control) => {
+                let argument = self.control_read(control, Wanted::Branch);
+                self.part_read_as(node, argument)
+            }
+            None => self.part_read(node),
+        };
         let sees_block = self.names.len() > self.joins[join].name_count as usize || !self.hidden_names.is_empty();
         let value = if let Argument::Value(value) = part.argument {
             value
@@ -427,32 +586,36 @@ impl BodyChecker<'_> {
             self.error_expression()
         } else if self.is_open_past_block(part, sees_block) {
             let row = self.push(Expression::Boolean(false), Type::ERROR);
-            self.open_values.unjoined.started().push(BranchValue {
-                part,
-                row,
-                scope: self.scope,
-                join: row_count(join),
-            });
-            return BranchRead { row, written: None };
+            self.unjoined_push(part, row, join);
+            return BranchRead { row, written: self.branch_found(part) };
         } else {
             self.open_value(part, None)
         };
         let written = self.type_of(value);
         if !written.is_never(self.db) && !written.is_error() {
-            let part = OpenPart { node, argument: Argument::Value(value) };
-            self.open_values.unjoined.started().push(BranchValue {
-                part,
-                row: value,
-                scope: self.scope,
-                join: row_count(join),
-            });
+            self.unjoined_push(OpenPart { node, argument: Argument::Value(value) }, value, join);
         }
         BranchRead { row: value, written: Some(written) }
     }
 
+    fn unjoined_push(&mut self, part: OpenPart, row: u32, join: usize) {
+        let value = BranchValue { part, row, scope: self.scope, join: row_count(join) };
+        self.open_values.unjoined.started().push(value);
+    }
+
+    /// The type of the value of a branch, and of branches that wait the one of their first typed one.
+    fn branch_found(&self, part: OpenPart) -> Option<Type> {
+        if let Argument::Group(group) = part.argument {
+            let OpenGroup::Branches(branches) = self.open_values.groups[group as usize] else { return None };
+            return branches.found.map(|found| found.written);
+        }
+        self.argument_value(part.argument).map(|value| self.type_of(value))
+    }
+
     /// Gives the open values of the branches that met in the join popped last the type `found` of a typed one, R-061, and
-    /// says which type all have; `None` where no branch has a type, whose values then wait as one.
-    pub(super) fn join_values_close(&mut self, found: Option<BranchFound>) -> JoinedValues {
+    /// says which type all have. They wait as one where no branch has a type, and, where they are the value of another
+    /// branch, where one is a `.name`: what the other branches give says whether that is a `.none` of a `?T`, R-120.
+    pub(super) fn join_values_close(&mut self, found: Option<BranchFound>, is_branch: bool) -> JoinedValues {
         let join = row_count(self.joins.len());
         let start = row_count(self.open_values.branches.len());
         self.open_values.branches.started().extend(self.open_values.unjoined.iter().filter(|value| value.join == join));
@@ -463,8 +626,9 @@ impl BodyChecker<'_> {
             self.open_values.branches.truncate(start as usize);
             return JoinedValues::Typed(found.map(|found| found.written));
         }
-        let Some(found) = found else { return JoinedValues::Open(values) };
-        let joined = self.branches_type(found.written, self.branches(values));
+        let waits = |_: &BranchFound| !is_branch || self.bare_variant_find(values, &|_| true).is_none();
+        let Some(found) = found.filter(waits) else { return JoinedValues::Open(values) };
+        let joined = self.branches_type(found.written, values);
         self.branches_fill(values, Some(joined), Some(found));
         JoinedValues::Typed(Some(joined))
     }
@@ -483,6 +647,11 @@ impl BodyChecker<'_> {
         let mut ended: Option<Type> = None;
         for index in values[0]..values[1] {
             let BranchValue { part, row, scope, .. } = self.open_values.branches[index as usize];
+            // One of another type than the first has its error, `join_type`.
+            let is_told = |found: BranchFound| self.branch_found(part).is_some_and(|given| given != found.written);
+            if found.is_some_and(is_told) {
+                continue;
+            }
             self.scope = scope;
             let reported = self.body.diagnostics.len();
             let value = self.open_value(part, wanted);
@@ -543,6 +712,11 @@ pub(super) struct BranchFound {
 pub(super) enum JoinedValues {
     Typed(Option<Type>),
     Open([u32; 2]),
+}
+
+/// Whether a type is a number's, a distinct one included, R-033.
+pub(super) fn is_number(db: Db<'_>, written: Type) -> bool {
+    written.as_number(db).is_some_and(|scalar| !scalar.is_boolean())
 }
 
 /// How several values pass as one: as the farthest does, `None` where one does not.
