@@ -9,7 +9,7 @@ use std::sync::Arc;
 
 use harness::sim::{
     Child, Environment, FileSystem, Platform, ProcessCommand, ProcessOutput, Processes, RealEnvironment,
-    RealFileSystem, RealProcesses, StreamReceiver,
+    RealFileSystem, RealProcesses, StreamedRun,
 };
 
 /// The variable the devenv names util-linux's `prlimit` in.
@@ -54,8 +54,8 @@ impl Processes for LimitedProcesses {
         RealProcesses {}.run(&core_limited(command))
     }
 
-    fn run_streamed(&self, command: &ProcessCommand, receive: &mut StreamReceiver<'_>) -> io::Result<Option<i32>> {
-        RealProcesses {}.run_streamed(&core_limited(command), receive)
+    fn run_streamed(&self, command: &ProcessCommand, run: StreamedRun<'_>) -> io::Result<Option<i32>> {
+        RealProcesses {}.run_streamed(&core_limited(command), run)
     }
 
     fn spawn(&self, command: &ProcessCommand) -> io::Result<Box<dyn Child>> {

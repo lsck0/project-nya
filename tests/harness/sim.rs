@@ -3,9 +3,10 @@
 use std::io;
 use std::panic::catch_unwind;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 
-use harness::jobs::ThreadExecutor;
+use harness::jobs::{ThreadExecutor, map};
 use harness::log::Level;
 use harness::memory::{Span, current_replace, scratch_with};
 use harness::sim::{
@@ -13,9 +14,9 @@ use harness::sim::{
     Faults, FileSystem, GATE_INPUT_FACTOR, GATE_SEED_FACTOR, KEPT_SEEDS, KeptSeed, Platform, ProcessCommand,
     ProcessOutput, ProcessStream, Processes, Random, RealClock, RealEnvironment, RealFileSystem, RealProcesses,
     Replacement, SIMULATED_CURRENT_DIRECTORY, ScheduledEnd, Seed, SeededTest, SimulatedClock, SimulatedConsole,
-    SimulatedEntropy, SimulatedEnvironment, SimulatedFileSystem, SimulatedProcesses, StreamReceiver, ci_budget,
-    ci_full, ci_gate, directories_sync, directory_copy, directory_files, draw_hash, file_replace, files_remove,
-    files_replace, seeded_run, seeded_run_parallel, seeds_order, seeds_pick, wall_time_clause_runs,
+    SimulatedEntropy, SimulatedEnvironment, SimulatedFileSystem, SimulatedProcesses, StreamReceiver, StreamedRun,
+    ci_budget, ci_full, ci_gate, directories_sync, directory_copy, directory_files, draw_hash, file_replace,
+    files_remove, files_replace, seeded_run, seeded_run_parallel, seeds_order, seeds_pick, wall_time_clause_runs,
 };
 use harness::trace::{SessionOptions, chrome_counter_total, session_begin};
 
@@ -56,7 +57,8 @@ fn shell_stream(script: &str, argument: &Path, receive: &mut StreamReceiver<'_>)
     let argument = argument.to_str().expect("the path is UTF-8");
     let arguments = ["-c", script, argument].map(str::to_owned).to_vec();
     let command = ProcessCommand { program: "sh".into(), arguments, directory: None, environment: Vec::new() };
-    RealProcesses {}.run_streamed(&command, receive).expect("the shell starts")
+    let run = StreamedRun { are_own: [false; 2], started: &mut || {}, receive };
+    RealProcesses {}.run_streamed(&command, run).expect("the shell starts")
 }
 
 /// `name` among the tests' files, which does not exist.
@@ -1406,5 +1408,33 @@ fn r016_watcher_polls_every_second_once_the_inotify_watch_limit_is_reached() {
     save_in_place(&files, watch.as_mut(), &file, "scope main;\n// the next polled save\n");
     if wall_time_clause_runs("r016_watcher_polls_every_second_once_the_inotify_watch_limit_is_reached", &platform) {
         assert!(arrival_ns < WATCH_POLL_ARRIVAL_NS_MAX, "a polled save arrives within about a second: {arrival_ns} ns");
+    }
+}
+
+/// Two takers of one lock never hold it at once, and what a file system locks for one path leaves another free.
+#[test]
+fn a_file_lock_has_one_holder_until_it_is_dropped() {
+    const LOCK_PATH: &str = "target/harness_lock/one.lock";
+    const TAKER_COUNT: usize = 4;
+    const TURN_COUNT: usize = 50;
+    let real: Arc<dyn FileSystem> = Arc::new(RealFileSystem::new());
+    let simulated: Arc<dyn FileSystem> = Arc::new(SimulatedFileSystem::new(Seed(0), Faults::NONE));
+    for files in [real, simulated] {
+        let held = files.lock(Path::new(LOCK_PATH)).expect("the lock is taken");
+        drop(files.lock(Path::new("target/harness_lock/other.lock")).expect("another path's lock is free"));
+        drop(held);
+        let is_held = AtomicBool::new(false);
+        let turns_take = move |()| {
+            (0..TURN_COUNT).all(|_| {
+                let lock = files.lock(Path::new(LOCK_PATH)).expect("the lock is taken once it is free");
+                let is_alone = !is_held.swap(true, Ordering::SeqCst);
+                std::thread::yield_now();
+                is_held.store(false, Ordering::SeqCst);
+                drop(lock);
+                is_alone
+            })
+        };
+        let alone = map(&ThreadExecutor::new(TAKER_COUNT), vec![(); TAKER_COUNT], Arc::new(turns_take));
+        assert!(alone.iter().all(|taker| matches!(taker, Ok(true))), "two held one lock at once: {alone:?}");
     }
 }

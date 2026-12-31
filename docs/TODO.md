@@ -245,11 +245,6 @@ Wrong behaviour of a command:
 - [ ] `nya query symbols` ignores `*` and matches any part of a path, `crates/frontend/src/query.rs:781`, R-340. Its
   unit test holds the wrong form, and `r222_query_symbols_lists_every_attachment_of_a_type` the right one
   (LANGUAGE-2-1).
-- [ ] Two builds of one project that link different libraries and overlap within a few calls can leave an executable
-  beside the notices of the other, against R-404. A lock of the kernel, `File::lock`, around the calls of
-  `executable_place` alone closes it: a method more on the simulated file system, and what holds on a network's.
-- [ ] `nya run` starts `out/bin/<name>` after its link, so another build that ends in between has it start that one's
-  program: run the file that the link made.
 - [ ] A build that is killed leaves its files of 16 hexadecimal digits in `out/cache/`, and nothing removes them: with
   the cache of R-017.
 - [ ] `file.embed` calls a file of the same git repository foreign where there is no `build.nl`, `loader.rs:965`: say

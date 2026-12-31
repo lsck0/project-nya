@@ -31,7 +31,7 @@ use std::path::{Component, Path, PathBuf};
 use std::process::ExitStatus;
 use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
 use std::sync::mpsc::{SyncSender, sync_channel};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Condvar, Mutex, PoisonError};
 use std::time::{Duration, Instant};
 
 use crate::crash::{PanicRecord, panic_resume};
@@ -545,6 +545,11 @@ pub struct Staged {
 
 const _: () = assert!(size_of::<Staged>() == 48);
 
+/// A lock that `FileSystem::lock` took, given back when it is dropped.
+pub trait FileLock {}
+
+impl FileLock for std::fs::File {}
+
 pub trait FileSystem: Send + Sync {
     /// Puts the file's bytes in place of those in `bytes`, a buffer that the caller may keep for the next file; after an
     /// error it holds nothing of use. The real and the simulated file system hash them into the reader's trace session,
@@ -577,6 +582,12 @@ pub trait FileSystem: Send + Sync {
     /// Moves the file at `from` to `to` in one step, replacing a file at `to` and creating `to`'s parent directories,
     /// so a reader of `to` meets the old file or the new one whole, never a part of either.
     fn rename(&self, from: &Path, to: &Path) -> io::Result<()>;
+    /// Waits for the lock of the file at `path`, which it makes where there is none and which stays: one holder at a
+    /// time, in this process or another, until the lock is dropped or its process ends, however that ends. The kernel
+    /// keeps it, so between two machines it holds only where their network file system passes locks on.
+    fn lock(&self, _path: &Path) -> io::Result<Box<dyn FileLock + '_>> {
+        Err(io::Error::new(io::ErrorKind::Unsupported, "this file system has no locks"))
+    }
     /// `write`, and returns once the bytes would outlast a power loss; a file system without a disk has nothing to sync.
     fn write_synced(&self, path: &Path, bytes: &[u8]) -> io::Result<()> {
         self.write(path, bytes)
@@ -1009,6 +1020,17 @@ impl StreamEnd {
 /// Takes bytes a process wrote to a stream and returns whether the stream still takes more.
 pub type StreamReceiver<'a> = dyn FnMut(ProcessStream, &[u8]) -> bool + 'a;
 
+/// How `Processes::run_streamed` runs a process, and what it tells of it.
+///
+/// - `are_own` says by `ProcessStream` whether the process writes to this process's own stream, a terminal, itself, so
+///   that it sees one, its size and every change of it. `receive` gets nothing of such a stream.
+/// - `started` is called once the process runs its program, whose file may change from then on.
+pub struct StreamedRun<'run> {
+    pub are_own: [bool; 2],
+    pub started: &'run mut dyn FnMut(),
+    pub receive: &'run mut StreamReceiver<'run>,
+}
+
 /// A child process started by `Processes::spawn`, spoken to over its standard input and output: the macro host of
 /// R-081, which the language server restarts when it dies.
 pub trait Child: Send {
@@ -1024,15 +1046,16 @@ pub trait Processes: Send + Sync {
     /// Runs the command to its end and returns its exit code and output.
     fn run(&self, command: &ProcessCommand) -> io::Result<ProcessOutput>;
 
-    /// Runs the command to its end on this process's own standard input, gives `receive` the bytes of each stream as
-    /// they come, in their order, and returns the exit code, `None` when a signal ended the process. A stream that
+    /// Runs the command to its end on this process's own standard input, gives `run.receive` the bytes of each stream
+    /// as they come, in their order, and returns the exit code, `None` when a signal ended the process. A stream that
     /// takes no more is closed, so the process ends as it would writing to a closed stream itself. A process that it
     /// left running is not waited for, and what that one writes after its end is lost.
-    fn run_streamed(&self, command: &ProcessCommand, receive: &mut StreamReceiver<'_>) -> io::Result<Option<i32>> {
+    fn run_streamed(&self, command: &ProcessCommand, run: StreamedRun<'_>) -> io::Result<Option<i32>> {
         let ran = self.run(command)?;
+        (run.started)();
         for (stream, bytes) in [(ProcessStream::Output, &ran.stdout), (ProcessStream::Error, &ran.stderr)] {
             if !bytes.is_empty() {
-                receive(stream, bytes);
+                (run.receive)(stream, bytes);
             }
         }
         Ok(ran.code)
@@ -1124,8 +1147,11 @@ impl RealFileSystem {
 /// Runs `place`, which puts a file at `path`, and only when its directory is missing or no directory makes the directory
 /// and runs it again, so a file whose directory stands costs no further call. The error is then that of making the
 /// directory, or the second run's once the directory stands.
-fn with_parent_directory(path: &Path, place: impl Fn() -> io::Result<()>) -> io::Result<()> {
-    let Err(error) = place() else { return Ok(()) };
+fn with_parent_directory<Value>(path: &Path, place: impl Fn() -> io::Result<Value>) -> io::Result<Value> {
+    let error = match place() {
+        Ok(value) => return Ok(value),
+        Err(error) => error,
+    };
     if !matches!(error.kind(), io::ErrorKind::NotFound | io::ErrorKind::NotADirectory) {
         return Err(error);
     }
@@ -1212,6 +1238,14 @@ impl FileSystem for RealFileSystem {
 
     fn rename(&self, from: &Path, to: &Path) -> io::Result<()> {
         with_parent_directory(to, || std::fs::rename(from, to))
+    }
+
+    fn lock(&self, path: &Path) -> io::Result<Box<dyn FileLock + '_>> {
+        let file = with_parent_directory(path, || {
+            std::fs::OpenOptions::new().create(true).write(true).truncate(false).open(path)
+        })?;
+        file.lock()?;
+        Ok(Box::new(file))
     }
 
     fn write_synced(&self, path: &Path, bytes: &[u8]) -> io::Result<()> {
@@ -1474,22 +1508,31 @@ impl ProcessStreams {
     }
 }
 
-/// Runs the command and gives `receive` what it writes to its two streams, in the order it comes, until it ends.
+/// Runs the command and gives `run.receive` what it writes to its two streams, in the order it comes, until it ends.
 /// `stack_of` gives the bytes of the stack of each of its threads, right before it starts: that of the output, of the
 /// error and of the end.
 fn command_stream(
     mut command: std::process::Command,
     stack_of: &dyn Fn(usize) -> usize,
-    receive: &mut StreamReceiver<'_>,
+    run: StreamedRun<'_>,
 ) -> io::Result<ExitStatus> {
     let mut mark = [0; END_MARK_BYTES];
     RealEntropy {}.fill(&mut mark);
     let (output, output_writer) = io::pipe()?;
     let (error, error_writer) = io::pipe()?;
-    command.stdout(output_writer.try_clone()?).stderr(error_writer.try_clone()?);
+    // The pipe of an own stream carries the mark of the end alone.
+    let [output_is_own, error_is_own] = run.are_own;
+    if !output_is_own {
+        command.stdout(output_writer.try_clone()?);
+    }
+    if !error_is_own {
+        command.stderr(error_writer.try_clone()?);
+    }
     let writers = [output_writer, error_writer];
     let streams = &ProcessStreams { mark, is_marked: AtomicBool::default(), writers, are_closed: Default::default() };
+    // It returns once the process runs its program.
     let child = &Mutex::new(command.spawn()?);
+    (run.started)();
     // Its copies of the pipes' ends for writing go with it.
     drop(command);
     // Holding no more than one read keeps a program that outruns the reader waiting, as a pipe does.
@@ -1508,7 +1551,7 @@ fn command_stream(
             });
         let ended = started.and_then(move |threads| {
             for StreamChunk { stream, bytes } in receiver {
-                if !receive(stream, &bytes) {
+                if !(run.receive)(stream, &bytes) {
                     streams.are_closed[stream as usize].store(true, Ordering::Relaxed);
                 }
             }
@@ -1565,8 +1608,8 @@ impl Processes for RealProcesses {
         Ok(ProcessOutput { code: output.status.code(), stdout: output.stdout, stderr: output.stderr })
     }
 
-    fn run_streamed(&self, command: &ProcessCommand, receive: &mut StreamReceiver<'_>) -> io::Result<Option<i32>> {
-        Ok(command_stream(std_command_build(command), &|_| STREAM_STACK_BYTES, receive)?.code())
+    fn run_streamed(&self, command: &ProcessCommand, run: StreamedRun<'_>) -> io::Result<Option<i32>> {
+        Ok(command_stream(std_command_build(command), &|_| STREAM_STACK_BYTES, run)?.code())
     }
 
     fn spawn(&self, _command: &ProcessCommand) -> io::Result<Box<dyn Child>> {
@@ -1753,6 +1796,23 @@ impl SimulatedFiles {
 pub struct SimulatedFileSystem {
     state: Mutex<SimulatedFiles>,
     faults: Arc<FaultPoints>,
+    locks_held: Mutex<BTreeSet<PathBuf>>,
+    lock_dropped: Condvar,
+}
+
+/// A lock of the simulated file system, which makes no file for it.
+struct SimulatedLock<'files> {
+    files: &'files SimulatedFileSystem,
+    path: PathBuf,
+}
+
+impl FileLock for SimulatedLock<'_> {}
+
+impl Drop for SimulatedLock<'_> {
+    fn drop(&mut self) {
+        lock(&self.files.locks_held).remove(&self.path);
+        self.files.lock_dropped.notify_all();
+    }
 }
 
 impl SimulatedFileSystem {
@@ -1761,7 +1821,7 @@ impl SimulatedFileSystem {
     }
 
     pub fn with_fault_points(faults: Arc<FaultPoints>) -> Self {
-        Self { state: Mutex::default(), faults }
+        Self { state: Mutex::default(), faults, locks_held: Mutex::default(), lock_dropped: Condvar::new() }
     }
 
     /// The virtual clock its slow reads and clock jumps advance, which `Platform::simulated` shares as the platform's.
@@ -1922,6 +1982,14 @@ impl FileSystem for SimulatedFileSystem {
             }
         }
         Self::change_end(&mut state, fate)
+    }
+
+    fn lock(&self, path: &Path) -> io::Result<Box<dyn FileLock + '_>> {
+        let _owner = owner_enter(Owner::Harness);
+        let held = lock(&self.locks_held);
+        let free = self.lock_dropped.wait_while(held, |held| held.contains(path));
+        free.unwrap_or_else(PoisonError::into_inner).insert(path.to_path_buf());
+        Ok(Box::new(SimulatedLock { files: self, path: path.to_path_buf() }))
     }
 
     fn write_synced(&self, path: &Path, bytes: &[u8]) -> io::Result<()> {
@@ -2954,7 +3022,8 @@ mod tests {
                         std::thread::sleep(Duration::from_millis(50));
                         if thread == refused { REFUSED_STACK_BYTES } else { STREAM_STACK_BYTES }
                     };
-                    let _gone = sender.send(command_stream(command, &stack_of, &mut |_, _| true).is_err());
+                    let run = StreamedRun { are_own: [false; 2], started: &mut || {}, receive: &mut |_, _| true };
+                    let _gone = sender.send(command_stream(command, &stack_of, run).is_err());
                 });
                 let is_refused = ended.recv_timeout(Duration::from_secs(20));
                 assert_eq!(is_refused, Ok(true), "`{script}` without thread {refused}, {:?}", started.elapsed());

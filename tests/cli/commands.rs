@@ -10,10 +10,10 @@ use std::sync::{Arc, Mutex, PoisonError};
 use fuzz::checkout::std_write;
 use harness::jobs::{Executor, SIMULATED_JOB_NS, THREAD_COUNT_MAX, ThreadExecutor};
 use harness::sim::{
-    Clock, Console, Environment, FaultKind, FaultPoints, Faults, FileSystem, LocalSocket, LocalStream, Platform,
-    ProcessCommand, ProcessOutput, ProcessStream, Processes, Random, RealClock, RealEnvironment, RealFileSystem,
-    RealLocalSocket, SIMULATED_CURRENT_DIRECTORY, Seed, SeededTest, SimulatedConsole, SimulatedEnvironment,
-    SimulatedProcesses, StreamReceiver, directory_copy, files_remove, seeds_pick,
+    Clock, Console, DirectoryEntry, EntryKind, Environment, FaultKind, FaultPoints, Faults, FileLock, FileSystem,
+    LocalSocket, LocalStream, Platform, ProcessCommand, ProcessOutput, ProcessStream, Processes, Random, RealClock,
+    RealEnvironment, RealFileSystem, RealLocalSocket, SIMULATED_CURRENT_DIRECTORY, Seed, SeededTest, SimulatedConsole,
+    SimulatedEnvironment, SimulatedProcesses, StreamedRun, directory_copy, files_remove, seeds_pick,
 };
 
 const SOURCE_PATH: &str = "/project/main.nl";
@@ -1745,15 +1745,117 @@ impl Processes for ScriptedProcesses {
         Ok(ProcessOutput { code, stdout: SCRIPTED_STDOUT.to_vec(), stderr: stderr.to_vec() })
     }
 
-    fn run_streamed(&self, command: &ProcessCommand, receive: &mut StreamReceiver<'_>) -> io::Result<Option<i32>> {
+    fn run_streamed(&self, command: &ProcessCommand, run: StreamedRun<'_>) -> io::Result<Option<i32>> {
         let ran = self.run(command)?;
+        (run.started)();
         for (stream, bytes) in [(ProcessStream::Output, &ran.stdout), (ProcessStream::Error, &ran.stderr)] {
             for byte in bytes.chunks(1) {
-                receive(stream, byte);
+                (run.receive)(stream, byte);
             }
         }
         Ok(ran.code)
     }
+}
+
+/// Whether the lock of the files that count it is held.
+type LockHeld = Arc<AtomicBool>;
+
+/// Files whose lock says in `is_held` that it is held.
+struct LockedFiles {
+    files: Arc<dyn FileSystem>,
+    is_held: LockHeld,
+}
+
+struct CountedLock {
+    is_held: LockHeld,
+}
+
+impl FileLock for CountedLock {}
+
+impl Drop for CountedLock {
+    fn drop(&mut self) {
+        self.is_held.store(false, Ordering::Relaxed);
+    }
+}
+
+impl FileSystem for LockedFiles {
+    fn read_into(&self, path: &Path, bytes: &mut Vec<u8>) -> io::Result<()> {
+        self.files.read_into(path, bytes)
+    }
+
+    fn write(&self, path: &Path, bytes: &[u8]) -> io::Result<()> {
+        self.files.write(path, bytes)
+    }
+
+    fn entries(&self, path: &Path) -> io::Result<Vec<DirectoryEntry>> {
+        self.files.entries(path)
+    }
+
+    fn entry_kind(&self, path: &Path) -> Option<EntryKind> {
+        self.files.entry_kind(path)
+    }
+
+    fn exists(&self, path: &Path) -> bool {
+        self.files.exists(path)
+    }
+
+    fn remove_file(&self, path: &Path) -> io::Result<()> {
+        self.files.remove_file(path)
+    }
+
+    /// The executable takes its place under the lock alone.
+    fn rename(&self, from: &Path, to: &Path) -> io::Result<()> {
+        let is_executable = to.parent().is_some_and(|directory| directory.ends_with("out/bin"));
+        assert!(!is_executable || self.is_held.load(Ordering::Relaxed), "{} moves without the lock", to.display());
+        self.files.rename(from, to)
+    }
+
+    fn lock(&self, _path: &Path) -> io::Result<Box<dyn FileLock + '_>> {
+        assert!(!self.is_held.swap(true, Ordering::Relaxed), "one build takes the lock twice");
+        Ok(Box::new(CountedLock { is_held: Arc::clone(&self.is_held) }))
+    }
+}
+
+/// Processes that note whether the lock is held before the program has started, and after.
+struct StartedProcesses {
+    linker: ScriptedProcesses,
+    is_held: LockHeld,
+    held_seen: Mutex<Vec<bool>>,
+}
+
+impl Processes for StartedProcesses {
+    fn run(&self, command: &ProcessCommand) -> io::Result<ProcessOutput> {
+        self.linker.run(command)
+    }
+
+    fn run_streamed(&self, _command: &ProcessCommand, run: StreamedRun<'_>) -> io::Result<Option<i32>> {
+        let before = self.is_held.load(Ordering::Relaxed);
+        (run.started)();
+        let after = self.is_held.load(Ordering::Relaxed);
+        self.held_seen.lock().unwrap().extend([before, after]);
+        Ok(Some(0))
+    }
+}
+
+/// `nya run` starts the file its own link made: no other build changes `out/bin/main` from the rename until the program
+/// has started, and one may while it runs.
+#[test]
+fn a_run_holds_the_executable_it_linked_until_the_program_has_started() {
+    let platform = platform_simulated_with_std(Arc::new(SimulatedConsole::new()));
+    platform.files.write(Path::new(SOURCE_PATH), HELLO_SOURCE).expect("the program writes");
+    let is_held = LockHeld::default();
+    let files = Arc::new(LockedFiles { files: platform.files.clone(), is_held: is_held.clone() });
+    let linker = ScriptedProcesses {
+        linker: Scripted::Exit(0),
+        program: Scripted::Exit(0),
+        files: platform.files.clone(),
+        ran: AtomicBool::new(false),
+    };
+    let processes = Arc::new(StartedProcesses { linker, is_held: is_held.clone(), held_seen: Mutex::default() });
+    let platform = Platform { files, processes: processes.clone(), ..platform };
+    assert_eq!(cli::run(&arguments(&["run", SOURCE_PATH]), &platform), 0);
+    assert_eq!(*processes.held_seen.lock().unwrap(), [true, false]);
+    assert!(!is_held.load(Ordering::Relaxed), "the lock outlives the command");
 }
 
 /// `platform` with its processes scripted.

@@ -7,7 +7,7 @@
 use std::collections::BTreeSet;
 use std::io;
 use std::path::Path;
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
 
 use backend::codegen_llvm::{CodegenOptions, Object, Target, module_generate};
@@ -16,7 +16,8 @@ use backend::ir::{Class, FunctionBuilder, Module, SymbolIndex, SymbolKind, Symbo
 use backend::link::{LINKER, Libraries, LinkError, executable_link, libraries_read, libraries_shipped};
 use harness::log::Level;
 use harness::sim::{
-    DirectoryEntry, EntryKind, FaultKind, Faults, FileSystem, Platform, ProcessCommand, ProcessOutput, Processes, Seed,
+    DirectoryEntry, EntryKind, FaultKind, Faults, FileLock, FileSystem, Platform, ProcessCommand, ProcessOutput,
+    Processes, Seed,
 };
 
 use harness::trace::{SessionOptions, session_begin};
@@ -630,18 +631,45 @@ fn library_link(platform: &Platform, library: &'static str) -> Result<(), LinkEr
 }
 
 /// The files of a build beside which another one links `library` whole, right before the call number `at`, the moment
-/// after a rename counted as one more.
+/// after a rename counted as one more. One that comes while the first holds the lock waits for it.
 struct OvertakenFiles {
     platform: Platform,
     library: &'static str,
     at: usize,
     calls: AtomicUsize,
+    is_locked: AtomicBool,
+    is_waiting: AtomicBool,
 }
 
 impl OvertakenFiles {
     fn call_count(&self) {
-        if self.calls.fetch_add(1, Ordering::Relaxed) == self.at {
-            library_link(&self.platform, self.library).expect("the other build links");
+        if self.calls.fetch_add(1, Ordering::Relaxed) != self.at {
+            return;
+        }
+        if self.is_locked.load(Ordering::Relaxed) {
+            self.is_waiting.store(true, Ordering::Relaxed);
+        } else {
+            self.other_link();
+        }
+    }
+
+    fn other_link(&self) {
+        library_link(&self.platform, self.library).expect("the other build links");
+    }
+}
+
+/// The lock of `OvertakenFiles`, which lets a waiting build in once it is dropped.
+struct OvertakenLock<'files> {
+    files: &'files OvertakenFiles,
+}
+
+impl FileLock for OvertakenLock<'_> {}
+
+impl Drop for OvertakenLock<'_> {
+    fn drop(&mut self) {
+        self.files.is_locked.store(false, Ordering::Relaxed);
+        if self.files.is_waiting.swap(false, Ordering::Relaxed) {
+            self.files.other_link();
         }
     }
 }
@@ -672,12 +700,14 @@ impl FileSystem for OvertakenFiles {
         self.platform.files.exists(path)
     }
 
-    /// Notices that come between the last look at them and their removal are lost, PROJECT_SPEC, Decisions, 2026-12-30,
-    /// so a build that places some does not come here.
+    fn lock(&self, _path: &Path) -> io::Result<Box<dyn FileLock + '_>> {
+        self.call_count();
+        self.is_locked.store(true, Ordering::Relaxed);
+        Ok(Box::new(OvertakenLock { files: self }))
+    }
+
     fn remove_file(&self, path: &Path) -> io::Result<()> {
-        if self.library == "c" {
-            self.call_count();
-        }
+        self.call_count();
         self.platform.files.remove_file(path)
     }
 
@@ -690,23 +720,27 @@ impl FileSystem for OvertakenFiles {
 }
 
 /// Another build that comes at any call of this one's fails neither, and an executable that links a library has its
-/// notices whichever of the two came last. Where both link one, `OVERTAKEN_CALLS` counts what is left: the other comes
-/// whole between the renames of this one's notices and of its executable, which then stands beside the other's.
+/// notices whichever of the two came last, R-404.
 #[test]
 fn an_overtaken_build_links_and_leaves_the_notices_of_the_other() {
-    const OVERTAKEN_CALLS: usize = 2;
     const ZIP_NOTICES: &[u8] = b"zip's licence\n";
     // It links zip.
     const FONT_NOTICES: &[u8] = b"font's licence\n\nzip's licence\n";
     let builds =
         [("font", "c", "c"), ("font", "zip", "c"), ("font", "c", "zip"), ("c", "c", "zip"), ("c", "font", "zip")];
     for (last, own, other) in builds {
-        let (mut at, mut overtaken) = (0, 0);
+        let mut at = 0;
         loop {
             let platform = archives_simulated();
             library_link(&platform, last).expect("the last build links");
-            let files = OvertakenFiles { platform: platform.clone(), library: other, at, calls: AtomicUsize::new(0) };
-            let files = Arc::new(files);
+            let files = Arc::new(OvertakenFiles {
+                platform: platform.clone(),
+                library: other,
+                at,
+                calls: AtomicUsize::new(0),
+                is_locked: AtomicBool::new(false),
+                is_waiting: AtomicBool::new(false),
+            });
             let case = format!("{own} after {last}, {other} before call {at}");
             assert_eq!(library_link(&Platform { files: files.clone(), ..platform.clone() }, own), Ok(()), "{case}");
             if files.calls.load(Ordering::Relaxed) <= at {
@@ -715,14 +749,11 @@ fn an_overtaken_build_links_and_leaves_the_notices_of_the_other() {
             let executable = platform.files.read(Path::new("/out/bin/main")).expect("an executable stands");
             let notices = platform.files.read(Path::new("/out/bin/main.licenses.txt")).ok();
             let is_font = executable == b"font";
-            if is_font && notices.as_deref() == Some(ZIP_NOTICES) {
-                overtaken += 1;
-            } else if executable != b"c" {
+            if executable != b"c" {
                 assert_eq!(notices.as_deref(), Some(if is_font { FONT_NOTICES } else { ZIP_NOTICES }), "{case}");
             }
             at += 1;
         }
-        assert_eq!(overtaken, if own == "font" { OVERTAKEN_CALLS } else { 0 }, "{own} after {last}, {other} beside it");
         assert!(at > 4, "the other build comes at {at} calls alone");
     }
 }

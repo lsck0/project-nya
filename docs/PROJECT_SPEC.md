@@ -11888,3 +11888,15 @@ Requirement ids point to where the rule lives now.
   `r106_string_literal_is_utf8_with_escapes_and_alone_takes_a_pointer`: what they ask is as it was, and their hashes
   change with the name. Rejected: a code of its own for the type, since both say that the root file holds nothing to
   start with.
+- 2026-12-31, two builds of one project that overlap, decided by the agent, under R-404 and R-021. A build holds the
+  kernel's lock of `out/cache/executables.lock` from its first look at the notices until its executable and they are in
+  place, so the build that comes last leaves both, where an overlap within a few calls left one build's executable
+  beside the other's notices. `nya run` holds it until the system has started the program, so it runs the file that its
+  own link made, and lets it go once that call returns, while the program may run already. The lock is `File::lock`, one
+  method more on `FileSystem`, and the kernel drops it with its process, however that ends. The linker runs outside it,
+  so no build waits for another's link, for which the entry of 2026-12-30 rejected a lock on `out/`. Two machines on one
+  network file system exclude each other where it passes locks on, as NFS does; where a file system has none, the build
+  goes on without, as before, and logs `link.not_locked`. The empty file stays, since removing it would let two builds
+  hold two locks of one name. Rejected: a link of its own for `nya run` to start, a second name in `out/` that a killed
+  command leaves behind and another path than the one the program would be given; and the directory `out/bin` as what is
+  locked, which NFS and Windows refuse.

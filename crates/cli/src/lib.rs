@@ -19,7 +19,7 @@ use std::sync::{Arc, Mutex, MutexGuard};
 
 use backend::c_import;
 use backend::codegen_llvm::{self, CodegenError, CodegenOptions, Object, REPORT_OBJECT, modules_generate};
-use backend::link::{self, LinkError, executable_link, objects_write};
+use backend::link::{self, ExecutableHeld, ExecutableLink, LinkError, executable_link_held, objects_write};
 use backend::lower;
 
 use frontend::check::{Entry, form_find};
@@ -50,7 +50,7 @@ use harness::jobs::{
 use harness::log::Level;
 use harness::meter::{Owner, owner_enter};
 use harness::reserve::{self, ThreadStop};
-use harness::sim::{ArgumentsNotUtf8, Console, Platform, ProcessCommand, ProcessStream, Seed, StreamEnd};
+use harness::sim::{ArgumentsNotUtf8, Console, Platform, ProcessCommand, ProcessStream, Seed, StreamEnd, StreamedRun};
 use harness::trace::{self, FaultProbe, SessionOptions};
 use lsp::language_server::{self, Frame, Settings};
 use nya_native::SignalWatch;
@@ -1111,15 +1111,18 @@ fn build(
     let names = lower::program_libraries(&loaded, &reached);
     let libraries = link::libraries_read(platform, row, &archives_directory(platform), &names);
     let linked = libraries.and_then(|libraries| {
-        executable_link(platform, &objects, &libraries, &project.join(OBJECT_DIRECTORY), &executable)
+        let object_directory = &project.join(OBJECT_DIRECTORY);
+        let link = ExecutableLink { objects: &objects, libraries: &libraries, object_directory, output: &executable };
+        executable_link_held(platform, link)
     });
-    if let Err(error) = linked {
-        return link_report(&loaded, &root, &error, output);
-    }
+    let held = match linked {
+        Ok(held) => held,
+        Err(error) => return link_report(&loaded, &root, &error, output),
+    };
     if !run {
         return exit_code;
     }
-    let ran = program_run(invocation, &executable, platform, output);
+    let ran = program_run(invocation, &executable, held, platform, output);
     let (reason, code, exit_code) = match ran {
         Ok(ProgramEnd::Exited(exit_code)) => return exit_code,
         Ok(ProgramEnd::OutputLost) => {
@@ -1249,10 +1252,12 @@ enum ProgramEnd {
 }
 
 /// `nya run`'s second half: runs the executable with the program's arguments on `nya`'s standard input, passes on what
-/// it writes as it comes, R-336, and returns how it ended, R-337, or why it did not start.
+/// it writes as it comes, R-336, and returns how it ended, R-337, or why it did not start. `held` keeps the executable
+/// that this command linked in its place until it has started.
 fn program_run(
     invocation: &Invocation,
     executable: &Path,
+    held: ExecutableHeld<'_>,
     platform: &Platform,
     output: &Output<'_>,
 ) -> io::Result<ProgramEnd> {
@@ -1266,7 +1271,9 @@ fn program_run(
     // Under `json` a character whose bytes come in two parts waits for its rest, since an event holds text.
     let mut waiting = [(ProcessStream::Output, Vec::new()), (ProcessStream::Error, Vec::new())];
     let mut output_lost = false;
-    let code = platform.processes.run_streamed(&command, &mut |stream, bytes| {
+    let mut held = Some(held);
+    let mut started = || held = None;
+    let mut receive = |stream: ProcessStream, bytes: &[u8]| {
         if output.format == Format::Json {
             let (_, text) = waiting.iter_mut().find(|(of, _)| *of == stream).expect("both streams are listed");
             text.extend_from_slice(bytes);
@@ -1281,7 +1288,9 @@ fn program_run(
         let end = output.console.stream_end(if output.format == Format::Json { ProcessStream::Output } else { stream });
         output_lost |= end == Some(StreamEnd::Failed);
         end.is_none()
-    })?;
+    };
+    let run = StreamedRun { are_own: [false; 2], started: &mut started, receive: &mut receive };
+    let code = platform.processes.run_streamed(&command, run)?;
     for (stream, text) in waiting.iter().filter(|(_, text)| !text.is_empty()) {
         output.program(*stream, text);
     }

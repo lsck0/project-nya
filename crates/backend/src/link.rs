@@ -17,7 +17,7 @@ use std::path::{Path, PathBuf};
 use frontend::check::C_LIBRARY;
 use harness::log::Level;
 use harness::meter::{Owner, owner_enter};
-use harness::sim::{Platform, ProcessCommand};
+use harness::sim::{FileLock, Platform, ProcessCommand};
 
 use crate::codegen_llvm::{Object, Target};
 
@@ -222,8 +222,10 @@ impl LibraryWalk<'_> {
 /// Links `objects` into the executable at `output`. The linker reads and writes files of this build's own under
 /// `object_directory`, so no other build changes what it reads, and a link that succeeds renames the executable onto
 /// `output` in one step: a reader or a start of `output` meets the old executable or the new one whole while another
-/// link writes. A link that fails at any step leaves `output` the last build's, or the one that another build made
-/// meanwhile. The objects lie at `object_directory/<module>.o` afterwards, whether the linker took them or not.
+/// link writes. The lock of the project's executables is held from the first look at the notices, so of two builds the
+/// one that comes last leaves both its executable and its notices. A link that fails at any step leaves `output` the
+/// last build's, or the one that another build made meanwhile. The objects lie at `object_directory/<module>.o`
+/// afterwards, whether the linker took them or not.
 ///
 /// The shipped `libraries` follow the objects, and what no call reaches of them is dropped, R-403. Their notices stand
 /// beside `output` as `<output name>.licenses.txt`; a program that links none has no such file, R-404.
@@ -234,14 +236,33 @@ pub fn executable_link(
     object_directory: &Path,
     output: &Path,
 ) -> Result<(), LinkError> {
+    executable_link_held(platform, ExecutableLink { objects, libraries, object_directory, output }).map(drop)
+}
+
+/// What `executable_link` takes beside the platform.
+pub struct ExecutableLink<'link> {
+    pub objects: &'link [Object],
+    pub libraries: &'link Libraries,
+    pub object_directory: &'link Path,
+    pub output: &'link Path,
+}
+
+/// `executable_link`, whose lock is held until its caller drops it: until then `output` is the executable of this link.
+pub fn executable_link_held<'platform>(
+    platform: &'platform Platform,
+    link: ExecutableLink<'_>,
+) -> Result<ExecutableHeld<'platform>, LinkError> {
+    let ExecutableLink { objects, libraries, object_directory, output } = link;
     let _owner = owner_enter(Owner::Link);
     let object_count = objects.len() as u64;
     let _span = harness::probe!("link", object_count);
     let linked = OwnFile::draw(platform, object_directory);
-    let result =
-        objects_link(objects, libraries, &linked).and_then(|()| executable_place(&linked, &libraries.notices, output));
+    let result = objects_link(objects, libraries, &linked).and_then(|()| {
+        let held = ExecutableHeld::lock(platform, object_directory);
+        executable_place(&linked, &libraries.notices, output).map(|()| held)
+    });
     match &result {
-        Ok(()) => {
+        Ok(_) => {
             let bytes = objects.iter().map(|object| object.bytes.len() as u64).sum::<u64>();
             harness::log!(Level::Debug, "link.linked", object_count, bytes);
         }
@@ -251,6 +272,23 @@ pub fn executable_link(
         }
     }
     result
+}
+
+/// The file in the object directory whose lock every build of the project takes to change its executables.
+const LOCK_NAME: &str = "executables.lock";
+
+/// The lock of a project's executables, `None` where its file system has none.
+pub struct ExecutableHeld<'platform> {
+    _lock: Option<Box<dyn FileLock + 'platform>>,
+}
+
+impl<'platform> ExecutableHeld<'platform> {
+    /// A build links without the lock where there is none, as a network file system may refuse it.
+    fn lock(platform: &'platform Platform, object_directory: &Path) -> Self {
+        let lock = platform.files.lock(&object_directory.join(LOCK_NAME));
+        let lock = lock.inspect_err(|error| harness::log!(Level::Warn, "link.not_locked", text = &error.to_string()));
+        Self { _lock: lock.ok() }
+    }
 }
 
 /// Links the objects to `linked` from files of their own beside it, then puts them in place. What the linker says of
@@ -413,10 +451,9 @@ fn notices_path(output: &Path) -> PathBuf {
 
 /// Puts the linked executable and the notices of what it links in place: new notices before it and the last ones away
 /// after it, so no executable stands without its own. A rename may report an error after it took effect, so the file it
-/// moved tells whose notices belong there. Another build may do the same meanwhile, so what stands there afterwards is
-/// replaced only where it is what this build expects, `stale`: its own notices after a failed rename, those it found
-/// where it has none, or none where it has some. Two builds that link different libraries may still leave the executable
-/// of one beside the notices of the other, PROJECT_SPEC, Decisions, 2026-12-30.
+/// moved tells whose notices belong there. Where nothing locks, another build may do the same meanwhile, so what stands
+/// there afterwards is replaced only where it is what this build expects, `stale`: its own notices after a failed
+/// rename, those it found where it has none, or none where it has some.
 fn executable_place(linked: &OwnFile<'_>, notices: &[u8], output: &Path) -> Result<(), LinkError> {
     let files = &linked.platform.files;
     let own = OwnFile { platform: linked.platform, path: linked.path.with_extension("notices") };
