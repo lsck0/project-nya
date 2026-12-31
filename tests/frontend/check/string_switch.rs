@@ -38,6 +38,9 @@ fn a_text_twice_or_no_catch_all_or_another_type_is_one_error() {
         "case \"a\": 1;",
         "case 1: 1; case _: 0;",
         "case 'a': 1; case _: 0;",
+        "case 'a' ..= 'b': 1; case _: 0;",
+        "case ('a' ..= 'b'): 1; case _: 0;",
+        "case \"a\" ..= \"b\": 1; case _: 0;",
     ] {
         let (code, messages) = arms_run(arms);
         assert_eq!((code, messages.len()), (1, 1), "{arms}: {messages:?}");

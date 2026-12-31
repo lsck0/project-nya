@@ -107,6 +107,19 @@ impl BodyChecker<'_> {
             let inside = self.string_pattern_read(inside, switch, names);
             return name.and(inside);
         }
+        let is_value = matches!(
+            self.view.kind(self.unwrapped(node)),
+            NodeKind::String
+                | NodeKind::Identifier
+                | NodeKind::Member
+                | NodeKind::Number
+                | NodeKind::Character
+                | NodeKind::Boolean
+        );
+        // A range, a call or a variant is one mistake, whatever its parts are.
+        if !is_value {
+            return self.text_pattern_refuse(node, names);
+        }
         let start = self.body.expressions.len();
         let string = self.text_type(scrutinee_type);
         let ended_before = self.path_ended;
@@ -122,10 +135,7 @@ impl BodyChecker<'_> {
             return None;
         }
         let Expression::Text { start: text_start, .. } = expression else {
-            let message = "a pattern over a `String` is a string literal; compare any other value in a guard, \
-                           `case value if value == ...`";
-            self.pattern_error(node, message.to_owned(), self.view.span(node), "no string literal", names);
-            return None;
+            return self.text_pattern_refuse(node, names);
         };
         assert_eq!(checked as usize, start, "a text is one row, the last pushed");
         self.expression_take(checked);
@@ -133,6 +143,13 @@ impl BodyChecker<'_> {
         let next = row_count(switch.cases.len());
         let index = *switch.cases.entry(bytes).or_insert(next);
         Some(self.bits_matched(u128::from(index)))
+    }
+
+    fn text_pattern_refuse(&mut self, node: NodeIndex, names: &mut Names) -> Option<Pattern> {
+        let message = "a pattern over a `String` is a string literal; compare any other value in a guard, \
+                       `case value if value == ...`";
+        self.pattern_error(node, message.to_owned(), self.view.span(node), "no string literal", names);
+        None
     }
 
     /// Whether a name is a constant of a text, which a pattern matches by value instead of binding the name.
