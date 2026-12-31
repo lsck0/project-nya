@@ -12021,3 +12021,7 @@ Requirement ids point to where the rule lives now.
   33.0 million instructions and `lower_hash` from 51.0 to 48.5. The scope path of a file is made once, in one
   allocation as the file is read, where every symbol made it anew. Rejected: a query for it, whose memo and text
   raised `scaling.salsa` `files` by 1,000 and `scaling.names` `files` by 2,000.
+- 2026-12-31, `component.type_checker` raised from 26,700 to 26,730 lines and `component.linking` lowered from 7,701 to
+  7,671, the total unchanged, decided by the agent as COMPILER_SPEC, Line budgets, allows: the type checker measures
+  26,725, with the scope path of a file made in one allocation and the chains folded ahead of the checker. Rejected: a
+  raise of the total.
