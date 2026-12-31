@@ -786,7 +786,7 @@ cpu_hours = 2
 
 [gate.P1a.tests]
 "tests/properties.rs::r102_a_literal_means_the_same_with_its_type_before_it" = "8e65e65c6f54735771ac79ebf1445926"
-"tests/frontend/exposition.rs::r004_a_wrong_mark_of_the_exposition_is_refused" = "2a38539011aed4b47079506278c241e3"
+"tests/frontend/exposition.rs::r004_a_wrong_mark_of_the_exposition_is_refused" = "7199ef666cfc94b05517678bf0c3c015"
 "tests/frontend/format.rs::r102_format_shortens_a_repeated_name_only_where_it_builds" = "3086b3148ae707ecf8fce37dd131ca38"
 "tests/frontend/format.rs::r102_format_moves_a_declared_type_before_its_literal_unless_it_cannot_stand_there" = "84a7d11986916192a23d882c9b7f3415"
 "tests/frontend/exposition.rs::r102_format_rewrites_each_other_legal_spelling_to_the_one_form" = "b86de223aa54412f760cc7add39baced"
