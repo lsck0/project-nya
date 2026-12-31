@@ -11937,3 +11937,9 @@ Requirement ids point to where the rule lives now.
   headers have a stem that is none, a `-` or a second `.` in it, and could not be bound. Rejected: the name in
   lowercase, which writes another file than the one that was asked for, and a `_` in place of each such character, which
   gives two headers one name without a word.
+- 2026-12-31, `component.harness` raised from 4,803 to 4,960 lines, `component.queries` from 4,220 to 4,300 and
+  `component.bind` from 1,520 to 1,560, and `component.linking` lowered from 7,978 to 7,701, the total unchanged,
+  decided by the agent as COMPILER_SPEC, Line budgets, allows. The lock of a file, a program's own streams and the
+  totals of a trace bring the harness to 4,920 lines, the whole names of `symbols` and the entry of a program the
+  queries to 4,280, `-name` and Android's extensions `nya bind` to 1,557, and linking measures 995. Rejected: a raise of
+  the total.

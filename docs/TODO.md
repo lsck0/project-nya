@@ -1211,8 +1211,8 @@ Tests, gates and tools:
   `not_run_line` counts the shuttle test but names a command that leaves it out; `change_parts_list` fails a later
   branch for a loosening that landed without its entry. The shuttle step skips only the shuttle tests, so two open P4
   tests on the watcher print `ci: FAIL` there in place of `ci: open`.
-- An output event ends where one read of a pipe ends, so `r063_caller_default_...`, `r186_return_type_overloads_...`,
-  `r031_std_convert_...` and `r043_std_convert_...`, which compare an event for each write, have to join its texts.
+- An output event ends where one read of a pipe ends, so `r063_caller_default_...`, `r031_std_convert_...` and
+  `r043_std_convert_...`, which compare an event for each write, have to join its texts.
 - `-completions` for bash, zsh and nushell, COMPILER_SPEC, Dependencies. `RealEnvironment::variable` reads a variable
   that is not UTF-8 as absent; decide whether it is an error, as for `Environment::arguments`. The `mutate` bench does
   not gate `mutation_run`.
