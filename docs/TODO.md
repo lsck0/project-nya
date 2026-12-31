@@ -160,6 +160,9 @@ Crashes, before any other work:
   where less than that would do, likely by mimalloc's reservation of 1 GiB.
 - [ ] `nya lsp` checks that there is memory before it parses a message; where other threads take it in between, the
   parse can still end the server, with the report.
+- [ ] `a_check_refused_its_memory_ends_alone_and_the_next_request_is_answered` fails on a machine under load, 12 of 157
+  runs, and 9 of 156 since the settled check: the check of `big.nl` still holds what memory
+  there is when the hover over `main.nl` asks for a few KiB, and that request ends with "internal error: no memory for".
 - [ ] A stack overflow is to be reported as a trap, "stack overflow in `triangle`", and not to die by SIGSEGV, R-316,
   P9 (PROGRAMS-3, TRIAGE-8).
 - [ ] A self call that reads an array parameter taken by value by its index, `return f(table, count - 1, total +
