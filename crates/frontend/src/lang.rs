@@ -140,6 +140,18 @@ impl Scalar {
         matches!(self, Self::S8 | Self::S16 | Self::S32 | Self::S64 | Self::S128)
     }
 
+    /// The unsigned integer as wide as this integer.
+    const fn unsigned(self) -> Self {
+        match self {
+            Self::S8 => Self::U8,
+            Self::S16 => Self::U16,
+            Self::S32 => Self::U32,
+            Self::S64 => Self::U64,
+            Self::S128 => Self::U128,
+            _ => self,
+        }
+    }
+
     /// Whether every value of `self` converts into `to` exactly, R-031: a wider integer of the same signedness, or an
     /// unsigned integer into a strictly wider signed one, an integer into a float that holds each of its values, `f32`
     /// into `f64`. A boolean widens into nothing here: `b1` to `b8` is R-115's.
@@ -184,6 +196,106 @@ impl fmt::Display for Scalar {
         formatter.write_str(self.name())
     }
 }
+
+// ------------------------------------------------------------------------------------------------- C's number types
+
+/// C's number types on one target, the `pair` that `-target` names, R-012, R-304, each signed one's unsigned twin being as wide. A test holds every row to what
+/// clang says of its target.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub struct CNumbers {
+    pub pair: &'static str,
+    char: Scalar,
+    short: Scalar,
+    int: Scalar,
+    long: Scalar,
+    long_long: Scalar,
+    float: Scalar,
+    double: Scalar,
+    long_double: LongDouble,
+}
+
+/// The bytes of C's `long double`, of whose format nya has no number: `count` of `unit`, which aligns them.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub struct LongDouble {
+    pub unit: Scalar,
+    pub count: u64,
+}
+
+/// What a C number type is to nya.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum CNumber {
+    Scalar(Scalar),
+    LongDouble(LongDouble),
+}
+
+/// C's numbers where `long` is 64 bits wide, `char` signed and `long double` of 16 bytes, as on `x86_64` Linux.
+const C_NUMBERS_X86_64: CNumbers = CNumbers {
+    pair: "x86_64-linux",
+    char: Scalar::S8,
+    short: Scalar::S16,
+    int: Scalar::S32,
+    long: Scalar::S64,
+    long_long: Scalar::S64,
+    float: Scalar::F32,
+    double: Scalar::F64,
+    long_double: LongDouble { unit: Scalar::U128, count: 1 },
+};
+/// The same where `char` is unsigned, as Arm and RISC-V have it.
+const C_NUMBERS_ARM: CNumbers = CNumbers { char: Scalar::U8, ..C_NUMBERS_X86_64 };
+/// Windows, where `long` is 32 bits wide.
+const C_NUMBERS_WINDOWS: CNumbers = CNumbers { pair: "x86_64-windows", long: Scalar::S32, ..C_NUMBERS_X86_64 };
+
+/// The rows of every target, R-012.
+pub const C_NUMBERS: &[CNumbers] = &[
+    C_NUMBERS_X86_64,
+    CNumbers { pair: "aarch64-linux", ..C_NUMBERS_ARM },
+    CNumbers { pair: "riscv64-linux", ..C_NUMBERS_ARM },
+    CNumbers { pair: "x86_64-none", ..C_NUMBERS_X86_64 },
+    CNumbers { pair: "aarch64-none", ..C_NUMBERS_ARM },
+    CNumbers { pair: "riscv64-none", ..C_NUMBERS_ARM },
+    CNumbers { pair: "aarch64-android", ..C_NUMBERS_ARM },
+    CNumbers { pair: "x86_64-android", ..C_NUMBERS_X86_64 },
+    CNumbers { pair: "riscv64-android", ..C_NUMBERS_ARM },
+    C_NUMBERS_WINDOWS,
+    CNumbers { pair: "aarch64-windows", long_double: LongDouble { unit: Scalar::U64, count: 1 }, ..C_NUMBERS_WINDOWS },
+    CNumbers { pair: "wasm64-web", ..C_NUMBERS_X86_64 },
+];
+
+impl CNumbers {
+    pub fn find(pair: &str) -> Option<&'static Self> {
+        C_NUMBERS.iter().find(|numbers| numbers.pair == pair)
+    }
+
+    /// The row of the machine `nya` runs on, the first on a host R-012 has no target for.
+    pub fn host() -> &'static Self {
+        let host = format!("{}-{}", std::env::consts::ARCH, std::env::consts::OS);
+        Self::find(&host).unwrap_or(&C_NUMBERS[0])
+    }
+
+    /// The type C spells `name`, `None` for a name that is no number type of C's.
+    pub fn number(&self, name: &str) -> Option<CNumber> {
+        let scalar = match name {
+            "char" => self.char,
+            "signed char" => Scalar::S8,
+            "unsigned char" => Scalar::U8,
+            "short" => self.short,
+            "unsigned short" => self.short.unsigned(),
+            "int" => self.int,
+            "unsigned int" => self.int.unsigned(),
+            "long" => self.long,
+            "unsigned long" => self.long.unsigned(),
+            "long long" => self.long_long,
+            "unsigned long long" => self.long_long.unsigned(),
+            "float" => self.float,
+            "double" => self.double,
+            "long double" => return Some(CNumber::LongDouble(self.long_double)),
+            _ => return None,
+        };
+        Some(CNumber::Scalar(scalar))
+    }
+}
+
+// ----------------------------------------------------------------------------------------------------------- vectors
 
 /// A built-in vector, or a square matrix as its columns, each a vector of as many lanes, R-045.
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
@@ -594,6 +706,7 @@ pub const ITEMS: &[ItemRow] = &[
     row("error", ItemKind::Type, "struct; every error union converts to it", "P6"),
     row("trace", ItemKind::Type, "struct of the ring index and generation, R-242", "P10"),
     row("string", ItemKind::Type, "struct of a `*u8` start and a `u64` count, valid UTF-8, R-107", "P0"),
+    row("c_longdouble", ItemKind::Type, "struct of one field, `meta.c_type(\"long double\")`", "P8"),
     row("char", ItemKind::Type, "struct of one `u32` field, `@niche(0x110000)`, R-108", "P3"),
     row("slice", ItemKind::Type, "`start`, `count`", "P1b"),
     row("literal_struct", ItemKind::Function, "macro over `meta.Literal`", "P1b"),
@@ -958,7 +1071,7 @@ fn intrinsic_scalar_parse(name: &str) -> Result<Scalar, IntrinsicProblem> {
 /// A `meta` primitive P1b reaches, the row `meta` primitives of COMPILER_SPEC, Intrinsics, or a compile time type of
 /// the row below it: what `std/meta` declares without a body, and the checker answers. `meta.c_union_read(T, value)`,
 /// R-227, is `CUnionRead`, and `c_fn(fn(...) -> R)`, the address of a C function, a type which `language/core`
-/// declares, R-201, is `CFunction`; `file.embed(path)`, R-105, which `std/file` declares, is `Embed`, and
+/// declares, R-201, is `CFunction`, as `meta.c_type` is `CType` there; `file.embed(path)`, R-105, which `std/file` declares, is `Embed`, and
 /// `gpu.spirv(entry)`, R-093, which `std/gpu` declares, `Spirv`.
 #[repr(u8)]
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
@@ -1003,6 +1116,7 @@ pub enum Primitive {
     Trap,
     CUnionRead,
     CFunction,
+    CType,
     Embed,
     Spirv,
     /// A type whose values exist at compile time alone, `meta.Code` and its like.
@@ -1032,6 +1146,7 @@ const PRIMITIVES: &[(&str, Primitive)] = &[
     ("trap", Primitive::Trap),
     ("c_union_read", Primitive::CUnionRead),
     ("c_fn", Primitive::CFunction),
+    ("c_type", Primitive::CType),
     ("Literal", Primitive::Handle),
     ("Code", Primitive::Handle),
 ];

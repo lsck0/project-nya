@@ -247,7 +247,8 @@ impl Type {
 }
 
 /// An aggregate's layout: its size, alignment and fields, each field four words of `extra`, its offset's low and high
-/// halves, its type and its own alignment. An array is one field at 0, repeated to the layout's size.
+/// halves, its type and its own alignment. An array is one field at 0, repeated to the layout's size. A layout of some
+/// size without fields is C's `long double`, R-304, whose bytes only C reads.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub struct Layout {
     pub size: u64,

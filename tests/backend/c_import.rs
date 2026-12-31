@@ -278,6 +278,60 @@ int line_print(const char *format, ...) {
     assert_eq!(printed, expected);
 }
 
+/// C's `long double`, R-304: by value alone, in a struct and in an array of one, and behind the parameters of a variadic
+/// function.
+#[test]
+fn a_long_double_crosses_to_clang_built_c_and_back() {
+    let source = b"scope main;
+
+const meta := scope \"std/meta\";
+
+@c_layout const Alone := struct { value: c_longdouble; };
+@c_layout const Wide := struct { tag: c_char = 0; value: c_longdouble; others: c_longdouble[2]; };
+
+@c_import const long_make: fn(from: c_double) -> c_longdouble;
+@c_import const long_add: fn(left: c_longdouble, by: c_short, right: c_longdouble) -> c_longdouble;
+@c_import const alone_turn: fn(alone: Alone) -> Alone;
+@c_import const wide_turn: fn(wide: Wide) -> Wide;
+@c_import const long_read: fn(value: *c_longdouble) -> c_double;
+@c_import(.{ variadic = true }) const line_print: fn(format: *u8) -> c_int;
+
+const main := fn() {
+    let half := long_make(0.5);
+    let sum := long_add(half, 3, long_make(-8.25));
+    line_print(\"%Lg %d %Lg\", sum, 7, half);
+    let alone := alone_turn(.{ value = sum });
+    line_print(\"%g\", long_read(&alone.value));
+    let mut wide := meta.zero(Wide);
+    wide.tag = 5;
+    wide.value = sum;
+    wide.others[1] = half;
+    let turned := wide_turn(wide);
+    line_print(\"%d %Lg %Lg %Lg\", turned.tag, turned.value, turned.others[0], turned.others[1]);
+};
+";
+    let callee = b"#include <stdarg.h>
+#include <stdio.h>
+typedef struct { long double value; } Alone;
+typedef struct { char tag; long double value; long double others[2]; } Wide;
+long double long_make(double from) { return from; }
+long double long_add(long double left, short by, long double right) { return left + by + right; }
+Alone alone_turn(Alone alone) { return (Alone){ -alone.value }; }
+Wide wide_turn(Wide wide) { return (Wide){ wide.tag + 1, wide.others[1], { wide.value, wide.others[0] } }; }
+double long_read(const long double *value) { return *value; }
+int line_print(const char *format, ...) {
+    va_list arguments;
+    va_start(arguments, format);
+    int printed = vprintf(format, arguments);
+    va_end(arguments);
+    putchar('\\n');
+    return printed;
+}
+";
+    let printed = program_with_c_run(&ProgramWithC { name: "long_double", source, callee });
+    assert_eq!(printed, "-4.75 7 0.5\n4.75\n6 0.5 -4.75 0\n");
+}
+
 /// An enum crosses as its integer, R-037: alone, in a struct, from C where it is open, and promoted behind the
 /// parameters of a variadic function.
 #[test]

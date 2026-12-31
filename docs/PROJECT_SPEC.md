@@ -12231,3 +12231,20 @@ Requirement ids point to where the rule lives now.
 - 2027-01-01, `stage.check` lowered by hand from 6,356,040 to the 6,207,745 instructions it counts, decided by the
   agent, under the principle that a gain is held. The ratchet lowers a row only when its count is more than 10% below
   it, and would have left this one. Rejected: the count plus 10%, which is above the row that stood.
+- 2026-12-31, each integer and floating type of C is its own type in `language/core`, ordered by the designer on
+  2026-12-26 and settled by the agent, under R-012, R-030, R-303 and R-304. Fourteen types take the place of four, and
+  `nya bind` writes `c_uint`, `c_longlong`, `c_short`, `c_float` and `c_double` where it wrote `u32`, `s64`, `s16`,
+  `f32` and `f64`. Their widths are one row for each target in `frontend::lang::C_NUMBERS`, read by the intrinsic
+  `meta.c_type("short")` of `language/core`, so `nya check -target x86_64-windows` sees a `c_long` of 32 bits, and a
+  32-bit target is a new row. A test holds each row to clang's `sizeof`, `_Alignof` and sign. This replaces the widths
+  of `x86_64` Linux that every target had. `unsigned char *` and an array of `unsigned char` stay bytes, `u8`, as those
+  of `char` are, since C uses all three for memory. `int32_t` and its kin, an enum's integer, a vector's lanes and a
+  header's own `u8` or `s16` stay nya numbers, whose width no target changes. Rejected: each width asked of clang by
+  the checker, which reads no C; a `distinct` over a type chosen by `build.target` in `core.nl`, which writes the table
+  a second time in the prelude every program reads.
+- 2026-12-31, `c_longdouble` holds bytes and is no number, decided by the agent, under R-030 and R-303: nya has neither
+  an 80-bit nor a 128-bit float. It is `@opaque`, R-133, so a program holds one and never reads its bytes. Clang passes
+  it as its own `long double`, so it crosses by value in registers and in memory as C has it. Arithmetic, a literal or a
+  conversion is an error on every target, `aarch64-windows` with its 64 bits too, so that a program checks alike
+  everywhere; C converts one, by a function that takes it and gives a `double`. Rejected: `f64` in its place, which has
+  another size and passes in other registers; software arithmetic, which no requirement asks for.

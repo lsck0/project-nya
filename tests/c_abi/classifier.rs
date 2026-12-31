@@ -24,10 +24,11 @@ pub(super) struct Target {
     pub(super) has_half: bool,
     /// Whether a bit-field of another type's size starts a unit of its own, Microsoft's layout.
     splits_bit_fields: bool,
+    long_double_bytes: u32,
 }
 
 const fn target(triple: &'static str) -> Target {
-    Target { triple, flags: &[], has_half: true, splits_bit_fields: false }
+    Target { triple, flags: &[], has_half: true, splits_bit_fields: false, long_double_bytes: 16 }
 }
 
 pub(super) const TARGETS: [Target; 12] = [
@@ -42,7 +43,7 @@ pub(super) const TARGETS: [Target; 12] = [
     target("aarch64-linux-android"),
     target("riscv64-linux-android"),
     Target { splits_bit_fields: true, ..target("x86_64-pc-windows-gnu") },
-    Target { splits_bit_fields: true, ..target("aarch64-pc-windows-gnu") },
+    Target { splits_bit_fields: true, long_double_bytes: 8, ..target("aarch64-pc-windows-gnu") },
     Target { has_half: false, ..target("wasm64-unknown-unknown") },
 ];
 /// Wide cases and few seeds: a case costs one clang process per target row, whatever it holds.
@@ -53,7 +54,7 @@ const PARAMETERS_MAX: u64 = 9;
 /// The largest record drawn: past the 64 bytes of `aarch64`'s largest homogeneous aggregate.
 const RECORD_BYTES_MAX: u64 = 80;
 /// C's spelling of each scalar with its row of the table.
-const SCALARS: [(&str, CTypeKind, u32); 16] = [
+const SCALARS: [(&str, CTypeKind, u32); 17] = [
     ("void", CTypeKind::Void, 0),
     ("_Bool", CTypeKind::Bool, 1),
     ("unsigned char", CTypeKind::Unsigned, 1),
@@ -70,12 +71,14 @@ const SCALARS: [(&str, CTypeKind, u32); 16] = [
     ("double", CTypeKind::Float, 8),
     ("void *", CTypeKind::Pointer, 8),
     ("_Float16", CTypeKind::Float, 2),
+    ("long double", CTypeKind::LongDouble, 16),
 ];
 /// The first of the four unsigned types a bit-field is drawn of, `unsigned char` to `unsigned long long`.
 const UNSIGNED_CHAR: u32 = 2;
 const VOID: u32 = 0;
 pub(super) const FLOAT: u32 = 12;
 const HALF: u32 = 15;
+const LONG_DOUBLE: u32 = 16;
 /// The vectors, whose rows follow the scalars': C's name, the row of the lanes' type, the lanes and the size. Each
 /// target passes some of them as another type or in memory.
 const VECTORS: [Vector; 9] = [
@@ -103,21 +106,30 @@ const fn vector(name: &'static str, lane: u32, lanes: u32, size_bytes: u32) -> V
     Vector { name, lane, lanes, size_bytes }
 }
 
-/// The table's types with C's name for each row, and the C that declares them.
+/// The table's types with C's name for each row, and the C that declares them. A `long double` holds its value in 10 of
+/// its 16 bytes on `x86_64`.
 pub(super) struct Case {
     pub(super) signatures: CSignatures,
     pub(super) names: Vec<String>,
     pub(super) source: String,
+    pub(super) long_double_value_bytes: u64,
 }
 
 impl Case {
     /// The scalars and vectors alone. A target without `_Float16` holds a second `float` in its row.
     pub(super) fn without_records(target: &Target) -> Self {
-        let mut case = Self { signatures: CSignatures::default(), names: Vec::new(), source: String::new() };
+        let is_extended = target.triple.starts_with("x86_64") && !target.triple.contains("android");
+        let mut case = Self {
+            signatures: CSignatures::default(),
+            names: Vec::new(),
+            source: String::new(),
+            long_double_value_bytes: if is_extended { 10 } else { target.long_double_bytes.into() },
+        };
         let mut scalars = SCALARS;
         if !target.has_half {
             scalars[HALF as usize] = SCALARS[FLOAT as usize];
         }
+        scalars[LONG_DOUBLE as usize].2 = target.long_double_bytes;
         for (name, kind, bytes) in scalars {
             let row = CType { kind, align_bytes: bytes, size_bytes: bytes.into(), first: 0, count: 0 };
             case.signatures.types.push(row);
@@ -304,6 +316,8 @@ fn part_text(part: &Part) -> String {
         (PartKind::Integer, bits) => format!("i{bits}"),
         (PartKind::Float, 16) => "half".to_owned(),
         (PartKind::Float, 32) => "float".to_owned(),
+        (PartKind::Float, 80) => "x86_fp80".to_owned(),
+        (PartKind::Float, 128) => "fp128".to_owned(),
         (PartKind::Float, _) => "double".to_owned(),
         (PartKind::Pointer, _) => "ptr".to_owned(),
     };

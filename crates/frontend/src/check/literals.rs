@@ -723,7 +723,7 @@ impl BodyChecker<'_> {
             | Primitive::EnumValue
             | Primitive::Values => 1,
             // Types and what reads them are values of the interpreter.
-            Primitive::Storage | Primitive::CFunction | Primitive::Kind | Primitive::Handle => {
+            Primitive::Storage | Primitive::CFunction | Primitive::CType | Primitive::Kind | Primitive::Handle => {
                 harness::not_supported("P5")
             }
         };

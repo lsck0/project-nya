@@ -362,14 +362,16 @@ impl Describer {
         }
         let layout = function.layout(aggregate).ok_or_else(unknown)?;
         let fields = self.fields_describe(function, aggregate, layout)?;
-        // Clang lays out an empty record its own way, so one of any size is held against that and refused there.
-        let row = CType {
-            kind: if layout.is_union { CTypeKind::Union } else { CTypeKind::Record },
-            align_bytes: layout.align,
-            size_bytes: layout.size,
-            first: 0,
-            count: fields.len() as u32,
+        let kind = if layout.is_union {
+            CTypeKind::Union
+        } else if layout.field_count == 0 && layout.size > 0 {
+            // Clang holds the size to its own, so a layout that is no `long double` is refused there.
+            CTypeKind::LongDouble
+        } else {
+            CTypeKind::Record
         };
+        let row =
+            CType { kind, align_bytes: layout.align, size_bytes: layout.size, first: 0, count: fields.len() as u32 };
         let row = self.type_row_add(TypeKey { row, fields });
         self.layouts.insert(index, row);
         Ok(row)

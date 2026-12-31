@@ -4,16 +4,16 @@
 //! are `layout.rs`'s, and how C passes a value is clang's to say, `backend/src/c_import.rs`.
 
 use super::generics::{Members, members_of};
-use super::signatures::{MarksRead, SignatureReader};
+use super::signatures::{MarksRead, SignatureReader, string_value};
 use super::values::{Refusal, is_cyclic};
 use super::{
     BodyChecker, CheckedBody, Db, Expression, FieldSignature, Place, SignatureKind, Type, TypeKey, View, type_name,
 };
-use crate::database::{self as queries, Declaration, name_text};
+use crate::database::{self as queries, Declaration, c_numbers, name_text};
 use crate::diagnostic::{Code, Diagnostic, Span};
-use crate::lang::{Lanes, Scalar};
+use crate::lang::{CNumber, Lanes, LongDouble, Scalar};
 use crate::layout::type_layout;
-use crate::syntax::NodeIndex;
+use crate::syntax::{NodeIndex, NodeKind};
 
 // ------------------------------------------------------------------------------------------------- the marks of a type
 
@@ -116,6 +116,9 @@ enum Crossing {
 
 /// Why a value of `written` does not cross to or from C by value, `None` where C has its type, R-303.
 fn c_value_refusal(db: Db<'_>, written: Type, crossing: Crossing) -> Option<Refusal> {
+    if is_long_double(db, written) {
+        return None;
+    }
     if array_element(db, written).is_some() {
         return Some(Refusal::new(written, "is an array, which C passes by a pointer to its first element"));
     }
@@ -247,7 +250,40 @@ impl SignatureReader<'_> {
     }
 }
 
+/// Whether `written` is C's `long double`, `c_longdouble`, R-304.
+pub(super) fn is_long_double(db: Db<'_>, written: Type) -> bool {
+    let holds_storage = |named: &Declaration| {
+        let SignatureKind::Struct(fields) = &queries::declaration_signature(db, *named).kind else { return false };
+        matches!(fields.as_slice(), [only] if matches!(only.field_type.key(db), TypeKey::Storage { .. }))
+    };
+    // Few structs are of its form, and only those ask for the item.
+    let named = written.as_named(db).filter(holds_storage);
+    named.is_some_and(|named| queries::language_item(db, "c_longdouble") == Some(named))
+}
+
 impl SignatureReader<'_> {
+    /// `meta.c_type("unsigned long")`, what C's number type of that name is on the target, R-304.
+    pub(super) fn c_number_read(&mut self, name: NodeIndex) -> Type {
+        let is_text = self.view.kind(name) == NodeKind::String;
+        let written = is_text.then(|| string_value(&self.view, name)).flatten().unwrap_or_default();
+        match c_numbers(self.db).number(&written) {
+            Some(CNumber::Scalar(scalar)) => Type::scalar(scalar),
+            Some(CNumber::LongDouble(LongDouble { unit, count })) => {
+                Type::storage(self.db, Type::scalar(unit), Type::value(self.db, count))
+            }
+            None => {
+                let message = format!("`{}` names no number type of C's", self.view.text(name));
+                self.error(
+                    Code::KindWrong,
+                    message,
+                    self.view.span(name),
+                    "a name such as \"unsigned long\" goes here",
+                );
+                Type::ERROR
+            }
+        }
+    }
+
     /// `c_fn(fn(...) -> R)`, the address of a C function, R-201, over the function type at `node`.
     pub(super) fn c_function_type_read(&mut self, node: NodeIndex) -> Type {
         let function = self.type_read(node);

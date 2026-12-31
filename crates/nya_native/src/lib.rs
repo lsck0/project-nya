@@ -1117,6 +1117,9 @@ mod llvm {
                 16 => Ok(self.context.f16_type()),
                 32 => Ok(self.context.f32_type()),
                 64 => Ok(self.context.f64_type()),
+                // A `long double` on its way to C and back, R-304.
+                80 => Ok(self.context.x86_f80_type()),
+                128 => Ok(self.context.f128_type()),
                 _ => Err(NativeError::new(format!("a float of {bits} bits"))),
             }
         }

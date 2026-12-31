@@ -4,9 +4,13 @@
 
 use std::path::Path;
 
+use backend::codegen_llvm::Target;
+use frontend::lang::C_NUMBERS;
 use harness::sim::{Platform, Seed};
 
-use super::super::check::{LIBRARY_PATH, check_error_text, check_run, codes_and_lines, platform_with_std};
+use super::super::check::{
+    LIBRARY_PATH, check_error_text, check_run, check_run_with, codes_and_lines, platform_with_std,
+};
 
 const BINDING: &str = "\
 scope drawing;
@@ -118,6 +122,109 @@ fn a_c_number_type_is_neither_its_base_nor_another_one() {
         ("let count: s32 = drawing.BUTTON_LEFT;", "N0009"),
     ] {
         assert_eq!(main_check(statement), found(code, 7), "{statement}");
+    }
+}
+
+/// Each of C's number types besides the first four, a literal it takes, one it does not, and its base.
+const NUMBERS: &[(&str, &str, &str, &str)] = &[
+    ("c_schar", "-128", "128", "s8"),
+    ("c_uchar", "255", "-1", "u8"),
+    ("c_short", "-32768", "32768", "s16"),
+    ("c_ushort", "65535", "-1", "u16"),
+    ("c_uint", "4294967295", "-1", "u32"),
+    ("c_longlong", "-9223372036854775808", "9223372036854775808", "s64"),
+    ("c_ulonglong", "18446744073709551615", "-1", "u64"),
+    ("c_float", "0.5", "true", "f32"),
+    ("c_double", "0.5", "true", "f64"),
+];
+
+#[test]
+fn every_c_number_type_takes_literals_and_converts_by_name_alone() {
+    for (name, literal, refused, base) in NUMBERS {
+        let statements = format!(
+            "let held: {name} = {literal}; let base: {base} = {base}.(held); let back := {name}.(base);\n\
+             let sum: {name} = held + back * 2; let is_less: b8 = sum < held;"
+        );
+        assert_eq!(main_check(&statements), Vec::new(), "{name}");
+        let code = if base.starts_with('f') { "N0009" } else { "N0010" };
+        assert_eq!(main_check(&format!("let held: {name} = {refused};")), found(code, 7), "{name}");
+        for refused in [
+            format!("let held: {name} = 1; let base: {base} = held;"),
+            format!("let base: {base} = 1; let held: {name} = base;"),
+        ] {
+            assert_eq!(main_check(&refused), found("N0009", 7), "{refused}");
+        }
+        let import = format!("@c_import const turn: fn(value: {name}, behind: ?*{name}) -> {name};");
+        assert_eq!(declarations_check(&import), Vec::new(), "{name}");
+    }
+}
+
+/// `nya check -target` reads C's number types as each target `nya` builds for has them: `long` has 32 bits on Windows
+/// and 64 elsewhere, and `char` is unsigned on Arm and RISC-V but for Windows.
+#[test]
+fn r304_a_c_number_type_is_the_targets() {
+    let pairs: Vec<&str> = C_NUMBERS.iter().map(|numbers| numbers.pair).collect();
+    let built: Vec<&str> = pairs.into_iter().filter(|pair| Target::find(pair).is_some()).collect();
+    assert!(built.contains(&"x86_64-windows"), "{built:?}");
+    assert!(built.contains(&"aarch64-linux"), "{built:?}");
+    for pair in built {
+        let is_windows = pair.ends_with("windows");
+        let is_char_signed = is_windows || pair.starts_with("x86_64") || pair.starts_with("wasm64");
+        for (declaration, is_held) in [
+            ("const HELD: c_long = 3000000000;", !is_windows),
+            ("const HELD: c_ulong = 5000000000;", !is_windows),
+            ("const HELD: c_char = 200;", !is_char_signed),
+            ("const HELD: c_char = -1;", is_char_signed),
+        ] {
+            let source = format!("scope main;\n{declaration}\nconst main := fn() {{ }};\n");
+            let platform = platform_with_std(Seed(0));
+            let (_, code, diagnostics) = check_run_with(&platform, source.as_bytes(), &["-target", pair]);
+            let expected = if is_held { Vec::new() } else { found("N0010", 2) };
+            assert_eq!(codes_and_lines(&diagnostics), expected, "{pair}: {declaration}");
+            assert_eq!(code == 0, is_held, "{pair}: {declaration}");
+        }
+    }
+}
+
+/// C's `long double` goes to C and comes back, lies in a struct and an array, and is no number to nya.
+#[test]
+fn r304_a_c_longdouble_crosses_and_is_no_number() {
+    let binding = "\
+scope drawing;
+
+@c_layout
+pub const Wide := struct {
+    tag: c_char = 0;
+    value: c_longdouble;
+    others: c_longdouble[2];
+};
+@c_import
+pub const wide_turn: fn(value: c_longdouble, wide: Wide) -> c_longdouble;
+@c_import(.{ variadic = true })
+pub const line_print: fn(format: *u8) -> c_int;
+";
+    let check = |statements: &str| {
+        let source = format!(
+            "scope main;\n\nconst drawing := scope \"drawing\";\nconst meta := scope \"std/meta\";\n\nconst main := \
+             fn() {{\n{statements}\n}};\n"
+        );
+        program_check(&platform_with_binding(binding), &source)
+    };
+    let used = "\
+let zero := meta.zero(c_longdouble); let wide := meta.zero(drawing.Wide);
+let turned: c_longdouble = drawing.wide_turn(zero, wide);
+let held := drawing.Wide.{ value = turned, others = wide.others };
+drawing.line_print(\"%Lf\", held.value);";
+    assert_eq!(check(used), Vec::new());
+    for (statement, code) in [
+        ("let value: c_longdouble = 1.5;", "N0009"),
+        ("let zero := meta.zero(c_longdouble); let sum := zero + zero;", "N0015"),
+        ("let value := c_longdouble.(1.5);", "N0009"),
+        ("let zero := meta.zero(c_longdouble); let number := f64.(zero);", "N0011"),
+        ("let zero := meta.zero(c_longdouble); let held := zero.bytes;", "N0020"),
+        ("let made := c_longdouble.{};", "N0020"),
+    ] {
+        assert_eq!(check(statement), found(code, 7), "{statement}");
     }
 }
 

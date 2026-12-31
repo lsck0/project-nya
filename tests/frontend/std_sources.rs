@@ -180,6 +180,7 @@ fn std_core_marks_each_language_item_once() {
         "@ lang ( . void ) pub const void := struct { }",
         "@ lang ( . noreturn ) pub const noreturn := union { }",
         "@ lang ( . string ) pub const String := struct { start : * u8 ; count : u64 ; }",
+        "@ lang ( . c_longdouble ) @ opaque pub const c_longdouble := struct { bytes : c_type ( \"long double\" ) ; }",
         "@ lang ( . option ) pub const Option := union ( T : type ) { @ implicit some : T ; none ; }",
         "@ lang ( . result ) pub const Result := union ( T : type , E : type ) { @ implicit value : T ; error : E ; }",
         "@ lang ( . branch ) pub const Branch := union ( T : type , R : type ) { proceed : T ; stop : R ; }",
@@ -262,7 +263,8 @@ fn std_core_declares_scalar_operators_and_widening_conversions_exactly() {
             "@ intrinsic ( \"{source}.convert_wrap.u64\" ) const {name} : fn ( value : {source} ) -> u64"
         ));
     }
-    // The type of a C function's address, R-201.
+    // What each of C's number types is on the target, R-304, and the type of a C function's address, R-201.
+    expected.push("@ intrinsic ( \"meta.c_type\" ) const c_type : fn ( name : String ) -> type".to_owned());
     expected.push("@ intrinsic ( \"meta.c_fn\" ) pub const c_fn : fn ( F : type ) -> type".to_owned());
     let mut declared: Vec<String> = declarations(&std_source("core"))
         .into_iter()

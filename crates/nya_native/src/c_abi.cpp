@@ -173,6 +173,7 @@ private:
         case CTypeKind::Float:
             if (bits == 16) return ast.getTargetInfo().hasFloat16Type() ? ast.Float16Ty : clang::QualType();
             return bits == 32 ? ast.FloatTy : bits == 64 ? ast.DoubleTy : clang::QualType();
+        case CTypeKind::LongDouble: return ast.LongDoubleTy;
         case CTypeKind::Pointer: return ast.VoidPtrTy;
         case CTypeKind::Vector: return ast.getVectorType(all[type.first], type.count, clang::VectorKind::Generic);
         case CTypeKind::Record:
@@ -257,7 +258,7 @@ bool part_add(llvm::Type *type, uint64_t offset, Answer &answer) {
     } else if (type->isIntegerTy()) {
         // A `_Bool` is an `i1` to clang alone; its value is the byte holding 0 or 1.
         part.bits = std::max(type->getIntegerBitWidth(), 8u);
-    } else if (type->isHalfTy() || type->isFloatTy() || type->isDoubleTy()) {
+    } else if (type->isHalfTy() || type->isFloatTy() || type->isDoubleTy() || type->isX86_FP80Ty() || type->isFP128Ty()) {
         part.kind = PartKind::Float;
         part.bits = type->getPrimitiveSizeInBits().getFixedValue();
     } else {

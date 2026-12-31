@@ -4,6 +4,7 @@
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::sync::Arc;
 
+use super::c_interop::is_long_double;
 use super::function_values::is_adapter_instance;
 use super::generics::{Members, environment_parameter, instance_function, members_of};
 use super::operators::{is_operator_name, operator_form, operator_key, operator_word};
@@ -43,7 +44,7 @@ const _: () = assert!(size_of::<Shape>() == 8);
 /// An aggregate's size and alignment and its parts, a range of `FunctionInput::parts`: a struct's fields in declaration
 /// order, or a union's tag and then each variant's payload, all at the payload area's offset, a variant without one of
 /// the shape `Void`. `element` is what a `meta.storage` repeats from its start, an index of `FunctionInput::parts`;
-/// `ELEMENT_SHARED` for a C union and `ELEMENT_NONE` for another.
+/// `ELEMENT_SHARED` for a C union, `ELEMENT_LONG_DOUBLE` for a `c_longdouble` and `ELEMENT_NONE` for another.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub struct AggregateLayout {
     pub align: u32,
@@ -57,10 +58,16 @@ const _: () = assert!(size_of::<AggregateLayout>() == 24);
 pub const ELEMENT_NONE: u32 = u32::MAX;
 /// That of a C union, R-227, whose parts, its members, share their bytes from its start.
 pub const ELEMENT_SHARED: u32 = u32::MAX - 1;
+/// That of C's `long double`, R-304, whose bytes only C reads.
+pub const ELEMENT_LONG_DOUBLE: u32 = u32::MAX - 2;
 
 impl AggregateLayout {
     pub fn is_c_union(&self) -> bool {
         self.element == ELEMENT_SHARED
+    }
+
+    pub fn is_long_double(&self) -> bool {
+        self.element == ELEMENT_LONG_DOUBLE
     }
 }
 
@@ -981,6 +988,7 @@ impl<'shapes> Shapes<'shapes> {
         let element = match layout.kind {
             LayoutKind::Storage => end,
             LayoutKind::Overlaid => ELEMENT_SHARED,
+            LayoutKind::Struct { .. } if is_long_double(self.db, written) => ELEMENT_LONG_DOUBLE,
             LayoutKind::Empty
             | LayoutKind::Never
             | LayoutKind::Scalar(_)

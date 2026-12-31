@@ -20,14 +20,30 @@ pub const String := struct {
     count: u64;
 };
 
-/// C's `int`, R-304. The four C types here are as wide and signed as C has them on x86_64 Linux, the one target built.
-pub const c_int := pub distinct s32;
-/// C's `long`, R-304.
-pub const c_long := pub distinct s64;
-/// C's `unsigned long`, R-304.
-pub const c_ulong := pub distinct u64;
-/// C's `char`, R-304.
-pub const c_char := pub distinct s8;
+/// The type C's number type `name` is on the target, as wide and as signed, R-304.
+@intrinsic("meta.c_type") const c_type: fn(name: String) -> type;
+
+// C's number types, R-304: each its own type, which takes a literal as its base does and converts by name alone.
+pub const c_char := pub distinct c_type("char");
+pub const c_schar := pub distinct c_type("signed char");
+pub const c_uchar := pub distinct c_type("unsigned char");
+pub const c_short := pub distinct c_type("short");
+pub const c_ushort := pub distinct c_type("unsigned short");
+pub const c_int := pub distinct c_type("int");
+pub const c_uint := pub distinct c_type("unsigned int");
+pub const c_long := pub distinct c_type("long");
+pub const c_ulong := pub distinct c_type("unsigned long");
+pub const c_longlong := pub distinct c_type("long long");
+pub const c_ulonglong := pub distinct c_type("unsigned long long");
+pub const c_float := pub distinct c_type("float");
+pub const c_double := pub distinct c_type("double");
+
+/// C's `long double`, R-304, whose format is another on each target and none of nya's: it goes to C and comes from C,
+/// lies in memory as C has it, and has no operator, no literal and no conversion. `meta.zero` gives its zero.
+@lang(.c_longdouble) @opaque
+pub const c_longdouble := struct {
+    bytes: c_type("long double");
+};
 
 /// The address of a C function of a function type, `c_fn(fn(value: c_int) -> c_int)`, which only C calls or gives, R-201.
 /// One that may be null is optional, `?c_fn(...)`.

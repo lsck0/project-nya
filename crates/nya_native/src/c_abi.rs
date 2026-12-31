@@ -22,6 +22,7 @@ pub enum CTypeKind {
     Signed,
     /// Of 16 bits C's `_Float16`, an error where clang has none.
     Float,
+    LongDouble,
     Pointer,
     /// `count` lanes of the number type `first`, clang's `vector_size`.
     Vector,

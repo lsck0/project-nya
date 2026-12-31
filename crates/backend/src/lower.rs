@@ -365,7 +365,8 @@ fn layouts_each(input: &FunctionInput, mut add: impl FnMut(LayoutParts) -> Type)
     let mut layouts = Vec::with_capacity(input.aggregates.len());
     for layout in &input.aggregates {
         let element = input.storage_element(layout);
-        let held = input.aggregate_parts(layout);
+        // One without parts is C's `long double`, `ir::Layout`.
+        let held = if layout.is_long_double() { &[] } else { input.aggregate_parts(layout) };
         let mut parts: Vec<(u64, Type)> = Vec::with_capacity(held.len() + usize::from(element.is_some()));
         parts.extend(held.iter().map(|&(offset, part)| (offset, ir_type(part, &layouts))));
         // A storage says what it repeats: a shader has no plain bytes, `Words::shape_of`, and C passes an array in a

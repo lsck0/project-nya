@@ -1265,6 +1265,10 @@ impl SignatureReader<'_> {
                 let [function] = nodes.as_slice() else { return takes(self, 1) };
                 self.c_function_type_read(*function)
             }
+            SignatureKind::Primitive(Primitive::CType) => {
+                let [name] = nodes.as_slice() else { return takes(self, 1) };
+                self.c_number_read(*name)
+            }
             SignatureKind::Primitive(Primitive::Storage) => {
                 let [element, count] = nodes.as_slice() else { return takes(self, 2) };
                 let (element, count) = (self.type_read(*element), self.value_read(*count));
@@ -3026,10 +3030,15 @@ impl SignatureReader<'_> {
                             && variant.implicit == (is_result && index == 0)
                     })
             }
+            ("c_longdouble", SignatureKind::Struct(fields)) => {
+                let is_storage =
+                    |field: &FieldSignature| matches!(field.field_type.key(self.db), TypeKey::Storage { .. });
+                fields.len() == 1 && fields.iter().all(is_storage)
+            }
             (_, SignatureKind::Error) => return None,
             (
-                "void" | "noreturn" | "string" | "precedence" | "literal_struct" | "slice" | "option" | "fallible"
-                | "branch" | "result" | "test_tag",
+                "c_longdouble" | "void" | "noreturn" | "string" | "precedence" | "literal_struct" | "slice" | "option"
+                | "fallible" | "branch" | "result" | "test_tag",
                 _,
             ) => false,
             _ => harness::not_supported(row.phase),

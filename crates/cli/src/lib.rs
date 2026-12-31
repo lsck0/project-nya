@@ -37,6 +37,7 @@ pub use frontend::diagnostic::{Event, Format, JSON_VERSION};
 use frontend::expand::BodyLayout;
 use frontend::format::{self, Refusal};
 use frontend::interpret::{self, LargePermit};
+use frontend::lang::CNumbers;
 use frontend::laws::{FrontendState, LawRead, labels_check};
 use frontend::loader::{self, Layout, Library, Loaded};
 use frontend::project::Projects;
@@ -884,6 +885,9 @@ fn check(
     loaded.database.code_hasher_install(lower::function_hash);
     let row = target_row(invocation);
     loaded.database.libraries_install(libraries_shipped(platform, row));
+    if let Some(numbers) = row.and_then(|row| CNumbers::find(row.name)) {
+        loaded.database.c_numbers_install(numbers);
+    }
     match invocation.text("compiler_dump") {
         Some(stage @ ("tokens" | "syntax" | "format")) => trees_dump(&loaded, stage, output),
         Some("load") => load_dump(&loaded, output),

@@ -148,21 +148,27 @@ fn fixed_draw(case: &Case, target: &Target, index: usize, parameters: &[u32]) ->
 
 // ------------------------------------------------------------------------------------------------------- the values
 
-/// Marks the bytes of a value at `offset` that its fields cover.
-fn covered_mark(case: &Case, type_id: u32, offset: u64, covered: &mut [bool]) {
+/// Marks the bytes of a value at `offset` that its fields cover, and the byte of each 80-bit `long double` that holds
+/// its integer bit.
+fn covered_mark(case: &Case, type_id: u32, offset: u64, covered: &mut [bool], integer_bits: &mut Vec<usize>) {
     let row = case.signatures.types[type_id as usize];
     if !is_record(row) {
         // A third lane is followed by bytes that are none of C's vector.
-        let is_vector = row.kind == CTypeKind::Vector;
         let lane_size = case.signatures.types[row.first as usize].size_bytes;
-        let size = if is_vector { lane_size * u64::from(row.count) } else { row.size_bytes };
+        let is_long_double = row.kind == CTypeKind::LongDouble;
+        let own_size = if is_long_double { case.long_double_value_bytes } else { row.size_bytes };
+        let is_vector = row.kind == CTypeKind::Vector;
+        let size = if is_vector { lane_size * u64::from(row.count) } else { own_size };
         covered[offset as usize..][..size as usize].fill(true);
+        if is_long_double && size == 10 {
+            integer_bits.push(offset as usize + 7);
+        }
         return;
     }
     for field in fields_of(case, row) {
         let size = case.signatures.types[field.type_id as usize].size_bytes;
         for index in 0..u64::from(field.count.max(1)) {
-            covered_mark(case, field.type_id, offset + field.offset_bits / 8 + index * size, covered);
+            covered_mark(case, field.type_id, offset + field.offset_bits / 8 + index * size, covered, integer_bits);
         }
     }
 }
@@ -174,13 +180,15 @@ struct Drawn {
 }
 
 /// The value of the type at place `place` of signature `signature`. No byte is above 63, so no float is a NaN, and a
-/// scalar `_Bool` is 0 or 1.
+/// scalar `_Bool` is 0 or 1. An 80-bit `long double` has its integer bit set, without which it is no number and LLVM
+/// folds it to a NaN.
 fn value_draw(case: &Case, type_id: u32, signature: usize, place: usize) -> Drawn {
     let row = case.signatures.types[type_id as usize];
     let mut random = Random::from_seed(Seed((signature * 64 + place) as u64));
     let mut covered = vec![false; row.size_bytes as usize];
+    let mut integer_bits = Vec::new();
     if row.kind != CTypeKind::Void {
-        covered_mark(case, type_id, 0, &mut covered);
+        covered_mark(case, type_id, 0, &mut covered, &mut integer_bits);
     }
     let limit = if row.kind == CTypeKind::Bool { 2 } else { 63 };
     let mut bytes = vec![0; covered.len()];
@@ -188,6 +196,9 @@ fn value_draw(case: &Case, type_id: u32, signature: usize, place: usize) -> Draw
         if *is_covered {
             *byte = random.below(limit) as u8;
         }
+    }
+    for byte in integer_bits {
+        bytes[byte] |= 0x80;
     }
     Drawn { bytes, covered }
 }
@@ -236,6 +247,8 @@ impl<'case> Writer<'case> {
         let ir_type = match row.kind {
             CTypeKind::Vector => Type::vector(CLASSES[self.scalar_row(row.first) as usize], row.count),
             CTypeKind::Record | CTypeKind::Union => self.record_type(row),
+            // `ir::Layout`: bytes without fields are C's `long double`.
+            CTypeKind::LongDouble => self.builder.layout_add_c(row.size_bytes, row.align_bytes, false, &[]),
             _ => Type::class(CLASSES[self.scalar_row(type_id) as usize]),
         };
         self.types.insert(type_id, ir_type);
