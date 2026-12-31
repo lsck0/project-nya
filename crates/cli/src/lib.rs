@@ -133,7 +133,10 @@ pub fn process_run(platform: &Platform, build_metadata: &'static BuildMetadata) 
             return line_refuse(&arguments, platform, started_ns, &message, EXIT_ENVIRONMENT);
         }
     };
-    let exit_code = line_run(&arguments, platform, build_metadata, started_ns, counts);
+    let mut program = None;
+    let exit_code = line_run(&arguments, platform, build_metadata, started_ns, counts, &mut program);
+    // The process ends here, and the system takes the memory of a whole program back faster than its drop would.
+    std::mem::forget(program);
     drop(watch);
     exit_code
 }
@@ -197,22 +200,27 @@ fn signal_end(
 /// and `-help` among them, the last event is its one summary, R-336.
 pub fn run(arguments: &[String], platform: &Platform) -> u8 {
     crash::hook_install();
-    line_run(arguments, platform, &BuildMetadata::UNSTAMPED, platform.clock.now_ns(), Counts::default())
+    let started_ns = platform.clock.now_ns();
+    line_run(arguments, platform, &BuildMetadata::UNSTAMPED, started_ns, Counts::default(), &mut None)
 }
 
-/// Runs one command line that began at `started_ns`, adding what it counts to `counts`.
+/// Runs one command line that began at `started_ns`, adding what it counts to `counts`. The program that `check`,
+/// `build` or `run` loaded is left in `program`, for the caller to drop or, where the process ends, to leave.
 fn line_run(
     arguments: &[String],
     platform: &Platform,
     build_metadata: &'static BuildMetadata,
     started_ns: u64,
     counts: Counts,
+    program: &mut Option<Loaded>,
 ) -> u8 {
     let _owner = owner_enter(Owner::Driver);
     let parsed = commands::parse(arguments, platform.environment.as_ref());
     let output = Output::new(format_of(&parsed, arguments), platform, counts);
     let exit_code = match parsed {
-        Ok(Parsed::Run(invocation)) => invocation_run(&invocation, arguments, platform, build_metadata, &output),
+        Ok(Parsed::Run(invocation)) => {
+            invocation_run(&invocation, arguments, platform, build_metadata, &output, program)
+        }
         Ok(Parsed::Help(text)) => {
             output.event(&help_event(text));
             EXIT_SUCCESS
@@ -522,6 +530,7 @@ fn invocation_run(
     platform: &Platform,
     build_metadata: &'static BuildMetadata,
     output: &Output<'_>,
+    program: &mut Option<Loaded>,
 ) -> u8 {
     let name = invocation.command.name;
     let seed_given = invocation.number("compiler_seed").map(Seed);
@@ -564,7 +573,9 @@ fn invocation_run(
     let result = crash::catch(
         &context,
         platform,
-        AssertUnwindSafe(|| command_run(invocation, &target, platform, build_metadata, executor.as_ref(), output)),
+        AssertUnwindSafe(|| {
+            command_run(invocation, &target, platform, build_metadata, executor.as_ref(), output, program)
+        }),
     );
     let traced = invocation.text("compiler_trace").map(|path| (path, session.end()));
     let mut exit_code = match result {
@@ -788,6 +799,7 @@ fn command_run(
     build_metadata: &'static BuildMetadata,
     executor: &dyn Executor,
     output: &Output<'_>,
+    program: &mut Option<Loaded>,
 ) -> u8 {
     let name = invocation.command.name;
     harness::log!(Level::Info, "cli.command", text = name);
@@ -810,9 +822,12 @@ fn command_run(
         return EXIT_USAGE;
     }
     match name {
-        "check" => check(invocation, target, platform, executor, output).0,
-        "build" => build(invocation, target, platform, executor, output, false),
-        "run" => build(invocation, target, platform, executor, output, true),
+        "check" | "build" | "run" => {
+            let command = if name == "check" { check } else { build };
+            let (exit_code, loaded) = command(invocation, target, platform, executor, output);
+            *program = loaded.map(|(loaded, _)| loaded);
+            exit_code
+        }
         "format" => format_command::format(invocation, platform, executor, output),
         "bind" => bind_command::bind(invocation, platform, executor, output),
         "fix" => fix_command::fix(invocation, target, platform, executor, output),
@@ -840,7 +855,7 @@ fn command_run(
 /// that holds a value a later phase brings is refused last. `-compiler_dump format` also lays each file out as `nya
 /// format` would, writing nothing; `expand` and `expansions` dump the core forms and the tokens the templates gave;
 /// `check` dumps each declaration's signature, `interpret` each function's bytecode and `codegen` each lowered
-/// function's instructions. The load is returned beside the exit code for `build`.
+/// function's instructions. The load and the root file are returned beside the exit code.
 fn check(
     invocation: &Invocation,
     target: &Target,
@@ -863,7 +878,7 @@ fn check(
     let layout = Layout { library: library(platform), project };
     let mut loaded = loader::load(platform, executor, layout, root, lower::spirv_compile);
     loaded.database.code_hasher_install(lower::function_hash);
-    let row = invocation.text("target").map_or(codegen_llvm::Target::host(), codegen_llvm::Target::find);
+    let row = target_row(invocation);
     loaded.database.libraries_install(libraries_shipped(platform, row));
     match invocation.text("compiler_dump") {
         Some(stage @ ("tokens" | "syntax" | "format")) => trees_dump(&loaded, stage, output),
@@ -880,15 +895,15 @@ fn check(
     }
     // A dump asks for more of `std/` than the program reads, and only a mistake in what it reads is its own.
     loaded.database.names_round_begin();
-    let form_refuse = |database: &Database, form: NotSupported| {
-        output.error(&format!("nya {name}: {}", form_refused_message(database, form)));
-        (EXIT_USAGE, None)
+    let form_refuse = |loaded: Loaded, form: NotSupported| {
+        output.error(&format!("nya {name}: {}", form_refused_message(&loaded.database, form)));
+        (EXIT_USAGE, Some((loaded, root.clone())))
     };
     let ProgramChecked { mut exit_code, form, declarations } = program_check(&mut loaded, executor, output);
     // A form of a later phase is refused only once no file has an error, R-142, but before `N0021` and `N0026`: the
     // entry and the lowering are asked of a program that checked whole.
     if let Some(form) = form.filter(|_| exit_code == EXIT_SUCCESS) {
-        return form_refuse(&loaded.database, form);
+        return form_refuse(loaded, form);
     }
     loaded.database.check_count(declarations);
     harness::log!(Level::Debug, "check.program", declarations, output.counts.of("errors"));
@@ -896,7 +911,7 @@ fn check(
     if exit_code == EXIT_SUCCESS {
         let lowered = match crash::not_supported_catch(|| loaded.database.functions_lower(executor)) {
             Ok(lowered) => lowered,
-            Err(form) => return form_refuse(&loaded.database, form),
+            Err(form) => return form_refuse(loaded, form),
         };
         waits_for = lowered.waits_for;
         let instances = loaded.database.program_instances();
@@ -948,7 +963,7 @@ fn check(
     }
     if exit_code == EXIT_SUCCESS {
         if let Some(phase) = waits_for {
-            return form_refuse(&loaded.database, NotSupported(phase));
+            return form_refuse(loaded, NotSupported(phase));
         }
         if dump == Some("codegen") {
             // `nya check` has no executable, so it shows every function, and a build what its executable holds, R-014.
@@ -1073,32 +1088,38 @@ fn interpret_dump(loaded: &Loaded, output: &Output<'_>) {
     }
 }
 
+/// The row of the target that the line names, the host's without one; `None` for a host R-012 has no row for.
+fn target_row(invocation: &Invocation) -> Option<&'static codegen_llvm::Target> {
+    invocation.text("target").map_or(codegen_llvm::Target::host(), codegen_llvm::Target::find)
+}
+
 /// Where a build writes its objects and its executable, under the project root, R-021.
 const OBJECT_DIRECTORY: &str = "out/cache";
 const EXECUTABLE_DIRECTORY: &str = "out/bin";
 
-/// `nya build <file>`, and `nya run <file>` when `run`: checks the program, then lowers each file to a module,
-/// generates each through `jobs::map`, links `out/bin/<root stem>` and, for `run`, runs it. For a target other than the
-/// host's it writes the objects to `out/cache/<target>/` and stops at the link, which is P8's, R-012.
+/// `nya build <file>` and `nya run <file>`: checks the program, then lowers each file to a module, generates each
+/// through `jobs::map`, links `out/bin/<root stem>` and, for `run`, runs it. For a target other than the host's it
+/// writes the objects to `out/cache/<target>/` and stops at the link, which is P8's, R-012. The load and the root file
+/// are returned beside the exit code, as `check` does.
 fn build(
     invocation: &Invocation,
     target: &Target,
     platform: &Platform,
     executor: &dyn Executor,
     output: &Output<'_>,
-    run: bool,
-) -> u8 {
+) -> (u8, Option<(Loaded, PathBuf)>) {
     let _span = harness::probe!("build");
-    let host = codegen_llvm::Target::host();
-    let Some(row) = invocation.text("target").map_or(host, codegen_llvm::Target::find) else {
+    let Some(row) = target_row(invocation) else {
         let name = invocation.command.name;
         output.error(&format!("nya {name}: nya has no target for this host: name one with -target"));
-        return EXIT_USAGE;
+        return (EXIT_USAGE, None);
     };
-    let (exit_code, loaded) = check(invocation, target, platform, executor, output);
-    let Some((loaded, root)) = loaded.filter(|_| exit_code == EXIT_SUCCESS) else { return exit_code };
-    let reached = lower::entry_reach(&loaded, &root);
-    let modules = lower::modules_lower(&loaded, &root, &reached, |path| target.path_shown(path));
+    let (exit_code, checked) = check(invocation, target, platform, executor, output);
+    let Some((loaded, root)) = checked.as_ref().filter(|_| exit_code == EXIT_SUCCESS) else {
+        return (exit_code, checked);
+    };
+    let reached = lower::entry_reach(loaded, root);
+    let modules = lower::modules_lower(loaded, root, &reached, |path| target.path_shown(path));
     assert!(modules.iter().any(|module| module.entry.is_some()), "the `main` of a program that checked lowers");
     let llvm_stage = invocation.text("compiler_dump").filter(|stage| matches!(*stage, "llvm" | "llvm_passes"));
     let mode = match invocation.kind_named() {
@@ -1107,21 +1128,22 @@ fn build(
         _ => CodegenOptions::host(),
     };
     let options = CodegenOptions { target: row.options(), passes: llvm_stage.is_some(), ..mode };
-    let llvm_dumped = llvm_stage.map(|stage| (stage, module_paths(&loaded)));
+    let llvm_dumped = llvm_stage.map(|stage| (stage, module_paths(loaded)));
     let objects = objects_or_crash(modules_generate(executor, modules, &options));
     if let Some((stage, paths)) = llvm_dumped {
         llvm_dump(stage, &paths, &objects, row, &options, output);
     }
     let project = &loaded.database.layout().project;
-    if host != Some(row) {
-        return match objects_write(platform, &objects, &project.join(OBJECT_DIRECTORY).join(row.name)) {
+    if codegen_llvm::Target::host() != Some(row) {
+        let error = match objects_write(platform, &objects, &project.join(OBJECT_DIRECTORY).join(row.name)) {
             Ok(()) => harness::not_supported("P8"),
-            Err(error) => link_report(&loaded, &root, &error, output),
+            Err(error) => error,
         };
+        return (link_report(loaded, root, &error, output), checked);
     }
     let stem = root.file_stem().map_or("main".into(), |stem| stem.to_string_lossy().into_owned());
     let executable = project.join(EXECUTABLE_DIRECTORY).join(stem);
-    let names = lower::program_libraries(&loaded, &reached);
+    let names = lower::program_libraries(loaded, &reached);
     let libraries = link::libraries_read(platform, row, &archives_directory(platform), &names);
     let linked = libraries.and_then(|libraries| {
         let object_directory = &project.join(OBJECT_DIRECTORY);
@@ -1130,14 +1152,14 @@ fn build(
     });
     let held = match linked {
         Ok(held) => held,
-        Err(error) => return link_report(&loaded, &root, &error, output),
+        Err(error) => return (link_report(loaded, root, &error, output), checked),
     };
-    if !run {
-        return exit_code;
+    if invocation.command.name != "run" {
+        return (EXIT_SUCCESS, checked);
     }
     let ran = program_run(invocation, &executable, held, platform, output);
     let (reason, code, exit_code) = match ran {
-        Ok(ProgramEnd::Exited(exit_code)) => return exit_code,
+        Ok(ProgramEnd::Exited(exit_code)) => return (exit_code, checked),
         Ok(ProgramEnd::OutputLost) => {
             ("ended when its output could not be written".to_owned(), Code::EnvironmentFailed, EXIT_ENVIRONMENT)
         }
@@ -1145,8 +1167,8 @@ fn build(
         Err(error) => (format!("did not start: {error}"), Code::EnvironmentFailed, EXIT_ENVIRONMENT),
     };
     let failed = Diagnostic::build_failed(code, FileId(0), &format!("`{}` {reason}", executable.display()));
-    root_report(&loaded, &root, &failed, output);
-    exit_code
+    root_report(loaded, root, &failed, output);
+    (exit_code, checked)
 }
 
 /// The objects of a build's modules. A job that panicked raises its panic here with its own record. A module that gives

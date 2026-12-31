@@ -11999,3 +11999,8 @@ Requirement ids point to where the rule lives now.
   check that reads it, the code after a check follows it, and a check that a constant cannot fail is left out. Every
   check that can fail stands, with its kind and its line. Rejected: a compare moved to its branch, since a value that
   something else reads would need its byte all the same, and FastISel drops the one that nothing reads.
+- 2026-12-31, the process of `nya check`, `build` and `run` ends without dropping the program it loaded, decided by the
+  agent, under the ceilings of R-014: the drop walked every tree and memo for 60 to 80 ms of a million lines, for memory
+  that the system takes back at once. The trace, the summary and the temporary files are done before it. `cli::run`,
+  which the tests call in their own process, still drops the program, so they see a leak. Rejected: an exit at the end
+  of the command, which would skip the line's summary and its trace.
