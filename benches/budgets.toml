@@ -1048,7 +1048,7 @@ rename_candidate_rate = 0.0
 "tests/fuzz/targets.rs::r271_hygiene_target_finds_a_planted_capture_of_a_caller_name" = "3572aad1ea09be35e8719cfb1ccf38e6"
 
 [gate.P2.tests]
-"tests/frontend/syntax.rs::r142_one_slip_in_a_short_if_is_at_most_one_error_and_its_certain_fix_parses" = "e0b9113fdc48e9849c1405745fb2bd07"
+"tests/frontend/syntax.rs::r142_one_slip_in_a_short_if_is_at_most_one_error_and_its_certain_fix_parses" = "665365b6cbb3a7107fba0c5ce3ddb366"
 "tests/frontend/syntax.rs::r142_one_slip_in_an_arm_is_at_most_one_error_and_its_certain_fix_parses" = "fd7af0e138d54cc06e578dbd4b443d65"
 "tests/cli/commands.rs::r144_a_warning_fails_the_word_release_in_place_of_the_flag_strict" = "f365d56ac40f09cf4c3714c451d7a201"
 "tests/lsp/projects.rs::r442_references_do_not_depend_on_what_is_open" = "0b6c5373f9f511a1ff83f8a6ac5f2ca5"

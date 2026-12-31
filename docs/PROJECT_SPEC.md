@@ -11946,3 +11946,8 @@ Requirement ids point to where the rule lives now.
 - 2026-12-31, `scaling.salsa` `instances` lowered to 87,765 from 87,785, decided by the agent, under R-378: the gate
   measures 20 calls fewer per 1,000 items on the branch that repaired the commands, and a row falls with what it
   measures. Which of its changes saves them is not known. Rejected: a row above what the gate measures.
+- 2026-12-31, a `:` that stands behind the statement of a short `if`, `if a return b: c;`, is one error that names the
+  form it needs, decided by the agent, under the principles of R-142. The statement and what follows the `:` are read
+  over without a second error. `r142_one_slip_in_a_short_if_is_at_most_one_error_and_its_certain_fix_parses` asks this
+  beside what it asked and is hashed again. Rejected: a fix that moves the `:`, since what stands behind it has no
+  place.

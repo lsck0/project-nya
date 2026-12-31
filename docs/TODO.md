@@ -208,7 +208,6 @@ Wrong code or wrong results, before anything else but a crash:
   word. `parse_compare` skips such texts, `SkippedReservedAfterBlock`. A second token for each such word, `/[ \t]*let/`,
   was tried on 2026-12-30: it outranks a longer name that starts like it, so over 30 files of the library no longer
   parsed.
-- [ ] `if a return b: c;`, where the `:` stands too late, gives two errors for one slip, R-142.
 
 Correct programs refused:
 

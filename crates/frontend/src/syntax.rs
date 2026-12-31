@@ -5351,6 +5351,12 @@ impl<'source> Parser<'source> {
         (is_of_form && !(0..=offset).any(|ahead| self.line_breaks_before(ahead))).then_some(offset)
     }
 
+    /// The `:` of a form that stands behind the start of its statement, on the same line, `if a return b: c;`.
+    fn late_colon_find(&self) -> Option<usize> {
+        let offset = self.arm_colon_find(1)?;
+        (!(1..=offset).any(|ahead| self.line_breaks_before(ahead))).then_some(offset)
+    }
+
     /// Whether the token at `offset` is a reserved word that starts a statement, which a `let` does not where the form
     /// `lacks_operand` or an `and` stands before it.
     fn statement_word_stands(&self, offset: usize, lacks_operand: bool) -> bool {
@@ -5432,6 +5438,11 @@ impl<'source> Parser<'source> {
                 Some(self.form_colon_read(form))
             }
             _ if !after_word && form.statement && form.takes_colon && self.leaving_statement_stands(form) => {
+                if let Some(offset) = self.late_colon_find() {
+                    self.form_rest_read(form, offset);
+                    form.previous = FormElement::ShortBody;
+                    return None;
+                }
                 self.form_colon_report();
                 Some(self.form_short_body_read(form))
             }

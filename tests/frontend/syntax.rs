@@ -2170,6 +2170,10 @@ fn r142_one_slip_in_a_short_if_is_at_most_one_error_and_its_certain_fix_parses()
         "say a, b; if c: return;",
         "if a: return b;; if c: return;",
         "loop { if a; if b: break; }",
+        "if a return b: c;",
+        "if a return: c;",
+        "if a == 0 return .error(.empty): c;",
+        "loop { if a break: c; }",
     ];
     sources.extend(lines.map(body_of_main));
     slips_check(&sources);
