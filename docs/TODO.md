@@ -605,6 +605,13 @@ forms; 16 operands of a template; 10^7 rows of a `switch`; integers of 65,536 bi
 parentheses, a 50 MB string and 5,000 imports in a row. The whole table with places is in
 `.git/findings-2026-12-26/lsp-memory.md`, 2b.
 
+- [ ] The six programs of the next entry, measured again on 2026-12-31 after the branches and checks of `-O0` changed,
+  25 runs of each build in turn at a load of 27, twice with the same result to 0.05: user cycles over C's, before, now
+  and, in brackets, C with the same checks: `scan` 2.42, 1.80 (1.73); `sieve` 1.73, 1.46 (1.70); `sum` 1.56, 1.57
+  (1.45); `bodies` 1.97, 1.74 (1.54); `sort` 1.79, 1.71 (1.80); `collatz` 1.38, 0.93 (1.05). None of the 19 is over 2.0
+  now, and `bits`, 2.01 before, takes 1.49. The next entry's values, higher for the same code, come from another run, so
+  only a quiet machine says that the ceiling holds. `sum` runs 15% fewer instructions in the same cycles, and what it
+  waits for is not measured. In instructions `sort` 2.64, `primes` 2.15 and `sieve` 2.06 stay above 2.0 times C's.
 - [ ] 6 of the 19 programs of `benches/runtime_release` break the ceiling of a `debug` program, 2.0 times the run time
   of C at `-O0`, R-014, each program for itself. Measured 2026-12-31 on a loaded machine, in brackets C with the same
   checks for overflow and division: `scan` 3.09 (2.01), `sieve` 2.50 (1.74), `sum` 2.42 (1.73), `bodies` 2.07 (1.65),
