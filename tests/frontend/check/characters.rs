@@ -277,3 +277,20 @@ fn a_character_as_a_pattern_matches_a_byte_and_waits_over_a_char() {
         assert_eq!(answer, (2, "nya check: not supported yet: P6\n".to_owned()), "{pattern}");
     }
 }
+
+/// A lone character stands for its scalar value where a type is written, as `'a' + 0` does.
+#[test]
+fn a_lone_character_literal_counts_as_its_scalar_value_in_a_declaration() {
+    for declarations in [
+        "const Letter := enum u8 { a = 'a'; b = ('b'); };\nconst f := fn(letter: Letter) -> b8 { return letter == .b; };",
+        "@niche('a') const Slot := distinct u8;\nconst FIRST: Slot = 'b';",
+        "const Row := struct { cells: u8['a']; others: u8[('a')]; };\n\
+         const f := fn(cells: u8[97]) { let row := Row.{ cells = cells, others = cells }; };",
+        "const f := fn(cells: u8['a']) { let same: u8['a'] = cells; };",
+    ] {
+        assert_eq!(declarations_run(declarations), (0, Vec::new()), "{declarations}");
+    }
+    let (code, messages) = declarations_run("const Letter := enum u8 { a = 'ab'; };");
+    assert_eq!((code, messages.len()), (1, 1), "{messages:?}");
+    assert!(messages[0].contains("one Unicode scalar value"), "{messages:?}");
+}

@@ -539,6 +539,15 @@ impl<'reader> SignatureReader<'reader> {
     }
 }
 
+/// The chains of a copy without an operator.
+static NO_CHAINS: FoldedChains = FoldedChains {
+    chains: Vec::new(),
+    nodes: Vec::new(),
+    entries: Vec::new(),
+    diagnostics: Vec::new(),
+    awaits_table: false,
+};
+
 /// One symbol before a type, `*` or `?`, and the operator token it stands in.
 struct TypePrefix {
     operator: NodeIndex,
@@ -549,7 +558,12 @@ impl SignatureReader<'_> {
     /// The untyped value of a node, R-261; `scalar` lets the constants of that type stand beside the untyped ones, each
     /// operator's result one of its values.
     pub(super) fn untyped_value_read(&self, node: NodeIndex, scalar: Option<Scalar>) -> Result<FoldValue, NotFolded> {
-        let folded = self.folded.ok_or(NotFolded::HasType)?;
+        let folded = match self.folded {
+            Some(folded) => folded,
+            // Without an operator a lone character is folded, and a name is read by who asks.
+            None if character_literal(&self.view, node).is_some() => &NO_CHAINS,
+            None => return Err(NotFolded::HasType),
+        };
         let constant = |node: NodeIndex| self.constant_find(node, scalar);
         UntypedFolder { view: &self.view, folded, constant: &constant, scalar }.expression_fold(node)
     }
