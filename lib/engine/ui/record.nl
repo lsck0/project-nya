@@ -30,13 +30,13 @@ pub const WIDGETS_MAX: u64 = 4096;
 const MEMORY_BYTES_MAX: u64 = 4194304;
 
 /// One letter, in the pixels of a terminal's cell, so a recorded layout is the one a terminal gets.
-pub const CELL: f32x2 = .{ 8.0, 16.0 };
+pub const CELL := f32x2.{ 8.0, 16.0 };
 
 const NUMBER_WIDGETS: u64 = 0;
 const NUMBER_DROPPED: u64 = 1;
 const NUMBER_PASSES: u64 = 2;
 
-const RECORDER: live.Kind = .{
+const RECORDER := live.Kind.{
     name = "ui recorder",
     numbers = .{ .{ name = "widgets" }, .{ name = "dropped widgets" }, .{ name = "passes" } },
 };
@@ -59,7 +59,7 @@ pub const Recorder := struct {
     object: live.Object;
 };
 
-pub const PRESENTER: present.Presenter(Recorder) = .{
+pub const PRESENTER := present.Presenter(Recorder).{
     name = "recorder",
     has_visual_order = true,
     can_mirror = true,

@@ -91,7 +91,7 @@ pub const Sha256 := struct {
 };
 
 pub const Sha256.create := fn() -> Sha256 {
-    let mut running: Sha256 = .{ state = meta.zero(tomcrypt.hash_state) };
+    let mut running := Sha256.{ state = meta.zero(tomcrypt.hash_state) };
     state_begin(.sha256, &mut running.state);
     return running;
 };
@@ -102,7 +102,7 @@ pub const Sha256.write := fn(running: *mut Sha256, message: Slice(*u8)) {
 
 /// Gives the digest and wipes the state, which `create` alone makes usable again.
 pub const Sha256.finish := fn(running: *mut Sha256) -> Digest(SHA256_BYTES) {
-    let mut digest: Digest(SHA256_BYTES) = .{ bytes = .{} };
+    let mut digest := Digest(SHA256_BYTES).{ bytes = .{} };
     state_finish(.sha256, &mut running.state, digest.bytes[..]);
     if live.IS_MEASURING {
         log.count("crypto.hash.sha256", 1);
@@ -187,7 +187,7 @@ pub const Hmac.finish := fn(running: *mut Hmac) -> Code(SHA256_BYTES) {
 pub const blake2b := fn($COUNT: u64, message: Slice(*u8)) -> Digest(COUNT)
 requires COUNT >= 1 and COUNT <= BLAKE2B_BYTES_MAX
 {
-    let mut digest: Digest(COUNT) = .{ bytes = .{} };
+    let mut digest := Digest(COUNT).{ bytes = .{} };
     monocypher.crypto_blake2b(&mut digest.bytes[0], COUNT, message.start, message.count);
     if live.IS_MEASURING {
         log.count("crypto.hash.blake2b", 1);
@@ -225,7 +225,7 @@ pub const Blake2b.finish := fn(running: *mut Blake2b) -> Digest(BLAKE2B_BYTES_MA
 pub const blake2b_code := fn($COUNT: u64, key: secrets.Sensitive, message: Slice(*u8)) -> Code(COUNT)
 requires COUNT >= 1 and COUNT <= BLAKE2B_BYTES_MAX
 {
-    let mut code: Code(COUNT) = .{ bytes = .{} };
+    let mut code := Code(COUNT).{ bytes = .{} };
     blake2b_fill(code.bytes[..], key, message);
     return code;
 };
@@ -272,7 +272,7 @@ pub const blake2b_key := fn(source: secrets.Sensitive, key: *mut secrets.Scratch
 /// which that handshake does not mind.
 pub const websocket_sha1 := fn(message: Slice(*u8)) -> Digest(SHA1_BYTES) {
     let mut state := meta.zero(tomcrypt.hash_state);
-    let mut digest: Digest(SHA1_BYTES) = .{ bytes = .{} };
+    let mut digest := Digest(SHA1_BYTES).{ bytes = .{} };
     state_begin(.sha1, &mut state);
     state_write(.sha1, &mut state, message);
     state_finish(.sha1, &mut state, digest.bytes[..]);
@@ -281,7 +281,7 @@ pub const websocket_sha1 := fn(message: Slice(*u8)) -> Digest(SHA1_BYTES) {
 
 /// HMAC-SHA1, which RFC 6238 defines one time codes over. `std/crypto/totp` is its one caller.
 pub const totp_hmac_sha1 := fn(key: secrets.Sensitive, message: Slice(*u8)) -> Code(SHA1_BYTES) {
-    let mut code: Code(SHA1_BYTES) = .{ bytes = .{} };
+    let mut code := Code(SHA1_BYTES).{ bytes = .{} };
     hmac(.sha1, key, message, code.bytes[..]);
     return code;
 };
@@ -289,7 +289,7 @@ pub const totp_hmac_sha1 := fn(key: secrets.Sensitive, message: Slice(*u8)) -> C
 /// RFC 2104 over either hash. LibTomCrypt's own takes memory from C's heap and frees the padded key there unwiped.
 const hmac := fn(sha: Sha, key: secrets.Sensitive, message: Slice(*u8), code: Slice(*mut u8)) {
     let mut state := meta.zero(tomcrypt.hash_state);
-    let mut padded: secrets.Scratch(BLOCK_BYTES) = .{};
+    let mut padded := secrets.Scratch(BLOCK_BYTES).{};
     defer secrets.wipe(padded.bytes[..]);
     if key.bytes.count > BLOCK_BYTES {
         state_begin(sha, &mut state);

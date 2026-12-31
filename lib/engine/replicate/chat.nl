@@ -42,7 +42,7 @@ pub const Name := Line(NAME_BYTES_MAX);
 
 /// `source` as it may be shown, cut to `BYTES` between two characters. Empty when nothing visible is in it.
 pub const cleaned := fn($BYTES: u64, source: String) -> Line(BYTES) {
-    let mut line: Line(BYTES) = .{};
+    let mut line := Line(BYTES).{};
     let mut looked_at: u64 = 0;
     let mut is_gap := false;
     for character in source {
@@ -121,7 +121,7 @@ pub const Log.push := fn(log: *mut Log, from: ?frame.Player, name: String, said:
     if line.bytes.count == 0 {
         return false;
     }
-    let entry: Entry = .{ from, name = cleaned(NAME_BYTES_MAX, name), text = line, at = context.clock.elapsed() };
+    let entry := Entry.{ from, name = cleaned(NAME_BYTES_MAX, name), text = line, at = context.clock.elapsed() };
     _ = log.entries.push_overwriting(entry);
     log.count += 1;
     return true;

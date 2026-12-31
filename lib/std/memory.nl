@@ -93,7 +93,7 @@ pub const rank := fn(out: Slice(*mut Ceiling)) -> Slice(*mut Ceiling) {
 /// raising, and returns how many were full, where the next one in was refused. The ones full by design are left out.
 pub const report := fn(share: f64) -> u64 {
     assert share >= 0 and share <= 1;
-    let mut rows: Ceiling[CEILINGS_MAX] = .{};
+    let mut rows := Ceiling[CEILINGS_MAX].{};
     let reached := ranked(
         rows[..],
         fn[share](ceiling) ceiling.bound == .refuses and ceiling.reading.use() >= share,
@@ -123,7 +123,7 @@ pub const report := fn(share: f64) -> u64 {
 /// Fails with the fullest ceiling whose peak reached its capacity and whose name `expected` does not hold: what a
 /// benchmark or a simulation ends on. The ones full by design are left out.
 pub const verify := fn(expected: Slice(*String)) -> Result(void, union { reached_capacity: Ceiling; }) {
-    let mut first: Ceiling[1] = .{};
+    let mut first := Ceiling[1].{};
     let full := ranked(
         first[..],
         fn[expected](ceiling) ceiling.bound == .refuses
@@ -158,7 +158,7 @@ const ranked := fn(
                 continue;
             }
             let number := &resource.kind.numbers[index];
-            let ceiling: Ceiling = .{
+            let ceiling := Ceiling.{
                 object = resource.object,
                 kind = resource.kind.name,
                 number = number.name,

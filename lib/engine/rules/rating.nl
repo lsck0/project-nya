@@ -145,7 +145,7 @@ requires restraint > 0.0
     let start := math.ln(sigma * sigma);
     let tau: f64 = restraint;
     let excess := improvement * improvement - phi * phi - variance;
-    let slope: Slope = .{ excess, spread = phi * phi + variance, start, tau };
+    let slope := Slope.{ excess, spread = phi * phi + variance, start, tau };
     let mut low := start;
     let mut high := if excess > 0.0 {
         math.ln(excess)

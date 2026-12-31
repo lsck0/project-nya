@@ -5,7 +5,7 @@ scope casing_table;
 const .{ CaseRange, CharacterRange, LongCase } := scope "std/text/casing";
 
 /// The capitals that are one character.
-pub const UPPER: CaseRange[198] = .{
+pub const UPPER := CaseRange[198].{
     .{ first = 0xB5, count = 1, step = 1, offset = 743 },
     .{ first = 0xE0, count = 23, step = 1, offset = -32 },
     .{ first = 0xF8, count = 7, step = 1, offset = -32 },
@@ -207,7 +207,7 @@ pub const UPPER: CaseRange[198] = .{
 };
 
 /// The capitals that are several.
-pub const UPPER_LONG: LongCase[102] = .{
+pub const UPPER_LONG := LongCase[102].{
     .{ character = 0xDF, mapped = .{ 0x53, 0x53, 0 } },
     .{ character = 0x149, mapped = .{ 0x2BC, 0x4E, 0 } },
     .{ character = 0x1F0, mapped = .{ 0x4A, 0x30C, 0 } },
@@ -313,7 +313,7 @@ pub const UPPER_LONG: LongCase[102] = .{
 };
 
 /// The small letters. The one that is two characters, of U+0130, is in `FOLD_LONG`.
-pub const LOWER: CaseRange[185] = .{
+pub const LOWER := CaseRange[185].{
     .{ first = 0xC0, count = 23, step = 1, offset = 32 },
     .{ first = 0xD8, count = 7, step = 1, offset = 32 },
     .{ first = 0x100, count = 24, step = 2, offset = 1 },
@@ -502,7 +502,7 @@ pub const LOWER: CaseRange[185] = .{
 };
 
 /// The folded forms that are not the small letter. An offset of 0 is a letter that folds to itself and has a small one.
-pub const FOLD: CaseRange[24] = .{
+pub const FOLD := CaseRange[24].{
     .{ first = 0xB5, count = 1, step = 1, offset = 775 },
     .{ first = 0x17F, count = 1, step = 1, offset = -268 },
     .{ first = 0x345, count = 1, step = 1, offset = 116 },
@@ -530,7 +530,7 @@ pub const FOLD: CaseRange[24] = .{
 };
 
 /// The folded forms that are several characters.
-pub const FOLD_LONG: LongCase[104] = .{
+pub const FOLD_LONG := LongCase[104].{
     .{ character = 0xDF, mapped = .{ 0x73, 0x73, 0 } },
     .{ character = 0x130, mapped = .{ 0x69, 0x307, 0 } },
     .{ character = 0x149, mapped = .{ 0x2BC, 0x6E, 0 } },
@@ -638,7 +638,7 @@ pub const FOLD_LONG: LongCase[104] = .{
 };
 
 /// Case_Ignorable: what may stand between two letters of one word.
-pub const CASE_IGNORABLE: CharacterRange[447] = .{
+pub const CASE_IGNORABLE := CharacterRange[447].{
     .{ first = 0xA8, last = 0xA8 },
     .{ first = 0xAD, last = 0xAD },
     .{ first = 0xAF, last = 0xAF },
@@ -1089,7 +1089,7 @@ pub const CASE_IGNORABLE: CharacterRange[447] = .{
 };
 
 /// Cased, without what is Case_Ignorable too.
-pub const CASED: CharacterRange[150] = .{
+pub const CASED := CharacterRange[150].{
     .{ first = 0xAA, last = 0xAA },
     .{ first = 0xB5, last = 0xB5 },
     .{ first = 0xBA, last = 0xBA },
@@ -1243,7 +1243,7 @@ pub const CASED: CharacterRange[150] = .{
 };
 
 /// The marks whose combining class is neither 0 nor 230, so they may stand between a letter and its dot above.
-pub const MARKS_NOT_ABOVE: CharacterRange[192] = .{
+pub const MARKS_NOT_ABOVE := CharacterRange[192].{
     .{ first = 0x315, last = 0x33C },
     .{ first = 0x345, last = 0x345 },
     .{ first = 0x347, last = 0x349 },

@@ -135,7 +135,7 @@ pub const WindSound.silence := fn(wind: *mut WindSound) {
 };
 
 /// How wind is listed in `context.live`.
-pub const WindSound.KIND: live.Kind = .{
+pub const WindSound.KIND := live.Kind.{
     name = "wind sound",
     numbers = .{ .{ name = "places", bound = .refuses }, .{ name = "places heard" } },
     states = .{ "still", "blowing", "off" },

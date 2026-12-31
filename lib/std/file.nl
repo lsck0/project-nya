@@ -49,7 +49,7 @@ const REPLACEMENT_SUFFIX_BYTES: u64 = 1 + NAME_DIGITS + REPLACEMENT_ENDING.count
 
 /// The byte of a replacement that its writer holds locked, so that others know it from one a crash left. It lies past
 /// the end of any file and apart from what `lock` takes, since the target has it for a moment after the rename.
-const REPLACEMENT_LOCK: ByteRange = .{ start = 0x7FFFFFFFFFFFFFFD, count = 1 };
+const REPLACEMENT_LOCK := ByteRange.{ start = 0x7FFFFFFFFFFFFFFD, count = 1 };
 
 /// How many directories and targets are remembered as free of leftovers, in pairs of places: a key has the two places
 /// `place` and `place ^ 1`, so two keys that share one do not push each other out. Even, so that a pair is whole.
@@ -74,7 +74,7 @@ const NANOSECONDS_PER_SECOND: s64 = 1000000000;
 
 /// Where Windows keeps the lock on a whole file: one byte past any end, since the system keeps everyone from reading and
 /// writing the bytes it locks.
-const WINDOWS_LOCK: ByteRange = .{ start = 0x7FFFFFFFFFFFFFFE, count = 1 };
+const WINDOWS_LOCK := ByteRange.{ start = 0x7FFFFFFFFFFFFFFE, count = 1 };
 
 const PERMISSIONS_FILE: u16 = 0o644;
 const PERMISSIONS_FILE_PRIVATE: u16 = 0o600;
@@ -213,7 +213,7 @@ const is_taken := fn(result: *Result($T, Error)) -> b8 {
 
 // What the module shows.
 
-const FILE: live.Kind = .{
+const FILE := live.Kind.{
     name = "file",
     numbers = .{
         .{ name = "read", unit = .bytes },
@@ -234,7 +234,7 @@ const FILE_FLUSHING: u64 = 3;
 const FILE_LOCKING: u64 = 4;
 const FILE_CALLED: u64 = 5;
 
-const WALK: live.Kind = .{ name = "directory walk", numbers = .{ .{ name = "entries" }, .{ name = "depth" } } };
+const WALK := live.Kind.{ name = "directory walk", numbers = .{ .{ name = "entries" }, .{ name = "depth" } } };
 const WALK_ENTRIES: u64 = 0;
 const WALK_DEPTH: u64 = 1;
 
@@ -1213,7 +1213,7 @@ const Replacement.open := fn(
             site,
         );
         if not is_taken(&opened) {
-            let mut replacement: Replacement = .{ file = opened!, target, permissions, is_direct = false };
+            let mut replacement := Replacement.{ file = opened!, target, permissions, is_direct = false };
             defer(.error) {
                 replacement.abandon();
                 replacement.file.close();
@@ -1877,7 +1877,7 @@ pub const walk := fn(
     memory: *mut arena.Arena,
     site: meta.Location = meta.caller(),
 ) -> Result(Walk, Error) {
-    let mut entries: Walk = .{ memory, levels = .create(memory), entered = .none, object = .{} };
+    let mut entries := Walk.{ memory, levels = .create(memory), entered = .none, object = .{} };
     entries.enter(path)!;
     entries.object = context.live.open(&WALK, path, site);
     context.live.set(entries.object, WALK_DEPTH, 1);
@@ -2121,7 +2121,7 @@ pub const find := fn(
     let mark := scratch.scope_begin();
     defer scratch.scope_end(mark);
     let mut found := list.DynamicArray(String).create(memory);
-    let mut sweep: Sweep = .{ root = path };
+    let mut sweep := Sweep.{ root = path };
     let mut entries := walk(path, scratch, site)!;
     defer entries.close();
     while let .some(item) := entries.next_visit() limit none {
@@ -2200,7 +2200,7 @@ pub const copy_tree := fn(
     options: CopyOptions = .{},
     site: meta.Location = meta.caller(),
 ) -> Result(void, SweepError) {
-    let mut copying: Copying = .{
+    let mut copying := Copying.{
         closed = .create(memory),
         parents = .create(memory),
         takes_over = options.takes_over,
@@ -2224,7 +2224,7 @@ pub const copy_tree := fn(
         return .error(.failed(.{ path = destination, operation = .directory_create, code = code.INVALID, cause }));
     }
 
-    let mut sweep: Sweep = .{ root = source };
+    let mut sweep := Sweep.{ root = source };
     let mut entries := walk(from, memory, site)!;
     defer entries.close();
     while let .some(item) := entries.next() limit none {
@@ -2522,7 +2522,7 @@ const Collected := struct {
 const linux_collect := fn(path: String, scratch: *mut arena.Arena) -> Result(Collected, Error) {
     let mut listing := answer(linux.Listing.open(path), path, .list)!;
     defer listing.close();
-    let mut collected: Collected = .{ names = .create(scratch), kinds = .create(scratch), bytes_count = 0 };
+    let mut collected := Collected.{ names = .create(scratch), kinds = .create(scratch), bytes_count = 0 };
     while let .some(record) := answer(listing.next_record(), path, .list)! limit none {
         let kept := pushed(scratch.copy(record.name), path, .list)!;
         _ = pushed(collected.names.push(kept), path, .list)!;
@@ -2558,7 +2558,7 @@ const Collected.names_array := fn(
 ) -> Result(Slice(*Slice(*u8)), Error) {
     let count := collected.names.items.count;
     if count == 0 {
-        let none: Slice(*Slice(*u8)) = .{};
+        let none := Slice(*Slice(*u8)).{};
         return none;
     }
     let names := pushed(memory.push_uninitialized(Slice(*u8), count), path, .list)!;
@@ -2581,7 +2581,7 @@ const linux_list_kinds := fn(_: *mut Table, path: String, memory: *mut arena.Are
     let collected := linux_collect(path, scratch)!;
     let count := collected.names.items.count;
     if count == 0 {
-        let none: Slice(*Listed) = .{};
+        let none := Slice(*Listed).{};
         return none;
     }
     let kept := pushed(scratch.push_uninitialized(Slice(*u8), count), path, .list)!;
@@ -2865,7 +2865,7 @@ const windows_list := fn(_: *mut Table, path: String, memory: *mut arena.Arena) 
     let mut listing := answer(windows.Listing.open(path, scratch), path, .list)!;
     defer listing.close();
     // Windows tells no kinds here, so `kinds` stays empty.
-    let mut collected: Collected = .{ names = .create(scratch), kinds = .create(scratch), bytes_count = 0 };
+    let mut collected := Collected.{ names = .create(scratch), kinds = .create(scratch), bytes_count = 0 };
     while let .some(name) := answer(listing.next(), path, .list)! limit none {
         let kept := answer(windows_code.wide_bytes(scratch, name), path, .list)!;
         _ = pushed(collected.names.push(kept), path, .list)!;

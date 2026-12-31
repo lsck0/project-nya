@@ -68,8 +68,8 @@ const finite_or := fn(value: f32x2, before: f32x2) -> f32x2 {
 
 /// `size` is the target's, in pixels.
 pub const Camera.view := fn(camera: *Camera, size: f32x2) -> View {
-    let mut view: View = .{};
-    let mut position: f32x2 = .{ 0.0, 0.0 };
+    let mut view := View.{};
+    let mut position := f32x2.{ 0.0, 0.0 };
     switch *camera {
         case .top_down(stated): {
             let zoom := positive_or(stated.zoom, 1.0);
@@ -185,7 +185,7 @@ const shake_noise := fn(moment: f32, lane: u32, seed: u32) -> f32 {
 };
 
 const shake_value := fn(index: u32, lane: u32, seed: u32) -> f32 {
-    let key: u32[2] = .{ index, lane };
+    let key := u32[2].{ index, lane };
     let bits := convert.truncate(u32, hash.wyhash(meta.bytes(&key), seed));
     return convert.round_nearest(f32, bits) / 2147483648.0 - 1.0;
 };
@@ -277,9 +277,9 @@ requires (velocities.count == 0 or velocities.count == targets.count)
     and size.x > 0.0 and size.y > 0.0 and seconds >= 0.0
 {
     let mut framed: u64 = 0;
-    let mut low: f32x2 = .{ f32.infinity, f32.infinity };
-    let mut high: f32x2 = .{ -f32.infinity, -f32.infinity };
-    let mut velocity: f32x2 = .{ 0.0, 0.0 };
+    let mut low := f32x2.{ f32.infinity, f32.infinity };
+    let mut high := f32x2.{ -f32.infinity, -f32.infinity };
+    let mut velocity := f32x2.{ 0.0, 0.0 };
     for index in 0 .. targets.count {
         let moving: f32x2 = if velocities.count > 0 { velocities[index] } else { .{ 0.0, 0.0 } };
         if not (math.is_finite(targets[index]) and math.is_finite(moving)) {
@@ -294,7 +294,7 @@ requires (velocities.count == 0 or velocities.count == targets.count)
         velocity = velocity / convert.round_nearest(f32, framed);
         // The box's middle and not the mean, so a crowd on one side does not push the one on the other out of view.
         let center := (low + high) * 0.5;
-        let goal: f32x2 = .{
+        let goal := f32x2.{
             zone_goal(follower.focus.x, center.x, follow.dead_zone.x),
             zone_goal(follower.focus.y, center.y, follow.dead_zone.y),
         };

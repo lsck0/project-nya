@@ -93,7 +93,7 @@ pub const Pair := struct {
 };
 
 /// Every pair of R-012.
-pub const TARGETS: Pair[_] = .{
+pub const TARGETS := Pair[_].{
     .{ arch = .x86_64, os = .linux },
     .{ arch = .aarch64, os = .linux },
     .{ arch = .riscv64, os = .linux },
@@ -308,7 +308,7 @@ pub const Bench := struct {
 
 /// The modules through which effects reach a program, R-130, with the tables of the context each stands for. The last
 /// three are the engine's, each with everything under its path.
-pub const PLATFORMS: (String, Slice(*String))[_] = .{
+pub const PLATFORMS := (String, Slice(*String))[_].{
     ("std/file", .{ "files" }),
     ("std/net", .{ "network" }),
     ("std/clock", .{ "clock" }),

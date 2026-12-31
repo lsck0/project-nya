@@ -129,7 +129,7 @@ const ALIVE: u64 = 3;
 const INTENSITY: u64 = 4;
 const IN_PHASE: u64 = 5;
 
-pub const Director.KIND: live.Kind = .{
+pub const Director.KIND := live.Kind.{
     name = "behaviour director",
     numbers = .{
         .{ name = "spawned" },
@@ -252,7 +252,7 @@ const Script.place_tick := fn(
 requires seconds >= 0
 {
     let pacing := &script.pacing;
-    let mut spawns: list.Fixed(Spawn(Foe), SPAWNS_MAX) = .{};
+    let mut spawns := list.Fixed(Spawn(Foe), SPAWNS_MAX).{};
     _ = script.place_fit(director);
 
     let gained := pressure.damage * pacing.gain_per_damage

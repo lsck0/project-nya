@@ -12,7 +12,7 @@ const risk := scope "std/accounts/risk";
 const time := scope "std/time";
 const .{ secret } := scope "std/text";
 
-pub const MODELS: Slice(*type) = .{
+pub const MODELS := Slice(*type).{
     Account,
     Session,
     Authenticator,

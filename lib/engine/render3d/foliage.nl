@@ -31,7 +31,7 @@ pub const PlantSway := struct {
 } requires not (amplitude < 0.0) and not (stiffness < 0.0) and not (stiffness > 1.0) and not (flutter < 0.0);
 
 /// A canopy that shimmers more than it leans.
-pub const LEAVES: PlantSway = .{
+pub const LEAVES := PlantSway.{
     amplitude = 0.12,
     frequency = 1.6,
     stiffness = 0.35,
@@ -39,9 +39,9 @@ pub const LEAVES: PlantSway = .{
     flutter_frequency = 7.0,
 };
 /// A little, in a gust.
-pub const BRANCHES: PlantSway = .{ amplitude = 0.06, frequency = 0.5, stiffness = 0.8 };
+pub const BRANCHES := PlantSway.{ amplitude = 0.06, frequency = 0.5, stiffness = 0.8 };
 /// All of it, slowly.
-pub const GRASS: PlantSway = .{ amplitude = 0.35, frequency = 1.1, stiffness = 0.1 };
+pub const GRASS := PlantSway.{ amplitude = 0.35, frequency = 1.1, stiffness = 0.1 };
 
 /// Something that pushes plants away from itself.
 pub const Disturber := struct {
@@ -114,7 +114,7 @@ pub const PlantSway.pushed := fn(sway: *PlantSway, disturbers: Slice(*Disturber)
 
 /// Takes the nearest of those that can touch a plant of this sphere, seen from above.
 pub const Plant.disturb := fn(plant: *mut Plant, disturbers: Slice(*Disturber), center: f32x3, radius: f32) {
-    let mut distances: f32x4 = .{ 0, 0, 0, 0 };
+    let mut distances := f32x4.{ 0, 0, 0, 0 };
     for disturber in disturbers {
         let distance := math.distance(disturber.position.xz, center.xz);
         if distance > disturber.radius + radius {
@@ -172,7 +172,7 @@ pub const Plant.offset := fn(
     }
     for index in 0 .. plant.disturber_count {
         let disturber := plant.disturbers[index];
-        let away: f32x3 = .{ world.x - disturber.x, 0, world.z - disturber.z };
+        let away := f32x3.{ world.x - disturber.x, 0, world.z - disturber.z };
         let distance := math.length(away);
         if distance < disturber.w {
             let push := if distance > 1e-4 { away / distance } else { along };

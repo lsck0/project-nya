@@ -61,37 +61,37 @@ const Glyph := struct {
     ascii: char;
 };
 
-const FRAME_TOP_LEFT: Glyph = .{ character = '\u{250C}', ascii = '+' };
-const FRAME_TOP_RIGHT: Glyph = .{ character = '\u{2510}', ascii = '+' };
-const FRAME_BOTTOM_LEFT: Glyph = .{ character = '\u{2514}', ascii = '+' };
-const FRAME_BOTTOM_RIGHT: Glyph = .{ character = '\u{2518}', ascii = '+' };
-const FRAME_ACROSS: Glyph = .{ character = '\u{2500}', ascii = '-' };
-const FRAME_DOWN: Glyph = .{ character = '\u{2502}', ascii = '|' };
-const OPEN: Glyph = .{ character = '[', ascii = '[' };
-const CLOSE: Glyph = .{ character = ']', ascii = ']' };
-const FOCUS_OPEN: Glyph = .{ character = '\u{2039}', ascii = '<' };
-const FOCUS_CLOSE: Glyph = .{ character = '\u{203A}', ascii = '>' };
-const ROUND_OPEN: Glyph = .{ character = '(', ascii = '(' };
-const ROUND_CLOSE: Glyph = .{ character = ')', ascii = ')' };
-const ON: Glyph = .{ character = 'x', ascii = 'x' };
-const OFF: Glyph = .{ character = ' ', ascii = ' ' };
-const DOT: Glyph = .{ character = '\u{2022}', ascii = '*' };
-const CHOSEN: Glyph = .{ character = '\u{2023}', ascii = '*' };
-const TRACK: Glyph = .{ character = '\u{2591}', ascii = '-' };
-const FULL: Glyph = .{ character = '\u{2588}', ascii = '#' };
-const DOWN: Glyph = .{ character = '\u{25BE}', ascii = 'v' };
-const UP: Glyph = .{ character = '\u{25B4}', ascii = '^' };
-const RIGHT: Glyph = .{ character = '\u{25B8}', ascii = '>' };
-const UNDERLINE: Glyph = .{ character = '\u{2501}', ascii = '=' };
-const ELLIPSIS: Glyph = .{ character = '\u{2026}', ascii = '~' };
-const PICTURE: Glyph = .{ character = '\u{25AA}', ascii = '*' };
+const FRAME_TOP_LEFT := Glyph.{ character = '\u{250C}', ascii = '+' };
+const FRAME_TOP_RIGHT := Glyph.{ character = '\u{2510}', ascii = '+' };
+const FRAME_BOTTOM_LEFT := Glyph.{ character = '\u{2514}', ascii = '+' };
+const FRAME_BOTTOM_RIGHT := Glyph.{ character = '\u{2518}', ascii = '+' };
+const FRAME_ACROSS := Glyph.{ character = '\u{2500}', ascii = '-' };
+const FRAME_DOWN := Glyph.{ character = '\u{2502}', ascii = '|' };
+const OPEN := Glyph.{ character = '[', ascii = '[' };
+const CLOSE := Glyph.{ character = ']', ascii = ']' };
+const FOCUS_OPEN := Glyph.{ character = '\u{2039}', ascii = '<' };
+const FOCUS_CLOSE := Glyph.{ character = '\u{203A}', ascii = '>' };
+const ROUND_OPEN := Glyph.{ character = '(', ascii = '(' };
+const ROUND_CLOSE := Glyph.{ character = ')', ascii = ')' };
+const ON := Glyph.{ character = 'x', ascii = 'x' };
+const OFF := Glyph.{ character = ' ', ascii = ' ' };
+const DOT := Glyph.{ character = '\u{2022}', ascii = '*' };
+const CHOSEN := Glyph.{ character = '\u{2023}', ascii = '*' };
+const TRACK := Glyph.{ character = '\u{2591}', ascii = '-' };
+const FULL := Glyph.{ character = '\u{2588}', ascii = '#' };
+const DOWN := Glyph.{ character = '\u{25BE}', ascii = 'v' };
+const UP := Glyph.{ character = '\u{25B4}', ascii = '^' };
+const RIGHT := Glyph.{ character = '\u{25B8}', ascii = '>' };
+const UNDERLINE := Glyph.{ character = '\u{2501}', ascii = '=' };
+const ELLIPSIS := Glyph.{ character = '\u{2026}', ascii = '~' };
+const PICTURE := Glyph.{ character = '\u{25AA}', ascii = '*' };
 /// Two modules of a QR code in one cell.
 const HALF_UPPER: char = '\u{2580}';
-const CURSOR: Glyph = .{ character = '+', ascii = '+' };
-const SEGMENT: Glyph = .{ character = '\u{25AE}', ascii = '#' };
+const CURSOR := Glyph.{ character = '+', ascii = '+' };
+const SEGMENT := Glyph.{ character = '\u{25AE}', ascii = '#' };
 
 /// One eighth to eight.
-const BLOCKS: Glyph[8] = .{
+const BLOCKS := Glyph[8].{
     .{ character = '\u{2581}', ascii = '_' },
     .{ character = '\u{2582}', ascii = '_' },
     .{ character = '\u{2583}', ascii = '-' },
@@ -154,7 +154,7 @@ const Area := struct {
     rows: s32;
 };
 
-const WHOLE_GRID: Area = .{
+const WHOLE_GRID := Area.{
     column = 0,
     row = 0,
     columns = convert.exact(s32, terminal.COLUMNS_MAX),
@@ -214,7 +214,7 @@ const NUMBER_CELLS: u64 = 0;
 const NUMBER_WIDGETS: u64 = 1;
 const NUMBER_COVERED: u64 = 2;
 
-const GRID: live.Kind = .{
+const GRID := live.Kind.{
     name = "ui cells",
     numbers = .{ .{ name = "cells" }, .{ name = "widgets" }, .{ name = "covered writes" } },
 };
@@ -244,7 +244,7 @@ pub const Cells := struct {
     object: live.Object;
 };
 
-pub const PRESENTER: present.Presenter(Cells) = .{
+pub const PRESENTER := present.Presenter(Cells).{
     name = "terminal",
     look_build,
     look_use,
@@ -300,7 +300,7 @@ pub const Cells.cell := fn(cells: *Cells, column: u64, row: u64) -> ?terminal.Ce
 
 /// The pixel in the middle of a cell, where a press on that cell lands in the layout.
 pub const Cells.point := fn(cells: *Cells, column: u64, row: u64) -> f32x2 {
-    let place: f32x2 = .{ convert.round_nearest(f32, column), convert.round_nearest(f32, row) };
+    let place := f32x2.{ convert.round_nearest(f32, column), convert.round_nearest(f32, row) };
     return (place + 0.5) * cells.options.cell;
 };
 
@@ -497,7 +497,7 @@ const line_cut := fn(content: String, columns: s32) -> u64 {
 // Writing cells.
 
 const blended := fn(under: terminal.Color, color: Color) -> terminal.Color {
-    let base: f32x3 = .{ part(under.red), part(under.green), part(under.blue) };
+    let base := f32x3.{ part(under.red), part(under.green), part(under.blue) };
     let mixed := base + (color.to_vector().xyz - base) * math.max(math.min(color.alpha, 1.0), 0.0);
     return terminal.Color.from_linear(mixed.x, mixed.y, mixed.z);
 };
@@ -677,7 +677,7 @@ const draw := fn(cells: *mut Cells, widget: *present.WidgetDraw) {
     }
 
     let paper := present.state_color(&style.button, state);
-    let pen: Pen = .{
+    let pen := Pen.{
         ink = present.state_color(&style.text, state),
         attributes = .{
             is_reversed = state.is_focused,
@@ -827,7 +827,7 @@ const draw := fn(cells: *mut Cells, widget: *present.WidgetDraw) {
                 let title := plain.colored(style.text.normal).bold();
                 cells.write(area.column, area.row, '>', plain.colored(style.text_dim));
                 cells.line(area.column + 2, area.row, widget.label, area.columns - 2, title);
-                let rule: Area = .{ column = area.column, row = area.bottom() - 1, columns = area.columns, rows = 1 };
+                let rule := Area.{ column = area.column, row = area.bottom() - 1, columns = area.columns, rows = 1 };
                 cells.tile(rule, FRAME_ACROSS, plain.colored(hairline(widget.color)));
             }
         };
@@ -867,7 +867,7 @@ const Cells.clip_area := fn(cells: *Cells, clip: Rect) -> Area {
     let cell := cells.options.cell;
     let column := whole(math.ceil(clip.x / cell.x));
     let row := whole(math.ceil(clip.y / cell.y));
-    let inside: Area = .{
+    let inside := Area.{
         column,
         row,
         columns = math.max(whole(math.floor(clip.far().x / cell.x)) - column, 0),
@@ -892,8 +892,8 @@ const Cells.panel_draw := fn(
         let line := pen.colored(hairline(style.line));
         cells.fill(area, if paper.alpha > 0.0 { present.color_with_alpha(paper, 1.0) } else { paper }, line);
 
-        let across: Area = .{ column = area.column + 1, row = area.row, columns = area.columns - 2, rows = 1 };
-        let down: Area = .{ column = area.column, row = area.row + 1, columns = 1, rows = area.rows - 2 };
+        let across := Area.{ column = area.column + 1, row = area.row, columns = area.columns - 2, rows = 1 };
+        let down := Area.{ column = area.column, row = area.row + 1, columns = 1, rows = area.rows - 2 };
         cells.tile(across, FRAME_ACROSS, line);
         cells.tile(.{ column = across.column, row = last_row, columns = across.columns, rows = 1 }, FRAME_ACROSS, line);
         cells.tile(down, FRAME_DOWN, line);
@@ -926,7 +926,7 @@ const Cells.choice_draw := fn(
     pen: Pen,
 ) {
     let column := area.column + cells.padding();
-    let box: Area = .{ column, row = area.row, columns = 3, rows = 1 };
+    let box := Area.{ column, row = area.row, columns = 3, rows = 1 };
     cells.brackets(box, widget.state.is_focused, is_round, pen);
     cells.glyph(column + 1, area.row, mark, pen);
     cells.line(column + 4, area.row, widget.label, area.right() - column - 4, pen);
@@ -953,7 +953,7 @@ const Cells.slider_draw := fn(
     let bar := pen.colored(accent);
     let start := track.column + 1;
     cells.tile(.{ column = start, row = track.row, columns = filled, rows = 1 }, FULL, bar);
-    let rest: Area = .{ column = start + filled, row = track.row, columns = room - filled, rows = 1 };
+    let rest := Area.{ column = start + filled, row = track.row, columns = room - filled, rows = 1 };
     cells.tile(rest, TRACK, pen.colored(style.text_dim));
 };
 
@@ -1069,27 +1069,27 @@ const Cells.picker_draw := fn(cells: *mut Cells, picker: *present.PickerDraw, pe
     let plane := cells.area(picker.plane);
     for row in 0 .. plane.rows {
         for column in 0 .. plane.columns {
-            let shade: Hsv = .{
+            let shade := Hsv.{
                 hue = hsv.hue,
                 saturation = share_of(column, plane.columns, 1.0),
                 value = 1.0 - share_of(row, plane.rows, 0.0),
             };
-            let place: Area = .{ column = plane.column + column, row = plane.row + row, columns = 1, rows = 1 };
+            let place := Area.{ column = plane.column + column, row = plane.row + row, columns = 1, rows = 1 };
             cells.fill(place, Color.from_hsv(shade), pen);
         }
     }
 
     let hue := cells.area(picker.hue);
     for row in 0 .. hue.rows {
-        let shade: Hsv = .{ hue = share_of(row, hue.rows, 0.0) * HUE_DEGREES, saturation = 1.0, value = 1.0 };
-        let place: Area = .{ column = hue.column, row = hue.row + row, columns = hue.columns, rows = 1 };
+        let shade := Hsv.{ hue = share_of(row, hue.rows, 0.0) * HUE_DEGREES, saturation = 1.0, value = 1.0 };
+        let place := Area.{ column = hue.column, row = hue.row + row, columns = hue.columns, rows = 1 };
         cells.fill(place, Color.from_hsv(shade), pen);
     }
 
     let alpha := cells.area(picker.alpha);
     cells.fill(alpha, style.track, pen);
     for column in 0 .. alpha.columns {
-        let place: Area = .{ column = alpha.column + column, row = alpha.row, columns = 1, rows = alpha.rows };
+        let place := Area.{ column = alpha.column + column, row = alpha.row, columns = 1, rows = alpha.rows };
         cells.fill(place, present.color_with_alpha(picker.value, share_of(column, alpha.columns, 1.0)), pen);
     }
 
@@ -1151,7 +1151,7 @@ const module_color := fn(code: *qr.Code, x: u32, y: u32) -> terminal.Color {
 };
 
 const Cells.underline_draw := fn(cells: *mut Cells, area: Area, pen: Pen) {
-    let row: Area = .{ column = area.column, row = area.row, columns = area.columns, rows = 1 };
+    let row := Area.{ column = area.column, row = area.row, columns = area.columns, rows = 1 };
     let line := row.overlap(cells.clip);
     if line.rows == 0 {
         return;
@@ -1186,7 +1186,7 @@ const Cells.radial_draw := fn(
     let padding := cells.padding();
     let rows := math.min(convert.saturate(s32, radial.items.count), area.rows);
     let first := area.row + math.div_truncate(area.rows - rows, 2);
-    let list: Area = .{ column = area.column, row = first, columns = area.columns, rows };
+    let list := Area.{ column = area.column, row = first, columns = area.columns, rows };
     cells.fill(list, style.panel, pen);
     for index in 0 .. convert.exact(u64, rows) {
         let row := first + convert.exact(s32, index);
@@ -1296,10 +1296,10 @@ const Cells.chart_draw := fn(
     cells.fill(area, style.track, pen.colored(widget.color));
 
     // The first point on the first column and the last on the last.
-    let columns: Rect = .{ x = real(area.column), width = real(math.max(area.columns - 1, 1)), height = 1.0 };
+    let columns := Rect.{ x = real(area.column), width = real(math.max(area.columns - 1, 1)), height = 1.0 };
     if let .some(hover) := frame.hover {
         let column := whole(frame.x_at(columns, hover.x));
-        let guide: Area = .{ column, row = area.row, columns = 1, rows = area.rows };
+        let guide := Area.{ column, row = area.row, columns = 1, rows = area.rows };
         cells.tile(guide.overlap(area), FRAME_DOWN, pen.colored(style.text_dim));
     }
 
@@ -1372,7 +1372,7 @@ const Cells.chart_line := fn(
     let wash := pen.colored(cells.look().style.track.mixed(pen.ink, chart.FILL_SHARE));
     let floor := eighths_of(frame, area, frame.y_low);
     let span := (frame.x_high - frame.x_low) / f64.(math.max(area.columns - 1, 1));
-    let mut around: Neighbours = .{};
+    let mut around := Neighbours.{};
     for column in area.column .. area.right() {
         let x := column_x(frame, area, column);
         if not around.advance(&points, x) {
@@ -1411,7 +1411,7 @@ const Cells.chart_bars := fn(
     let floor := eighths_of(frame, area, frame.bar_floor);
     if width < 1.0 {
         // Bars thinner than a column would pile into it and show the tallest, so each column shows the one it lands on.
-        let mut around: Neighbours = .{};
+        let mut around := Neighbours.{};
         for column in area.column .. area.right() {
             let x := column_x(frame, area, column);
             if around.advance(&points, x) and math.is_finite(points.values[around.next]) {
@@ -1427,7 +1427,7 @@ const Cells.chart_bars := fn(
             continue;
         }
         let start := whole(frame.x_at(columns, x) + offset);
-        let bar: Area = .{ column = start, row = area.row, columns = whole(width), rows = area.rows };
+        let bar := Area.{ column = start, row = area.row, columns = whole(width), rows = area.rows };
         let shown := bar.overlap(area);
         for column in shown.column .. shown.right() {
             cells.chart_bar(area, column, floor, eighths_of(frame, area, points.values[index]), pen);

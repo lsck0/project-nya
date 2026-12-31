@@ -83,7 +83,7 @@ pub const Health.hit := fn(
     if health.is_invulnerable() {
         return .value(.refused_invulnerable(.{ remaining_s = health.invulnerable_s }));
     }
-    let mut dealt: explain.Steps(Cause, 3) = .{};
+    let mut dealt := explain.Steps(Cause, 3).{};
     dealt.take(.base, .some(.dealt_out), hit.amount, hit.amount);
     let resistance := math.min(health.resistances[hit.kind], 1.0);
     if resistance != 0.0 {
@@ -142,7 +142,7 @@ pub const Health.reset := fn(health: *mut Health($Damage)) {
 const LEFT: u64 = 0;
 const INVULNERABLE: u64 = 1;
 /// What `context.live` shows of it, see `show`.
-pub const Health.KIND: live.Kind = .{
+pub const Health.KIND := live.Kind.{
     name = "health",
     numbers = .{ .{ name = "left in thousandths", bound = .overwrites }, .{ name = "invulnerable in milliseconds" } },
     states = .{ "alive", "invulnerable", "dead" },
@@ -196,7 +196,7 @@ pub const Hitstop.is_running := fn(hitstop: *Hitstop) -> b8 {
 
 const HITSTOP_LEFT: u64 = 0;
 /// What `context.live` shows of it, see `show`.
-pub const Hitstop.KIND: live.Kind = .{
+pub const Hitstop.KIND := live.Kind.{
     name = "hitstop",
     numbers = .{ .{ name = "left in milliseconds" } },
     states = .{ "running", "frozen" },

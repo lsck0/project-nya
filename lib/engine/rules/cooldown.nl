@@ -110,7 +110,7 @@ requires duration_s > 0.0 and math.is_finite(duration_s) and charges_max >= 1 an
 const CHARGES: u64 = 0;
 const NEXT_CHARGE: u64 = 1;
 /// What `context.live` shows of it, see `show`.
-pub const Cooldown.KIND: live.Kind = .{
+pub const Cooldown.KIND := live.Kind.{
     name = "cooldown",
     numbers = .{ .{ name = "charges", bound = .overwrites }, .{ name = "next charge in milliseconds" } },
     states = .{ "ready", "waiting", "paused" },
@@ -179,7 +179,7 @@ pub const Timer.reset := fn(timer: *mut Timer) {
 const FIRED: u64 = 0;
 const ELAPSED: u64 = 1;
 /// What `context.live` shows of it, see `show`.
-pub const Timer.KIND: live.Kind = .{
+pub const Timer.KIND := live.Kind.{
     name = "timer",
     numbers = .{ .{ name = "fired" }, .{ name = "elapsed in milliseconds", bound = .overwrites } },
     states = .{ "running", "paused", "done" },

@@ -17,8 +17,8 @@ pub const COMMENT_BYTES_MAX: u64 = 1023;
 
 const UNTRUSTED := "untrusted comment: ";
 const TRUSTED := "trusted comment: ";
-const KEY_ALGORITHM: u8[2] = .{ 'E', 'd' };
-const ALGORITHM: u8[2] = .{ 'E', 'D' };
+const KEY_ALGORITHM := u8[2].{ 'E', 'd' };
+const ALGORITHM := u8[2].{ 'E', 'D' };
 const PREHASH_BYTES: u64 = 64;
 
 /// What the base64 line of each file holds.
@@ -196,7 +196,7 @@ pub const key_id := fn(file: String, memory: *mut arena.Arena) -> Result(u8[KEY_
 /// The id as minisign prints it: a number, its lowest byte first in the file, in capital hexadecimal.
 pub const id_text := fn(id: *u8[KEY_ID_BYTES]) -> String {
     const DIGITS := "0123456789ABCDEF";
-    let mut written: u8[2 * KEY_ID_BYTES] = .{};
+    let mut written := u8[2 * KEY_ID_BYTES].{};
     for index in 0 .. KEY_ID_BYTES {
         let byte := id[KEY_ID_BYTES - 1 - index];
         written[index * 2] = DIGITS.bytes()[byte >> 4];

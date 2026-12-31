@@ -106,7 +106,7 @@ pub const Swell := struct {
 pub const Swell.wind_raise := fn(swell: Swell, wind: f32x3, fetch: f32, wave_share: f32, units_per_meter: f32) -> Swell
 requires math.is_finite(fetch) and wave_share > 0.0 and units_per_meter > 0.0
 {
-    let along: f32x3 = .{ wind.x, 0.0, wind.z };
+    let along := f32x3.{ wind.x, 0.0, wind.z };
     let speed := math.length(along);
     if speed <= STILL or fetch <= 0.0 {
         return swell;
@@ -311,7 +311,7 @@ pub const Frame.submersion := fn(
 
     let mut total: f32 = 0.0;
     let mut submerged: f32 = 0.0;
-    let mut moment: f32x3 = .{};
+    let mut moment := f32x3.{};
     for column in 0 .. COLUMNS {
         for row in 0 .. deep_count {
             let x := (convert.exact(f32, column) + 0.5) * width_x - half.x;

@@ -253,7 +253,7 @@ const CONDITIONS_OVERFLOWED: u64 = 11;
 const CONDITIONS_DUPLICATED: u64 = 12;
 const CONDITIONS_REORDERED: u64 = 13;
 
-const ENDPOINT: live.Kind = .{
+const ENDPOINT := live.Kind.{
     name = "net endpoint",
     numbers = .{
         .{ name = "peers", bound = .refuses },
@@ -361,7 +361,7 @@ pub const Endpoint.listen := fn(options: Options, site: meta.Location = meta.cal
     guard[0] = .{};
     endpoint.guard = .some(&mut guard[0]);
     guard[0].draw()!;
-    let bound: net.BindOptions = .{ name = options.name, host = options.host, port = options.port };
+    let bound := net.BindOptions.{ name = options.name, host = options.host, port = options.port };
     endpoint.socket = .some(net.Datagram.open(bound, site)!);
     context.live.state_set(endpoint.object, meta.enum_value(State.open));
     log.info("hosting", .{ name = options.name, address = endpoint.address()!, key = endpoint.key_text() });
@@ -378,9 +378,9 @@ pub const Endpoint.connect := fn(
 ) -> Result(*mut Endpoint, Error) {
     let endpoint := Endpoint.create(options, false, site)!;
     defer(.error) endpoint.close(site);
-    let mut number: u8[8] = .{};
+    let mut number := u8[8].{};
     secret.entropy_fill(number[..])!;
-    let mut reader: wire.Reader = .{ bytes = number[..] };
+    let mut reader := wire.Reader.{ bytes = number[..] };
     let lookup := net.Lookup.start(name, port, .none, site)!;
     endpoint.attempt = .some(
         .{ lookup = .some(lookup), started = context.clock.elapsed(), number = reader.fixed(u64) },
@@ -639,7 +639,7 @@ const Endpoint.event_push := fn(endpoint: *mut Endpoint, event: Event) {
 /// way.
 const Endpoint.seat_free := fn(endpoint: *Endpoint, host: *net.Host, now: time.Duration) -> ?u32 {
     let limits := endpoint.options.seat_limits.of(host);
-    let mut near: u32[3] = .{};
+    let mut near := u32[3].{};
     let mut taken: u32 = 0;
     let mut free: ?u32 = .none;
     for index in 0 .. PEERS_MAX {
@@ -700,7 +700,7 @@ const Endpoint.seat_open := fn(
         return .error(.out_of_memory);
     };
     kept.reset();
-    let options: session.LinkOptions = .{
+    let options := session.LinkOptions.{
         name = f"{address}",
         side = if endpoint.is_host { .second } else { .first },
         store_bytes = endpoint.options.store_bytes,
@@ -857,7 +857,7 @@ const Endpoint.datagrams_receive := fn(endpoint: *mut Endpoint, now: time.Durati
         seat.messages = 0;
         seat.message_bytes = 0;
     }
-    let mut datagram: u8[session.DATAGRAM_BYTES] = .{};
+    let mut datagram := u8[session.DATAGRAM_BYTES].{};
     for _ in 0 .. DATAGRAMS_PER_POLL {
         let .some(socket) := &endpoint.socket else {
             return;
@@ -884,7 +884,7 @@ const Endpoint.datagram_take := fn(
     now: time.Duration,
 ) {
     let seat := endpoint.seat_at(&from);
-    let mut reader: wire.Reader = .{ bytes = datagram };
+    let mut reader := wire.Reader.{ bytes = datagram };
     let read := handshake.prefix_read(&mut reader);
     let (count, count_max) := if let .some(index) := seat and read is .none {
         (&mut endpoint.seats[index].received, DATAGRAMS_PER_PEER)
@@ -946,7 +946,7 @@ const Endpoint.packet_take := fn(endpoint: *mut Endpoint, index: u32, datagram: 
     if let .some(line) := endpoint.line(seat.address) {
         link.answer(&line, now);
     }
-    let peer: Peer = .{ generation = seat.generation, index };
+    let peer := Peer.{ generation = seat.generation, index };
     for message in endpoint.arrived {
         seat.messages += 1;
         seat.message_bytes += message.bytes.count;
@@ -1038,8 +1038,8 @@ const Endpoint.challenge := fn(endpoint: *mut Endpoint, number: u64, from: net.A
     let .some(key) := endpoint.key() else {
         return;
     };
-    let mut packet: u8[handshake.CHALLENGE_BYTES] = .{};
-    let mut writer: wire.Writer = .{ bytes = packet[..] };
+    let mut packet := u8[handshake.CHALLENGE_BYTES].{};
+    let mut writer := wire.Writer.{ bytes = packet[..] };
     handshake.prefix_write(&mut writer, .challenge);
     writer.fixed(number);
     writer.fixed(guard.cookie(&from, now));
@@ -1057,8 +1057,8 @@ const Endpoint.refuse := fn(
     reason: Reason,
     now: time.Duration,
 ) {
-    let mut packet: u8[handshake.REFUSED_BYTES] = .{};
-    let mut writer: wire.Writer = .{ bytes = packet[..] };
+    let mut packet := u8[handshake.REFUSED_BYTES].{};
+    let mut writer := wire.Writer.{ bytes = packet[..] };
     handshake.prefix_write(&mut writer, .refused, protocol);
     writer.fixed(number);
     writer.byte(meta.enum_value(reason));
@@ -1085,13 +1085,13 @@ const Endpoint.join := fn(
     let .some(own) := &endpoint.own else {
         return;
     };
-    let parties: handshake.Parties = .{ host = own.public, client_one_time = *one_time, client = *client };
+    let parties := handshake.Parties.{ host = own.public, client_one_time = *one_time, client = *client };
     let naming: ?(*exchange.KeyPair, *identity.PublicKey) = if client.bytes == identity.NOBODY.bytes {
         .none
     } else {
         .some((own, client))
     };
-    let mut master: secret.Scratch(KEY_BYTES) = .{};
+    let mut master := secret.Scratch(KEY_BYTES).{};
     defer crypto.wipe(master.bytes[..]);
     if not master_reach((own, one_time), naming, &parties, &mut master) {
         context.live.add(endpoint.object, FAILED_PROOF);
@@ -1130,10 +1130,10 @@ const Endpoint.accept := fn(
     from: net.Address,
     now: time.Duration,
 ) -> Result(void, union { unsupported; out_of_memory; entropy_unavailable; weak_key; }) {
-    let mut host_one_time: exchange.KeyPair = .{};
+    let mut host_one_time := exchange.KeyPair.{};
     host_one_time.draw()!;
     defer host_one_time.destroy();
-    let mut keys: handshake.Session = .{};
+    let mut keys := handshake.Session.{};
     defer keys.wipe();
     let named: ?(*exchange.KeyPair, *identity.PublicKey) = if client.bytes == identity.NOBODY.bytes {
         .none
@@ -1144,7 +1144,7 @@ const Endpoint.accept := fn(
     let seat := endpoint.seat_open(index, from, keys.key(), now)!;
     seat.identity = *client;
     seat.one_time = *one_time;
-    let mut writer: wire.Writer = .{ bytes = seat.accept[..] };
+    let mut writer := wire.Writer.{ bytes = seat.accept[..] };
     handshake.prefix_write(&mut writer, .accept);
     writer.append(host_one_time.public.bytes[..]);
     let proof := keys.accept_proof(seat.accept[0 .. writer.count]);
@@ -1161,9 +1161,9 @@ const master_reach := fn(
     parties: *handshake.Parties,
     into: *mut secret.Scratch(KEY_BYTES),
 ) -> b8 {
-    let mut hosted: secret.Scratch(KEY_BYTES) = .{};
+    let mut hosted := secret.Scratch(KEY_BYTES).{};
     defer crypto.wipe(hosted.bytes[..]);
-    let mut named: secret.Scratch(KEY_BYTES) = .{};
+    let mut named := secret.Scratch(KEY_BYTES).{};
     defer crypto.wipe(named.bytes[..]);
     if both_agree(hosting, naming, &mut hosted, &mut named) is .error(_) {
         return false;
@@ -1180,9 +1180,9 @@ const session_reach := fn(
     host_one_time: *identity.PublicKey,
     keys: *mut handshake.Session,
 ) -> Result(void, exchange.WeakKey) {
-    let mut shared: secret.Scratch(KEY_BYTES) = .{};
+    let mut shared := secret.Scratch(KEY_BYTES).{};
     defer crypto.wipe(shared.bytes[..]);
-    let mut named: secret.Scratch(KEY_BYTES) = .{};
+    let mut named := secret.Scratch(KEY_BYTES).{};
     defer crypto.wipe(named.bytes[..]);
     both_agree(one_time, naming, &mut shared, &mut named)!;
     keys.derive(master, shared.bytes[..], named.bytes[..], host_one_time);
@@ -1277,7 +1277,7 @@ const Endpoint.challenge_follow := fn(
     } else {
         .none
     };
-    let parties: handshake.Parties = .{ host = host_key, client_one_time = attempt.one_time.public, client };
+    let parties := handshake.Parties.{ host = host_key, client_one_time = attempt.one_time.public, client };
     // Filled where it stays, so its secret stands in one place.
     attempt.answer = .some(.{ host_key });
     let .some(answer) := &mut attempt.answer else {
@@ -1288,7 +1288,7 @@ const Endpoint.challenge_follow := fn(
         attempt.answer = .none;
         return;
     }
-    let mut writer: wire.Writer = .{ bytes = answer.packet[..] };
+    let mut writer := wire.Writer.{ bytes = answer.packet[..] };
     handshake.prefix_write(&mut writer, .response);
     writer.fixed(attempt.number);
     writer.fixed(cookie);
@@ -1312,7 +1312,7 @@ const Endpoint.accept_follow := fn(
     let .some(answer) := &attempt.answer else {
         return;
     };
-    let mut keys: handshake.Session = .{};
+    let mut keys := handshake.Session.{};
     defer keys.wipe();
     let naming: ?(*exchange.KeyPair, *identity.PublicKey) = if let .some(own) := &endpoint.own {
         .some((own, &host_one_time))
@@ -1384,8 +1384,8 @@ const Endpoint.attempt_update := fn(endpoint: *mut Endpoint, now: time.Duration)
         crypto.wipe(answer.master.bytes[..]);
         attempt.answer = .none;
     }
-    let mut packet: u8[handshake.CONNECT_BYTES] = .{};
-    let mut writer: wire.Writer = .{ bytes = packet[..] };
+    let mut packet := u8[handshake.CONNECT_BYTES].{};
+    let mut writer := wire.Writer.{ bytes = packet[..] };
     handshake.prefix_write(&mut writer, .connect);
     writer.fixed(attempt.number);
     endpoint.packet_send(attempt.to, packet[..], now);
@@ -1402,7 +1402,7 @@ const Endpoint.attempt_open := fn(
         case .v4: { net.Host.any_v4 };
         case .v6: { net.Host.any_v6 };
     };
-    let options: net.BindOptions = .{
+    let options := net.BindOptions.{
         name = endpoint.options.name,
         host = .some(endpoint.options.host.or(host)),
         port = endpoint.options.port,

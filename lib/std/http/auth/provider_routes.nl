@@ -147,7 +147,7 @@ const leave := fn(
     let .some(provider) := provider_find(name) else {
         return exchange.problem(.not_found, "there is no such provider");
     };
-    let mut drawn: secrets.Scratch(STATE_BYTES) = .{};
+    let mut drawn := secrets.Scratch(STATE_BYTES).{};
     defer secrets.wipe(drawn.bytes[..]);
     secrets.entropy_fill(drawn.bytes[..])!;
     let trip := encoding.base64url_encode(drawn.bytes[..], memory)!;

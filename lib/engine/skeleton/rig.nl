@@ -127,7 +127,7 @@ const AimData.fault := fn(aim: *AimData) -> ?String {
     if total > 1.0 + WEIGHT_SLACK {
         return .some(f"has weights that sum to {total}, which turns past the goal");
     }
-    let forward: f32x3 = .{ aim.forward };
+    let forward := f32x3.{ aim.forward };
     if not math.is_finite(forward) or math.length(forward) <= EPSILON {
         return .some("has a forward without a direction");
     }
@@ -264,9 +264,9 @@ pub const Rig.create := fn(data: *RigData, skeleton: *Skeleton) -> Result(Rig, R
     if let .some(reason) := data.fault() {
         return .error(.wrong(reason));
     }
-    let mut rig: Rig = .{ stamp = skeleton.stamp };
+    let mut rig := Rig.{ stamp = skeleton.stamp };
     for chain in data.chains {
-        let bones: TwoBones = .{
+        let bones := TwoBones.{
             root = bone_find(skeleton, chain.name, chain.root)!,
             mid = bone_find(skeleton, chain.name, chain.mid)!,
             end = bone_find(skeleton, chain.name, chain.end)!,
@@ -290,7 +290,7 @@ pub const Rig.create := fn(data: *RigData, skeleton: *Skeleton) -> Result(Rig, R
         );
     }
     for aim in data.aims {
-        let mut found: Aim = .{
+        let mut found := Aim.{
             id = part_id(aim.name),
             forward = math.normalize(f32x3.{ aim.forward }),
             angle_max = math.min(aim.angle_max, math.pi),
@@ -400,21 +400,21 @@ pub const Solved := struct {
 pub const Rig.solve := fn(rig: *Rig, skeleton: *Skeleton, pose: *mut Pose) -> Solved
 requires rig.stamp == skeleton.stamp
 {
-    let mut solved: Solved = .{};
+    let mut solved := Solved.{};
     if rig.chains.count == 0 and rig.aims.count == 0 {
         return solved;
     }
     @trace("skeleton.rig") {
         // First, all of them, since the bends change the pose the goals stand in.
-        let mut targets: (?f32x3)[CHAINS_MAX] = .{};
-        let mut poles: f32x3[CHAINS_MAX] = .{};
+        let mut targets := (?f32x3)[CHAINS_MAX].{};
+        let mut poles := f32x3[CHAINS_MAX].{};
         for (index, chain) in rig.chains.view() |> iter.enumerate() {
             targets[index] = goal_point(chain.goal, skeleton, pose);
             if targets[index] is .some(_) {
                 poles[index] = skeleton.position(pose, chain.pole) + chain.pole_offset;
             }
         }
-        let mut goals: (?f32x3)[AIMS_MAX] = .{};
+        let mut goals := (?f32x3)[AIMS_MAX].{};
         for (index, aim) in rig.aims.view() |> iter.enumerate() {
             goals[index] = goal_point(aim.goal, skeleton, pose);
         }

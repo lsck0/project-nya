@@ -98,7 +98,7 @@ pub const Bag.reset := fn(bag: *mut Bag($T, $capacity)) {
 const LEFT: u64 = 0;
 const ROUNDS: u64 = 1;
 /// What `context.live` shows of it, see `show`.
-pub const Bag.KIND: live.Kind = .{
+pub const Bag.KIND := live.Kind.{
     name = "fair bag",
     numbers = .{ .{ name = "left in the round", bound = .overwrites }, .{ name = "rounds" } },
 };
@@ -182,7 +182,7 @@ pub const Streak.roll := fn(run: *mut Streak, generator: *mut random.Generator) 
 const MISSES: u64 = 0;
 const CHANCE_NEXT: u64 = 1;
 /// What `context.live` shows of it, see `show`.
-pub const Streak.KIND: live.Kind = .{
+pub const Streak.KIND := live.Kind.{
     name = "fair streak",
     numbers = .{ .{ name = "misses", bound = .overwrites }, .{ name = "next chance in thousandths" } },
 };

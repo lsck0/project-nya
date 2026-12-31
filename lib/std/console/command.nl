@@ -397,8 +397,8 @@ requires not meta.is_attached(T, "candidates")
 
 // The arguments as one struct, which `std/cli` reads from words and `std/serde` from JSON.
 
-const POSITIONAL: cli.Positional = .{};
-const REST: cli.Positional = .{ verbatim = true };
+const POSITIONAL := cli.Positional.{};
+const REST := cli.Positional.{ verbatim = true };
 
 const takes_call := fn(target: meta.Declaration) -> b8 {
     let parameters := meta.parameters(target);

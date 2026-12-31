@@ -720,7 +720,7 @@ pub const Line.width := fn(line: *Line, $advance: fn(words: String, bytes: u64) 
 pub const Line.caret_x := fn(line: *Line, offset: u64, $advance: fn(words: String, bytes: u64) -> f32) -> f32 {
     let at := line.shown_offset(math.min(offset, line.source.count));
     if let .some(runs) := &line.runs {
-        let mut passed: RunsPassed = .{};
+        let mut passed := RunsPassed.{};
         for caret in bidi.carets_of(line.words, runs) {
             if caret.offset == at {
                 return line.run_x(runs, caret, &mut passed, advance);
@@ -764,7 +764,7 @@ pub const Line.offset_at := fn(line: *Line, x: f32, $advance: fn(words: String, 
         // Widths no longer grow with the offset, so each place is measured.
         let mut best: u64 = 0;
         let mut distance_best := f32.infinity;
-        let mut passed: RunsPassed = .{};
+        let mut passed := RunsPassed.{};
         for caret in bidi.carets_of(line.words, runs) {
             let place := line.run_x(runs, caret, &mut passed, advance);
             let distance := math.abs(place - x);
@@ -813,7 +813,7 @@ pub const Spans := list.Fixed(f32x2, SPANS_MAX);
 pub const Line.spans := fn(line: *Line, range: Range(u64), $advance: fn(words: String, bytes: u64) -> f32) -> Spans {
     let from := line.shown_offset(range.start);
     let to := line.shown_offset(range.end);
-    let mut spans: Spans = .{};
+    let mut spans := Spans.{};
     let .some(runs) := &line.runs else {
         _ = spans.push(.{ advance(line.words, from), advance(line.words, to) });
         return spans;

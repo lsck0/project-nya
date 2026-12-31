@@ -41,7 +41,7 @@ pub const Surface := struct {
 pub const TargetVertex := struct {
     corner: f32x2;
 };
-pub const WHOLE_TARGET: TargetVertex[3] = .{
+pub const WHOLE_TARGET := TargetVertex[3].{
     .{ corner = .{ -1, -1 } },
     .{ corner = .{ 3, -1 } },
     .{ corner = .{ -1, 3 } },

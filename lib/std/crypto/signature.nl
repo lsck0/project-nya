@@ -37,7 +37,7 @@ pub const KeyPair.draw := fn(
     pair: *mut KeyPair,
     site: meta.Location = meta.caller(),
 ) -> Result(void, secrets.Unavailable) {
-    let mut seed: secrets.Scratch(SEED_BYTES) = .{};
+    let mut seed := secrets.Scratch(SEED_BYTES).{};
     defer secrets.wipe(seed.bytes[..]);
     secrets.entropy_fill(seed.bytes[..])!;
     pair.set(seed.bytes[..], site);
@@ -49,12 +49,12 @@ pub const KeyPair.set := fn(pair: *mut KeyPair, seed: secrets.Sensitive, site: m
         meta.trap(.bounds, f"an ed25519 seed has {SEED_BYTES} bytes, not {seed.bytes.count}");
     }
     // Monocypher wipes the seed it is given, and the caller's is still the caller's.
-    let mut copy: secrets.Scratch(SEED_BYTES) = .{};
+    let mut copy := secrets.Scratch(SEED_BYTES).{};
     defer secrets.wipe(copy.bytes[..]);
     for index in 0 .. SEED_BYTES {
         copy.bytes[index] = seed.bytes[index];
     }
-    let mut both: secrets.Scratch(SECRET_BYTES) = .{};
+    let mut both := secrets.Scratch(SECRET_BYTES).{};
     defer secrets.wipe(both.bytes[..]);
     monocypher.crypto_ed25519_key_pair(&mut both.bytes[0], &mut pair.public.bytes[0], &mut copy.bytes[0]);
     pair.secret.set("ed25519 key", both.bytes[..], site);
@@ -95,7 +95,7 @@ pub const PublicKey.verify := fn(key: *PublicKey, message: Slice(*u8), signed: *
 /// The words of each encoding of a point of small order, as the lowest byte first reads, with the sign bit left out. The
 /// eight points are y = 0 (two of them, of order 4), 1 (order 1), -1 (order 2) and two values of y that each belong to
 /// two points of order 8; a y is also written as p and p + 1 for 0 and 1, which a decoder takes in as they are.
-const SMALL_ORDER_WORDS: u64[28] = .{
+const SMALL_ORDER_WORDS := u64[28].{
     0xB027B2C28F95E826,
     0xF098EFF289F4C345,
     0x3933C6D305ACDFD5,

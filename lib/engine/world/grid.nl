@@ -206,7 +206,7 @@ pub const Candidates := struct {
 pub const Candidates.Item := u32;
 
 pub const Grid.candidates := fn(grid: *Grid, low: f32x3, high: f32x3) -> Candidates {
-    let mut found: Candidates = .{
+    let mut found := Candidates.{
         grid,
         low = .{ 0, 0, 0 },
         high = .{ 0, 0, 0 },
@@ -221,7 +221,7 @@ pub const Grid.candidates := fn(grid: *Grid, low: f32x3, high: f32x3) -> Candida
     }
     // Within the cells there are, so an infinite box is every cell and no conversion traps.
     let reach := grid.reach();
-    let edge: f32x3 = .{ reach, reach, reach };
+    let edge := f32x3.{ reach, reach, reach };
     found.low = grid.cell_of(math.clamp(low, -edge ..= edge));
     found.high = grid.cell_of(math.clamp(high, -edge ..= edge));
     if cells_between(found.low, found.high) > f64.(grid.bucket_mask) + 1.0 {

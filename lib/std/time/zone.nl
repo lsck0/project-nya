@@ -187,7 +187,7 @@ const header_at := fn(bytes: Slice(*u8), at: u64) -> ?Header {
     if at + HEADER_BYTES > bytes.count or bytes[at .. at + 4] != "TZif".bytes() {
         return .none;
     }
-    let header: Header = .{
+    let header := Header.{
         utc_indicators = u32_at(bytes, at + 20),
         standard_indicators = u32_at(bytes, at + 24),
         leaps = u32_at(bytes, at + 28),
@@ -357,7 +357,7 @@ pub const Zone.instant := fn(zone: *Zone, civil: time.Civil) -> ?time.Instant {
     let before := zone.kind_at_seconds(wall - SECONDS_PER_DAY).offset_seconds;
     let after := zone.kind_at_seconds(wall + SECONDS_PER_DAY).offset_seconds;
     // The larger offset names the earlier moment.
-    let candidates: s32[2] = .{ math.max(before, after), math.min(before, after) };
+    let candidates := s32[2].{ math.max(before, after), math.min(before, after) };
     for offset in candidates {
         if zone.kind_at_seconds(wall - *offset).offset_seconds == *offset {
             return civil.at_offset(*offset);
@@ -423,7 +423,7 @@ const name_is_valid := fn(name: String) -> b8 {
 };
 
 const rule_read := fn(bytes: Slice(*u8)) -> Result(Rule, Error) {
-    let mut reader: Reader = .{ bytes };
+    let mut reader := Reader.{ bytes };
     let .some(rule) := reader.rule() else {
         return if reader.lacks_dates {
             .error(.unsupported("daylight time without its dates, as M3.5.0,M10.5.0/3"))
@@ -460,11 +460,11 @@ const Reader.take := fn(reader: *mut Reader, wanted: u8) -> b8 {
 
 const Reader.rule := fn(reader: *mut Reader) -> ?Rule {
     let standard_name := reader.abbreviation()?;
-    let standard: Kind = .{ offset_seconds = -reader.seconds(24)?, abbreviation = standard_name };
+    let standard := Kind.{ offset_seconds = -reader.seconds(24)?, abbreviation = standard_name };
     if reader.is_done() {
         return .some(.{ standard });
     }
-    let mut kind: Kind = .{
+    let mut kind := Kind.{
         abbreviation = reader.abbreviation()?,
         is_daylight = true,
         offset_seconds = standard.offset_seconds + 3600,

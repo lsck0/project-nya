@@ -837,6 +837,7 @@ impl<'source> Pass<'source> {
                 let has_body = is_whole && closed.count == closed.type_count + 1;
                 return has_body.then_some(DeclarationKind::Function);
             }
+            Some(TokenKind::Struct) if closed.count > 1 => self.struct_literal_check([start, end])?,
             Some(TokenKind::Struct | TokenKind::Union | TokenKind::Enum) => {
                 return (is_whole && closed.count == 1).then_some(DeclarationKind::Type);
             }
@@ -878,6 +879,25 @@ impl<'source> Pass<'source> {
         let is_all = self.position == end - 1;
         self.position = end;
         (is_direct && is_all).then_some(())
+    }
+
+    /// A constant where the value from `start` to its `;` before `end` is a literal of a type written in place, `struct {
+    /// ... }.{ ... }` or `struct { ... }[2].{ ... }`, and no more. The position is left at `end`.
+    fn struct_literal_check(&mut self, [start, end]: [usize; 2]) -> Option<DeclarationKind> {
+        self.position = start + b"struct".len();
+        self.trivia_skip();
+        self.brackets_repeat()?;
+        while self.peek() == Some(b'[') {
+            self.brackets_repeat()?;
+        }
+        if !self.eat(b'.') || self.peek() != Some(b'{') {
+            return None;
+        }
+        self.brackets_repeat()?;
+        self.trivia_skip();
+        let is_all = self.position == end - 1;
+        self.position = end;
+        is_all.then_some(DeclarationKind::Constant)
     }
 
     /// `Some` where the function from `start` to its `;` before `end` has no body: behind its parameters stands nothing
@@ -1158,6 +1178,8 @@ mod tests {
             ("fn(c: u8) -> u8", Constant),
             ("fn(c: struct { d: u8; })", Constant),
             ("scope { const c := 1; }", Constant),
+            ("struct { c: u8; }.{ c = 1 }", Constant),
+            ("struct { c: struct { d: u8; }; }[1][_].{ .{} }", Constant),
         ] {
             let source = format!("scope a;\n#d.Tag.{{ e = 1 }}\nconst b := {value};");
             let outline = outline_read(source.as_bytes()).unwrap_or_else(|| panic!("{source:?} has an outline"));
@@ -1183,7 +1205,8 @@ mod tests {
             "scope a;\nconst b := fn() { }();",
             "scope a;\nlet b := 1;",
             "scope a;\nconst b := \"open;",
-            "scope a;\nconst b := struct { c: u8; }.{ c = 1 };",
+            "scope a;\nconst b := struct { c: u8; }.{ c = 1 }.c;",
+            "scope a;\nconst b := struct { c: u8; }.d[1];",
             "scope a;\nconst b := struct { } == struct { };",
             "scope a;\nconst b: fn() requires c <=> d;",
             "scope a;\nconst (_ // _)\n _) := fn(b: u8) { };",

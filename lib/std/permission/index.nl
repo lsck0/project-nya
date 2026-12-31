@@ -109,7 +109,7 @@ const CHANGES: u64 = 4;
 const REFUSALS: u64 = 5;
 const CHECKS: u64 = 6;
 
-const TABLE: live.Kind = .{
+const TABLE := live.Kind.{
     name = "permissions",
     numbers = .{
         .{ name = "roles" },
@@ -152,7 +152,7 @@ pub const RoleName.parse := fn(name: String) -> Result(RoleName, union { name_in
     if name.count == 0 or name.count > ROLE_NAME_BYTES_MAX {
         return .error(.name_invalid);
     }
-    let mut kept: RoleName = .{ count = name.count };
+    let mut kept := RoleName.{ count = name.count };
     let bytes := name.bytes();
     for index in 0 .. bytes.count {
         if bytes[index] < 0x20 or bytes[index] == 0x7F {
@@ -422,7 +422,7 @@ pub const Table.create := fn(
 /// Listed nowhere and without room for an audit.
 const Table.empty := fn(options: TableOptions, site: meta.Location) -> Result(Table, arena.OutOfMemory) {
     let memory := if let .some(given) := options.memory { given } else { context.allocator };
-    let mut table: Table = .{
+    let mut table := Table.{
         options,
         members = map.Map(Subject, Member).create(memory, site),
         overwrites = map.Map(OverwriteKey, Overwrite).create(memory, site),
@@ -861,7 +861,7 @@ const Explanation.target_write := fn(
 /// The roles and overwrites as they stand.
 const Now := struct {};
 
-const NOW: Now = .{};
+const NOW := Now.{};
 
 const Now.held := fn(_: *Now, held: u64) -> u64 {
     return held;
@@ -928,7 +928,7 @@ const Table.resolve_stepwise := fn(
     }
     let member := table.members.get(subject).or(.{});
     let held := view.held(member.roles | EVERYONE_BIT);
-    let mut may: Set = .{};
+    let mut may := Set.{};
     let mut forbidden := member.forbid;
     for place in RoleWalk.{ table, rest = held } {
         let role := view.role(place);
@@ -979,7 +979,7 @@ const Table.overwrites_apply := fn(
     let overwritten := view.overwritten(table, resource);
     let mut may := start;
     // `@everyone` first and alone, then the other roles together.
-    let groups: u64[2] = .{ overwritten.roles & EVERYONE_BIT, overwritten.roles & held & ~EVERYONE_BIT };
+    let groups := u64[2].{ overwritten.roles & EVERYONE_BIT, overwritten.roles & held & ~EVERYONE_BIT };
     for group in groups[..] {
         for role in RoleWalk.{ table, rest = *group } {
             may = overwrite_deny(view.overwrite(table, resource, .role(role.id)), .role(role.id), may, observe);
@@ -1201,7 +1201,7 @@ const Table.effect_of := fn(table: *Table, actor: Actor, change: Change) -> Resu
             // A role is numbered with the change that adds it.
             let number := table.version_last + 1;
             let slot := bits.trailing_zeros(~table.roles_used);
-            let role: Role = .{
+            let role := Role.{
                 id = RoleId.((number << SLOT_BITS) | (slot & (ROLES_MAX - 1))),
                 name = name_kept,
                 position,
@@ -1225,8 +1225,8 @@ const Table.effect_of := fn(table: *Table, actor: Actor, change: Change) -> Resu
             // What it forbids and denies ends with it.
             table.lift_reach(bound, role.forbid)!;
             table.role_overwrites_reach(bound, id, fn(overwrite) overwrite.deny)!;
-            let without: Role = .{ id, name = role.name, position = role.position };
-            let revision: Revision = .{ role = without, is_removed = true };
+            let without := Role.{ id, name = role.name, position = role.position };
+            let revision := Revision.{ role = without, is_removed = true };
             table.above_reach(bound, &revision)!;
             let mut subjects: u64 = 0;
             for (_, member) in table.members.walk() {
@@ -1263,7 +1263,7 @@ const Table.effect_of := fn(table: *Table, actor: Actor, change: Change) -> Resu
             .value(.subject_forbidden(.{ subject, before, after = forbid }))
         };
         case .overwrite_set(.{ resource, target, allow, deny }): {
-            let after: Overwrite = .{ allow, deny };
+            let after := Overwrite.{ allow, deny };
             table.overwrite_check(target, after)!;
             switch target {
                 case .role(id): {
@@ -1277,7 +1277,7 @@ const Table.effect_of := fn(table: *Table, actor: Actor, change: Change) -> Resu
             table.held_reach(bound, .some(resource), allow | deny | before.allow | before.deny)!;
             if let .role(id) := target {
                 let role := *table.role_known(id)!;
-                let revision: Revision = .{ role, place = .some(resource), overwrite = after };
+                let revision := Revision.{ role, place = .some(resource), overwrite = after };
                 table.inside_reach(bound, resource, &revision)!;
                 table.above_reach(bound, &revision)!;
             }
@@ -1318,7 +1318,7 @@ const Table.role_edit_effect := fn(table: *Table, bound: ?Bound, asked: RoleEdit
     }
     // A name and a position change nobody's permissions, and a position below the actor's leaves those above in place.
     if after.allow != before.allow or after.forbid != before.forbid {
-        let revision: Revision = .{ role = after };
+        let revision := Revision.{ role = after };
         table.above_reach(bound, &revision)!;
     }
     return .role_edited(.{ before = *before, after });
@@ -1418,7 +1418,7 @@ const Table.above_reach := fn(table: *Table, bound: ?Bound, revision: *Revision)
                 continue;
             }
         if not apart.contains(*subject) {
-            let alike: Judged = .{ roles = member.roles, forbid = member.forbid };
+            let alike := Judged.{ roles = member.roles, forbid = member.forbid };
             // One hash: the set says whether the answers of this kind were judged already.
             if not (judged.insert(alike)!) {
                 continue;
@@ -1814,7 +1814,7 @@ pub const Shared.ask := fn(shared: *Shared($S), $question: fn(table: *Table)) ->
 
 /// Nothing where the store cannot be asked, which is logged.
 pub const Shared.resolve := fn(shared: *Shared($S), subject: Subject, resource: ?Resource = .none) -> Set {
-    let mut may: Set = .{};
+    let mut may := Set.{};
     let asked := shared.ask(fn[subject, resource, mut may](table) { may = table.resolve(subject, resource); });
     return if asked is .value(_) { may } else { .{} };
 };

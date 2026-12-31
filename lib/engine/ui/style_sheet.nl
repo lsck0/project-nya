@@ -102,7 +102,7 @@ pub const palette_is_default := fn(look: *ui.Style) -> b8 {
 
 /// The same for a `palette` that is already built.
 pub const tokens_are_default := fn(entries: Slice(*Token)) -> b8 {
-    let plain: ui.Style = .{};
+    let plain := ui.Style.{};
     let given := palette(&plain);
     for index in 0 .. TOKENS {
         if entries[index].color != given[index].color {
@@ -260,7 +260,7 @@ pub const Markup.create := fn(
 ) -> Result(Markup, arena.OutOfMemory) {
     let parts := memory.push_uninitialized(html.Safe, parts_max + 1, site)!;
     // Each element is a copy of bytes, which have no alignment to pad.
-    let options: arena.Options = .{ name = "ui markup", capacity_bytes = bytes_max };
+    let options := arena.Options.{ name = "ui markup", capacity_bytes = bytes_max };
     return .value(.{ memory = arena.Arena.create(options, site)!, parts, bytes_max });
 };
 

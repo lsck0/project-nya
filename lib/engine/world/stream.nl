@@ -28,7 +28,7 @@ const RESIDENT: u64 = 0;
 const PENDING: u64 = 1;
 const LOADS: u64 = 2;
 const UNLOADS: u64 = 3;
-const STREAM: live.Kind = .{
+const STREAM := live.Kind.{
     name = "world stream",
     numbers = .{ .{ name = "cells" }, .{ name = "pending" }, .{ name = "loads" }, .{ name = "unloads" } },
 };
@@ -165,7 +165,7 @@ pub const Stream.distance := fn(stream: *Stream, cell: StreamCell, place: f32x2)
 const Stream.distance_squared := fn(stream: *Stream, cell: StreamCell, place: f32x2) -> f32 {
     let size := stream.options.cell_size;
     let low: f32x2 = f32x2.{ convert.round_nearest(f32, cell.x), convert.round_nearest(f32, cell.z) } * size;
-    let zero: f32x2 = .{ 0.0, 0.0 };
+    let zero := f32x2.{ 0.0, 0.0 };
     let gap := math.max(math.max(low - place, place - (low + size)), zero);
     return math.dot(gap, gap);
 };
@@ -300,7 +300,7 @@ const Stream.load_near := fn(stream: *mut Stream, focus: f32x2) -> u32 {
             if stream.present[math.bits(z * side + x)] {
                 continue;
             }
-            let cell: StreamCell = .{ x = corner_x + x, z = corner_z + z };
+            let cell := StreamCell.{ x = corner_x + x, z = corner_z + z };
             let distance := stream.distance_squared(cell, focus);
             if distance <= radius * radius {
                 wanted += 1;

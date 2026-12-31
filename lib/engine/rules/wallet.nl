@@ -41,7 +41,7 @@ pub const Transaction.of := fn(
     transfer: Transfer($Wallet, $Currency),
     reason: $Reason,
 ) -> Transaction(Wallet, Currency, Reason) {
-    let mut transaction: Transaction(Wallet, Currency, Reason) = .{ reason };
+    let mut transaction := Transaction(Wallet, Currency, Reason).{ reason };
     _ = transaction.transfers.push(transfer);
     return transaction;
 };
@@ -145,7 +145,7 @@ pub const Ledger.apply := fn(
     ledger: *mut Ledger($Wallet, $Currency, $Reason),
     transaction: Transaction(Wallet, Currency, Reason),
 ) -> Result(u64, union { refused: Refused(Wallet, Currency); }) {
-    let mut transfers: PostedAll(Wallet, Currency) = .{};
+    let mut transfers := PostedAll(Wallet, Currency).{};
     for transfer in transaction.transfers {
         _ = transfers.push(posted(*transfer));
     }
@@ -294,7 +294,7 @@ requires Name: Formattable
 const TRANSACTIONS: u64 = 0;
 const ENTRIES_KEPT: u64 = 1;
 /// What `context.live` shows of it, see `show`.
-pub const Ledger.KIND: live.Kind = .{
+pub const Ledger.KIND := live.Kind.{
     name = "ledger",
     numbers = .{ .{ name = "transactions" }, .{ name = "entries kept", bound = .overwrites } },
 };

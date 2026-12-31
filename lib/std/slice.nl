@@ -196,7 +196,7 @@ pub const split_at_mut := fn(items: Slice(*mut $T), middle: u64) -> (Slice(*mut 
     if middle > items.count {
         meta.trap(.bounds, f"split at {middle} past count {items.count}");
     }
-    let second: Slice(*mut T) = .{ start = meta.element(items.start, middle), count = items.count - middle };
+    let second := Slice(*mut T).{ start = meta.element(items.start, middle), count = items.count - middle };
     return (.{ start = items.start, count = middle }, second);
 };
 

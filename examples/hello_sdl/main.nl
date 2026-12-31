@@ -126,7 +126,7 @@ const shader_create := fn(
         code = code.start,
         entrypoint = entry,
         format = sdl.SDL_GPU_SHADERFORMAT_SPIRV,
-        stage = stage,
+        stage,
     };
     return sdl.SDL_CreateGPUShader(device, &info);
 };
@@ -173,7 +173,7 @@ const frame_draw := fn(
     // A minimized window has no texture to draw into.
     if let .some(_) := texture {
         let target := sdl.SDL_GPUColorTargetInfo.{
-            texture = texture,
+            texture,
             clear_color = .{ r = 0.08, g = 0.07, b = 0.12, a = 1.0 },
             load_op = .SDL_GPU_LOADOP_CLEAR,
         };

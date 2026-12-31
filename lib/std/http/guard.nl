@@ -169,7 +169,7 @@ const Windows := struct {
 const THROTTLER_KEYS: u64 = 0;
 const THROTTLER_REFUSED: u64 = 1;
 const THROTTLER_EVICTED: u64 = 2;
-const THROTTLER: live.Kind = .{
+const THROTTLER := live.Kind.{
     name = "http throttler",
     numbers = .{ .{ name = "keys", bound = .evicts }, .{ name = "refused" }, .{ name = "evicted while counting" } },
 };
@@ -494,7 +494,7 @@ pub const Maintenance.is_enabled := fn(maintenance: Maintenance) -> b8 {
 pub const maintenance_secret := fn(
     memory: *mut arena.Arena,
 ) -> Result(http.SecretText, union { entropy_unavailable; out_of_memory; }) {
-    let mut random: secrets.Scratch(16) = .{};
+    let mut random := secrets.Scratch(16).{};
     defer secrets.wipe(random.bytes[..]);
     secrets.entropy_fill(random.bytes[..])!;
     return .value(.{ text = encoding.hex_encode(memory, random.bytes[..])! });
@@ -526,7 +526,7 @@ pub const maintenance_answer := fn(exchange: *mut http.Exchange) -> ?http.Status
     if not maintenance.is_enabled() {
         return .none;
     }
-    let mut state: MaintenanceState = .{};
+    let mut state := MaintenanceState.{};
     maintenance.shared.state.locked(
         fn[mut state](held) {
             state = *held;

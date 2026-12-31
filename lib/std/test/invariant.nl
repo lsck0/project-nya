@@ -108,7 +108,7 @@ const Subject := struct {
     every: u32;
 };
 
-const WATCHED: live.Kind = .{ name = "watched value", numbers = .{ .{ name = "checks" } } };
+const WATCHED := live.Kind.{ name = "watched value", numbers = .{ .{ name = "checks" } } };
 
 /// Each thread's own: a quiet point of one thread is none of another's, so it checks only what it watches itself.
 #context.Field.{ name = "invariants" }

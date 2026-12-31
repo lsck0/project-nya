@@ -49,7 +49,7 @@ pub const Levels.create := fn(
     if points_per_level > POINTS_PER_LEVEL_MAX {
         return .error(.invalid(.{ problem = .points, level = 0 }));
     }
-    let mut levels: Levels(level_max) = .{ thresholds = .{}, points_per_level };
+    let mut levels := Levels(level_max).{ thresholds = .{}, points_per_level };
     for level in 1 ..= level_max {
         let number := convert.exact(f64, level);
         let asked := switch curve {
@@ -144,7 +144,7 @@ const EXPERIENCE: u64 = 1;
 const EXPERIENCE_LEFT: u64 = 2;
 const POINTS: u64 = 3;
 /// What `context.live` shows of it, see `show`.
-pub const PROGRESSION: live.Kind = .{
+pub const PROGRESSION := live.Kind.{
     name = "progression",
     numbers = .{
         .{ name = "level", bound = .overwrites },

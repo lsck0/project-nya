@@ -22,7 +22,7 @@ const STACK_CAPACITY := (DEPTH_MAX + 1) * 8;
 
 const ROOT: u32 = 0;
 
-const LOOSE_TREE: live.Kind = .{ name = "spatial loose tree", numbers = search.NUMBERS[..] };
+const LOOSE_TREE := live.Kind.{ name = "spatial loose tree", numbers = search.NUMBERS[..] };
 
 const Node := struct(V: type) {
     center: V = meta.zero(V);
@@ -101,7 +101,7 @@ pub const LooseTree.create := fn(
         below *= 0.5;
     }
     let node_capacity := math.max(options.capacity * NODES_PER_ITEM, NODES_MIN);
-    let mut tree: LooseTree(V) = .{
+    let mut tree := LooseTree(V).{
         depth_max,
         rounding,
         nodes = memory.push_uninitialized(Node(V), node_capacity, site)!,
@@ -255,9 +255,9 @@ requires tree.contains(id)
 
 /// The items that overlap `region`.
 pub const LooseTree.query := fn(tree: *LooseTree($V), region: $R, found: Slice(*mut u32)) -> u64 {
-    let mut matches: search.Matches = .{ ids = found };
-    let mut work: search.Work = .{};
-    let mut stack: search.Stack(STACK_CAPACITY) = .{};
+    let mut matches := search.Matches.{ ids = found };
+    let mut work := search.Work.{};
+    let mut stack := search.Stack(STACK_CAPACITY).{};
     stack.push(.{ node = ROOT });
     while let .some(visit) := stack.pop() limit none {
         let node := &tree.nodes[visit.node];
@@ -285,9 +285,9 @@ pub const LooseTree.query := fn(tree: *LooseTree($V), region: $R, found: Slice(*
 
 /// The first item the ray enters, no further than `within`.
 pub const LooseTree.raycast := fn(tree: *LooseTree($V), ray: Ray(V), within: f32 = f32.infinity) -> ?Hit {
-    let mut first: search.First = .{ within };
-    let mut work: search.Work = .{};
-    let mut stack: search.Stack(STACK_CAPACITY) = .{};
+    let mut first := search.First.{ within };
+    let mut work := search.Work.{};
+    let mut stack := search.Stack(STACK_CAPACITY).{};
     stack.push(.{ node = ROOT });
     while let .some(visit) := stack.pop() limit none {
         if visit.key > first.within {
@@ -302,7 +302,7 @@ pub const LooseTree.raycast := fn(tree: *LooseTree($V), ray: Ray(V), within: f32
             }
             id = tree.next[id];
         }
-        let mut children: search.Stack(8) = .{};
+        let mut children := search.Stack(8).{};
         for child in node.children {
             if *child == NONE {
                 continue;
@@ -319,12 +319,12 @@ pub const LooseTree.raycast := fn(tree: *LooseTree($V), ray: Ray(V), within: f32
 
 /// The items nearest to `point`, 0 away where they hold it, as many as `hits` has room for. Returns the filled part.
 pub const LooseTree.nearest := fn(tree: *LooseTree($V), point: V, hits: Slice(*mut Hit)) -> Slice(*mut Hit) {
-    let mut nearest: search.Nearest = .{ hits };
+    let mut nearest := search.Nearest.{ hits };
     if hits.count == 0 {
         return nearest.finish();
     }
-    let mut work: search.Work = .{};
-    let mut stack: search.Stack(STACK_CAPACITY) = .{};
+    let mut work := search.Work.{};
+    let mut stack := search.Stack(STACK_CAPACITY).{};
     stack.push(.{ node = ROOT });
     while let .some(visit) := stack.pop() limit none {
         if visit.key > nearest.bound() {
@@ -337,7 +337,7 @@ pub const LooseTree.nearest := fn(tree: *LooseTree($V), point: V, hits: Slice(*m
             nearest.offer(.{ id, distance = tree.boxes[id].distance_squared(point) });
             id = tree.next[id];
         }
-        let mut children: search.Stack(8) = .{};
+        let mut children := search.Stack(8).{};
         for child in node.children {
             if *child == NONE {
                 continue;
@@ -368,7 +368,7 @@ pub const Statistics := struct {
 
 /// Walks every item.
 pub const LooseTree.statistics := fn(tree: *LooseTree($V)) -> Statistics {
-    let mut result: Statistics = .{
+    let mut result := Statistics.{
         items = tree.count,
         capacity = tree.boxes.count,
         nodes = tree.node_live,

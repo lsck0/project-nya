@@ -169,7 +169,7 @@ requires cascades.count <= convert.exact(u64, CASCADES_MAX)
     let shadows := &around.shadows;
     let clouds := &around.clouds;
     let weathering := if let .some(ground) := &around.ground { ground.look } else { Weathering.{} };
-    let mut shading: Shading = .{
+    let mut shading := Shading.{
         sun_direction = -math.normalize(sun.direction),
         ambient = sun.ambient,
         sun_color = sun.color,
@@ -303,7 +303,7 @@ const Placed := struct {
 /// as a mip level is: thin shadows on far ground broke into dashes that crawled.
 const cascade_for := fn(shading: *Shading, position: f32x3, pixel: Footprint) -> Placed {
     let edge := cascade_edge(shading);
-    let mut placed: Placed = .{ cascade = shading.cascade_count, projected = .{ 0, 0, 0 } };
+    let mut placed := Placed.{ cascade = shading.cascade_count, projected = .{ 0, 0, 0 } };
     for cascade in 0 .. shading.cascade_count {
         let projected := (shading.cascades[cascade] * f32x4.{ position, 1 }).xyz;
         let is_inside := math.max(math.abs(projected.x), math.abs(projected.y)) <= edge
@@ -351,10 +351,10 @@ const cascade_visibility := fn(
     // In texels, a texel's middle on a whole number.
     let at := f32x2.{ projected.x * 0.5 + 0.5, 0.5 - projected.y * 0.5 } / texel - 0.5;
     let gathers := math.ceil(reach);
-    let first: f32x2 = .{ math.floor(at.x) - (gathers - 1.0), math.floor(at.y) - (gathers - 1.0) };
+    let first := f32x2.{ math.floor(at.x) - (gathers - 1.0), math.floor(at.y) - (gathers - 1.0) };
     let count := convert.truncate(u32, gathers);
     // The maps lie side by side in one texture.
-    let atlas: f32x2 = .{ 1.0 / convert.exact(f32, shading.cascade_count), 1.0 };
+    let atlas := f32x2.{ 1.0 / convert.exact(f32, shading.cascade_count), 1.0 };
     let last := 1.0 / texel - 1.0;
     let mut visible: f32 = 0.0;
     let mut total: f32 = 0.0;
@@ -368,7 +368,7 @@ const cascade_visibility := fn(
             let near := saturate(1.0 - math.abs(low - at) / reach);
             let far := saturate(1.0 - math.abs(low + 1.0 - at) / reach);
             // A gather gives the texels from the lower left on, counterclockwise.
-            let weights: f32x4 = .{ near.x * far.y, far.x * far.y, far.x * near.y, near.x * near.y };
+            let weights := f32x4.{ near.x * far.y, far.x * far.y, far.x * near.y, near.x * near.y };
             for lane in 0 .. 4 {
                 visible += if occluders[lane] >= depth { weights[lane] } else { 0.0 };
                 total += weights[lane];
@@ -384,7 +384,7 @@ pub const shadow := fn(shading: *Shading, shadow_map: gpu.Texture2D(f32), positi
     if shading.shadow_strength <= 0.0 {
         return 1.0;
     }
-    let pixel: Footprint = .{ across = gpu.ddx(position), down = gpu.ddy(position) };
+    let pixel := Footprint.{ across = gpu.ddx(position), down = gpu.ddy(position) };
     let placed := cascade_for(shading, position, pixel);
     if placed.cascade >= shading.cascade_count {
         return 1.0;
@@ -444,7 +444,7 @@ const ground_cell := fn(ground: Slice(*GroundCell), column: f32, row: f32) -> Gr
 /// Blended from the four nearest columns open to the sky at this height. A point under a roof stays dry in its column's
 /// middle and takes its neighbours' weather toward the edge; one in the open loses none to a wall beside it.
 const lying_at := fn(shading: *Shading, ground: Slice(*GroundCell), position: f32x3) -> Lying {
-    let nothing: Lying = .{ wet = 0.0, puddle = 0.0, snow = 0.0 };
+    let nothing := Lying.{ wet = 0.0, puddle = 0.0, snow = 0.0 };
     if shading.ground_is_known == 0 {
         return nothing;
     }
@@ -457,8 +457,8 @@ const lying_at := fn(shading: *Shading, ground: Slice(*GroundCell), position: f3
     let is_open := ground_cell(ground, at.x, at.y).cover <= height;
     let column := math.floor(at.x - 0.5);
     let row := math.floor(at.y - 0.5);
-    let share: f32x2 = .{ at.x - 0.5 - column, at.y - 0.5 - row };
-    let mut held: f32x3 = .{ 0, 0, 0 };
+    let share := f32x2.{ at.x - 0.5 - column, at.y - 0.5 - row };
+    let mut held := f32x3.{ 0, 0, 0 };
     let mut open: f32 = 0.0;
     for corner in u32.(0) .. 4 {
         let across := corner & 1;

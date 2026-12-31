@@ -54,7 +54,7 @@ const SCORE: u64 = 4;
 const FREE: u64 = 0;
 const LOCKED: u64 = 1;
 
-pub const Lock.KIND: live.Kind = .{
+pub const Lock.KIND := live.Kind.{
     name = "behaviour lock",
     numbers = .{
         .{ name = "candidates" },

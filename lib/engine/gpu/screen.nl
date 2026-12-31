@@ -47,7 +47,7 @@ const WAITED: u64 = 4;
 const RECORDED: u64 = 5;
 const MISSED: u64 = 6;
 
-const SCREEN: live.Kind = .{
+const SCREEN := live.Kind.{
     name = "gpu screen",
     numbers = .{
         .{ name = "frames" },
@@ -661,7 +661,7 @@ pub const Screen.frame_open := fn(screen: *mut Screen) -> ?*mut Frame {
 /// What the frame draws into for the window.
 const Screen.surface := fn(screen: *Screen, swapchain: ?*mut sdl.SDL_GPUTexture) -> Surface {
     let device := screen.device;
-    let mut surface: Surface = .{ size = screen.size, is_screen = true };
+    let mut surface := Surface.{ size = screen.size, is_screen = true };
     surface.shape.samples = screen.samples;
     // One format always fits a list of four.
     _ = surface.shape.colors.push(screen.format);
@@ -694,7 +694,7 @@ pub const Target := struct {
 
 /// `gpu.target_of(glow)`
 pub const target_of := fn(color: Texture, depth: ?Texture = .none) -> Target {
-    let mut target: Target = .{ depth };
+    let mut target := Target.{ depth };
     _ = target.colors.push(color);
     return target;
 };
@@ -917,7 +917,7 @@ pub const Frame.target_set := fn(frame: *mut Frame, target: ?*Target, clear: ?f3
 
 const Frame.surface_of := fn(frame: *Frame, target: *Target) -> Surface {
     let device := frame.device;
-    let mut surface: Surface = .{ layer = target.layer, level = target.level };
+    let mut surface := Surface.{ layer = target.layer, level = target.level };
     for index in 0 .. target.colors.count {
         let entry := device.texture(target.colors[index]);
         surface.colors[index] = entry.raw;
@@ -1036,7 +1036,7 @@ pub const Frame.draw := fn(frame: *mut Frame, draw: Draw, site: meta.Location = 
         frame.statistics.dropped += 1;
     }
     if live.IS_MEASURING {
-        let record: DrawRecord = .{
+        let record := DrawRecord.{
             site,
             pipeline = frame.device.pipeline(draw.pipeline).name,
             section = frame.section,
@@ -1067,7 +1067,7 @@ const Frame.draw_run := fn(frame: *mut Frame, draw: *Draw) -> Outcome {
         return outcome;
     }
     let size := frame.surface.size;
-    let whole: Rect = .{ width = convert.exact(s32, size.x), height = convert.exact(s32, size.y) };
+    let whole := Rect.{ width = convert.exact(s32, size.x), height = convert.exact(s32, size.y) };
     let scissor := if let .some(wanted) := draw.scissor { rect_cut(wanted, size) } else { whole };
     if scissor.width <= 0 or scissor.height <= 0 {
         return .outside_target;
@@ -1135,7 +1135,7 @@ const Frame.draw_run := fn(frame: *mut Frame, draw: *Draw) -> Outcome {
         let is_kept := if let .some(bound) := frame.bound.indices { bound == indices } else { false };
         if not is_kept {
             frame.bound.indices = .some(indices);
-            let binding: sdl.SDL_GPUBufferBinding = .{ buffer = device.buffer(indices).raw, offset = 0 };
+            let binding := sdl.SDL_GPUBufferBinding.{ buffer = device.buffer(indices).raw, offset = 0 };
             sdl.SDL_BindGPUIndexBuffer(open_pass, &binding, sdl.SDL_GPU_INDEXELEMENTSIZE_32BIT);
         }
         sdl.SDL_DrawGPUIndexedPrimitives(
@@ -1198,7 +1198,7 @@ const buffer_bind := fn(
         return;
     }
     *bound = wanted;
-    let binding: sdl.SDL_GPUBufferBinding = .{ buffer = device.buffer(buffer).raw, offset = 0 };
+    let binding := sdl.SDL_GPUBufferBinding.{ buffer = device.buffer(buffer).raw, offset = 0 };
     sdl.SDL_BindGPUVertexBuffers(pass, slot, &binding, 1);
 };
 
@@ -1546,14 +1546,14 @@ const display_light := fn(view: *window.Window) -> DisplayLight {
 const Frame.present := fn(frame: *mut Frame, picture: Texture) {
     let screen := frame.screen;
     let window_size := frame.screen.size;
-    let mut surface: Surface = .{ size = window_size };
+    let mut surface := Surface.{ size = window_size };
     surface.colors[0] = frame.swapchain;
     _ = surface.shape.colors.push(screen.claim.format);
     if screen.has_high_dynamic_range() {
         let range := screen.options.high_dynamic_range.or(.{});
         let display := display_light(screen.view);
         let is_linear := screen.claim.composition == sdl.SDL_GPU_SWAPCHAINCOMPOSITION_HDR_EXTENDED_LINEAR;
-        let options: outputs.OutputUniform = .{
+        let options := outputs.OutputUniform.{
             encoding = meta.enum_value(if is_linear { outputs.Encoding.linear } else { outputs.Encoding.perceptual }),
             // Past what the display has left above white it would cut the highlight flat.
             peak = math.max(math.min(range.peak, display.headroom), 1.0),
@@ -1571,7 +1571,7 @@ const Frame.present := fn(frame: *mut Frame, picture: Texture) {
         frame.clear = .none;
         frame.clears_depth = false;
         if let .some(pipeline) := made {
-            let source: Binding = .{ texture = picture, sampler = .some(.{ filter = .nearest }) };
+            let source := Binding.{ texture = picture, sampler = .some(.{ filter = .nearest }) };
             let uniform := pipelines.uniform_of(outputs.OUTPUT, .fragment, 0, &options);
             if let .value(outcome) := frame.fullscreen(pipeline, slice.of_one(&source), slice.of_one(&uniform)) {
                 frame.pass_end();
@@ -1631,7 +1631,7 @@ const Frame.capture_record := fn(frame: *mut Frame, picture: ?Texture) -> ?*mut 
         frame.device.numbers.transfer_bytes += capture_bytes(screen.size);
     }
     if let .some(commands) := frame.commands and let .some(pass) := sdl.SDL_BeginGPUCopyPass(commands) {
-        let source: sdl.SDL_GPUTextureRegion = .{
+        let source := sdl.SDL_GPUTextureRegion.{
             texture = frame.device.texture(shown).raw,
             mip_level = 0,
             layer = 0,
@@ -1642,7 +1642,7 @@ const Frame.capture_record := fn(frame: *mut Frame, picture: ?Texture) -> ?*mut 
             h = screen.size.y,
             d = 1,
         };
-        let destination: sdl.SDL_GPUTextureTransferInfo = .{
+        let destination := sdl.SDL_GPUTextureTransferInfo.{
             transfer_buffer = made,
             offset = 0,
             pixels_per_row = 0,

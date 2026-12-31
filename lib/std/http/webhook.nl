@@ -239,7 +239,7 @@ const proves := fn(proof: *Proof, signed: Signed, received: Slice(*u8)) -> Resul
             .value(running.finish().is(received))
         };
         case .ed25519(key): {
-            let mut signature_read: signature.Signature = .{ bytes = .{} };
+            let mut signature_read := signature.Signature.{ bytes = .{} };
             if received.count != signature.SIGNATURE_BYTES {
                 return .value(false);
             }
@@ -434,7 +434,7 @@ const HELD: u64 = 0;
 const REPEATED: u64 = 1;
 const REFUSED: u64 = 2;
 const EVICTED: u64 = 3;
-const STORE: live.Kind = .{
+const STORE := live.Kind.{
     name = "http delivery store",
     numbers = .{ .{ name = "held" }, .{ name = "repeated" }, .{ name = "refused" }, .{ name = "evicted" } },
 };

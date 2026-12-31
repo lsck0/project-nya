@@ -47,7 +47,7 @@ pub const fullscreen_vertex := fn(vertex: FullscreenVertex) -> FullscreenVarying
 };
 
 /// One triangle past the edges instead of two, whose shared edge would be shaded twice.
-const FULLSCREEN: FullscreenVertex[3] = .{
+const FULLSCREEN := FullscreenVertex[3].{
     .{ position = .{ -1.0, -1.0 } },
     .{ position = .{ 3.0, -1.0 } },
     .{ position = .{ -1.0, 3.0 } },
@@ -87,7 +87,7 @@ pub const OutputUniform := struct {
 };
 
 const srgb_to_linear := fn(color: f32x3) -> f32x3 {
-    let mut linear: f32x3 = .{};
+    let mut linear := f32x3.{};
     unroll for lane in 0 .. 3 {
         linear[lane] = if color[lane] <= 0.04045 {
             color[lane] / 12.92
@@ -99,7 +99,7 @@ const srgb_to_linear := fn(color: f32x3) -> f32x3 {
 };
 
 const perceptual_encode := fn(nits: f32x3) -> f32x3 {
-    let mut encoded: f32x3 = .{};
+    let mut encoded := f32x3.{};
     unroll for lane in 0 .. 3 {
         let share := math.pow(shading.saturate(nits[lane] / 10000.0), 0.1593017578125);
         encoded[lane] = math.pow((0.8359375 + 18.8515625 * share) / (1.0 + 18.6875 * share), 78.84375);
@@ -126,7 +126,7 @@ const output_fragment := fn(
         let shown := light * options.paper_white_linear;
         return .{ color = .{ shown.x, shown.y, shown.z, 1.0 } };
     }
-    let wide: f32x3 = .{
+    let wide := f32x3.{
         math.dot(light, .{ 0.6274, 0.3293, 0.0433 }),
         math.dot(light, .{ 0.0691, 0.9195, 0.0114 }),
         math.dot(light, .{ 0.0164, 0.0880, 0.8956 }),

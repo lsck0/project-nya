@@ -138,7 +138,7 @@ pub const prefix_read := fn(reader: *mut wire.Reader) -> ?Kind {
 
 /// The protocol of a CONNECT from another version of this transport, which is answered in its own terms.
 pub const foreign_connect := fn(packet: Slice(*u8)) -> ?u32 {
-    let mut reader: wire.Reader = .{ bytes = packet };
+    let mut reader := wire.Reader.{ bytes = packet };
     let protocol := reader.fixed(u32);
     let is_connect := reader.byte() == meta.enum_value(Kind.connect);
     let is_family := protocol != PROTOCOL and (protocol & PROTOCOL_FAMILY) == (PROTOCOL & PROTOCOL_FAMILY);
@@ -183,14 +183,14 @@ pub const Guard.wipe := fn(guard: *mut Guard) {
 };
 
 const hashed_under := fn(key: *HashKey, bytes: Slice(*u8)) -> u64 {
-    let mut reader: wire.Reader = .{ bytes = key.bytes[..] };
+    let mut reader := wire.Reader.{ bytes = key.bytes[..] };
     return hash.siphash(bytes, (reader.fixed(u64), reader.fixed(u64)));
 };
 
 /// The sender's network under a key nobody else has, never 0: a v4 address, or what one v6 customer gets.
 pub const Guard.network_of := fn(guard: *Guard, from: *net.Address) -> u64 {
-    let mut bytes: u8[ADDRESS_BYTES] = .{};
-    let mut writer: wire.Writer = .{ bytes = bytes[..] };
+    let mut bytes := u8[ADDRESS_BYTES].{};
+    let mut writer := wire.Writer.{ bytes = bytes[..] };
     switch from.host {
         case .v4(host): { writer.append(host[..]); };
         case .v6(host): { writer.append(host.bytes[0 .. ALLOWANCE_V6_BYTES]); };
@@ -245,8 +245,8 @@ const shared_count := fn(left: Slice(*u8), right: Slice(*u8)) -> u64 {
 };
 
 const Guard.cookie_of := fn(guard: *Guard, from: *net.Address, epoch: u64) -> u64 {
-    let mut bytes: u8[ADDRESS_BYTES] = .{};
-    let mut writer: wire.Writer = .{ bytes = bytes[..] };
+    let mut bytes := u8[ADDRESS_BYTES].{};
+    let mut writer := wire.Writer.{ bytes = bytes[..] };
     switch from.host {
         case .v4(host): { writer.append(host[..]); };
         case .v6(host): {
@@ -356,9 +356,9 @@ pub const premaster := fn(
     parties: *Parties,
     into: *mut secret.Scratch(KEY_BYTES),
 ) {
-    let mut hashed: secret.Scratch(5 * KEY_BYTES) = .{};
+    let mut hashed := secret.Scratch(5 * KEY_BYTES).{};
     defer crypto.wipe(hashed.bytes[..]);
-    let mut writer: wire.Writer = .{ bytes = hashed.bytes[..] };
+    let mut writer := wire.Writer.{ bytes = hashed.bytes[..] };
     writer.append(hosted.bytes);
     writer.append(named.bytes);
     writer.append(parties.host.bytes[..]);
@@ -372,7 +372,7 @@ pub const response_proof := fn(
     master: *secret.Scratch(KEY_BYTES),
     packet: Slice(*u8),
 ) -> crypto_hash.Code(PROOF_BYTES) {
-    let mut key: secret.Scratch(KEY_BYTES) = .{};
+    let mut key := secret.Scratch(KEY_BYTES).{};
     defer crypto.wipe(key.bytes[..]);
     crypto_hash.blake2b_fill(key.bytes[..], master.bytes[..], RESPONSE_LABEL.bytes());
     return crypto_hash.blake2b_code(PROOF_BYTES, key.bytes[..], packet);
@@ -397,9 +397,9 @@ pub const Session.derive := fn(
     named: crypto.Sensitive,
     host_one_time: *identity.PublicKey,
 ) {
-    let mut hashed: secret.Scratch(3 * KEY_BYTES) = .{};
+    let mut hashed := secret.Scratch(3 * KEY_BYTES).{};
     defer crypto.wipe(hashed.bytes[..]);
-    let mut writer: wire.Writer = .{ bytes = hashed.bytes[..] };
+    let mut writer := wire.Writer.{ bytes = hashed.bytes[..] };
     writer.append(one_time.bytes);
     writer.append(named.bytes);
     writer.append(host_one_time.bytes[..]);

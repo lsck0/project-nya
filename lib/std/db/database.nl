@@ -47,7 +47,7 @@ pub const HEADER_BYTES: u64 = 100;
 const MARKER_BYTES_MAX: u64 = 96;
 
 /// The database's own files, which nobody else may have put there.
-const ENDINGS: Slice(*String) = .{
+const ENDINGS := Slice(*String).{
     "",
     "-wal",
     "-shm",
@@ -91,7 +91,7 @@ pub const Options := struct {
 };
 
 /// Its first three numbers are `storage`'s.
-const DATABASE: live.Kind = .{
+const DATABASE := live.Kind.{
     name = "database",
     numbers = .{
         .{ name = "read", unit = .bytes },
@@ -172,7 +172,7 @@ pub const Database.open := fn(
         );
     }
     defer(.error) file_unlock(&mut lock_file);
-    let mut identity: file.Identity = .{ device = 0, inode = 0 };
+    let mut identity := file.Identity.{ device = 0, inode = 0 };
     if let .some(locked) := &mut lock_file {
         let status := locked.information().map_error(
             fn(problem) from_file(problem, "the database's file cannot be looked at"),
@@ -515,7 +515,7 @@ const marker_holds := fn(path: String, words: String) -> Result(b8, failure.Erro
         };
     };
     defer opened.close();
-    let mut found: u8[MARKER_BYTES_MAX] = .{};
+    let mut found := u8[MARKER_BYTES_MAX].{};
     let count := opened.read_at(found[..], 0).map_error(
         fn(problem) from_file(problem, "the marker of a restore cannot be read"),
     )!;
@@ -585,7 +585,7 @@ const read_only_check := fn(opened: *mut file.File, use: LockUse) -> Result(void
             );
         };
     }
-    let mut header: u8[HEADER_WRITTEN_AS + 1] = .{};
+    let mut header := u8[HEADER_WRITTEN_AS + 1].{};
     let count := opened.read_at(header[..], 0).map_error(
         fn(problem) from_file(problem, "the database cannot be read"),
     )!;
@@ -653,7 +653,7 @@ pub const key_from_environment := fn(
     if digits.count != 2 * KEY_BYTES {
         return .error(.malformed);
     }
-    let mut bytes: u8[KEY_BYTES] = .{};
+    let mut bytes := u8[KEY_BYTES].{};
     defer crypto.wipe(bytes[..]);
     for index in 0 .. KEY_BYTES {
         let high := text.hex_digit_value(digits[2 * index]).or_error(.malformed)!;

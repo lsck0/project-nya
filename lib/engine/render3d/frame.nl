@@ -207,7 +207,7 @@ const Span := struct {
 pub const prepare := fn(scene: *mut Scene) -> Result(Frame, arena.OutOfMemory) {
     let memory := scene.memory;
     let lamps := light.Grid.create(memory, scene.lamps[..])!;
-    let mut frame: Frame = .{
+    let mut frame := Frame.{
         scene,
         passes = list.DynamicArray(Pass).create(memory),
         indices = list.DynamicArray(u32).create(memory),
@@ -216,7 +216,7 @@ pub const prepare := fn(scene: *mut Scene) -> Result(Frame, arena.OutOfMemory) {
         lamps,
     };
     let mut textures := Textures.create(.{ memory = .some(memory), hashing = .fast });
-    let mut totals: Totals = .{};
+    let mut totals := Totals.{};
     let camera := frame.entries_make(.{ first = 0, end = 1, is_shadow = false }, &mut textures, &mut totals)!;
     let cascades := convert.truncate(u32, scene.cascades.count);
     let mut shadows := list.DynamicArray(Entry).create(memory);
@@ -226,7 +226,7 @@ pub const prepare := fn(scene: *mut Scene) -> Result(Frame, arena.OutOfMemory) {
     frame.passes.reserve(u64.(cascades) + 1)!;
     frame.indices.reserve(totals.indices)!;
     frame.rows.reserve(totals.rows)!;
-    const NAMES: String[3] = .{ "shadow 0", "shadow 1", "shadow 2" };
+    const NAMES := String[3].{ "shadow 0", "shadow 1", "shadow 2" };
     for cascade in 0 .. scene.cascades.count {
         let kind: Kind = .shadow(convert.truncate(u32, cascade));
         let number := convert.truncate(u32, cascade) + 1;
@@ -267,7 +267,7 @@ const Frame.entries_make := fn(
         frame.entries_add(&mut entries, convert.truncate(u32, order), span.is_shadow, textures)!;
     }
     if not span.is_shadow and scene.sky is .some(_) {
-        let sky: Entry = .{
+        let sky := Entry.{
             stage = .sky,
             distance = 0.0,
             group = 0,
@@ -308,7 +308,7 @@ const Frame.pass_add := fn(
 ) -> Result(void, arena.OutOfMemory) {
     let scene := frame.scene;
     let is_shadow := number > 0;
-    let mut pass: Pass = .{ name, kind, steps = list.DynamicArray(Step).create(scene.memory), items };
+    let mut pass := Pass.{ name, kind, steps = list.DynamicArray(Step).create(scene.memory), items };
     let mut previous: ?Entry = .none;
     for position in 0 .. entries.items.count {
         let entry := &entries.items[position];
@@ -338,7 +338,7 @@ const Frame.entries_add := fn(
     } else {
         0.0
     };
-    let mut entry: Entry = .{
+    let mut entry := Entry.{
         stage = switch item.body {
             case .decal(_): { .decal };
             case _: {
@@ -493,7 +493,7 @@ const Frame.step_add := fn(
 ) -> Result(void, arena.OutOfMemory) {
     let scene := frame.scene;
     if entry.stage == .sky {
-        let recipe: Recipe = .{ source = .sky, finish = .own };
+        let recipe := Recipe.{ source = .sky, finish = .own };
         pass.steps.push(.{ recipe, look = 0, vertices = .{ first = 0, count = 3 }, site = scene.site })!;
         return .value;
     }
@@ -515,7 +515,7 @@ const Frame.step_add := fn(
         }
         return .value;
     }
-    let mut step: Step = .{
+    let mut step := Step.{
         recipe = recipe_of(item, look, entry.texture, is_shadow),
         look = entry.look,
         texture = entry.texture,

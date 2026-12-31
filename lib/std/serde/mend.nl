@@ -117,7 +117,7 @@ pub const mend := fn(
 ) -> Result(Mended(T), Error)
 requires T: Serializable and has_json_keys(T)
 {
-    let mut input: Input = .{ memory, bytes, source, is_text = true, mends = true };
+    let mut input := Input.{ memory, bytes, source, is_text = true, mends = true };
     if is_binary(bytes) {
         let failure := input.failure_at(0, "JSON or the text form of .ns", "the binary form");
         return .error(.syntax(failure));
@@ -183,7 +183,7 @@ const Group := struct {
 
 const document_mend := fn(T: type, form: String, start: $R, defaults: ?*T) -> Result(Mended(T), Error) {
     let is_malformed := not is_well_formed(T, start);
-    let mut mender: Mender(R) = .{
+    let mut mender := Mender(R).{
         reader = start,
         faults = list.DynamicArray(Fault).create(start.input.memory),
         is_malformed,
@@ -456,9 +456,9 @@ limit depth CALLS_MAX
     let input := &mut mender.reader.input;
     let above := input.path;
     let mut parts := meta.unwritten(parts_of(T));
-    let mut filled: b8[FIELDS.count] = .{};
+    let mut filled := b8[FIELDS.count].{};
     let mut hint: u64 = 0;
-    let mut group: Group = .{ container = mender.reader.record_open(type_words(T))!, is_list = false };
+    let mut group := Group.{ container = mender.reader.record_open(type_words(T))!, is_list = false };
     while let .some(member) := part_next(mender, &mut group)! limit none {
         let found := name_find(NAMES, member.name, hint);
         let is_repeated := if let .some(index) := found { filled[index] } else { false };
@@ -488,7 +488,7 @@ limit depth CALLS_MAX
         let index := found.or(0);
         filled[index] = true;
         hint = index + 1;
-        let step: Step = .{ above, name = member.name, offset = mender.reader.value_offset() };
+        let step := Step.{ above, name = member.name, offset = mender.reader.value_offset() };
         unroll for (field_index, field) in FIELDS |> iter.enumerate() {
             if index == field_index {
                 let fallback := field_fallback(field, default);
@@ -599,10 +599,10 @@ limit depth CALLS_MAX
     let input := &mut mender.reader.input;
     let above := input.path;
     let mut items := list.DynamicArray(E).create(input.scratch());
-    let mut group: Group = .{ container = mender.reader.list_open(false, expected)!, is_list = true };
+    let mut group := Group.{ container = mender.reader.list_open(false, expected)!, is_list = true };
     let mut index: u64 = 0;
     while part_next(mender, &mut group)! is .some(_) limit none {
-        let step: Step = .{ above, index = .some(index), offset = mender.reader.value_offset() };
+        let step := Step.{ above, index = .some(index), offset = mender.reader.value_offset() };
         let read := part_mend(E, mender, .some(&mut group), .some(&step), secrecy_of(E), .none, true)!;
         if let .some(item) := read {
             _ = items.push(item)!;
@@ -645,13 +645,13 @@ limit depth CALLS_MAX
     let mut entries := T.create(input.memory);
     if R.MAPS_ARE_OBJECTS {
         let above := input.path;
-        let mut group: Group = .{ container = mender.reader.record_open(type_words(T))!, is_list = false };
+        let mut group := Group.{ container = mender.reader.record_open(type_words(T))!, is_list = false };
         while let .some(member) := part_next(mender, &mut group)! limit none {
             let name := if input.is_spilled { REDACTED } else { member.name };
-            let named: Step = .{ above, name, offset = member.offset };
+            let named := Step.{ above, name, offset = member.offset };
             switch key_step_read(K, input, member.name, &named) {
                 case .value(key): {
-                    let step: Step = .{ above, name, offset = mender.reader.value_offset() };
+                    let step := Step.{ above, name, offset = mender.reader.value_offset() };
                     let read := part_mend(V, mender, .some(&mut group), .some(&step), secrecy_of(V), .none, true)!;
                     if let .some(value) := read {
                         entry_mend(mender, &mut entries, key, value)!;
@@ -681,7 +681,7 @@ limit depth CALLS_MAX
     unroll for variant in meta.variants(U) {
         if variant.type != void and part_secrecy(variant) != .secret {
             if variant.name == found.name and found.has_payload {
-                let step: Step = .{ above = input.path, name = variant.name, offset = mender.reader.value_offset() };
+                let step := Step.{ above = input.path, name = variant.name, offset = mender.reader.value_offset() };
                 let read := part_mend(variant.type, mender, .none, .some(&step), part_secrecy(variant), .none, false)!;
                 payload_end(mender)!;
                 let .some(payload) := read else {
@@ -904,7 +904,7 @@ const space_pass := fn(mender: *mut Mender($R)) -> Result(b8, Stopped) {
 const part_resume := fn(mender: *mut Mender($R), group: *mut Group, line_own: u64) {
     let input := &mut mender.reader.input;
     let own := group.indentation.or(line_own);
-    let mut closers: u8[DEPTH_MAX] = .{};
+    let mut closers := u8[DEPTH_MAX].{};
     let mut depth: u64 = 0;
     // The next part has no comma before it.
     group.container.count = 0;

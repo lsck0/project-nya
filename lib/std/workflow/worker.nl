@@ -407,7 +407,7 @@ const attempt_aside := fn(hand: *Hand, row: *JobRow, reason: String) -> Result(v
 
 // Running.
 
-const RUNNING: live.Kind = .{
+const RUNNING := live.Kind.{
     name = "job attempt",
     numbers = .{ .{ name = "attempt" }, .{ name = "steps recorded" } },
     links = .{ "on" },
@@ -904,7 +904,7 @@ pub const tend := fn(queue: *queues.Queue, options: *RunOptions) -> Result(void,
 const clock_move := fn(store: *Store) -> Result(time.Duration, error.Error) {
     let monotonic := context.clock.monotonic();
     let found := store.first(context.temporary, sql"select lived, monotonic from workflow_clock where name = 'queue'")!;
-    let mut lived: time.Duration = .{};
+    let mut lived := time.Duration.{};
     if let .some(row) := found {
         let is_same_start := row.monotonic >= time.Duration.{} and row.monotonic <= monotonic;
         let passed := if is_same_start { monotonic - row.monotonic } else { monotonic };
@@ -1018,7 +1018,7 @@ pub const WorkerOptions := struct {
     run: RunOptions = .{};
 };
 
-const WORKER: live.Kind = .{
+const WORKER := live.Kind.{
     name = "worker thread",
     numbers = .{ .{ name = "attempts" }, .{ name = "failures" } },
     states = .{ "waiting", "working", "without its database" },
@@ -1046,7 +1046,7 @@ const Shared := struct {
     object: live.Object = .{};
 };
 
-const POOL: live.Kind = .{ name = "worker", numbers = .{ .{ name = "threads" } }, states = .{ "running", "stopping" } };
+const POOL := live.Kind.{ name = "worker", numbers = .{ .{ name = "threads" } }, states = .{ "running", "stopping" } };
 
 /// The places of the subscriptions in `Shared.changes`, and the helper threads beside those that run jobs.
 const KEEPER_CHANGES: u64 = 0;
@@ -1063,7 +1063,7 @@ pub const Worker := struct {
 };
 
 /// Of a thread that runs no jobs, by its name.
-const HELPER: live.Kind = .{
+const HELPER := live.Kind.{
     name = "worker helper",
     numbers = .{ .{ name = "failures" } },
     states = .{ "working", "without its database" },

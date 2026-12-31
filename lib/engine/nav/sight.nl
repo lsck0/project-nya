@@ -8,7 +8,7 @@ const .{ Cell, Grid } := scope "engine/nav/grid";
 
 const COMPUTED: u64 = 0;
 const VISIBLE: u64 = 1;
-const SIGHT: live.Kind = .{
+const SIGHT := live.Kind.{
     name = "nav sight",
     numbers = .{ .{ name = "computed" }, .{ name = "visible cells" } },
     links = .{ "grid" },
@@ -53,7 +53,7 @@ pub const Sight.create := fn(
     site: meta.Location = meta.caller(),
 ) -> Result(Sight, arena.OutOfMemory) {
     let cells := u64.(grid.width) * grid.height;
-    let sight: Sight = .{
+    let sight := Sight.{
         grid,
         visible = memory.push_slice(u64, (cells + 63) / 64)!,
         rows = memory.push_uninitialized(Row, math.max(grid.width, grid.height))!,
@@ -208,7 +208,7 @@ const Sight.scan := fn(sight: *mut Sight, quadrant: Quadrant, depth_max: s64) {
             sight.reveal(cell);
         }
 
-        let edge: Slope = .{ across = 2 * column - 1, along = 2 * depth };
+        let edge := Slope.{ across = 2 * column - 1, along = 2 * depth };
         let previous := row.previous;
         if previous is .wall and not is_wall {
             row.start = edge;
@@ -227,7 +227,7 @@ pub const hidden_by := fn(grid: *Grid, from: Cell, to: Cell) -> ?Cell {
     let x := s64.(to.x) - from.x;
     let y := s64.(to.y) - from.y;
     let is_vertical := math.abs(y) >= math.abs(x);
-    let line: Line = .{ from, is_vertical, step = if (if is_vertical { y } else { x }) < 0 { -1 } else { 1 } };
+    let line := Line.{ from, is_vertical, step = if (if is_vertical { y } else { x }) < 0 { -1 } else { 1 } };
     let length := math.max(math.abs(x), math.abs(y));
     let across := if is_vertical { x } else { y };
 

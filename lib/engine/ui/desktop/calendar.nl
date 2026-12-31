@@ -41,10 +41,10 @@ const SECONDS_PER_HOUR: s64 = 3600;
 const SECONDS_PER_DAY: s64 = 86400;
 
 /// Monday first, as `time.Weekday` counts.
-const WEEKDAY_NAMES: String[meta.values(time.Weekday).count] = .{ "Mo", "Tu", "We", "Th", "Fr", "Sa", "Su" };
-const VIEW_NAMES: String[meta.values(View).count] = .{ "Week", "Month" };
+const WEEKDAY_NAMES := String[meta.values(time.Weekday).count].{ "Mo", "Tu", "We", "Th", "Fr", "Sa", "Su" };
+const VIEW_NAMES := String[meta.values(View).count].{ "Week", "Month" };
 /// The label of each row of a week, made once.
-const HOUR_LABELS: String[24] = .{
+const HOUR_LABELS := String[24].{
     "00:00",
     "01:00",
     "02:00",
@@ -366,7 +366,7 @@ const Grid.cell_end := fn(grid: *mut Grid, interface: *mut Interface($State, $pr
             continue;
         }
         if not calendar.is_in(event, cell) {
-            let mut start: time.Civil = .{ date = cell.date, time = event.start.time };
+            let mut start := time.Civil.{ date = cell.date, time = event.start.time };
             start.time.hour = cell.hour.or(start.time.hour);
             grid.edit = .some(.move(.{ id = event.id, start }));
         }
@@ -435,7 +435,7 @@ const names_draw := fn(interface: *mut Interface($State, $presenter), calendar: 
 
 const Grid.month_draw := fn(grid: *mut Grid, interface: *mut Interface($State, $presenter)) {
     let calendar := grid.calendar;
-    let options: ui.Panel = .{ direction = .grid, columns = WEEKDAY_NAMES.count, is_frameless = true };
+    let options := ui.Panel.{ direction = .grid, columns = WEEKDAY_NAMES.count, is_frameless = true };
     if not interface.panel_begin("month", options) {
         return;
     }
@@ -463,7 +463,7 @@ const Grid.month_draw := fn(grid: *mut Grid, interface: *mut Interface($State, $
             interface.opacity_end();
         }
 
-        let cell: Cell = .{ date };
+        let cell := Cell.{ date };
         let own := grid.take(cell_key(0, place));
         // The one with the focus is always among those that are drawn, or the keys would go on with another.
         let mut kept: ?u64 = .none;
@@ -490,7 +490,7 @@ const Grid.month_draw := fn(grid: *mut Grid, interface: *mut Interface($State, $
 
 const Grid.week_draw := fn(grid: *mut Grid, interface: *mut Interface($State, $presenter)) {
     let calendar := grid.calendar;
-    let options: ui.Panel = .{ direction = .grid, columns = WEEKDAY_NAMES.count + 1, is_frameless = true };
+    let options := ui.Panel.{ direction = .grid, columns = WEEKDAY_NAMES.count + 1, is_frameless = true };
     if not interface.panel_begin("week", options) {
         return;
     }
@@ -510,7 +510,7 @@ const Grid.week_draw := fn(grid: *mut Grid, interface: *mut Interface($State, $p
             if not cell_begin(interface, cell_key(u64.(hour), convert.exact(u64, column))) {
                 continue;
             }
-            let cell: Cell = .{ date, hour = .some(hour) };
+            let cell := Cell.{ date, hour = .some(hour) };
             for placed in grid.take(cell_key(hour, convert.exact(u64, column))) {
                 grid.event_draw(interface, placed.index);
             }
@@ -571,7 +571,7 @@ requires calendar.shown.is_valid()
         log.warn("a calendar has no memory to sort its events", .{ calendar = id, events = events.count });
         return .none;
     };
-    let mut grid: Grid = .{ calendar, events, identity, placed };
+    let mut grid := Grid.{ calendar, events, identity, placed };
     switch calendar.view {
         case .week: {
             grid.week_draw(interface);

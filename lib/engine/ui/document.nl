@@ -246,7 +246,7 @@ pub const Form.create := fn(
     memory: *mut arena.Arena,
     site: meta.Location = meta.caller(),
 ) -> Result(Form, arena.OutOfMemory) {
-    let mut form: Form = .{
+    let mut form := Form.{
         rows = memory.push_uninitialized(Row, WIDGETS_MAX, site)!,
         slot_keys = memory.push_uninitialized(u64, KEY_SLOTS, site)!,
         slot_rows = memory.push_uninitialized(u32, KEY_SLOTS, site)!,
@@ -276,7 +276,7 @@ pub const Form.reset := fn(form: *mut Form) {
 pub const Form.add := fn(form: *mut Form, widget: *present.WidgetDraw, control: Control, reach: Rect) -> Name {
     let key := form.key_next(widget);
     let seen := form.seen_next(widget);
-    let row: Row = .{
+    let row := Row.{
         key,
         seen,
         control,
@@ -354,7 +354,7 @@ const Form.seen_next := fn(form: *mut Form, widget: *present.WidgetDraw) -> u32 
             form.said[level] = hash.fnv1a(words, form.said[level]);
         }
     }
-    let kind: u8[1] = .{ convert.exact(u8, meta.enum_value(widget.kind())) };
+    let kind := u8[1].{ convert.exact(u8, meta.enum_value(widget.kind())) };
     let stamp := hash.fnv1a(words, hash.fnv1a(kind[..], form.said[form.said_depth]));
     return convert.truncate(u32, stamp ^ (stamp >> 32));
 };
@@ -1042,7 +1042,7 @@ const pointer_moved := fn(position: f32x2) {
 };
 
 const button_set := fn(position: f32x2, is_down: b8) {
-    let press: event.Press = .{ button = .left, position };
+    let press := event.Press.{ button = .left, position };
     input.event_apply(&event.Event.{ kind = if is_down { .mouse_down(press) } else { .mouse_up(press) } });
 };
 
@@ -1099,7 +1099,7 @@ pub const wheel := fn(position: f32x2, notches: f32) {
 };
 
 const key_set := fn(key: input.Key, is_down: b8, modifiers: input.Modifiers = .{}) {
-    let stroke: event.Key = .{ key, place = key, modifiers };
+    let stroke := event.Key.{ key, place = key, modifiers };
     input.event_apply(&event.Event.{ kind = if is_down { .key_down(stroke) } else { .key_up(stroke) } });
 };
 
@@ -1146,7 +1146,7 @@ pub const text_replace := fn(
 /// while it is held.
 pub const slide := fn($passes: Passes($Program), application: *mut Program, track: Rect, place: u32) {
     let share := convert.exact(f32, math.min(place, RANGE_MAX)) / convert.exact(f32, RANGE_MAX);
-    let position: f32x2 = .{ track.x + track.width * share, track.y + track.height * 0.5 };
+    let position := f32x2.{ track.x + track.width * share, track.y + track.height * 0.5 };
     pointer_moved(position);
     button_set(position, true);
     passes.pass(application);
@@ -1456,7 +1456,7 @@ pub const Event.key := fn(posted: *Event) -> Result(u64, Refused) {
 
 /// Two or three numbers with commas between them, all finite. The third is 0 where there is none.
 pub const numbers_read := fn(value: String) -> ?f32x3 {
-    let mut numbers: f32x3 = .{ 0.0, 0.0, 0.0 };
+    let mut numbers := f32x3.{ 0.0, 0.0, 0.0 };
     let mut rest := value;
     for lane in 0 .. 3 {
         let comma := text.find(rest, ",");
@@ -1611,7 +1611,7 @@ const Form.click_event := fn(
 
 // Who is looking.
 
-pub const VIEWPORT_DEFAULT: f32x2 = .{ 640.0, 480.0 };
+pub const VIEWPORT_DEFAULT := f32x2.{ 640.0, 480.0 };
 pub const VIEWPORT_MIN: f32 = 240.0;
 pub const VIEWPORT_MAX: f32 = 4096.0;
 
@@ -1912,7 +1912,7 @@ const NUMBER_REFUSED: u64 = 3;
 const NUMBER_REMEMBERED: u64 = 4;
 const NUMBER_UNJUDGED: u64 = 5;
 
-const CLIENTS: live.Kind = .{
+const CLIENTS := live.Kind.{
     name = "ui clients",
     numbers = .{
         .{ name = "clients" },
@@ -2000,7 +2000,7 @@ const ScrollSealed := struct {
 
 const Sealed.create := fn(browser: *Browser, client: u64, stamp: Stamp) -> Sealed {
     let session := &browser.interface;
-    let mut sealed: Sealed = .{
+    let mut sealed := Sealed.{
         client,
         stamp,
         focus = session.focus,
@@ -2033,7 +2033,7 @@ const Sealed.create := fn(browser: *Browser, client: u64, stamp: Stamp) -> Seale
 
 /// `away_seconds` is how long ago it was sealed, by which its toast has aged.
 const Sealed.browser := fn(sealed: *Sealed, away_seconds: f32) -> Browser {
-    let mut browser: Browser = .{ width = sealed.width, height = sealed.height, coarse = u32.(sealed.coarse) };
+    let mut browser := Browser.{ width = sealed.width, height = sealed.height, coarse = u32.(sealed.coarse) };
     let session := &mut browser.interface;
     session.focus = sealed.focus;
     session.open = sealed.open;
@@ -2046,7 +2046,7 @@ const Sealed.browser := fn(sealed: *Sealed, away_seconds: f32) -> Browser {
     for index in 0 .. math.min(session.scrolls.count, SCROLLS_SEALED) {
         let kept := &sealed.scrolls[index];
         // For a list this is what was asked for, which its next pass takes over in whole pixels.
-        let scroll: f32x2 = .{ kept.across, convert.round_nearest(f32, kept.down) };
+        let scroll := f32x2.{ kept.across, convert.round_nearest(f32, kept.down) };
         let has_left_end: u64 = if ((sealed.ends_left >> convert.exact(u8, index)) & 1) != 0 { 1 } else { 0 };
         session.scrolls[index] = .{ panel = kept.panel, scroll, has_left_end };
     }
@@ -2100,7 +2100,7 @@ pub const Clients.open := fn(
     input.tick_end();
     input.frame_end();
     pointer_park();
-    let mut held: Held(State) = .{};
+    let mut held := Held(State).{};
     let mut fresh := clients.held_read(exchange, &mut held)!;
     if fresh is .none and clients.is_replayed(held.client, &held.stamp) {
         if not exchange.request.method.is_safe() {
@@ -2166,7 +2166,7 @@ const Clients.held_read := fn(
     if opened.count != own + meta.size_of(State) {
         return .value(.some(.cookie_outdated));
     }
-    let mut sealed: Sealed = .{};
+    let mut sealed := Sealed.{};
     storage.copy(meta.bytes_mut(&mut sealed), opened[..own]);
     storage.copy(meta.bytes_mut(&mut held.state), opened[own..]);
     held.browser = sealed.browser(convert.saturate(f32, (exchange.now - sealed.stamp.sealed).seconds()));
@@ -2198,7 +2198,7 @@ pub const Clients.close := fn(
     );
     let sealed := Sealed.create(&visit.browser, client, .{ serial = serial + 1, sealed = exchange.now });
     let own := meta.size_of(Sealed);
-    let mut content: u8[meta.size_of(Sealed) + meta.size_of(State)] = .{};
+    let mut content := u8[meta.size_of(Sealed) + meta.size_of(State)].{};
     storage.copy(content[..own], meta.bytes(&sealed));
     storage.copy(content[own..], meta.bytes(&visit.state));
     let token := seal.token_seal(
@@ -2327,7 +2327,7 @@ pub const Clients.checked := fn(
 
 pub const Clients.statistics := fn(clients: *Clients($State)) -> ClientsStatistics {
     let now := context.clock.now();
-    let mut statistics: ClientsStatistics = .{};
+    let mut statistics := ClientsStatistics.{};
     clients.table.locked(
         fn[now, mut statistics](table) {
             statistics = table.statistics;
@@ -2493,7 +2493,7 @@ pub const Notices := struct {
 pub const token_random := fn(
     memory: *mut arena.Arena,
 ) -> Result(String, union { entropy_unavailable; out_of_memory; }) {
-    let mut bytes: u8[TOKEN_BYTES] = .{};
+    let mut bytes := u8[TOKEN_BYTES].{};
     secret.entropy_fill(bytes[..])!;
     // Two digits for each byte, written where they stand and not as a text of their own for each byte.
     let digits := memory.push_uninitialized(u8, TOKEN_BYTES * 2)!;
@@ -2569,7 +2569,7 @@ const NUMBER_DROPPED: u64 = 2;
 const NUMBER_PASSES: u64 = 3;
 
 /// What `context.live` lists of either presenter.
-pub const PRESENTED: live.Kind = .{
+pub const PRESENTED := live.Kind.{
     name = "ui page",
     numbers = .{
         .{ name = "widgets" },
@@ -2634,7 +2634,7 @@ pub const Document := struct {
     object: live.Object;
 };
 
-pub const PRESENTER: present.Presenter(Document) = .{
+pub const PRESENTER := present.Presenter(Document).{
     name = "document",
     look_build,
     look_use,
@@ -2714,7 +2714,7 @@ pub const Document.send := fn(
     head: Head,
 ) -> Result(http.Status, error.Error) {
     presented_note(document.object, &document.form, &document.markup);
-    let plain: ui.Style = .{};
+    let plain := ui.Style.{};
     let look := if document.has_look { document.looks[0] } else { present.look_scale(&plain, 1.0) };
     // A page that is opened copies nothing, whatever a post before it did.
     let copied := document.board.copied_take();

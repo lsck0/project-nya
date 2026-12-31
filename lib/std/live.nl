@@ -470,7 +470,7 @@ const TextSlot.store := fn(slot: *TextSlot, value: String) {
         // Another thread sets it at this moment, and either of the two could have been the last.
         return;
     }
-    let mut bytes: u8[TEXT_BYTES_MAX] = .{};
+    let mut bytes := u8[TEXT_BYTES_MAX].{};
     let count := tail_copy(bytes[..], value);
     // Each store releases, so whoever reads a new word finds the version odd or later.
     slot.count.store(convert.truncate(u32, count), .release);
@@ -487,7 +487,7 @@ const TextSlot.store := fn(slot: *TextSlot, value: String) {
 const TextSlot.load := fn(slot: *TextSlot) -> Text {
     for _ in 0 .. TEXT_READS_MAX {
         let version := slot.version.load(.acquire);
-        let mut words: Text = .{ count = slot.count.load(.acquire) };
+        let mut words := Text.{ count = slot.count.load(.acquire) };
         for index in 0 .. TEXT_WORDS {
             let word := slot.words[index].load(.acquire);
             for byte in u64.(0) .. 8 {
@@ -1050,7 +1050,7 @@ const Registry.slot_read := fn(registry: *Registry, index: u32, is_captured: b8)
     let .some(kind) := slot.kind else {
         return .none;
     };
-    let mut readings: Reading[NUMBERS_MAX] = .{};
+    let mut readings := Reading[NUMBERS_MAX].{};
     for number in 0 .. kind.numbers.count {
         let value := slot.values[number].load(.relaxed);
         readings[number] = .{
@@ -1064,17 +1064,14 @@ const Registry.slot_read := fn(registry: *Registry, index: u32, is_captured: b8)
     if kind.sample is .some and not is_captured {
         _ = slot.samplers.add(1, .acquire_release);
     }
-    let mut texts: Text[TEXTS_MAX] = .{};
+    let mut texts := Text[TEXTS_MAX].{};
     for place in 0 .. kind.texts.count {
         texts[place] = slot.texts[place].load();
     }
-    let mut links: Object[LINKS_MAX] = .{};
+    let mut links := Object[LINKS_MAX].{};
     for link in 0 .. kind.links.count {
         let packed := slot.links[link].load(.relaxed);
-        let other: Object = .{
-            index = convert.truncate(u32, packed >> 32),
-            generation = convert.truncate(u32, packed),
-        };
+        let other := Object.{ index = convert.truncate(u32, packed >> 32), generation = convert.truncate(u32, packed) };
         if registry.slot_of(other) is .some {
             links[link] = other;
         }
@@ -1182,7 +1179,7 @@ const Registry.slot_find := fn(
         }
         let state := slot.state.load(.relaxed);
         let state_name := if state < kind.states.count { kind.states[state] } else { "" };
-        let object: Object = .{ index, generation };
+        let object := Object.{ index, generation };
         if is_wanted(object, state_name) {
             return .some(object);
         }
@@ -1328,7 +1325,7 @@ pub const Registry.metric_read := fn(registry: *Registry, index: u64) -> ?Metric
     if not slot.is_named.load(.acquire) {
         return .none;
     }
-    let mut metric: Metric = .{ name = slot.name, kind = slot.kind, unusable = slot.unusable.load(.relaxed) };
+    let mut metric := Metric.{ name = slot.name, kind = slot.kind, unusable = slot.unusable.load(.relaxed) };
     metric.last = convert.from_bits(f64, slot.last.load(.relaxed));
     for shard in slot.shards {
         let records := shard.records.load(.acquire);

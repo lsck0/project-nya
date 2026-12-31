@@ -306,10 +306,10 @@ pub const Input.read := fn(
     now_seconds: f64,
     elapsed_seconds: f32,
 ) -> Input {
-    let pixels: f32x2 = .{ convert.round_nearest(f32, view.pixels.x), convert.round_nearest(f32, view.pixels.y) };
+    let pixels := f32x2.{ convert.round_nearest(f32, view.pixels.x), convert.round_nearest(f32, view.pixels.y) };
     let is_here := if let .some(over) := input.mouse_window() { over == view.handle } else { true };
     let moved := input.mouse_delta();
-    let mut given: Input = .{
+    let mut given := Input.{
         size = pixels,
         safe = .{ x = view.safe_area.x, y = view.safe_area.y, width = view.safe_area.z, height = view.safe_area.w },
         density = view.density,
@@ -976,7 +976,7 @@ requires (state.pass is .none)
     state.layer_top = 0;
     state.widget_last = 0;
 
-    let screen: Rect = .{ width = given.size.x, height = given.size.y };
+    let screen := Rect.{ width = given.size.x, height = given.size.y };
     let mut safe := if given.safe.width > 0.0 and given.safe.height > 0.0 { given.safe } else { screen };
     state.pointer = given.pointer;
     if given.preferences.is_mirrored {
@@ -1748,7 +1748,7 @@ const State.widget_register := fn(state: *mut State, id: u64, bounds: Rect, is_s
     }
     state.stagger_read(id, index);
 
-    let mut widget: WidgetState = .{ id };
+    let mut widget := WidgetState.{ id };
     if state.is_input() {
         // Hover, press and release read this one answer, or a widget lit under another panel would take the confirm.
         let mut is_inside := if let .some(point) := state.pointer_here() { bounds.contains(point) } else { false };
@@ -2313,7 +2313,7 @@ pub const State.panel_begin := fn(state: *mut State, id: String, opening: *Openi
     let before := insets.before;
     let mut after := insets.after;
     let header := if options.title != "" { look.title_bar + look.title_gap } else { 0.0 };
-    let chrome: f32x2 = .{ before.x + after.x, before.y + after.y + header };
+    let chrome := f32x2.{ before.x + after.x, before.y + after.y + header };
 
     let placed := if let .some(float) := opening.float {
         state.float_place(index, options, &float)
@@ -2348,7 +2348,7 @@ pub const State.panel_begin := fn(state: *mut State, id: String, opening: *Openi
 
     let main: u64 = if options.direction == .column { 1 } else { 0 };
     let gap := if let .some(own) := options.gap { state.pixels(own) } else { look.spacing };
-    let mut extent: f32x2 = .{ math.max(bounds.width - chrome.x, 0.0), math.max(bounds.height - chrome.y, 0.0) };
+    let mut extent := f32x2.{ math.max(bounds.width - chrome.x, 0.0), math.max(bounds.height - chrome.y, 0.0) };
 
     // An axis scrolls when its content was longer than the room it has now, and than the one it was measured in, or a
     // child sized by its parent's room would bring a bar and lose it every other pass. A row or a cell never does: it
@@ -2357,8 +2357,8 @@ pub const State.panel_begin := fn(state: *mut State, id: String, opening: *Openi
     let is_row := not is_floating and (row is .some(_) or state.is_row_next or is_cell);
     state.is_row_next = false;
     let known := &state.panels[index];
-    let mut is_overflowing: b8[2] = .{ false, false };
-    let mut is_scrolling: b8[2] = .{ false, false };
+    let mut is_overflowing := b8[2].{ false, false };
+    let mut is_scrolling := b8[2].{ false, false };
     for axis in 0 .. 2 {
         let held := math.max(extent[axis], known.content_room[axis]);
         is_overflowing[axis] = known.is_measured and known.content[axis] > held + 0.5 and not is_row;
@@ -2367,7 +2367,7 @@ pub const State.panel_begin := fn(state: *mut State, id: String, opening: *Openi
             and extent[axis] > 0.0
             and extent[1 - axis] > look.scroll_gutter[1 - axis];
     }
-    let gutter: f32x2 = .{
+    let gutter := f32x2.{
         if is_scrolling[1] { look.scroll_gutter.x } else { 0.0 },
         if is_scrolling[0] { look.scroll_gutter.y } else { 0.0 },
     };
@@ -2377,11 +2377,11 @@ pub const State.panel_begin := fn(state: *mut State, id: String, opening: *Openi
         room[axis] = math.max(room[axis] - gutter[axis] - chrome[axis], 0.0);
     }
 
-    let scroll: f32x2 = .{
+    let scroll := f32x2.{
         if is_scrolling[0] { known.scroll.x } else { 0.0 },
         if is_scrolling[1] { known.scroll.y } else { 0.0 },
     };
-    let corner: f32x2 = .{ bounds.x + before.x, bounds.y + before.y + header };
+    let corner := f32x2.{ bounds.x + before.x, bounds.y + before.y + header };
     let mut clip := if is_floating { state.containers[0].clip } else { parent.clip };
     let mut view := if is_floating { state.containers[0].view } else { parent.view };
     if is_overflowing[0] or is_overflowing[1] {
@@ -2482,7 +2482,7 @@ const State.float_place := fn(state: *mut State, index: u64, options: *Panel, fl
         y = float.above - height;
     }
     // Pushed back inside, so a list opened on the last row is whole.
-    let bounds: Rect = .{
+    let bounds := Rect.{
         x = math.clamp(float.bounds.x, screen.x ..= math.max(screen.far().x - width, screen.x)),
         y = math.clamp(y, screen.y ..= math.max(screen.far().y - height, screen.y)),
         width,
@@ -2509,7 +2509,7 @@ const State.top_place := fn(
     let outer := opening.scale_outer.or(state.scale);
     let zoom := state.scale / outer;
 
-    let mut size: f32x2 = .{
+    let mut size := f32x2.{
         state.extent(options.width, measured.x, area.width * zoom),
         state.extent(options.height, measured.y, area.height * zoom),
     };
@@ -2535,7 +2535,7 @@ const State.top_place := fn(
 
     // Placed, dragged and clamped as at scale 1, and then grown about that rectangle's centre.
     let base := size / zoom;
-    let mut bounds: Rect = .{
+    let mut bounds := Rect.{
         x = math.round(area.x + (area.width - base.x) * across + offset.x * (1.0 - across * 2.0)),
         y = math.round(area.y + (area.height - base.y) * down + offset.y * (1.0 - down * 2.0)),
         width = base.x,
@@ -2553,11 +2553,11 @@ const State.top_place := fn(
     }
 
     if options.is_draggable and not is_docked {
-        let anchored: f32x2 = .{ bounds.x, bounds.y };
+        let anchored := f32x2.{ bounds.x, bounds.y };
         let shown := clamp_into(area, anchored + state.panels[index].drag, base);
         // The whole visible bar is the handle, the frame's top edge with it.
         let strip := if header > 0.0 { inset + look.title_bar } else { look.line_height(.body) };
-        let grip: Rect = .{
+        let grip := Rect.{
             x = shown.x + (base.x - size.x) * 0.5,
             y = shown.y + (base.y - size.y) * 0.5,
             width = size.x,
@@ -2574,11 +2574,11 @@ const State.top_place := fn(
     }
 
     // What the offset leaves, kept free on both sides unless the anchor centres that axis.
-    let mut room: f32x2 = .{
+    let mut room := f32x2.{
         (area.width - (if across == 0.5 { 0.0 } else { offset.x * 2.0 })) * zoom,
         (area.height - (if down == 0.5 { 0.0 } else { offset.y * 2.0 })) * zoom,
     };
-    let sizes: Size[2] = .{ options.width, options.height };
+    let sizes := Size[2].{ options.width, options.height };
     for axis in 0 .. 2 {
         if sizes[axis].kind == .fixed or sizes[axis].kind == .grow {
             room[axis] = math.min(room[axis], size[axis]);
@@ -2628,7 +2628,7 @@ const State.panel_drag := fn(state: *mut State, index: u64, grip: Rect, is_cover
 const State.child_place := fn(state: *mut State, index: u64, options: *Panel, parent: *Container) -> Placed {
     let main := parent.main;
     let cross := 1 - main;
-    let sizes: Size[2] = .{ options.width, options.height };
+    let sizes := Size[2].{ options.width, options.height };
     let fills := sizes[cross].kind == .auto;
     let mut natural := state.panels[index].size;
 
@@ -2639,10 +2639,10 @@ const State.child_place := fn(state: *mut State, index: u64, options: *Panel, pa
     }
     let (along, _) := state.size_of(parent, sizes[main]);
     let bounds := state.place(sizes[main], natural, fills);
-    let placed: f32x2 = .{ bounds.width, bounds.height };
+    let placed := f32x2.{ bounds.width, bounds.height };
 
     // One that fits may take what its parent may, not what its parent took last pass, or the two chase each other.
-    let mut room: f32x2 = .{ 0.0, 0.0 };
+    let mut room := f32x2.{ 0.0, 0.0 };
     room[cross] = if sizes[cross].kind == .fit or (main == 1 and fills) {
         parent.room[cross]
     } else {
@@ -2678,12 +2678,12 @@ requires state.containers.count > 1
     };
     let content := state.content_shown(&closed);
     let fitted := state.content_natural(&closed);
-    let mut natural: f32x2 = .{
+    let mut natural := f32x2.{
         math.max(fitted.x, closed.title_width) + closed.before.x + closed.after.x,
         fitted.y + closed.header + closed.before.y + closed.after.y,
     };
-    let sizes: Size[2] = .{ options.width, options.height };
-    let around: Size[2] = .{ parent.options.width, parent.options.height };
+    let sizes := Size[2].{ options.width, options.height };
+    let around := Size[2].{ parent.options.width, parent.options.height };
     for axis in 0 .. 2 {
         natural[axis] = state.bounded(sizes[axis], natural[axis]);
         // No longer than a parent whose length is set, so what does not fit scrolls here and not in both.
@@ -2707,7 +2707,7 @@ requires state.containers.count > 1
     panel.count = closed.count;
 
     let is_row := parent.list is .some(_) and not closed.is_floating;
-    let reach: f32x2 = .{
+    let reach := f32x2.{
         if closed.extent.x > 0.0 { math.max(content.x - closed.extent.x, 0.0) } else { 0.0 },
         if closed.extent.y > 0.0 and not is_row { math.max(content.y - closed.extent.y, 0.0) } else { 0.0 },
     };
@@ -2860,10 +2860,10 @@ pub const State.bar := fn(state: *State, closed: *Container, axis: u64) -> Bar {
     let far := if axis == 0 { closed.bounds.far().y } else { closed.bounds.far().x };
     let edge := far - gutter;
 
-    let mut thumb_at: f32x2 = .{ 0.0, 0.0 };
-    let mut thumb_size: f32x2 = .{ 0.0, 0.0 };
-    let mut strip_at: f32x2 = .{ 0.0, 0.0 };
-    let mut strip_size: f32x2 = .{ 0.0, 0.0 };
+    let mut thumb_at := f32x2.{ 0.0, 0.0 };
+    let mut thumb_size := f32x2.{ 0.0, 0.0 };
+    let mut strip_at := f32x2.{ 0.0, 0.0 };
+    let mut strip_size := f32x2.{ 0.0, 0.0 };
     thumb_at[axis] = math.round(start + (track - length) * share);
     thumb_at[1 - axis] = math.round(edge + (gutter - thickness) * 0.5);
     thumb_size[axis] = length;
@@ -2921,8 +2921,8 @@ const State.scroller := fn(state: *State) -> u64 {
 
 /// Scrolls every container around until `bounds` shows, the innermost first.
 pub const State.reveal := fn(state: *mut State, bounds: Rect) {
-    let mut first: f32x2 = .{ bounds.x, bounds.y };
-    let mut last: f32x2 = .{ bounds.far().x, bounds.far().y + state.look().depth };
+    let mut first := f32x2.{ bounds.x, bounds.y };
+    let mut last := f32x2.{ bounds.far().x, bounds.far().y + state.look().depth };
     let mut depth := state.containers.count;
     while depth > 1 limit iterations DEPTH_MAX {
         depth -= 1;
@@ -3127,10 +3127,10 @@ pub const State.place := fn(state: *mut State, own: Size, natural: f32x2, fills:
         0.0
     };
 
-    let mut position: f32x2 = .{ 0.0, 0.0 };
+    let mut position := f32x2.{ 0.0, 0.0 };
     position[main] = container.origin[main] + container.used + gap;
     position[cross] = container.origin[cross] + container.line_start + aligned;
-    let mut lengths: f32x2 = .{ 0.0, 0.0 };
+    let mut lengths := f32x2.{ 0.0, 0.0 };
     lengths[main] = along;
     lengths[cross] = across;
 
@@ -3199,7 +3199,7 @@ pub const State.list_begin := fn(state: *mut State, rows: *List, table: ?Columns
         state.panels[around].has_scrolling_body = top.is_scrolling[1];
     }
     let pixels := convert.saturate(s64, state.pixels(state.row_height(rows)));
-    let mut place: ListPosition = .{
+    let mut place := ListPosition.{
         count = rows.count,
         stride = if rows.row_tops.count > 0 { 0 } else { math.max(pixels, 1) },
         tops = rows.row_tops,

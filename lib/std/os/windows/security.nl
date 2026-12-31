@@ -55,7 +55,7 @@ const IDENTITY_OWNER_RIGHTS: s32 = 71;
 
 /// `S-1-5-80-956008885-3418522649-1831038044-1853292631-2271478464`, the installer of the system, which owns its own
 /// directories and is no user.
-const INSTALLER: InstallerIdentity = .{};
+const INSTALLER := InstallerIdentity.{};
 
 /// The words an identity of 68 bytes, the longest, takes with the 16 bytes at most that point at it.
 const IDENTITY_WORDS: u64 = 10;
@@ -231,7 +231,7 @@ const known_ask := fn(known: *mut Known) -> Result(void, code.Refused) {
     let memory := context.temporary;
     let mark := memory.scope_begin();
     defer memory.scope_end(mark);
-    let mut room: TokenIdentity = .{};
+    let mut room := TokenIdentity.{};
     let shown := text_of(own_identity(TOKEN_USER, &mut room)!)!;
     if shown.count > IDENTITY_TEXT_BYTES_MAX {
         return .error(.refused(code.INVALID_PARAMETER));
@@ -325,7 +325,7 @@ pub const Rights := struct {
 /// What the access list of an open file says. A file without a list is anyone's, and one whose list cannot be read or
 /// walked counts as that, the side on which a check refuses. An entry that denies is not taken off, for the same reason.
 pub const rights := fn(handle: u64) -> Rights {
-    let mut found: Rights = .{};
+    let mut found := Rights.{};
     let mut holder: ?*u8 = .none;
     let mut list: ?*AccessList = .none;
     let mut descriptor: ?*mut u8 = .none;
@@ -345,12 +345,12 @@ pub const rights := fn(handle: u64) -> Rights {
     }
     defer if let .some(memory) := descriptor { local_release(memory); }
 
-    let mut room: TokenIdentity = .{};
+    let mut room := TokenIdentity.{};
     let .value(this_user) := own_identity(TOKEN_USER, &mut room) else {
         return found;
     };
     if let .some(identity) := holder {
-        let mut maker_room: TokenIdentity = .{};
+        let mut maker_room := TokenIdentity.{};
         found.is_owned = identity_equal(identity, this_user) != 0;
         if not found.is_owned and let .value(maker) := own_identity(TOKEN_OWNER, &mut maker_room) {
             found.is_owned = identity_equal(identity, maker) != 0;
@@ -420,7 +420,7 @@ pub const private_set := fn(handle: u64, is_private: b8) -> Result(void, code.Re
     }
     if is_closed(handle)! {
         // An empty list that is not protected becomes what the directory passes down and nothing more.
-        let inherited: AccessList = .{};
+        let inherited := AccessList.{};
         return list_write(handle, LIST_UNPROTECTED, .some(&inherited));
     }
 };

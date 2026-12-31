@@ -5,7 +5,7 @@ scope bidi_table;
 const .{ Bracket, ClassRange } := scope "std/text/bidi";
 
 /// The defaults of the unassigned blocks with the listed characters over them. One in no range is `left`.
-pub const CLASS_RANGES: ClassRange[745] = .{
+pub const CLASS_RANGES := ClassRange[745].{
     .{ first = 0x0, last = 0x8, class = .boundary_neutral },
     .{ first = 0x9, last = 0x9, class = .segment_separator },
     .{ first = 0xA, last = 0xA, class = .paragraph_separator },
@@ -753,7 +753,7 @@ pub const CLASS_RANGES: ClassRange[745] = .{
     .{ first = 0x10FFFE, last = 0x10FFFF, class = .boundary_neutral },
 };
 
-pub const BRACKETS: Bracket[128] = .{
+pub const BRACKETS := Bracket[128].{
     .{ character = 0x28, pair = 0x29, is_opening = true },
     .{ character = 0x29, pair = 0x28, is_opening = false },
     .{ character = 0x5B, pair = 0x5D, is_opening = true },

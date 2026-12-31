@@ -24,7 +24,7 @@ pub const RECALLED_MAX: u64 = 32;
 const WAITED_MAX: u64 = 8;
 const CUT_MARK := "…";
 
-const PROMPT: live.Kind = .{
+const PROMPT := live.Kind.{
     name = "console prompt",
     numbers = .{ .{ name = "lines", bound = .overwrites }, .{ name = "recalled", bound = .overwrites } },
 };
@@ -293,7 +293,7 @@ const Prompt.remember := fn(prompt: *mut Prompt, words: String) {
     if prompt.recalled.count > 0 and prompt.recalled[prompt.recalled.count - 1].words() == words {
         return;
     }
-    let mut kept: Typed = .{};
+    let mut kept := Typed.{};
     kept.set(words);
     _ = prompt.recalled.push_overwriting(kept);
     context.live.set(prompt.object, 1, prompt.recalled.count);
@@ -352,7 +352,7 @@ pub const Prompt.tick := fn(prompt: *mut Prompt) {
 /// Adds one line to what stands above. What controls a terminal is left out, and a line longer than there is room ends in
 /// `…`.
 pub const Prompt.show := fn(prompt: *mut Prompt, kind: LineKind, words: String) {
-    let mut shown: Line = .{ kind };
+    let mut shown := Line.{ kind };
     for character in words {
         if text.is_control(character.value()) {
             continue;

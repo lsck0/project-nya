@@ -99,7 +99,7 @@ pub const Shelves := struct(Item: type) {
 
 /// Full, as the shop opens.
 pub const Shop.shelves := fn(shop: *Shop($Item, $Currency)) -> Shelves(Item) {
-    let mut shelves: Shelves(Item) = .{};
+    let mut shelves := Shelves(Item).{};
     for (item, offer) in shop.offers {
         if let .some(.{ stock = .limited(stock), .. }) := *offer {
             shelves.items[item].count = .some(stock.count);
@@ -231,7 +231,7 @@ const ON_SHELVES: u64 = 0;
 const SOLD_OUT: u64 = 1;
 const RESTOCKING: u64 = 2;
 /// What `context.live` shows of it, see `show`.
-pub const SHELVES: live.Kind = .{
+pub const SHELVES := live.Kind.{
     name = "shop shelves",
     numbers = .{ .{ name = "on the shelves" }, .{ name = "items sold out" }, .{ name = "items restocking" } },
 };

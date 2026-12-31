@@ -141,7 +141,7 @@ pub const parse_lazy := fn(
     source: String,
     memory: *mut arena.Arena,
 ) -> Result(Dice, union { malformed: Malformed; out_of_memory; }) {
-    let mut terms: list.Fixed(Term, TERMS_MAX) = .{};
+    let mut terms := list.Fixed(Term, TERMS_MAX).{};
     let constant := terms_read(source, &mut terms)!;
     let mut minimum := constant;
     let mut maximum := constant;
@@ -242,7 +242,7 @@ const terms_read := fn(
     source: String,
     terms: *mut list.Fixed(Term, TERMS_MAX),
 ) -> Result(s32, union { malformed: Malformed; }) {
-    let mut reader: Reader = .{ source };
+    let mut reader := Reader.{ source };
     if source.count > TEXT_MAX {
         return .error(reader.fail(.too_long));
     }
@@ -563,13 +563,13 @@ pub const Roll := struct {
 
 /// Every die is thrown before any is left out, in the order of the terms, so what is kept never moves the draws after.
 pub const Dice.roll := fn(pool: *Dice, generator: *mut random.Generator) -> Roll {
-    let mut roll: Roll = .{ dice = pool, total = pool.constant, faces = .{}, origin = explain.Origin.of(generator) };
+    let mut roll := Roll.{ dice = pool, total = pool.constant, faces = .{}, origin = explain.Origin.of(generator) };
     for number in 0 .. pool.terms.count {
         let term := pool.terms[number];
         let start := roll.faces.count;
         for _ in 0 .. term.count {
             let value := convert.exact(u16, generator.below(term.sides) + 1);
-            let face: Face = .{ value, term = convert.exact(u8, number), is_kept = term.keep is .all };
+            let face := Face.{ value, term = convert.exact(u8, number), is_kept = term.keep is .all };
             if roll.faces.push(face) is .error(_) {
                 meta.trap(.unreachable, "dice throw at most `DICE_MAX`");
             }

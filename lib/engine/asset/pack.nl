@@ -30,7 +30,7 @@ const slice := scope "std/slice";
 const storage := scope "std/memory";
 const text := scope "std/text";
 
-const MAGIC: u8[8] = .{ 'n', 'y', 'a', 'p', 'a', 'c', 'k', 1 };
+const MAGIC := u8[8].{ 'n', 'y', 'a', 'p', 'a', 'c', 'k', 1 };
 const HEADER_BYTES: u64 = 48;
 const ENTRY_BYTES: u64 = 40;
 
@@ -99,7 +99,7 @@ pub const Pack.open := fn(
     let mut opened := file.File.open(path, .{}, site)!;
     defer(.error) opened.close();
     let size := opened.information()!.size_bytes;
-    let mut head: u8[HEADER_BYTES] = .{};
+    let mut head := u8[HEADER_BYTES].{};
     if not read_whole(&mut opened, head[..], 0)! or head[0 .. MAGIC.count] != MAGIC[..] {
         return .error(.damaged("the file is no pack of assets"));
     }
@@ -205,7 +205,7 @@ pub const Pack.digest := fn(pack: *Pack) -> sha.Digest(sha.SHA256_BYTES) {
     for entry in pack.entries {
         running.write(entry.path.bytes());
         // The zero behind the path keeps "a" and "bc" apart from "ab" and "c".
-        let mut numbers: u8[17] = .{};
+        let mut numbers := u8[17].{};
         number_put(numbers[..], 1, entry.size_bytes);
         number_put(numbers[..], 9, entry.hash);
         running.write(numbers[..]);
@@ -214,7 +214,7 @@ pub const Pack.digest := fn(pack: *Pack) -> sha.Digest(sha.SHA256_BYTES) {
 };
 
 /// Where an artist's machine shows in an exported file, which then would be shipped.
-const PRIVATE_PATHS: String[_] = .{ "/home/", "/Users/", "/tmp/", "C:\\Users\\", "C:/Users/" };
+const PRIVATE_PATHS := String[_].{ "/home/", "/Users/", "/tmp/", "C:\\Users\\", "C:/Users/" };
 
 pub const WriteOptions := struct {
     /// Paths in the pack are seen from here, as those of the constants are from the project's root.
@@ -290,7 +290,7 @@ const files_find := fn(
     own: String[2],
     memory: *mut arena.Arena,
 ) -> Result(Slice(*String), WriteError) {
-    let mut written: (?file.Identity)[2] = .{};
+    let mut written := (?file.Identity)[2].{};
     for index in 0 .. own.count {
         written[index] = switch file.information(own[index]) {
             case .value(found): { .some(found.identity) };
@@ -369,7 +369,7 @@ const files_write := fn(
     options: *WriteOptions,
     memory: *mut arena.Arena,
 ) -> Result(Written, WriteError) {
-    let mut written: Written = .{ files = found.count };
+    let mut written := Written.{ files = found.count };
     let mut names_bytes: u64 = 0;
     for path in found {
         names_bytes += path.count;
@@ -413,7 +413,7 @@ const files_write := fn(
         return .error(.refused(refused));
     }
     out.write_at(index, offset)!;
-    let mut head: u8[HEADER_BYTES] = .{};
+    let mut head := u8[HEADER_BYTES].{};
     storage.copy(head[0 .. MAGIC.count], MAGIC[..]);
     number_put(head[..], 8, found.count);
     number_put(head[..], 16, offset);

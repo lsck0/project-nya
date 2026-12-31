@@ -97,7 +97,7 @@ pub const Heap.create := fn(options: Options, site: meta.Location = meta.caller(
     }
     switch &mut created {
         case .value(heap): {
-            let made: allocation.Made = .{
+            let made := allocation.Made.{
                 owner = .heap,
                 name = options.name,
                 capacity_bytes = options.capacity_bytes,

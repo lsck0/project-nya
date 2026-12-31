@@ -33,7 +33,7 @@ pub const Action := enum u8 {
     overlay_page;
 };
 
-pub const Action.bindings: Slice(*Default(Self)) = .{
+pub const Action.bindings := Slice(*Default(Self)).{
     .{ action = .confirm, bindings = .{ .key(.enter), .button(.south) } },
     .{ action = .cancel, bindings = .{ .key(.escape), .button(.east) } },
     .{ action = .pause, bindings = .{} },
@@ -182,7 +182,7 @@ const set_start := fn(A: type) -> u16 {
     unreachable;
 };
 
-const AXIS_NAMES: struct { name: String; lower: String; higher: String; }[6] = .{
+const AXIS_NAMES := struct { name: String; lower: String; higher: String; }[6].{
     .{ name = "Left stick", lower = " left", higher = " right" },
     .{ name = "Left stick", lower = " up", higher = " down" },
     .{ name = "Right stick", lower = " left", higher = " right" },

@@ -69,7 +69,7 @@ const zeros_put := fn(contents: *mut u8[], gap: u64, after: u64) {
     if wanted > contents.capacity {
         worlds.kept(contents.reserve(math.max(wanted, contents.capacity * 2)));
     }
-    let zeros: u8[ZEROS_BYTES] = .{};
+    let zeros := u8[ZEROS_BYTES].{};
     let mut left := gap;
     while left > 0 limit none {
         let step := math.min(left, ZEROS_BYTES);
@@ -151,7 +151,7 @@ pub const settle := fn(
     worlds.kept(seen.append(flushed.items));
     let mut sectors: Sector[] = .create(&mut world.memory);
     for index in 0 .. sectors_of(seen.items.count) {
-        let mut sector: Sector = .{ has_block = true };
+        let mut sector := Sector.{ has_block = true };
         sector.read(&seen, index);
         worlds.kept(sectors.push(sector));
     }
@@ -208,7 +208,7 @@ pub const settle := fn(
 
     flushed.clear();
     // A block the file has not got reads as zeros.
-    let empty: u8[SECTOR_BYTES] = .{};
+    let empty := u8[SECTOR_BYTES].{};
     for place in 0 .. sectors_of(size) {
         let room := math.min(size - place * SECTOR_BYTES, SECTOR_BYTES);
         let sector := &sectors[place];

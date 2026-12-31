@@ -239,7 +239,7 @@ limit depth DEPTH_MAX + 1
     let plain := meta.cast(*convert.Parts(T), defaults);
     unroll for field in meta.fields(convert.Parts(T)) {
         const RULES := rules_of(field);
-        let step: Step = .{ around = .some(at), name = field.name };
+        let step := Step.{ around = .some(at), name = field.name };
         let is_field_hidden := is_hidden or meta.tag_find(field, secret) is .some(_);
         // Read in place: the field is written only after what is wanted of it is taken.
         let held := meta.field_pointer(&parts, field);
@@ -346,7 +346,7 @@ limit depth DEPTH_MAX + 1
     }
     if is_list(T) {
         for (index, item) in items_of(value) |> iter.enumerate() {
-            let step: Step = .{ around = .some(at), index = .some(index) };
+            let step := Step.{ around = .some(at), index = .some(index) };
             if not visit_in(item, &step, .{}, is_hidden, depth + 1, found, IS_FIRST) {
                 return false;
             }
@@ -354,7 +354,7 @@ limit depth DEPTH_MAX + 1
     } else if meta.generic(T) == map.Map {
         // By their order, for a key is a stranger's text and may be of any length.
         for (index, (key, item)) in value |> iter.enumerate() {
-            let step: Step = .{ around = .some(at), index = .some(index) };
+            let step := Step.{ around = .some(at), index = .some(index) };
             if not visit_in(key, &step, .{}, is_hidden, depth + 1, found, IS_FIRST) {
                 return false;
             }
@@ -364,7 +364,7 @@ limit depth DEPTH_MAX + 1
         }
     } else if meta.generic(T) == set.Set {
         for (index, member) in value |> iter.enumerate() {
-            let step: Step = .{ around = .some(at), index = .some(index) };
+            let step := Step.{ around = .some(at), index = .some(index) };
             if not visit_in(member, &step, .{}, is_hidden, depth + 1, found, IS_FIRST) {
                 return false;
             }
@@ -372,7 +372,7 @@ limit depth DEPTH_MAX + 1
     } else if meta.kind(T) is .tuple {
         let mut index: u64 = 0;
         unroll for part in meta.fields(T) {
-            let step: Step = .{ around = .some(at), index = .some(index) };
+            let step := Step.{ around = .some(at), index = .some(index) };
             let held := meta.field_pointer(value, part);
             if not visit_in(held, &step, .{}, is_hidden, depth + 1, found, IS_FIRST) {
                 return false;
@@ -382,7 +382,7 @@ limit depth DEPTH_MAX + 1
     } else if has_fields(T) {
         unroll for field in meta.fields(T) {
             const RULES := rules_of(field);
-            let step: Step = .{ around = .some(at), name = field.name };
+            let step := Step.{ around = .some(at), name = field.name };
             let is_tagged := meta.tag_find(field, secret) is .some(_);
             let held := meta.field_pointer(value, field);
             if not visit_in(held, &step, RULES, is_hidden or is_tagged, depth + 1, found, IS_FIRST) {
@@ -394,7 +394,7 @@ limit depth DEPTH_MAX + 1
             const RULES := rules_of(variant);
             if variant.type != void {
                 if let .some(payload) := meta.variant_get(value, variant) {
-                    let step: Step = .{ around = .some(at), name = variant.name };
+                    let step := Step.{ around = .some(at), name = variant.name };
                     let is_tagged := meta.tag_find(variant, secret) is .some(_);
                     if not visit_in(payload, &step, RULES, is_hidden or is_tagged, depth + 1, found, IS_FIRST) {
                         return false;

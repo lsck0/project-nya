@@ -273,7 +273,7 @@ pub const close := fn(_: *mut platform.Table, connection: interprocess.Handle) {
 
 pub const names := fn(_: *mut platform.Table, into: Slice(*mut interprocess.Name)) -> Result(u64, interprocess.Error) {
     let directory := user_directory(.list)!;
-    let mut found: FoundFile = .{};
+    let mut found := FoundFile.{};
     let search := find_first("\\\\.\\pipe\\*\0".start, &mut found);
     if search == code.HANDLE_NONE {
         return .error(failed(.list));

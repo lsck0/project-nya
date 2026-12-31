@@ -6,7 +6,7 @@ scope hash;
 const bits := scope "std/bits";
 const convert := scope "std/convert";
 
-const WYHASH_SECRET: u64[4] = .{ 0x2D358DCCAA6C78A5, 0x8BB84B93962EACC9, 0x4B33A62ED433D4A3, 0x4D5A2DA51DE1AA47 };
+const WYHASH_SECRET := u64[4].{ 0x2D358DCCAA6C78A5, 0x8BB84B93962EACC9, 0x4B33A62ED433D4A3, 0x4D5A2DA51DE1AA47 };
 
 const FNV1A_BASIS: u64 = 14695981039346656037;
 const FNV1A_PRIME: u64 = 1099511628211;
@@ -25,7 +25,7 @@ const XXH3_STRIPE_BYTES: u64 = 64;
 const XXH3_BLOCK_STRIPES: u64 = 16;
 
 /// The default secret of XXH3 as little-endian words.
-const XXH3_SECRET_WORDS: u64[24] = .{
+const XXH3_SECRET_WORDS := u64[24].{
     0xBE4BA423396CFEB8,
     0x1CAD21F72C81017C,
     0xDB979083E96DD4DE,
@@ -421,7 +421,7 @@ const wyhash_step := fn(bytes: Slice(*u8), offset: u64, secret: u64, state: u64)
 };
 
 const xxh3_secret_bytes := fn() -> u8[192] {
-    let mut bytes: u8[192] = .{};
+    let mut bytes := u8[192].{};
     for at in u64.(0) .. 192 {
         bytes[at] = convert.truncate(u8, XXH3_SECRET_WORDS[at / 8] >> (8 * (at % 8)));
     }
@@ -453,7 +453,7 @@ const xxh3_short := fn(bytes: Slice(*u8)) -> u64 {
 };
 
 const xxh3_long := fn(bytes: Slice(*u8)) -> u64 {
-    let mut lanes: u64[8] = .{
+    let mut lanes := u64[8].{
         XXH_PRIME32_3,
         XXH_PRIME64_1,
         XXH_PRIME64_2,
@@ -542,7 +542,7 @@ requires count <= 8
 };
 
 const crc8_table := fn() -> u8[256] {
-    let mut table: u8[256] = .{};
+    let mut table := u8[256].{};
     for value in 0 .. table.count {
         let mut state := convert.truncate(u8, value);
         for _ in 0 .. 8 {
@@ -554,7 +554,7 @@ const crc8_table := fn() -> u8[256] {
 };
 
 const crc16_table := fn() -> u16[256] {
-    let mut table: u16[256] = .{};
+    let mut table := u16[256].{};
     for value in 0 .. table.count {
         let mut state := convert.truncate(u16, value << 8);
         for _ in 0 .. 8 {
@@ -566,7 +566,7 @@ const crc16_table := fn() -> u16[256] {
 };
 
 const crc32_table := fn() -> u32[256] {
-    let mut table: u32[256] = .{};
+    let mut table := u32[256].{};
     for value in 0 .. table.count {
         let mut state := convert.truncate(u32, value);
         for _ in 0 .. 8 {
@@ -578,7 +578,7 @@ const crc32_table := fn() -> u32[256] {
 };
 
 const crc64_table := fn() -> u64[256] {
-    let mut table: u64[256] = .{};
+    let mut table := u64[256].{};
     for value in 0 .. table.count {
         let mut state := value;
         for _ in 0 .. 8 {
@@ -592,7 +592,7 @@ const crc64_table := fn() -> u64[256] {
 /// Table `k` of the eight is table `k - 1` with one more zero byte shifted through the CRC.
 const crc32_slices := fn() -> u32[2048] {
     let base := crc32_table();
-    let mut slices: u32[2048] = .{};
+    let mut slices := u32[2048].{};
     for value in 0 .. base.count {
         slices[value] = base[value];
     }
@@ -607,7 +607,7 @@ const crc32_slices := fn() -> u32[2048] {
 
 const crc64_slices := fn() -> u64[2048] {
     let base := crc64_table();
-    let mut slices: u64[2048] = .{};
+    let mut slices := u64[2048].{};
     for value in 0 .. base.count {
         slices[value] = base[value];
     }

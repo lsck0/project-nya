@@ -162,7 +162,7 @@ const Sink := struct {
 /// `size * count` bytes of the body. Any answer but that number ends the transfer.
 @c_export("nya_http_body_receive")
 const body_receive := fn(data: *u8, size: u64, count: u64, sink: *mut Sink) -> u64 {
-    let bytes: Slice(*u8) = .{ start = data, count = size * count };
+    let bytes := Slice(*u8).{ start = data, count = size * count };
     if bytes.count > sink.body_bytes_max - sink.body.count {
         sink.is_too_large = true;
         return 0;
@@ -178,7 +178,7 @@ const body_receive := fn(data: *u8, size: u64, count: u64, sink: *mut Sink) -> u
 /// One line of a head, its CR LF with it.
 @c_export("nya_http_header_receive")
 const header_receive := fn(data: *u8, size: u64, count: u64, sink: *mut Sink) -> u64 {
-    let bytes: Slice(*u8) = .{ start = data, count = size * count };
+    let bytes := Slice(*u8).{ start = data, count = size * count };
     let line := text.strip_suffix(bytes, wire.LINE_END.bytes()).or(bytes);
     if text.starts_with(line, "HTTP/".bytes()) {
         // One before belongs to a 100 or a 103, and only the last head describes the body.
@@ -273,7 +273,7 @@ const curl_transfer := fn(
         let mark := scratch.scope_begin();
         defer scratch.scope_end(mark);
 
-        let mut sink: Sink = .{
+        let mut sink := Sink.{
             memory,
             body = text.Buffer.create(memory),
             body_bytes_max = wanted.body_bytes_max,
@@ -305,7 +305,7 @@ const curl_transfer := fn(
 
         // Nothing here turns the check of a certificate off. A test's server brings its own authority.
         if let .some(authority) := wanted.authority {
-            let certificates: curl.curl_blob = .{
+            let certificates := curl.curl_blob.{
                 data = authority.bytes().start,
                 len = authority.count,
                 flags = convert.exact(u32, curl.CURL_BLOB_COPY),

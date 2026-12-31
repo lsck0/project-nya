@@ -25,7 +25,7 @@ const BUSY_WAIT: time.Duration = time.milliseconds(25);
 /// How often others may make the copy of a rollback journal's file begin again before they have to wait for it.
 const RESTARTS_MAX: u64 = 3;
 
-const BACKUP: live.Kind = .{
+const BACKUP := live.Kind.{
     name = "database copy",
     numbers = .{ .{ name = "pages copied" }, .{ name = "pages left" }, .{ name = "restarts" }, .{ name = "waits" } },
     states = .{ "copying", "waiting for a lock", "keeping writers waiting" },
@@ -110,7 +110,7 @@ const Part.create := fn(path: String) -> Result(Part, BackupError) {
 };
 
 /// What SQLite may leave beside a file.
-const SIDE_ENDINGS: Slice(*String) = .{ "-journal", "-wal", "-shm" };
+const SIDE_ENDINGS := Slice(*String).{ "-journal", "-wal", "-shm" };
 
 const side_remove := fn(path: String) {
     if let .error(.failed(problem)) := file.remove(path) {

@@ -154,7 +154,7 @@ requires delta_s >= 0.0
 
 const HELD: u64 = 0;
 /// What `context.live` shows of it, see `show`.
-pub const Hands.KIND: live.Kind = .{
+pub const Hands.KIND := live.Kind.{
     name = "hands",
     numbers = .{ .{ name = "held in milliseconds", bound = .overwrites } },
     states = .{ "free", "holding", "waiting for release" },

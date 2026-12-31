@@ -11,7 +11,7 @@ const .{ Camera } := scope "engine/render3d/camera";
 pub const CASCADES_MAX: u32 = 3;
 
 /// Where the light shines when nobody says.
-pub const DIRECTION_DEFAULT: f32x3 = .{ -0.4, -1.0, -0.6 };
+pub const DIRECTION_DEFAULT := f32x3.{ -0.4, -1.0, -0.6 };
 
 const MAP_SIZE_MAX: u32 = 4096;
 
@@ -79,7 +79,7 @@ pub const LightBasis := struct {
 pub const light_basis := fn(direction: f32x3) -> LightBasis {
     let forward := math.normalize_or(direction, math.normalize(DIRECTION_DEFAULT));
     let share := 1.0 / (1.0 - math.min(forward.y, LIGHT_UP_MAX));
-    let across: f32x3 = .{ 1.0 - forward.x * forward.x * share, forward.x, -forward.x * forward.z * share };
+    let across := f32x3.{ 1.0 - forward.x * forward.x * share, forward.x, -forward.x * forward.z * share };
     let right := math.normalize(across - forward * math.dot(across, forward));
     return .{ forward, right, up = math.cross(forward, right) };
 };
@@ -145,7 +145,7 @@ const slice_ball := fn(camera: *Camera, aspect: f32, shadows: *Shadows, cascade:
             let far := math.max(math.min(shadows.range, camera.far), near + 0.001);
             // A texel covers the same ground at every depth, so the slices are even.
             let slice := (far - near) / convert.exact(f32, shadows.cascades);
-            let half: f32x3 = .{ height * aspect * 0.5, height * 0.5, slice * 0.5 };
+            let half := f32x3.{ height * aspect * 0.5, height * 0.5, slice * 0.5 };
             Ball.{
                 center = camera.position + forward * (near + slice * (convert.exact(f32, cascade) + 0.5)),
                 radius = math.length(half),

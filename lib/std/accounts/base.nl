@@ -159,10 +159,10 @@ pub const Shared.destroy := fn(shared: *mut Shared) {
 
 const row_key_create := fn(source: secrets.Sensitive, site: meta.Location) -> Result(*mut aead.Key, arena.OutOfMemory) {
     let row_key := context.allocator.push(aead.Key, site)!;
-    let mut key: secrets.Scratch(hash.BLAKE2B_KEY_BYTES_MAX) = .{};
+    let mut key := secrets.Scratch(hash.BLAKE2B_KEY_BYTES_MAX).{};
     defer secrets.wipe(key.bytes[..]);
     let count := hash.blake2b_key(source, &mut key);
-    let mut derived: secrets.Scratch(aead.KEY_BYTES) = .{};
+    let mut derived := secrets.Scratch(aead.KEY_BYTES).{};
     defer secrets.wipe(derived.bytes[..]);
     hash.blake2b_fill(derived.bytes[..], key.bytes[0 .. count], "nya-accounts-row-v1".bytes());
     row_key.set(derived.bytes[..], site);

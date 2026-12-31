@@ -115,7 +115,7 @@ const NUMBER_MISSES: u64 = 1;
 const NUMBER_PICTURES: u64 = 2;
 const NUMBER_PICTURES_FAILED: u64 = 3;
 
-const SURFACE: live.Kind = .{
+const SURFACE := live.Kind.{
     name = "ui shapes",
     numbers = .{ .{ name = "widgets" }, .{ name = "misses" }, .{ name = "pictures" }, .{ name = "pictures failed" } },
 };
@@ -200,7 +200,7 @@ pub const Painter.create := fn(
     let memory := options.memory;
     let depths := memory.push_uninitialized(Depth, present.LOOKS_MAX, site)!;
     let missed := memory.push_uninitialized(Miss, MISSES_MAX, site)!;
-    let labels: arena.Options = .{ name = "ui shapes misses", capacity_bytes = MISS_LABELS_BYTES };
+    let labels := arena.Options.{ name = "ui shapes misses", capacity_bytes = MISS_LABELS_BYTES };
     let miss_labels := arena.Arena.create(labels, site)!;
     let object := context.live.open(&SURFACE, "window interface", site);
     return .{
@@ -296,7 +296,7 @@ pub const look_build := fn(painter: *mut Painter, depth: u64, style: *ui.Style, 
 
     // Whole pixels, since the letters are placed on them.
     let spacing := math.round((style.letter_spacing + painter.reading.letter_spacing) * scale);
-    let mut fonts: render2d.Font[ROLES] = .{};
+    let mut fonts := render2d.Font[ROLES].{};
     for role in meta.values(ui.TextRole) {
         let (face, size) := switch role {
             case .inherit, .body: { (body, style.body_size) };
@@ -305,7 +305,7 @@ pub const look_build := fn(painter: *mut Painter, depth: u64, style: *ui.Style, 
             case .mono: { (mono, style.body_size) };
         };
         // At the scaled size, so text is as sharp at 4K as at 720p, and in whole points, which are few atlases.
-        let font: render2d.Font = .{ face, size = math.max(math.round(size * scale), 1.0), letter_spacing = spacing };
+        let font := render2d.Font.{ face, size = math.max(math.round(size * scale), 1.0), letter_spacing = spacing };
         fonts[meta.enum_value(role)] = font;
         look.line_heights[meta.enum_value(role)] = math.ceil(font.line_height());
     }
@@ -323,7 +323,7 @@ pub const look_build := fn(painter: *mut Painter, depth: u64, style: *ui.Style, 
 
 /// The outline of a label is copies of it in a ring, which a look keeps so that no label works out the angles again.
 const ring_of := fn(style: *ui.Style, scale: f32) -> Ring {
-    let mut ring: Ring = .{};
+    let mut ring := Ring.{};
     let width := math.round(style.text_outline * scale);
     if not (style.text_outline_color.alpha > 0.0 and width > 0.0) {
         return ring;
@@ -510,7 +510,7 @@ pub const Painter.picture := fn(painter: *mut Painter, path: String, side: u32) 
         painter.miss(.no_device);
         return .none;
     };
-    let size: f32x2 = .{ convert.round_nearest(f32, image.size.x), convert.round_nearest(f32, image.size.y) };
+    let size := f32x2.{ convert.round_nearest(f32, image.size.x), convert.round_nearest(f32, image.size.y) };
     return .some(.{ texture, size });
 };
 
@@ -538,7 +538,7 @@ const Painter.picture_load := fn(painter: *mut Painter, path: String, side: u32)
     // The style that names it may be gone before the picture is.
     let key := arena.print(painter.memory, path)!;
     let first := math.min(side, VECTOR_SIDE_MAX);
-    let picture: Picture = .{ shown = painter.texture_open(key, first)!, side = first };
+    let picture := Picture.{ shown = painter.texture_open(key, first)!, side = first };
     if painter.pictures.put(key, picture) is .error(_) {
         painter.assets.close(picture.shown);
         return .error(.out_of_memory);
@@ -641,12 +641,12 @@ pub const Painter.picture_repeat := fn(
     repeats: f32x2,
     tint: Color,
 ) {
-    let mut sampler: gpu.SamplerOptions = .{};
+    let mut sampler := gpu.SamplerOptions.{};
     if let .some(device) := context.gpu.device {
         sampler = device.texture(picture.texture).sampler;
     }
     sampler.address = .repeat;
-    let source: Rect = .{ width = picture.size.x * repeats.x, height = picture.size.y * repeats.y };
+    let source := Rect.{ width = picture.size.x * repeats.x, height = picture.size.y * repeats.y };
     render2d.picture(
         painter.view,
         picture.texture,
@@ -769,7 +769,7 @@ pub const Painter.outline := fn(painter: *mut Painter, bounds: Rect, color: Colo
 
 /// One colour a corner, from the top left on clockwise.
 pub const Painter.gradient := fn(painter: *mut Painter, bounds: Rect, corners: Color[4]) {
-    let mut colors: Color[4] = .{};
+    let mut colors := Color[4].{};
     for index in 0 .. corners.count {
         colors[index] = painter.faded(corners[index]);
     }
@@ -784,7 +784,7 @@ pub const Painter.circle := fn(painter: *mut Painter, center: f32x2, radius: f32
 };
 
 pub const Painter.triangle := fn(painter: *mut Painter, corners: f32x2[3], color: Color) {
-    let turned: f32x2[3] = .{ painter.point(corners[0]), painter.point(corners[1]), painter.point(corners[2]) };
+    let turned := f32x2[3].{ painter.point(corners[0]), painter.point(corners[1]), painter.point(corners[2]) };
     render2d.triangle(painter.view, turned, painter.faded(color));
 };
 
@@ -1012,7 +1012,7 @@ pub const Painter.body := fn(painter: *mut Painter, bounds: Rect) -> Rect {
     }
     if state.focus > 0.0 {
         // Clear of the rounded corners.
-        let bar: Rect = .{
+        let bar := Rect.{
             x = body.x + look.outline,
             y = body.y + look.radius,
             width = look.focus_bar,
@@ -1038,7 +1038,7 @@ pub const Painter.track := fn(painter: *mut Painter, bounds: Rect, radius: f32, 
 };
 
 pub const Painter.knob := fn(painter: *mut Painter, center: f32x2, radius: f32, ring: f32, color: Color) {
-    let bounds: Rect = .{ x = center.x - radius, y = center.y - radius, width = radius * 2.0, height = radius * 2.0 };
+    let bounds := Rect.{ x = center.x - radius, y = center.y - radius, width = radius * 2.0, height = radius * 2.0 };
     let style := &painter.look().style;
     if painter.skin_draw(&style.knob_skin, bounds, color) {
         return;
@@ -1061,7 +1061,7 @@ pub const Painter.words := fn(
 ) {
     let style := &painter.look().style;
     if style.text_shadow.alpha > 0.0 {
-        let fall: f32x2 = .{ painter.pixels(style.text_shadow_offset.x), painter.pixels(style.text_shadow_offset.y) };
+        let fall := f32x2.{ painter.pixels(style.text_shadow_offset.x), painter.pixels(style.text_shadow_offset.y) };
         painter.words_copy(font, content, at, fall, room, align, style.text_shadow);
     }
     let ring := &painter.depths[painter.depth].outline_ring;
@@ -1083,7 +1083,7 @@ const Painter.words_copy := fn(
 ) {
     // The light falls the same way on a mirrored page.
     let across := if painter.mirror > 0.0 { -beside.x } else { beside.x };
-    let place: f32x2 = .{ at.x + across, at.y + beside.y };
+    let place := f32x2.{ at.x + across, at.y + beside.y };
     if room > 0.0 {
         painter.paragraph(font, content, place, room, align, color);
     } else {
@@ -1189,7 +1189,7 @@ pub const Painter.mark := fn(painter: *mut Painter, mark: ui.Mark, bounds: Rect,
             let edge := right - math.round(width * 0.15);
             let fold := math.round(width * 0.3);
             painter.sheet(.{ x = left, y, width = edge - left, height }, fold, thickness, color);
-            let folded: f32x2[3] = .{ .{ edge - fold, y }, .{ edge - fold, y + fold }, .{ edge, y + fold } };
+            let folded := f32x2[3].{ .{ edge - fold, y }, .{ edge - fold, y + fold }, .{ edge, y + fold } };
             painter.strokes(folded, thickness, color);
         };
         case .open: {
@@ -1217,7 +1217,7 @@ pub const Painter.mark := fn(painter: *mut Painter, mark: ui.Mark, bounds: Rect,
             let side := math.round(width * 0.72);
             painter.disk(.{ x, y = bottom - side, width = side, height = side }, thickness, color);
             let arm := math.round(width * 0.36);
-            let middle: f32x2 = .{ right - arm * 0.5, y + arm * 0.5 };
+            let middle := f32x2.{ right - arm * 0.5, y + arm * 0.5 };
             painter.strokes(.{ .{ right - arm, middle.y }, .{ right, middle.y } }, thickness, color);
             painter.strokes(.{ .{ middle.x, y }, .{ middle.x, y + arm } }, thickness, color);
         };

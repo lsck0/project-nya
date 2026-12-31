@@ -135,7 +135,7 @@ pub const water_vertex := fn(
 ) -> WaterPoint {
     let rest := (placement.model * f32x4.{ vertex.position, 1 }).xyz;
     // The red of the vertex colour stills the waves in narrows and along banks.
-    let waves: field.Waves = .{
+    let waves := field.Waves.{
         flow = placement.flow,
         speed = placement.speed,
         amplitude = placement.amplitude * math.max(vertex.color.x, 0.0),
@@ -190,19 +190,19 @@ pub const water_fragment := fn(
 ) -> Surface {
     let ground := point.world.xz;
     let shore := saturate(point.shore);
-    let across: f32x2 = .{ -look.direction.y, look.direction.x };
+    let across := f32x2.{ -look.direction.y, look.direction.x };
 
     // The ripples, and how much of them a pixel can still show.
     let flow := field.water.flow(look.seconds, RIPPLE_SECONDS);
     let at := f32x2.{ math.dot(ground, look.direction) * RIPPLE_STRETCH, math.dot(ground, across) } * RIPPLE_CELLS;
-    let scroll: f32x2 = .{ look.speed * RIPPLE_STRETCH * RIPPLE_CELLS, 0 };
+    let scroll := f32x2.{ look.speed * RIPPLE_STRETCH * RIPPLE_CELLS, 0 };
     let rippled := math.lerp(
         ripples(at - scroll * flow.phase_first),
         ripples(at - scroll * flow.phase_second + 17.0),
         flow.blend,
     );
     let slope := (look.direction * (rippled.x * RIPPLE_STRETCH) + across * rippled.y) * (RIPPLE_CELLS * RIPPLE_STRENGTH);
-    let tilt: f32x3 = .{ -slope.x, 0, -slope.y };
+    let tilt := f32x3.{ -slope.x, 0, -slope.y };
     let footprint := math.length(gpu.fwidth(at)) / 0.22;
     let normal := math.normalize(point.normal + tilt / (1.0 + footprint * footprint));
 
@@ -224,7 +224,7 @@ pub const water_fragment := fn(
         look.scatter.xyz,
         saturate(through),
     );
-    let base: Base = .{ color = body, normal, gloss = shading.highlight };
+    let base := Base.{ color = body, normal, gloss = shading.highlight };
     let lit := shade(shading, cells, lamps, base, point.world, 1.0);
 
     // The scene behind, fading in from the waterline.

@@ -231,7 +231,7 @@ const Walker.integer := fn(walker: *mut Walker, value: $T) {
 };
 
 const Walker.follow := fn(walker: *mut Walker, pointer: *$T) -> Result(void, arena.OutOfMemory) {
-    let place: Place = .{ address = meta.address(pointer), described = meta.address(meta.type_info(T)) };
+    let place := Place.{ address = meta.address(pointer), described = meta.address(meta.type_info(T)) };
     if let .some(index) := walker.visited.get(place) {
         walker.hasher.write_word(index);
         return;

@@ -180,7 +180,7 @@ pub const create_on := fn(source: *mut sources.Source, options: PlatformOptions)
     );
     world.time.start = options.start;
     let memory := &mut world.memory;
-    let first: HostSettings = .{
+    let first := HostSettings.{
         name = options.program,
         address = options.address,
         files = options.files,
@@ -214,7 +214,7 @@ pub const create_on := fn(source: *mut sources.Source, options: PlatformOptions)
     for script in options.scripts {
         refuses = refuses or script.fault == .allocation_fails;
     }
-    let refusal: allocation.Fault = .{ asks = .some(worlds.allocation_refused), state = .some(meta.any(world)) };
+    let refusal := allocation.Fault.{ asks = .some(worlds.allocation_refused), state = .some(meta.any(world)) };
     return .{
         files = own.files,
         network = wire.table_of(wires),

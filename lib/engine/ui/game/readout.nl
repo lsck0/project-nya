@@ -441,7 +441,7 @@ pub const Interface.callout := fn(
 
     // Before the content, so what stands inside covers it. The height is the one the last pass measured.
     let bounds := interface.panel_bounds();
-    let edge: Rect = .{
+    let edge := Rect.{
         x = bounds.x,
         y = bounds.y,
         width = math.max(interface.pixels(CALLOUT_EDGE), 1.0),
@@ -479,7 +479,7 @@ requires labels.count > 0
     for label in labels {
         widest = math.max(widest, interface.text_width(role, *label));
     }
-    let minimum: f32x2 = .{ math.ceil(widest) + padding * 2.0, interface.item_height() };
+    let minimum := f32x2.{ math.ceil(widest) + padding * 2.0, interface.item_height() };
 
     let mut has_changed := false;
     for index in 0 .. labels.count {

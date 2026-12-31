@@ -44,7 +44,7 @@ const FILE := "settings.ns";
 const VERSION: u32 = 1;
 
 /// The sections a field of a newer build is kept in, "" the document itself.
-const SECTIONS: String[_] = .{ "", "volumes", "graphics", "accessibility" };
+const SECTIONS := String[_].{ "", "volumes", "graphics", "accessibility" };
 
 pub const NAME_BYTES_MAX: u64 = 31;
 pub const LAYOUTS_MAX: u64 = 8;
@@ -201,7 +201,7 @@ const SETTINGS_WRITTEN: u64 = 3;
 const SETTINGS_WRITTEN_AT: u64 = 4;
 const SETTINGS_LAYOUTS: u64 = 5;
 const SETTINGS_FAULTS: u64 = 6;
-const SETTINGS: live.Kind = .{
+const SETTINGS := live.Kind.{
     name = "settings",
     numbers = .{
         .{ name = "changes unsaved" },
@@ -461,7 +461,7 @@ pub const layout_set := fn(name: String, content: String) -> Result(void, Layout
     if layouts.items.count >= LAYOUTS_MAX {
         return .error(.full);
     }
-    let mut layout: Layout = .{};
+    let mut layout := Layout.{};
     layout.name.set(name);
     layout.content.set(content);
     _ = layouts.push(layout)!;
@@ -583,7 +583,7 @@ const Found := struct {
 const document_read := fn(bytes: Slice(*u8), memory: *mut arena.Arena) -> Result(Found, serde.Error) {
     let now := &context.settings;
     // An action or a layout the file does not name is left as it is, so none stands here.
-    let held: Document = .{
+    let held := Document.{
         volumes = now.volumes,
         graphics = now.graphics,
         accessibility = now.accessibility,
@@ -617,7 +617,7 @@ const document_read := fn(bytes: Slice(*u8), memory: *mut arena.Arena) -> Result
         }
     }
     let document := &mended.value;
-    let mut values: Values = .{
+    let mut values := Values.{
         volumes = document.volumes,
         graphics = document.graphics,
         accessibility = document.accessibility,
@@ -889,7 +889,7 @@ const document_write := fn(memory: *mut arena.Arena) -> Result(String, saves.Err
             _ = layouts.push(*unplaced)!;
         }
     }
-    let document: Document = .{
+    let document := Document.{
         volumes = now.volumes,
         graphics = now.graphics,
         accessibility = now.accessibility,

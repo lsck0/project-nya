@@ -229,7 +229,7 @@ const effect_write := fn(connection: db.Connection, name: String, effect: *rules
         case .subject_forbidden(forbidden): {
             let table := orm.Table.bind(ForbiddenRow, connection);
             let subject := f"{forbidden.subject}";
-            let row: ForbiddenRow = .{
+            let row := ForbiddenRow.{
                 key = f"{prefix(name)}{subject}",
                 table_name = name,
                 subject,
@@ -243,7 +243,7 @@ const effect_write := fn(connection: db.Connection, name: String, effect: *rules
         };
         case .overwrite_set(set): {
             let resource := f"{set.resource}";
-            let mut row: OverwriteRow = .{
+            let mut row := OverwriteRow.{
                 key = "",
                 table_name = name,
                 resource,
@@ -271,7 +271,7 @@ const effect_write := fn(connection: db.Connection, name: String, effect: *rules
         case .owner_set(set): {
             let owners := orm.Table.bind(OwnerRow, connection);
             if let .some(owner) := &set.after {
-                let row: OwnerRow = .{ key = prefix(name), table_name = name, subject = f"{owner}" };
+                let row := OwnerRow.{ key = prefix(name), table_name = name, subject = f"{owner}" };
                 owners.seed(slice_of(&row))!;
             } else {
                 _ = owners.delete_where(orm.where(OwnerRow, .key, .equal, prefix(name)))!;
@@ -317,7 +317,7 @@ const membership_row := fn(name: String, membership: *rules.Membership) -> Membe
 };
 
 const entry_row := fn(name: String, entry: *rules.Entry) -> EntryRow {
-    let mut row: EntryRow = .{
+    let mut row := EntryRow.{
         key = f"{prefix(name)}{entry.number}",
         table_name = name,
         number = convert.exact(s64, entry.number),
@@ -452,7 +452,7 @@ const OverwriteRow.read := fn(row: *OverwriteRow) -> Result(rules.Row, error.Err
         case (.none, .some(subject)): { .subject(subject_read(subject)!) };
         case (.some(_), .some(_)), (.none, .none): { return .error(unreadable(row.key, "whom it is about")); };
     };
-    let overwrite: rules.Overwrite = .{ allow = set_read(row.allow, row.key)!, deny = set_read(row.deny, row.key)! };
+    let overwrite := rules.Overwrite.{ allow = set_read(row.allow, row.key)!, deny = set_read(row.deny, row.key)! };
     return .overwrite(.{ resource, target, overwrite });
 };
 

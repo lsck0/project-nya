@@ -78,7 +78,7 @@ pub const Reached.is_at := fn(reached: *Reached($Id), id: Id) -> b8 {
 
 const REACHED_COUNT: u64 = 0;
 /// What `context.live` shows of it, see `show`.
-pub const Reached.KIND: live.Kind = .{
+pub const Reached.KIND := live.Kind.{
     name = "checkpoints reached",
     numbers = .{ .{ name = "reached" } },
     states = .{ "none yet", "reached" },
@@ -315,7 +315,7 @@ pub const Starts.digest := fn(starts: *Starts($E)) -> u64 {
 
 const RECORDED: u64 = 0;
 /// What `context.live` shows of it, see `show`.
-pub const Starts.KIND: live.Kind = .{ name = "checkpoint starts", numbers = .{ .{ name = "entities recorded" } } };
+pub const Starts.KIND := live.Kind.{ name = "checkpoint starts", numbers = .{ .{ name = "entities recorded" } } };
 
 /// Writes the count into `object` for `context.live`. Whoever holds the starts opens the object with `Starts.KIND` and
 /// keeps it beside the starts, never inside them, calls this on its own thread after the last change of a frame and
@@ -394,7 +394,7 @@ pub const Starts.respawn := fn(
         };
     }
 
-    let mut back: Respawn(E) = .{};
+    let mut back := Respawn(E).{};
     // Counted before the next loop sets anything free, so the order of the slots changes nothing.
     for row in place.query(.{}) {
         let policy := policies[row.slot];
@@ -464,7 +464,7 @@ pub const Starts.respawn := fn(
     }
     // Once all stand, so a handle may name one further on. The records keep the handles in step, for the next respawn.
     if values.holds_handle(E, E) {
-        let renewal: Renewal(E) = .{ starts, made };
+        let renewal := Renewal(E).{ starts, made };
         for position in 0 .. records.count {
             let start := records[position].start;
             records[position].start = values.handles_replace(start, E, &renewal, renewed, start_lost(E));
@@ -561,7 +561,7 @@ pub const Autosave.written := fn(autosave: *mut Autosave, now: time.Instant) {
 
 const SINCE_SAVED: u64 = 0;
 /// What `context.live` shows of it, see `show`.
-pub const AUTOSAVE: live.Kind = .{
+pub const AUTOSAVE := live.Kind.{
     name = "autosave",
     numbers = .{ .{ name = "since the last save", unit = .nanoseconds, bound = .overwrites } },
     states = .{ "never saved", "waiting", "due" },

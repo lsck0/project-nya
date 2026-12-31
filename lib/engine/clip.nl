@@ -97,7 +97,7 @@ pub const Marks := list.Fixed(Mark, MARKS_MAX);
 pub const marks := fn($all: Slice(*Mark)) -> Marks
 requires all.count <= MARKS_MAX
 {
-    let mut held: Marks = .{};
+    let mut held := Marks.{};
     for mark in all {
         _ = held.push(*mark);
     }
@@ -232,7 +232,7 @@ const marks_push := fn(signals: *mut Signals, clip: *Clip, frame: u32) {
 /// Moves on by `seconds` and tells what happened on the way, in its order. A step that is negative or no number, as a
 /// script may give, moves nothing.
 pub const Animator.advance := fn(animator: *mut Animator, seconds: f32) -> Signals {
-    let mut signals: Signals = .{};
+    let mut signals := Signals.{};
     animator.advance_into(seconds, &mut signals);
     return signals;
 };
@@ -288,7 +288,7 @@ const ANIMATOR_PAUSED: u64 = 2;
 const ANIMATOR_FINISHED: u64 = 3;
 
 /// What `Animator.show` writes to.
-pub const Animator.KIND: live.Kind = .{
+pub const Animator.KIND := live.Kind.{
     name = "sprite animator",
     numbers = .{
         // In the sheet.
@@ -314,7 +314,7 @@ pub const Animator.show := fn(animator: *Animator, object: live.Object) {
         ANIMATOR_PLAYING
     };
     context.live.state_set(object, state);
-    let numbers: u64[4] = .{
+    let numbers := u64[4].{
         u64.(animator.frame().or(0)),
         animator.step,
         u64.(animator.loops),

@@ -76,7 +76,7 @@ const NUMBER_PORTS_DROPPED: u64 = 2;
 const NUMBER_ZOOM: u64 = 3;
 
 /// A canvas while it is on screen. The states are the gestures.
-const CANVAS: live.Kind = .{
+const CANVAS := live.Kind.{
     name = "ui node canvas",
     states = .{ "idle", "panning", "linking", "dragging" },
     numbers = .{
@@ -280,7 +280,7 @@ const metrics_of := fn(interface: *mut Interface($State, $presenter), graph: *Gr
 
     let rows := convert.round_nearest(f32, math.max(item.inputs.count, item.outputs.count));
     let corner := graph.to_screen(*item.position);
-    let title: Rect = .{ x = corner.x, y = corner.y, width = math.round(item.width * scale), height = title_height };
+    let title := Rect.{ x = corner.x, y = corner.y, width = math.round(item.width * scale), height = title_height };
     let mut bounds := title;
     bounds.height = title_height + rows * row + padding;
     return .{ bounds, title, row, marker, padding };
@@ -322,7 +322,7 @@ const Graph.press := fn(graph: *mut Graph, item: *Node, metrics: *Metrics, point
         graph.detached = .some(.{ node = item.key, index });
     } else if metrics.title.contains(point) {
         let taken := graph.to_graph(point);
-        let grip: f32x2 = .{ taken.x - item.position.x, taken.y - item.position.y };
+        let grip := f32x2.{ taken.x - item.position.x, taken.y - item.position.y };
         graph.memory.gesture = .dragging(.{ node = item.key, grip });
     }
 };
@@ -343,7 +343,7 @@ const node_input := fn(
         and given.is_pointer_down
         and let .some(pointer) := interface.state.pointer {
             let point := graph.to_graph(pointer);
-            let next: f32x2 = .{ point.x - drag.grip.x, point.y - drag.grip.y };
+            let next := f32x2.{ point.x - drag.grip.x, point.y - drag.grip.y };
             has_moved = next.x != item.position.x or next.y != item.position.y;
             *item.position = next;
         }
@@ -354,7 +354,7 @@ const node_input := fn(
     // Half of a port stands outside the box.
     let half := math.round(metrics.marker * 0.5);
     let bounds := metrics.bounds;
-    let reach: Rect = .{
+    let reach := Rect.{
         x = bounds.x - half,
         y = bounds.y - half,
         width = bounds.width + half * 2.0,
@@ -431,20 +431,20 @@ const ports_draw := fn(
         let left := if side == .input { port.far().x + gap } else { middle + gap * 0.5 };
         let right := if side == .input { middle - gap * 0.5 } else { port.x - gap };
         let align: ui.Align = if side == .input { .start } else { .end };
-        let bounds: Rect = .{ x = left, y, width = math.max(right - left, 0.0), height };
+        let bounds := Rect.{ x = left, y, width = math.max(right - left, 0.0), height };
         words_draw(interface, bounds, shown, names[index], style.text_dim, align);
     }
 };
 
 const node_draw := fn(interface: *mut Interface($State, $presenter), item: *Node, metrics: *Metrics) {
     let style := &interface.look().style;
-    let options: ui.Panel = .{};
+    let options := ui.Panel.{};
     interface.draw(.{ content = .panel(.{ options = &options, is_floating = true }), bounds = metrics.bounds });
 
     let title := metrics.title;
     interface.draw(.{ content = .rule, bounds = title, color = style.button.normal });
     if let .some(role) := role_fitting(interface, title.height) and item.title != "" {
-        let bounds: Rect = .{
+        let bounds := Rect.{
             x = title.x + metrics.padding,
             y = title.y,
             width = math.max(title.width - metrics.padding * 2.0, 0.0),
@@ -469,7 +469,7 @@ pub const Interface.node := fn(interface: *mut Interface($State, $presenter), gr
     for side in meta.values(Side) {
         let count := if *side == .input { item.inputs.count } else { item.outputs.count };
         for index in 0 .. count {
-            let anchor: Anchor = .{
+            let anchor := Anchor.{
                 port = .{ node = item.key, index },
                 side = *side,
                 at = metrics.anchor(*side, index),
@@ -498,7 +498,7 @@ const segment_draw := fn(
     color: Color,
 ) {
     let half := math.round(thickness * 0.5);
-    let bounds: Rect = .{
+    let bounds := Rect.{
         x = math.min(from.x, to.x) - half,
         y = math.min(from.y, to.y) - half,
         width = math.abs(to.x - from.x) + thickness,
@@ -517,7 +517,7 @@ const wire_draw := fn(interface: *mut Interface($State, $presenter), graph: *Gra
 
     // A link wholly outside of the canvas's clip draws nothing, however many bars it has.
     let reach := thickness + lead;
-    let reached: Rect = .{
+    let reached := Rect.{
         x = math.min(from.x, to.x) - reach,
         y = math.min(from.y, to.y) - reach,
         width = math.abs(to.x - from.x) + reach * 2.0,

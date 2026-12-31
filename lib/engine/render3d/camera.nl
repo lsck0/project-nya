@@ -86,7 +86,7 @@ pub const Camera.basis := fn(camera: *Camera) -> Basis {
 pub const Camera.view := fn(given: *Camera, size: f32x2) -> View {
     let camera := if given.is_placed() { *given } else { Camera.{} };
     let aspect := if size.x > 0.0 and size.y > 0.0 { size.x / size.y } else { 1.0 };
-    let depth: math.View = .{ aspect, near = camera.near, far = camera.far };
+    let depth := math.View.{ aspect, near = camera.near, far = camera.far };
     let projection := switch camera.lens {
         case .perspective(field_of_view): { math.perspective(field_of_view, depth) };
         case .orthographic(height): { math.orthographic_view(height, depth) };
@@ -136,7 +136,7 @@ pub const View.pixel_clamped := fn(view: *View, point: f32x3) -> f32x2 {
     }
     // Behind the eye the division flips the point through the centre, so it is pushed out along where it lies.
     let clip := view.clip(point);
-    let away: f32x2 = .{ clip.x, -clip.y };
+    let away := f32x2.{ clip.x, -clip.y };
     let reach := math.max(math.abs(away.x) / half.x, math.abs(away.y) / half.y);
     return if reach > 0.0 { half + away / reach } else { half };
 };

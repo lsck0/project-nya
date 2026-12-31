@@ -48,7 +48,7 @@ const MEMORY_IMAGE: u32 = 0x1000000;
 const PAGE_BYTES: u64 = 4096;
 const PATH_UNITS_MAX: u64 = 1024;
 
-pub const REGISTER_NAMES: Slice(*String) = .{
+pub const REGISTER_NAMES := Slice(*String).{
     "rax",
     "rcx",
     "rdx",
@@ -311,7 +311,7 @@ const optional_header := fn(image: u64) -> u64 {
 };
 
 const registers_read := fn(machine: u64) -> crashes.Registers {
-    let mut registers: crashes.Registers = .{};
+    let mut registers := crashes.Registers.{};
     for index in 0 .. REGISTER_NAMES.count {
         registers.values[index] = *raw.typed(u64, raw.at(machine + REGISTERS_OFFSET + index * 8));
     }
@@ -356,7 +356,7 @@ pub const threads_stop := fn(watches: *Watches) -> u64 {
     }
     defer close_handle(snapshot);
     let mut asked: u64 = 0;
-    let mut entry: ThreadEntry = .{};
+    let mut entry := ThreadEntry.{};
     let mut has_entry := thread_first(snapshot, &mut entry) != 0;
     while has_entry limit none {
         let mut is_wanted := entry.process == get_current_process_id() and entry.thread != get_current_thread_id();
@@ -368,7 +368,7 @@ pub const threads_stop := fn(watches: *Watches) -> u64 {
             // It stays suspended for good, and so does its handle.
             if handle != 0 and suspend_thread(handle) != u32.maximum {
                 asked += 1;
-                let mut machine: Machine = .{ flags = CONTEXT_REGISTERS };
+                let mut machine := Machine.{ flags = CONTEXT_REGISTERS };
                 let is_read := get_thread_context(handle, &mut machine) != 0;
                 crashes.stopped_keep(
                     entry.thread,
@@ -383,7 +383,7 @@ pub const threads_stop := fn(watches: *Watches) -> u64 {
 };
 
 pub const own_registers_read := fn() {
-    let mut machine: Machine = .{ flags = CONTEXT_REGISTERS };
+    let mut machine := Machine.{ flags = CONTEXT_REGISTERS };
     capture_context(&mut machine);
     crashes.stopped_keep(get_current_thread_id(), .some(registers_read(meta.address(&machine))));
 };
@@ -457,11 +457,11 @@ pub const file_create := fn(path: String, security: u64) -> ?u64 {
     if security == 0 {
         return .none;
     }
-    let mut wide: u16[PATH_UNITS_MAX] = .{};
+    let mut wide := u16[PATH_UNITS_MAX].{};
     if code.wide_write(path, wide[..]) is .none {
         return .none;
     }
-    let rules: SecurityAttributes = .{ descriptor = security };
+    let rules := SecurityAttributes.{ descriptor = security };
     let opened := create_file(&wide[0], GENERIC_WRITE, 0, &rules, CREATE_NEW, ATTRIBUTE_NORMAL, 0);
     return if opened == INVALID_HANDLE { .none } else { .some(opened) };
 };
@@ -495,7 +495,7 @@ pub const ERROR_OUTPUT: u64 = 1;
 pub const modules_read := fn(into: Slice(*mut crashes.Module), room: Slice(*mut u8)) -> u64 {
     let mut found: u64 = 0;
     let mut address: u64 = 0;
-    let mut region: Region = .{};
+    let mut region := Region.{};
     while virtual_query(address, &mut region, meta.size_of(Region)) != 0 limit none {
         address = region.start + region.bytes;
         if region.kind != MEMORY_IMAGE {
@@ -508,7 +508,7 @@ pub const modules_read := fn(into: Slice(*mut crashes.Module), room: Slice(*mut 
         if found == into.count {
             break;
         }
-        let mut name: MappedName = .{};
+        let mut name := MappedName.{};
         let bytes := meta.size_of(MappedName);
         let is_named := query_memory(get_current_process(), region.start, MAPPED_NAME, &mut name, bytes, .none) >= 0;
         let units := if is_named { u64.(name.bytes) / 2 } else { 0 };

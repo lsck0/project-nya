@@ -93,7 +93,7 @@ pub const Hit := struct(Entity: type, Damage: type) {
     outcome: Outcome;
 };
 
-const KIND: live.Kind = .{
+const KIND := live.Kind.{
     name = "projectiles",
     numbers = .{ .{ name = "flying" }, .{ name = "hits" }, .{ name = "hits not told of", bound = .overwrites } },
 };
@@ -351,7 +351,7 @@ requires values.is_plain_in_run(Projectile(Entity, Damage))
     for position in 0 .. pool.flying.slots.items.count {
         let state := pool.flying.slot_read(position);
         if state.use is .live {
-            let shot: handle.Handle(Projectile(Entity, Damage)) = .{
+            let shot := handle.Handle(Projectile(Entity, Damage)).{
                 generation = state.generation,
                 slot = convert.exact(u32, position),
             };
@@ -376,7 +376,7 @@ const Pool.sweep := fn(
         if length <= 0.0 {
             return true;
         }
-        let ray: Ray = .{ origin = projectile.position, translation, layers = projectile.layers };
+        let ray := Ray.{ origin = projectile.position, translation, layers = projectile.layers };
         let .some(met) := cast(ray) else {
             projectile.position += translation;
             return true;
@@ -434,7 +434,7 @@ const Pool.hit_tell := fn(
     velocity: f32x3,
     outcome: Outcome,
 ) {
-    let hit: Hit(Entity, Damage) = .{
+    let hit := Hit(Entity, Damage).{
         projectile = shot,
         owner = projectile.owner,
         met,

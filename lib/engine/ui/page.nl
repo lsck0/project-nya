@@ -95,7 +95,7 @@ pub const Page := struct {
     object: live.Object;
 };
 
-pub const PRESENTER: present.Presenter(Page) = .{ name = "page", look_build, look_use, measure, advance, fit, draw };
+pub const PRESENTER := present.Presenter(Page).{ name = "page", look_build, look_use, measure, advance, fit, draw };
 
 pub const Page.create := fn(
     options: document.Options = .{},
@@ -156,7 +156,7 @@ const Page.tokens := fn(page: *Page) -> html.Css {
     if page.has_look {
         return style_sheet.tokens_with(&page.looks[0], page.palette, page.follows_scheme);
     }
-    let plain: ui.Style = .{};
+    let plain := ui.Style.{};
     let look := present.look_scale(&plain, 1.0);
     return style_sheet.tokens(&look);
 };
@@ -925,7 +925,7 @@ const Page.chart_content := fn(
     let style := &page.looks[page.depth].style;
     let width := style_sheet.pixels(bounds.width);
     let height := style_sheet.pixels(bounds.height);
-    let ground: Rect = .{ width = math.truncate(bounds.width), height = math.truncate(bounds.height) };
+    let ground := Rect.{ width = math.truncate(bounds.width), height = math.truncate(bounds.height) };
     let frame := plot.frame;
 
     let mut lines := text.Buffer.create(context.temporary);

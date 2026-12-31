@@ -107,7 +107,7 @@ pub const Saved := fn(Key: type, Value: type) -> type {
 };
 
 pub const table_save := fn(table: *Keyed($Key, $Value)) -> Saved(Key, Value) {
-    let mut saved: Saved(Key, Value) = .{};
+    let mut saved := Saved(Key, Value).{};
     for (key, value) in table.walk() {
         *saved[key] = .some(*value);
     }
@@ -133,7 +133,7 @@ pub const Restoring.table := fn(
 
 /// Ends the report and logs it, `what` naming the thing restored.
 pub const Restoring.finish := fn(restoring: *mut Restoring, what: String) -> Restored {
-    let restored: Restored = .{ items = restoring.items.items };
+    let restored := Restored.{ items = restoring.items.items };
     log.info(
         "saved state was put back",
         .{

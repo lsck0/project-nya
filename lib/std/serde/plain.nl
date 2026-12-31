@@ -268,7 +268,7 @@ requires meta.require(is_plain(T, secrets), plain_help(T))
 {
     let mark := into.scope_begin();
     defer(.error) into.scope_end(mark);
-    let mut reading: Reading = .{ reader, into, left = memory_max };
+    let mut reading := Reading.{ reader, into, left = memory_max };
     return .value(value_read(T, &mut reading)!);
 };
 

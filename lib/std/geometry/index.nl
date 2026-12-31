@@ -27,7 +27,7 @@ pub const tile := scope "std/geometry/tile";
 pub const golden_ratio := 1.61803398874989484820458683436563811772030917980576;
 
 /// The direction given where there is no other.
-const UP: f32x3 = .{ 0.0, 1.0, 0.0 };
+const UP := f32x3.{ 0.0, 1.0, 0.0 };
 
 // BOX
 
@@ -46,7 +46,7 @@ pub const Box.from_center := fn(center: $V, half_size: V) -> Box(V) {
 
 /// The smallest box around all of them but those with a NaN, the empty one for none.
 pub const Box.from_points := fn(points: Slice(*$V)) -> Box(V) {
-    let mut bounds: Box(V) = .{};
+    let mut bounds := Box(V).{};
     for point in points {
         bounds = bounds.hull(Box(V).{ low = *point, high = *point });
     }
@@ -158,7 +158,7 @@ pub const Box.distance := fn(box: Box($V), other: Box(V)) -> V.Lane {
 /// `amount` more at both ends of each axis, or less where it is negative, which may leave the empty box. An empty one
 /// stays empty.
 pub const Box.expanded := fn(box: Box($V), amount: V) -> Box(V) {
-    let grown: Box(V) = .{ low = box.low - amount, high = box.high + amount };
+    let grown := Box(V).{ low = box.low - amount, high = box.high + amount };
     // Never the inverted box itself, which a later `expanded` would turn into one that holds something.
     return if box.is_empty() or grown.is_empty() { .{} } else { grown };
 };
@@ -327,7 +327,7 @@ pub const Ray.entry := fn(ray: Ray($V), sphere: Sphere(V), within: V.Lane = V.La
 // ICOSAHEDRON
 
 /// The corners of the regular icosahedron, on three golden rectangles, each sqrt(1 + golden_ratio^2) from the centre.
-pub const ICOSAHEDRON_CORNERS: f32x3[12] = .{
+pub const ICOSAHEDRON_CORNERS := f32x3[12].{
     .{ -1, golden_ratio, 0 },
     .{ 1, golden_ratio, 0 },
     .{ -1, -golden_ratio, 0 },
@@ -343,7 +343,7 @@ pub const ICOSAHEDRON_CORNERS: f32x3[12] = .{
 };
 
 /// Three corners each, counter-clockwise from outside.
-pub const ICOSAHEDRON_FACES: u32[20][3] = .{
+pub const ICOSAHEDRON_FACES := u32[20][3].{
     .{ 0, 11, 5 },
     .{ 0, 5, 1 },
     .{ 0, 1, 7 },

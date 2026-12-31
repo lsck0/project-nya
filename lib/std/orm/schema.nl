@@ -28,7 +28,7 @@ const KNOWN: Slice(*checker.Known) = known_all();
 pub const TABLES: Slice(*model.Table) = tables_all();
 
 /// Fields of a `Store` that are no table.
-const RESERVED: Slice(*String) = .{ "connection", "object" };
+const RESERVED := Slice(*String).{ "connection", "object" };
 
 const known_all := fn() -> Slice(*checker.Known) {
     let mut known := list.DynamicArray(checker.Known).create(meta.arena());
@@ -222,7 +222,7 @@ const hole_bound := fn(T: type, value: queries.Secret($V), $is_secret: b8) -> qu
 
 // The store.
 
-const STORE: live.Kind = .{
+const STORE := live.Kind.{
     name = "store",
     numbers = .{ .{ name = "rows read" }, .{ name = "rows written" }, .{ name = "statements" } },
 };

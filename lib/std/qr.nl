@@ -26,7 +26,7 @@ const BLOCK_CORRECTION_MAX := 30;
 const ALIGNMENTS_MAX := 7;
 
 const MODE_BYTE: u32 = 0x4;
-const PADDING: u8[2] = .{ 0xEC, 0x11 };
+const PADDING := u8[2].{ 0xEC, 0x11 };
 
 // The generator polynomials of GF(256) and of the format and the version code.
 const FIELD_POLYNOMIAL: u32 = 0x11D;
@@ -50,7 +50,7 @@ pub const Correction := enum u8 {
 
 // The correction codewords of one block and the number of blocks, by correction, then for versions 1 to 20 and 21 to
 // 40.
-const BLOCK_CORRECTION: u8[4][2][20] = .{
+const BLOCK_CORRECTION := u8[4][2][20].{
     .{
         .{ 7, 10, 15, 20, 26, 18, 20, 24, 30, 18, 20, 24, 26, 30, 22, 24, 28, 30, 28, 28 },
         .{ 28, 28, 30, 30, 26, 28, 30, 30, 30, 30, 30, 30, 30, 30, 30, 30, 30, 30, 30, 30 },
@@ -69,7 +69,7 @@ const BLOCK_CORRECTION: u8[4][2][20] = .{
     },
 };
 
-const BLOCK_COUNT: u8[4][2][20] = .{
+const BLOCK_COUNT := u8[4][2][20].{
     .{
         .{ 1, 1, 1, 1, 1, 2, 2, 2, 2, 4, 4, 4, 4, 4, 6, 6, 6, 6, 7, 8 },
         .{ 8, 9, 9, 10, 12, 12, 12, 13, 14, 15, 16, 17, 18, 19, 19, 20, 21, 22, 24, 25 },
@@ -185,8 +185,8 @@ const FIELD := field_tables_make();
 
 /// Compile time: the tables of GF(256) under `FIELD_POLYNOMIAL`.
 const field_tables_make := fn() -> FieldTables {
-    let mut exponent: u8[510] = .{};
-    let mut logarithm: u8[256] = .{};
+    let mut exponent := u8[510].{};
+    let mut logarithm := u8[256].{};
     let mut power: u32 = 1;
     for index in u64.(0) .. 255 {
         let slot: u64 = power;
@@ -269,7 +269,7 @@ const message_fill := fn(message: Slice(*mut u8), data: Slice(*u8), version: u32
 /// then each block's correction the same way. The first blocks are one codeword shorter than the rest.
 const codewords_fill := fn(codewords: Slice(*mut u8), data: Slice(*u8), version: u32, correction: Correction) {
     let data_count: u64 = data_codewords(version, correction);
-    let mut message: u8[CODEWORDS_MAX] = .{};
+    let mut message := u8[CODEWORDS_MAX].{};
     message_fill(message[..data_count], data, version);
 
     let block_count: u64 = table_read(&BLOCK_COUNT, version, correction);
@@ -277,10 +277,10 @@ const codewords_fill := fn(codewords: Slice(*mut u8), data: Slice(*u8), version:
     let short_blocks := block_count - codewords.count % block_count;
     let short_count := codewords.count / block_count - correction_count;
 
-    let mut generator: u8[BLOCK_CORRECTION_MAX] = .{};
+    let mut generator := u8[BLOCK_CORRECTION_MAX].{};
     generator_fill(generator[..correction_count]);
 
-    let mut remainder: u8[BLOCK_CORRECTION_MAX] = .{};
+    let mut remainder := u8[BLOCK_CORRECTION_MAX].{};
     let mut start: u64 = 0;
     for index in 0 .. block_count {
         let is_long := index >= short_blocks;
@@ -405,7 +405,7 @@ const Canvas.patterns_fix := fn(canvas: *mut Canvas, version: u32, correction: C
     if version >= 2 {
         let count := version / 7 + 2;
         let step := (version * 8 + count * 3 + 5) / (count * 4 - 4) * 2;
-        let mut centers: u32[ALIGNMENTS_MAX] = .{};
+        let mut centers := u32[ALIGNMENTS_MAX].{};
         centers[0] = 6;
         for index in 1 .. count {
             centers[index] = size - 7 - (count - 1 - index) * step;
@@ -510,7 +510,7 @@ const RunHistory.finders := fn(history: *RunHistory) -> u32 {
 const Canvas.line_penalty := fn(canvas: *Canvas, line: u32, is_row: b8) -> u32 {
     let size := canvas.size;
     let mut penalty: u32 = 0;
-    let mut history: RunHistory = .{ size };
+    let mut history := RunHistory.{ size };
     let mut run_is_dark: b8 = false;
     let mut run: u32 = 0;
     for along in 0 .. size {
@@ -574,11 +574,11 @@ const Canvas.penalty := fn(canvas: *Canvas) -> u32 {
 };
 
 const build := fn(data: Slice(*u8), version: u32, correction: Correction) -> Code {
-    let mut codewords: u8[CODEWORDS_MAX] = .{};
+    let mut codewords := u8[CODEWORDS_MAX].{};
     let codeword_count := raw_codewords(version);
     codewords_fill(codewords[..codeword_count], data, version, correction);
 
-    let mut canvas: Canvas = .{ size = 17 + 4 * version };
+    let mut canvas := Canvas.{ size = 17 + 4 * version };
     canvas.patterns_fix(version, correction);
     canvas.codewords_draw(codewords[..codeword_count]);
 

@@ -28,7 +28,7 @@ pub const Keyed := struct(Key: type, Value: type) {
 
 /// A table filled by one function, a constant where the call is one.
 pub const Keyed.from := fn(Key: type, Value: type, $value_of: fn(key: Key) -> Value) -> Keyed(Key, Value) {
-    let mut table: Keyed(Key, Value) = .{};
+    let mut table := Keyed(Key, Value).{};
     for position in 0 .. table.values.count {
         table.values[position] = value_of(meta.values(Key)[position]);
     }

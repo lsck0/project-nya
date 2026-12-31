@@ -51,7 +51,7 @@ const credential_release: fn(credential: *mut Credential);
 /// Windows looks a target up without regard to case, so every byte but a small letter, a digit and `-._` is written as
 /// `%` and two digits, and two names that differ in case stay two.
 const target_of := fn(key: keyring.Key) -> u8[TARGET_BYTES] {
-    let mut target: u8[TARGET_BYTES] = .{};
+    let mut target := u8[TARGET_BYTES].{};
     let mut count := processor.text_write(f"nya:{key.service.count}:".bytes(), target[..]);
     count += name_write(key.service, target[count..]);
     target[count] = ':';
@@ -87,12 +87,12 @@ pub const probe := fn(_: *mut platform.Table) -> b8 {
 
 pub const add := fn(_: *mut platform.Table, key: keyring.Key, secret: String) -> Result(void, platform.Failure) {
     let target := target_of(key);
-    let mut user: u8[NAME_BYTES] = .{};
+    let mut user := u8[NAME_BYTES].{};
     processor.text_write(key.account.bytes(), user[..]);
-    let mut bytes: u8[keyring.SECRET_BYTES_MAX] = .{};
+    let mut bytes := u8[keyring.SECRET_BYTES_MAX].{};
     defer secrets.wipe(bytes[..]);
     let count := processor.text_write(secret.bytes(), bytes[..]);
-    let credential: Credential = .{
+    let credential := Credential.{
         target = &target[0],
         secret_bytes = convert.exact(u32, count),
         secret = .some(&mut bytes[0]),
@@ -120,7 +120,7 @@ pub const read := fn(_: *mut platform.Table, key: keyring.Key, into: Slice(*mut 
     let .some(secret) := credential.secret else {
         return .value(.some(0));
     };
-    let bytes: Slice(*mut u8) = .{ start = secret, count = credential.secret_bytes };
+    let bytes := Slice(*mut u8).{ start = secret, count = credential.secret_bytes };
     defer secrets.wipe(bytes);
     if bytes.count <= into.count {
         processor.text_write(bytes, into);

@@ -100,7 +100,7 @@ pub const Surface := struct {
 };
 
 /// A plain dull thud, for what nobody described.
-pub const PLAIN: Surface = .{
+pub const PLAIN := Surface.{
     name = "plain",
     footstep = .{
         length_s = 0.18,
@@ -128,7 +128,7 @@ pub const PLAIN: Surface = .{
     },
 };
 
-pub const GLASS: Surface = .{
+pub const GLASS := Surface.{
     name = "glass",
     footstep = .{
         length_s = 0.12,
@@ -159,7 +159,7 @@ pub const GLASS: Surface = .{
     },
 };
 
-pub const GRASS: Surface = .{
+pub const GRASS := Surface.{
     name = "grass",
     footstep = .{
         length_s = 0.22,
@@ -185,7 +185,7 @@ pub const GRASS: Surface = .{
     },
 };
 
-pub const EARTH: Surface = .{
+pub const EARTH := Surface.{
     name = "earth",
     footstep = .{
         length_s = 0.2,
@@ -213,7 +213,7 @@ pub const EARTH: Surface = .{
     },
 };
 
-pub const SAND: Surface = .{
+pub const SAND := Surface.{
     name = "sand",
     footstep = .{
         length_s = 0.26,
@@ -239,7 +239,7 @@ pub const SAND: Surface = .{
 };
 
 /// A crunch: two close bursts as the crust breaks and packs. What a surface under enough snow sounds like.
-pub const SNOW: Surface = .{
+pub const SNOW := Surface.{
     name = "snow",
     footstep = .{
         length_s = 0.3,
@@ -268,7 +268,7 @@ pub const SNOW: Surface = .{
     },
 };
 
-pub const STONE: Surface = .{
+pub const STONE := Surface.{
     name = "stone",
     footstep = .{
         length_s = 0.16,
@@ -301,7 +301,7 @@ pub const STONE: Surface = .{
 };
 
 /// A splash: wide noise that closes as it falls back, over a small falling bloop. What standing water sounds like.
-pub const WATER: Surface = .{
+pub const WATER := Surface.{
     name = "water",
     footstep = .{
         length_s = 0.5,
@@ -331,7 +331,7 @@ pub const WATER: Surface = .{
     },
 };
 
-pub const WOOD: Surface = .{
+pub const WOOD := Surface.{
     name = "wood",
     footstep = .{
         length_s = 0.2,
@@ -394,8 +394,8 @@ pub const Surface.bake := fn(
     let mut generator := random.create(.{ seed = hash.fnv1a(surface.name.bytes()), name = "surface" });
     let step: synth.Patch = .sound(surface.footstep);
     let footstep := step.render(&master, "footstep", &mut generator, memory)!;
-    let mut impacts: synth.Pcm[STRIKES] = .{};
-    let mut energies: f64[STRIKES] = .{};
+    let mut impacts := synth.Pcm[STRIKES].{};
+    let mut energies := f64[STRIKES].{};
     for strike in 0 .. STRIKES {
         let patch: synth.Patch = .sound(surface.impact.struck(&master, strike_hardness(strike)));
         impacts[strike] = patch.render(&master, "impact", &mut generator, memory)!;
@@ -404,7 +404,7 @@ pub const Surface.bake := fn(
         }
     }
     // From the heaviest down, each lighter one with at most the energy of the one above it as it is played.
-    let mut impact_gains: f32[STRIKES] = .{ 1.0, 1.0, 1.0 };
+    let mut impact_gains := f32[STRIKES].{ 1.0, 1.0, 1.0 };
     for step_down in 1 .. STRIKES {
         let strike := STRIKES - 1 - step_down;
         let gain: f64 = impact_gains[strike + 1];
@@ -572,8 +572,8 @@ pub const Movement.slide := fn(movement: *Movement) -> Slide {
     if movement.ground is .none or not is_sound {
         return .{};
     }
-    let travel: f32x3 = .{ movement.velocity.x, 0.0, movement.velocity.z };
-    let turned: f32x3 = .{
+    let travel := f32x3.{ movement.velocity.x, 0.0, movement.velocity.z };
+    let turned := f32x3.{
         movement.angular_velocity.z * movement.radius,
         0.0,
         -movement.angular_velocity.x * movement.radius,
@@ -596,9 +596,9 @@ const Sliding := struct {
     roll: audio.Loop = SLIDE;
 };
 
-const SLIDE: audio.Loop = .{ options = .{ is_loop = true, radius = .some(CONTACT_RADIUS) }, fade = SLIDE_FADE };
+const SLIDE := audio.Loop.{ options = .{ is_loop = true, radius = .some(CONTACT_RADIUS) }, fade = SLIDE_FADE };
 
-const SURFACES: live.Kind = .{
+const SURFACES := live.Kind.{
     name = "surfaces",
     numbers = .{
         .{ name = "steps" },
@@ -705,7 +705,7 @@ const Surfaces.layer_play := fn(
     pitch: f32,
     caption: String,
 ) -> audio.Voice {
-    let mut options: audio.Options = .{
+    let mut options := audio.Options.{
         gain,
         pitch,
         place,
@@ -760,8 +760,8 @@ const Surfaces.ringing_find := fn(surfaces: *mut Surfaces, gain: f32) -> ?u64 {
 
 /// Plays the hardest `IMPACTS_MAX` of the hits, both bodies of each, and returns how many it played.
 pub const Surfaces.impacts_play := fn(surfaces: *mut Surfaces, hits: Slice(*Hit)) -> u32 {
-    let mut chosen: u64[IMPACTS_MAX] = .{};
-    let mut energies: f32[IMPACTS_MAX] = .{};
+    let mut chosen := u64[IMPACTS_MAX].{};
+    let mut energies := f32[IMPACTS_MAX].{};
     let mut count: u64 = 0;
     for index in 0 .. hits.count {
         let energy := if hits[index].speed >= IMPACT_SPEED_MIN { hits[index].energy() } else { 0.0 };
@@ -809,7 +809,7 @@ pub const Surfaces.update := fn(surfaces: *mut Surfaces, movements: Slice(*Movem
         ringing.age += seconds;
         ringing_count += if context.audio.voice_is_playing(ringing.voice) { 1 } else { 0 };
     }
-    let mut is_seen: b8[SLIDES_MAX] = .{};
+    let mut is_seen := b8[SLIDES_MAX].{};
     let is_present := surfaces.slides_present(movements);
     let heard := surfaces.weather.heard();
     for movement in movements {
@@ -847,7 +847,7 @@ pub const Surfaces.update := fn(surfaces: *mut Surfaces, movements: Slice(*Movem
 
 /// Which slides hold the key of one of `movements`, found in one pass over them.
 const Surfaces.slides_present := fn(surfaces: *Surfaces, movements: Slice(*Movement)) -> b8[SLIDES_MAX] {
-    let mut is_present: b8[SLIDES_MAX] = .{};
+    let mut is_present := b8[SLIDES_MAX].{};
     for movement in movements {
         for index in 0 .. SLIDES_MAX {
             let .some(held) := surfaces.slides[index].key else {
@@ -973,7 +973,7 @@ pub const Feet.advance := fn(feet: *mut Feet, position: f32x3, is_grounded: b8) 
 };
 
 /// How feet are listed in `context.live`.
-pub const Feet.KIND: live.Kind = .{
+pub const Feet.KIND := live.Kind.{
     name = "feet",
     numbers = .{ .{ name = "way to the next step in thousandths", bound = .overwrites } },
     states = .{ "not placed", "on the ground", "in the air" },

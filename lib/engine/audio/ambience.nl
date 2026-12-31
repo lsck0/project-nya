@@ -210,7 +210,7 @@ const Moment.wind_speed := fn(moment: *Moment, position: f32x3) -> f32 {
 };
 
 pub const Config.levels := fn(config: *Config, switches: Switches, moment: *Moment, sources: Slice(*Source)) -> Levels {
-    let mut levels: Levels = .{ wind_speed = moment.wind_speed(moment.listener) };
+    let mut levels := Levels.{ wind_speed = moment.wind_speed(moment.listener) };
     let cover := math.clamp(moment.cover, 0.0 ..= 1.0);
     if switches.has_rain {
         let rain := math.clamp(moment.rain, 0.0 ..= 1.0);
@@ -226,7 +226,7 @@ pub const Config.levels := fn(config: *Config, switches: Switches, moment: *Mome
 
     if switches.has_wind and let .some(air) := moment.air {
         let wind := air.wind;
-        let ways: f32x3[WIND_PLACES] = .{ -wind.direction, wind.direction, -wind.across, wind.across };
+        let ways := f32x3[WIND_PLACES].{ -wind.direction, wind.direction, -wind.across, wind.across };
         for index in 0 .. WIND_PLACES {
             let position := moment.listener + ways[index] * config.wind_distance;
             let blown := math.clamp(moment.wind_speed(position) / config.wind_speed_full, 0.0 ..= 1.0);
@@ -368,7 +368,7 @@ pub const Birds.next := fn(
     );
 };
 
-const AMBIENCE: live.Kind = .{
+const AMBIENCE := live.Kind.{
     name = "ambience",
     numbers = .{ .{ name = "shores", bound = .refuses }, .{ name = "calls" } },
 };
@@ -413,7 +413,7 @@ pub const Ambience.create := fn(
     let object := context.live.open(&AMBIENCE, "ambience", site);
     defer(.error) context.live.close(object);
     context.live.capacity_set(object, NUMBER_SHORES, SHORES_MAX);
-    let mut made: Ambience = .{ config, switches = config.switches, birds = .{ seed }, object };
+    let mut made := Ambience.{ config, switches = config.switches, birds = .{ seed }, object };
     defer(.error) made.sounds_remove();
     let mut memory := arena.Arena.create(.{ name = "audio.ambience", capacity_bytes = SAMPLES_BYTES })!;
     // The mixer copies what it holds.
@@ -451,7 +451,7 @@ const Ambience.sound_make := fn(
     memory: *mut arena.Arena,
     site: meta.Location,
 ) -> Result(?audio.Sound, Error) {
-    let master: synth.Master = .{};
+    let master := synth.Master.{};
     let pcm := switch patch.render(&master, name, generator, memory) {
         case .value(rendered): { rendered };
         case .error(failure): { return .error(.synth(failure)); };

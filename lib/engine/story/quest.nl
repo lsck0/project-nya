@@ -222,7 +222,7 @@ const Reach := struct(Quest: type) {
 /// Whether every quest and stage may finish when the game's own checks may all hold. What waits only on what waits on
 /// it never does.
 const Book.reach_check := fn(book: *Book($Quest, $T)) -> Result(void, BookProblem(Quest)) {
-    let mut reach: Reach(Quest) = .{};
+    let mut reach := Reach(Quest).{};
     // Each pass finds one more or is the last.
     loop limit iterations meta.values(Quest).count * (STAGES_MAX + 1) + 1 {
         let mut is_moved := false;
@@ -444,7 +444,7 @@ const FAILED: u64 = 3;
 const ABANDONED: u64 = 4;
 const STAGES_OPEN: u64 = 5;
 
-pub const Progress.KIND: live.Kind = .{
+pub const Progress.KIND := live.Kind.{
     name = "story quests",
     numbers = .{
         .{ name = "inactive" },
@@ -773,7 +773,7 @@ const stages_take := fn(progress: *mut QuestProgress, definition: *Definition($Q
 /// The stage with this id, one never reached where there is none. A damaged save may have it twice, and then it gave if
 /// any of them did.
 const QuestProgress.stage_known := fn(progress: *QuestProgress, id: u64) -> StageProgress {
-    let mut known: StageProgress = .{};
+    let mut known := StageProgress.{};
     for one in progress.stages[..] {
         if one.id == id {
             known = .{
@@ -1023,7 +1023,7 @@ pub const Book.restore := fn(
     memory: *mut arena.Arena,
     saved: *Saved(Quest, QuestProgress),
 ) -> Result(struct { progress: Progress(Quest); restored: Restored; }, arena.OutOfMemory) {
-    let mut progress: Progress(Quest) = .{};
+    let mut progress := Progress(Quest).{};
     let mut restoring := Restoring.create(memory);
     restoring.table("quest", &mut progress.quests, saved)!;
     for definition in book.quests {
@@ -1142,7 +1142,7 @@ pub const Outline.(_[_]) := fn(outline: *Outline($Quest), quest: Quest) -> *Ques
 
 /// Of a progress that `Book.update` has brought up to its book.
 const Progress.outline := fn(progress: *Progress($Quest)) -> Outline(Quest) {
-    let mut outline: Outline(Quest) = .{};
+    let mut outline := Outline(Quest).{};
     for (quest, kept) in outline.quests.walk() {
         let one := progress[quest];
         kept.state = one.state;
@@ -1158,7 +1158,7 @@ const Progress.outline := fn(progress: *Progress($Quest)) -> Outline(Quest) {
 };
 
 const Book.progress_of := fn(book: *Book($Quest, $T), outline: *Outline(Quest)) -> Progress(Quest) {
-    let mut progress: Progress(Quest) = .{};
+    let mut progress := Progress(Quest).{};
     for definition in book.quests {
         let one := progress[definition.quest];
         let kept := outline[definition.quest];
@@ -1298,8 +1298,8 @@ pub const Book.explore := fn(
 requires T: Hashable + Equatable
 {
     let mut changes := list.DynamicArray(QuestChange(Quest)).create(memory);
-    let mut seen: QuestsSeen(Quest) = .{};
-    let mut start: Situation(Quest, T) = .{ progress = .{}, tale };
+    let mut seen := QuestsSeen(Quest).{};
+    let mut start := Situation(Quest, T).{ progress = .{}, tale };
     let begun := start.update(book, &mut changes);
     seen.note(book, begun, changes.items)!;
 

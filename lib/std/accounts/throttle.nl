@@ -71,7 +71,7 @@ const NAMES: u64 = 0;
 const ADMITTED: u64 = 1;
 const TURNED_AWAY: u64 = 2;
 const EVICTED: u64 = 3;
-const THROTTLE: live.Kind = .{
+const THROTTLE := live.Kind.{
     name = "throttle",
     numbers = .{
         .{ name = "names", bound = .evicts },
@@ -123,7 +123,7 @@ pub const Throttle.destroy := fn(throttle: *mut Throttle) {
 pub const Throttle.admit := fn(throttle: *Throttle, space: Space, name: String) -> Result(void, Refused) {
     let key := throttle.key_of(space, name);
     let now := context.clock.monotonic();
-    let mut wait: time.Duration = .{};
+    let mut wait := time.Duration.{};
     throttle.entries.locked(
         fn[throttle, space, key, now, mut wait](entries) {
             let entry := throttle.entry_of(throttle.of_space(*entries, space), &key, now);
@@ -215,7 +215,7 @@ const Throttle.entry_of := fn(
 };
 
 const Throttle.wait_after := fn(throttle: *Throttle, attempts: u32) -> time.Duration {
-    let mut wait: time.Duration = .{};
+    let mut wait := time.Duration.{};
     let doublings := attempts - math.min(attempts, throttle.options.free);
     for step in 0 .. math.min(doublings, 63) {
         if wait >= throttle.options.longest_wait {
@@ -231,7 +231,7 @@ const Throttle.wait_after := fn(throttle: *Throttle, attempts: u32) -> time.Dura
 
 const Throttle.key_of := fn(throttle: *Throttle, space: Space, name: String) -> u8[KEY_BYTES] {
     // Its length is no secret and names past the longest one an account can have name nobody, so the first bytes do.
-    let mut message: u8[1 + NAME_BYTES_MAX] = .{};
+    let mut message := u8[1 + NAME_BYTES_MAX].{};
     message[0] = meta.enum_value(space);
     let count := math.min(name.count, NAME_BYTES_MAX);
     for index in 0 .. count {

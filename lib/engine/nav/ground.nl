@@ -19,7 +19,7 @@ const .{ Cell, Content, Contents, Grid } := grids;
 const NEAREST_REACH: s32 = 3;
 
 /// A half cell each way, from a cell's corner to its middle.
-const CELL_HALF: f32x2 = .{ 0.5, 0.5 };
+const CELL_HALF := f32x2.{ 0.5, 0.5 };
 
 /// How many turns past a hidden cell the string still tries before it bends.
 const TURNS_AHEAD: u64 = 4;
@@ -33,7 +33,7 @@ const PATHS: u64 = 0;
 const REFUSED: u64 = 1;
 const ISLANDS: u64 = 2;
 const WALKABLE: u64 = 3;
-const GROUND: live.Kind = .{
+const GROUND := live.Kind.{
     name = "nav ground",
     numbers = .{ .{ name = "paths" }, .{ name = "refused" }, .{ name = "islands" }, .{ name = "walkable cells" } },
     links = .{ "grid" },
@@ -173,7 +173,7 @@ pub const Ground.read := fn(
 ) -> ReadReport {
     @trace("nav.ground.read") {
         let grid := &mut ground.grid;
-        let mut report: ReadReport = .{};
+        let mut report := ReadReport.{};
         let level_min := math.cos(options.slope_max);
         let step_max := options.step_max.or(ground.cell_size * math.tan(options.slope_max));
         for index in 0 .. ground.floors.count {
@@ -248,7 +248,7 @@ const floors_hash := fn(floors: Slice(*Floor)) -> u64 {
     return hasher.finish();
 };
 
-const SIDES: Cell[4] = .{ .{ x = 1, y = 0 }, .{ x = -1, y = 0 }, .{ x = 0, y = 1 }, .{ x = 0, y = -1 } };
+const SIDES := Cell[4].{ .{ x = 1, y = 0 }, .{ x = -1, y = 0 }, .{ x = 0, y = 1 }, .{ x = 0, y = -1 } };
 
 const beside := fn(cell: Cell, x: s32, y: s32) -> Cell {
     return .{ x = cell.x + x, y = cell.y + y };
@@ -351,7 +351,7 @@ pub const Ground.middle := fn(ground: *Ground, cell: Cell) -> f32x3 {
 };
 
 const Ground.cells_from_origin := fn(ground: *Ground, point: f32x3) -> f32x2 {
-    let across: f32x2 = .{ point.x, point.z };
+    let across := f32x2.{ point.x, point.z };
     return (across - ground.origin) / ground.cell_size;
 };
 
@@ -376,7 +376,7 @@ requires low.x <= high.x and low.y <= high.y
     let mut is_changed := false;
     for y in y_first ..= y_last {
         for x in x_first ..= x_last {
-            let cell: Cell = .{ x, y };
+            let cell := Cell.{ x, y };
             if cost != grids.BLOCKED and not ground.floors[ground.index_of(cell)].is_walkable {
                 continue;
             }
@@ -605,7 +605,7 @@ const Ground.open_near := fn(ground: *Ground, point: f32x3) -> ?Cell {
     let mut distance_least := f32.maximum;
     for y in -NEAREST_REACH ..= NEAREST_REACH {
         for x in -NEAREST_REACH ..= NEAREST_REACH {
-            let candidate: Cell = .{ x = math.add_saturate(cell.x, x), y = math.add_saturate(cell.y, y) };
+            let candidate := Cell.{ x = math.add_saturate(cell.x, x), y = math.add_saturate(cell.y, y) };
             let offset := candidate.middle() - at;
             let distance := math.dot(offset, offset);
             if ground.grid.is_open(candidate) and distance < distance_least {
@@ -626,11 +626,11 @@ const Ground.island_nearest := fn(ground: *Ground, island: u32, point: f32x3) ->
     let width := convert.exact(s32, ground.grid.width);
     let height := convert.exact(s32, ground.grid.height);
     let under := grids.cell_at(at);
-    let centre: Cell = .{
+    let centre := Cell.{
         x = math.min(math.max(under.x, 0), width - 1),
         y = math.min(math.max(under.y, 0), height - 1),
     };
-    let mut nearest: Nearest = .{ island, at };
+    let mut nearest := Nearest.{ island, at };
     for ring in 0 .. math.max(width, height) {
         let gap := convert.exact(f32, ring) - 1.0;
         if nearest.index is .some(_) and gap > 0 and gap * gap > nearest.distance {
@@ -702,7 +702,7 @@ const Ground.string_pull := fn(
     let last := cells.count - 1;
     let is_start_exact := ground.cell_under(from) == cells[0];
     let is_goal_exact := ground.cell_under(to) == cells[last];
-    let string: Laid = .{
+    let string := Laid.{
         cells,
         goal = if is_goal_exact { ground.cells_from_origin(to) } else { cells[last].middle() },
     };

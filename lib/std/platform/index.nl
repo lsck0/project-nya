@@ -373,7 +373,7 @@ const fact_read := fn(
     memory: *mut arena.Arena,
     site: meta.Location,
 ) -> Result(String, arena.OutOfMemory) {
-    let mut bytes: u8[FACT_BYTES_MAX] = .{};
+    let mut bytes := u8[FACT_BYTES_MAX].{};
     let count := context.platform.fact(fact, bytes[..]).or(0);
     // Firmware pads a processor's name with spaces, on either side.
     let found := text.trim(text.from_utf8(bytes[..count]).or(""));

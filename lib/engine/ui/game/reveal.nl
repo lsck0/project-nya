@@ -110,7 +110,7 @@ pub const Reveal.parse := fn(
     memory: *mut arena.Arena = context.allocator,
     site: meta.Location = meta.caller(),
 ) -> Result(Reveal, ParseError) {
-    let mut parser: Parser = .{
+    let mut parser := Parser.{
         markup,
         content = text.Buffer.create(memory, site),
         runs = list.DynamicArray.create(memory, site),

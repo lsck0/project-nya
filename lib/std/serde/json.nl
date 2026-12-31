@@ -83,7 +83,7 @@ pub const json_parse := fn(
 ) -> Result(T, Error)
 requires T: Serializable and has_json_keys(T)
 {
-    let input: Input = .{
+    let input := Input.{
         memory,
         bytes,
         source = options.source,
@@ -93,7 +93,7 @@ requires T: Serializable and has_json_keys(T)
         skipped = options.skipped,
         skipped_more = options.skipped_more,
     };
-    let mut reader: JsonReader = .{
+    let mut reader := JsonReader.{
         input,
         escapes = if options.surrogates == .replace { .json_replacing } else { .json },
     };
@@ -112,7 +112,7 @@ pub const json_write := fn(
 requires T: Serializable and has_json_keys(T) and meta.require(are_secrets_settled(T, secrets), SECRETS_HELP)
 {
     let before := *out;
-    let mut writer: JsonWriter = .{ input = .{ memory = context.temporary }, out, options, secrets };
+    let mut writer := JsonWriter.{ input = .{ memory = context.temporary }, out, options, secrets };
     let written := child_write(&mut writer, &value, .none, secrecy_of(T));
     if written is .error(_) {
         output_restore(out, before);
@@ -315,7 +315,7 @@ pub const JsonReader.raw_read := fn(reader: *mut JsonReader) -> Result(String, S
 
 /// Refuses a text that is not one JSON value, or one that nests too deep for the place `input` stands at.
 pub const raw_check := fn(held: String, input: *mut Input) -> Result(void, Stopped) {
-    let mut reader: JsonReader = .{
+    let mut reader := JsonReader.{
         input = .{
             memory = input.scratch(),
             bytes = held.bytes(),
@@ -342,7 +342,7 @@ const raw_pass := fn(reader: *mut JsonReader) -> Result(void, Stopped) {
 
 /// Whether an option would take the value for its own `null` or `some`.
 pub const raw_begins_option := fn(held: String) -> b8 {
-    let mut reader: JsonReader = .{ input = .{ memory = context.temporary, bytes = held.bytes() } };
+    let mut reader := JsonReader.{ input = .{ memory = context.temporary, bytes = held.bytes() } };
     while is_whitespace(reader.input.front()) limit none {
         reader.input.position += 1;
     }
@@ -604,6 +604,6 @@ pub const JsonWriter.variant_open := fn(writer: *mut JsonWriter, name: String) -
 };
 
 pub const JsonWriter.variant_close := fn(writer: *mut JsonWriter) -> Result(void, Stopped) {
-    let container: Container = .{ count = 1 };
+    let container := Container.{ count = 1 };
     writer.close(&container, "}")!;
 };

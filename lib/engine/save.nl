@@ -56,7 +56,7 @@ const SAVES_WRITTEN_AT: u64 = 2;
 const SAVES_READ: u64 = 3;
 const SAVES_READ_BYTES: u64 = 4;
 const SAVES_READ_AT: u64 = 5;
-const SAVES: live.Kind = .{
+const SAVES := live.Kind.{
     name = "saves",
     numbers = .{
         .{ name = "written" },
@@ -193,7 +193,7 @@ pub const is_file_name := fn(name: String) -> b8 {
 };
 
 /// Windows takes a raised 1, 2 or 3 for the digit.
-const DEVICES: String[30] = .{
+const DEVICES := String[30].{
     "con",
     "conin$",
     "conout$",
@@ -310,7 +310,7 @@ const value_read := fn(T: type, relative: String, memory: *mut arena.Arena) -> R
         let bytes := bytes_read(place_of(relative, memory)!, scratch)!;
         let mut lost := serde.Error[].create(memory);
         let mut lost_more: u64 = 0;
-        let options: serde.NsOptions = .{ skipped = .some(&mut lost), skipped_more = .some(&mut lost_more) };
+        let options := serde.NsOptions.{ skipped = .some(&mut lost), skipped_more = .some(&mut lost_more) };
         let value := serde.ns_parse(T, bytes, memory, relative, options).map_error(fn(refusal) Error.content(refusal))!;
         for refusal in lost.items {
             log.warn("a part of a save is left out: the program no longer knows it", .{ path = relative, refusal });

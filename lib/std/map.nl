@@ -75,7 +75,7 @@ pub const MapOptions := struct {
 };
 
 pub const Map.create := fn(options: MapOptions, site: meta.Location = meta.caller()) -> Map($K, $V) {
-    let mut map: Map(K, V) = .{ site = hash.of(site), hashing = options.hashing };
+    let mut map := Map(K, V).{ site = hash.of(site), hashing = options.hashing };
     map.entries.allocator = options.memory;
     list.growth_create(&mut map.entries.measured, site);
     return map;
@@ -249,7 +249,7 @@ pub const Map.clear := fn(map: *mut Map($K, $V)) {
             }
         }
     } else if map.count > 0 {
-        let empty: Bucket = .{};
+        let empty := Bucket.{};
         storage.fill(map.buckets, empty);
     }
     map.entries.clear();
@@ -302,7 +302,7 @@ pub const Numbers := struct {
 
 /// Measures by going over every bucket, which costs what a walk does.
 pub const Map.numbers := fn(map: *Map($K, $V)) -> Numbers {
-    let mut numbers: Numbers = .{
+    let mut numbers := Numbers.{
         count = map.count,
         capacity = map.entries.capacity,
         gaps = map.entries.items.count - map.count,
@@ -516,7 +516,7 @@ const Map.pack := fn(map: *mut Map($K, $V)) {
     if map.entries.items.count != map.count {
         map.entries.retain(fn(entry) entry_is_live(entry));
     }
-    let empty: Bucket = .{};
+    let empty := Bucket.{};
     storage.fill(map.buckets, empty);
     for position in 0 .. map.entries.items.count {
         let fingerprint := map.entries.items[position].fingerprint;

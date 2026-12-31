@@ -69,7 +69,7 @@ pub const begin := fn(
     name: String,
     memory: *mut arena.Arena,
 ) -> Result(?Begun, error.Error) {
-    let mut shared: totp.Shared = .{};
+    let mut shared := totp.Shared.{};
     shared.draw()!;
     defer shared.destroy();
     let link := switch second_factor.link(&shared, accounts.shared.options.issuer, name, memory) {
@@ -221,7 +221,7 @@ const code_check := fn(
 ) -> Result(Verdict, error.Error) {
     let opened := base.row_open(accounts, PURPOSE, row.account, sealed, memory)!;
     defer opened.wipe();
-    let mut shared: totp.Shared = .{};
+    let mut shared := totp.Shared.{};
     shared.set(opened);
     defer shared.destroy();
     let mut guard := row_guard(row);
@@ -231,7 +231,7 @@ const code_check := fn(
 };
 
 /// What `row_guard_set` writes.
-const GUARD_FIELDS: Slice(*meta.Field(Authenticator)) = .{
+const GUARD_FIELDS := Slice(*meta.Field(Authenticator)).{
     .last_step,
     .attempts,
     .window_started,

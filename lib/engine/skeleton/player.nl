@@ -72,7 +72,7 @@ pub const Mask.all := fn(weight: f32 = 1.0) -> Mask {
 
 /// `bone` and everything below it: `Mask.under(bone_id("spine"))`.
 pub const Mask.under := fn(bone: BoneId, weight: f32 = 1.0) -> Mask {
-    let mut mask: Mask = .{};
+    let mut mask := Mask.{};
     _ = mask.parts.push(.{ bone, weight });
     return mask;
 };
@@ -88,7 +88,7 @@ pub const Mask.set_under := fn(mask: *mut Mask, bone: BoneId, weight: f32) -> Re
 };
 
 pub const Mask.weights := fn(mask: *Mask, skeleton: *Skeleton) -> f32[BONES_MAX] {
-    let mut weights: f32[BONES_MAX] = .{};
+    let mut weights := f32[BONES_MAX].{};
     mask.weights_into(skeleton, &mut weights);
     return weights;
 };
@@ -108,7 +108,7 @@ pub const Mask.weights_into := fn(mask: *Mask, skeleton: *Skeleton, out: *mut f3
 /// `amount` of the way to `onto`, times the mask, bone by bone. A bone the mask leaves out costs nothing.
 pub const Pose.blend_masked := fn(from: *Pose, onto: *Pose, amount: f32, skeleton: *Skeleton, mask: *Mask) -> Pose {
     let weights := mask.weights(skeleton);
-    let mut mixed: Pose = .{ bone_count = math.min(from.bone_count, onto.bone_count) };
+    let mut mixed := Pose.{ bone_count = math.min(from.bone_count, onto.bone_count) };
     for bone in 0 .. mixed.bone_count {
         mixed.local[bone] = transform_blend(from.local[bone], onto.local[bone], amount * weights[bone]);
     }
@@ -417,7 +417,7 @@ const Player.course_report := fn(player: *mut Player, clip: *Clip, course: *Cour
     let mut room := SIGNALS_MAX - 2;
     for index in 0 .. course.stretch_count() {
         let stretch := course.stretch(clip, index);
-        let mut passed: list.Fixed(Mark, SIGNALS_MAX) = .{};
+        let mut passed := list.Fixed(Mark, SIGNALS_MAX).{};
         let low := math.min(stretch.from, stretch.to);
         let high := math.max(stretch.from, stretch.to);
         for mark in marks {
@@ -465,7 +465,7 @@ const root_travel := fn(
     root: *Root,
     course: *Course,
 ) -> RootMotion {
-    let mut travel: RootMotion = .{};
+    let mut travel := RootMotion.{};
     if let .some(playing) := clip and let .some(bone) := root_bone {
         let rest := skeleton.bones[bone].rest.rotation;
         for index in 0 .. course.stretch_count() {
@@ -493,7 +493,7 @@ const Fade.share := fn(fade: *Fade, alpha: f32) -> f32 {
 
 /// The clips and layers together. A tick and a frame both come here, so they cannot disagree.
 const Player.compose := fn(player: *Player, skeleton: *Skeleton, alpha: f32) -> Pose {
-    let mut pose: Pose = .{};
+    let mut pose := Pose.{};
     if player.is_fade_shown(alpha) {
         player.fades_mix(skeleton, alpha, &mut pose);
     } else {
@@ -597,7 +597,7 @@ const Player.clocks_move := fn(player: *mut Player, skeleton: *Skeleton, seconds
             player.signal(.finished(clip.id));
         }
     }
-    let mut travel: RootMotion = .{};
+    let mut travel := RootMotion.{};
     // By the curve that mixes the poses.
     let mut share: f32 = 1.0;
     for fade in player.fades.view() {
@@ -661,7 +661,7 @@ const FADING: u64 = 2;
 const FINISHED: u64 = 3;
 
 /// What `Player.show` writes to.
-pub const Player.KIND: live.Kind = .{
+pub const Player.KIND := live.Kind.{
     name = "skeleton player",
     numbers = .{
         .{ name = "time", unit = .nanoseconds, has_peak = false },
@@ -702,7 +702,7 @@ pub const Player.show := fn(player: *Player, object: live.Object) {
         PLAYING
     };
     shown.name_show(object, 0, clip);
-    let numbers: u64[4] = .{
+    let numbers := u64[4].{
         shown.nanoseconds(f64.(player.current.seconds)),
         convert.saturate(u64, share * 1000.0),
         layers,

@@ -77,14 +77,14 @@ const wall_of := fn(moment: *FileTime) -> s64 {
 
 /// Since the Unix epoch, following the system clock, so it can jump either way.
 pub const wall := fn() -> s64 {
-    let mut moment: FileTime = .{};
+    let mut moment := FileTime.{};
     get_system_time_precise_as_file_time(&mut moment);
     return wall_of(&moment);
 };
 
 /// The system clock as of its last tick, some 15 milliseconds apart.
 pub const wall_coarse := fn() -> s64 {
-    let mut moment: FileTime = .{};
+    let mut moment := FileTime.{};
     get_system_time_as_file_time(&mut moment);
     return wall_of(&moment);
 };
@@ -99,10 +99,10 @@ pub const monotonic := fn() -> s64 {
 
 /// The processor time the calling thread has used, in steps of the scheduler's tick.
 pub const thread_processor := fn() -> s64 {
-    let mut created: FileTime = .{};
-    let mut exited: FileTime = .{};
-    let mut kernel: FileTime = .{};
-    let mut user: FileTime = .{};
+    let mut created := FileTime.{};
+    let mut exited := FileTime.{};
+    let mut kernel := FileTime.{};
+    let mut user := FileTime.{};
     let is_asked := get_thread_times(get_current_thread(), &mut created, &mut exited, &mut kernel, &mut user) != 0;
     assert is_asked;
     return convert.exact(s64, (intervals(&kernel) + intervals(&user)) * INTERVAL_NANOSECONDS);

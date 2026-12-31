@@ -1,7 +1,7 @@
 //! `nya format`, R-004: the syntax tree back to text, in the one fixed style.
 //!
-//! `format` parses a file and formats its tree; `tree_format` formats a parsed one, by the steps of `tree_layout`,
-//! the first five of them in `tree_text`:
+//! `format` parses a file and formats its tree; `tree_format` formats a parsed one: `spellings_shorten` first gives
+//! literals their one form, R-102, and then come the steps of `tree_layout`, the first five of them in `tree_text`:
 //!
 //! 1. `Layout::brackets_pair` finds each bracket's partner.
 //! 2. `Layout::spacings_from_kinds` gives each token the space its kind asks for, `spacings_from_tree` what its place
@@ -12,7 +12,7 @@
 //!    list or pipeline whether it fits on its line.
 //! 6. `parse` reads the output again, and `trees_differ` refuses it when it is not the same program.
 //!
-//! Formatting changes only the space between tokens, the trailing commas of lists and the spelling of numbers:
+//! The layout changes only the space between tokens, the trailing commas of lists and the spelling of numbers:
 //!
 //! - four spaces per level;
 //! - a list on one line when it fits in 120 columns, else one item per line with a trailing comma;
@@ -30,7 +30,10 @@ use harness::log::Level;
 use harness::meter::{Owner, owner_enter};
 
 use crate::diagnostic::{Code, Diagnostic, FileId};
-use crate::syntax::{Fixity, NodeIndex, NodeKind, SyntaxTree, TokenIndex, TokenKind, number_fault, parse};
+use crate::syntax::{
+    FieldName, Fixity, ItemPlace, NodeIndex, NodeKind, SyntaxTree, TokenIndex, TokenKind, constants_find, number_fault,
+    parse,
+};
 
 /// The column budget of a line, R-004.
 pub const WIDTH_MAX: usize = 120;
@@ -107,7 +110,10 @@ pub fn tree_format(tree: &SyntaxTree, source: &[u8], stem: &str) -> Result<Vec<u
     let _owner = owner_enter(Owner::Syntax);
     let bytes = source.len() as u64;
     let _span = harness::probe!("format", bytes);
-    let formatted = tree_layout(tree, source, stem);
+    let formatted = match spellings_shorten(tree, source, stem) {
+        Some(short) => tree_layout(&short.tree, &short.source, stem),
+        None => tree_layout(tree, source, stem),
+    };
     let lines = formatted.as_ref().map_or(0, |output| output.iter().filter(|&&byte| byte == b'\n').count() as u64);
     harness::log!(Level::Debug, "format.file", bytes, lines);
     harness::counter!("format.bytes", bytes);
@@ -127,8 +133,125 @@ pub(crate) fn tree_text(tree: &SyntaxTree, source: &[u8]) -> Vec<u8> {
     layout.tokens_write()
 }
 
-/// The steps behind `tree_format`, without its probe.
-fn tree_layout(tree: &SyntaxTree, source: &[u8], stem: &str) -> Result<Vec<u8>, Refusal> {
+/// Bytes of the source that a shorter spelling leaves out, `text` standing there instead.
+struct Shortening {
+    removed: Range<u32>,
+    text: &'static str,
+}
+const _: () = assert!(size_of::<Shortening>() == 24);
+
+/// A program in its shorter spellings, with its tree.
+struct Shortened {
+    source: Vec<u8>,
+    tree: SyntaxTree,
+}
+
+/// `source` with the one form of its literals, R-102: `let v := T.{ ... };` where the type stands before the `=`, and
+/// `x` for the item `x = x`. `None` where nothing changes, and for a file that does not parse.
+fn spellings_shorten(tree: &SyntaxTree, source: &[u8], stem: &str) -> Option<Shortened> {
+    if tree.has_errors() {
+        return None;
+    }
+    let declarations = (0..tree.count()).map(NodeIndex).filter(|&node| tree.kind(node) == NodeKind::Declaration);
+    let mut shortenings: Vec<Shortening> =
+        declarations.filter_map(|node| declared_type_shorten(tree, source, node)).flatten().collect();
+    repeated_names_shorten(tree, source, &mut shortenings);
+    if shortenings.is_empty() {
+        return None;
+    }
+    shortenings.sort_unstable_by_key(|shortening| shortening.removed.start);
+    let mut shortened = Vec::with_capacity(source.len());
+    let mut copied = 0;
+    for Shortening { removed, text } in shortenings {
+        // What stands inside a longer piece goes with it.
+        if removed.start < copied {
+            continue;
+        }
+        shortened.extend_from_slice(&source[copied as usize..removed.start as usize]);
+        shortened.extend_from_slice(text.as_bytes());
+        copied = removed.end;
+    }
+    shortened.extend_from_slice(&source[copied as usize..]);
+    let tree = parse(&shortened, FileId(0), stem);
+    (!tree.has_errors()).then_some(Shortened { source: shortened, tree })
+}
+
+/// `let v: T = .{ ... }` and `let v: T = T.{ ... }`, unless `T` cannot stand before the `.{` as it is written, as `?u32`,
+/// or a comment stands where the text goes.
+fn declared_type_shorten(tree: &SyntaxTree, source: &[u8], node: NodeIndex) -> Option<[Shortening; 2]> {
+    let declared = tree.slot(node, 1)?;
+    let value = tree.slot(node, 2).filter(|&value| tree.kind(value) == NodeKind::Literal)?;
+    let tokens = &tree.tokens;
+    let is_written = match tree.slot(value, 0) {
+        Some(repeated) => types_equal(ParsedText { tree, text: source }, declared, repeated),
+        None => matches!(
+            tree.kind(declared),
+            NodeKind::Identifier
+                | NodeKind::Member
+                | NodeKind::Call
+                | NodeKind::Index
+                | NodeKind::Paren
+                | NodeKind::Tuple
+                | NodeKind::Struct
+        ),
+    };
+    let last_before =
+        |end: TokenIndex, kind: TokenKind| (0..end.0).rev().map(TokenIndex).find(|&token| tokens.kind(token) == kind);
+    let colon = last_before(tree.main_token(declared), TokenKind::Colon)?;
+    let items = last_before(tree.main_token(tree.slot(value, 1)?), TokenKind::Dot)?;
+    if !is_written || comment_stands(tree, colon..items) {
+        return None;
+    }
+    let type_bytes = tree.byte_range(declared);
+    Some([
+        Shortening { removed: tokens.range(colon).start..type_bytes.start, text: ":= " },
+        Shortening { removed: type_bytes.end..tokens.range(items).start, text: "" },
+    ])
+}
+
+fn comment_stands(tree: &SyntaxTree, tokens: Range<TokenIndex>) -> bool {
+    (tokens.start.0..tokens.end.0).any(|token| is_comment(tree.tokens.kind(TokenIndex(token))))
+}
+
+/// Whether two types are written with the same tokens.
+fn types_equal(parsed: ParsedText<'_>, left: NodeIndex, right: NodeIndex) -> bool {
+    let ParsedText { tree, text } = parsed;
+    let texts = |node: NodeIndex| {
+        let tokens = (tree.main_token(node).0..=tree.last_token(node).0).map(TokenIndex);
+        let written = tokens.filter(|&token| !tree.tokens.kind(token).is_trivia());
+        written.map(|token| tree.tokens.text(token, text))
+    };
+    texts(left).eq(texts(right))
+}
+
+/// Each `x = x` of a literal. One in a pattern matches the constant `x`, R-212, and so may an operand of a form or an
+/// argument, which stays where the file has a constant of its name.
+fn repeated_names_shorten(tree: &SyntaxTree, source: &[u8], shortenings: &mut Vec<Shortening>) {
+    let text = |node: NodeIndex| tree.tokens.text(tree.main_token(node), source);
+    let lists = (0..tree.count()).map(NodeIndex).filter(|&node| tree.kind(node) == NodeKind::ItemList);
+    let mut constants = None;
+    for item in lists.flat_map(|list| tree.children(list)) {
+        let Some(FieldName { field, name }) = tree.field_named(item, source) else { continue };
+        if text(field) != text(name) || comment_stands(tree, tree.main_token(field)..tree.main_token(name)) {
+            continue;
+        }
+        let place = tree.named_items.binary_search_by_key(&item.0, |named| named.node.0);
+        if let Ok(place) = place {
+            let may_build = tree.named_items[place].place == ItemPlace::Unresolved;
+            let known = constants.get_or_insert_with(|| constants_find(tree, source));
+            if !may_build || known.contains_key(text(name)) {
+                continue;
+            }
+        }
+        let removed = tree.byte_range(field).end..tree.byte_range(name).end;
+        shortenings.push(Shortening { removed, text: "" });
+    }
+}
+
+/// The steps behind `tree_format` that follow its shorter spellings. An interface states each type, so `nya bind` lays
+/// its own out with this alone.
+pub fn tree_layout(tree: &SyntaxTree, source: &[u8], stem: &str) -> Result<Vec<u8>, Refusal> {
+    let _owner = owner_enter(Owner::Syntax);
     let output = tree_text(tree, source);
     let output_tree = parse(&output, FileId(0), stem);
     if let Some(problem) = trees_differ(tree, source, &output_tree, &output) {

@@ -58,11 +58,11 @@ pub const CANNOT_RESOLVE_NAME: s32 = 1921;
 pub const NOT_A_LINK: s32 = 4390;
 
 /// The groups `std/os/code` asks for.
-pub const MISSING: s32[_] = .{ FILE_NOT_FOUND, PATH_NOT_FOUND, INVALID_DRIVE, NOT_DIRECTORY };
-pub const TAKEN: s32[_] = .{ FILE_EXISTS, ALREADY_EXISTS };
-pub const FULL: s32[_] = .{ HANDLE_DISK_FULL, DISK_FULL, QUOTA };
+pub const MISSING := s32[_].{ FILE_NOT_FOUND, PATH_NOT_FOUND, INVALID_DRIVE, NOT_DIRECTORY };
+pub const TAKEN := s32[_].{ FILE_EXISTS, ALREADY_EXISTS };
+pub const FULL := s32[_].{ HANDLE_DISK_FULL, DISK_FULL, QUOTA };
 /// What a file system answers to a question that came after it was written.
-pub const UNKNOWN_CALL: s32[_] = .{ INVALID_FUNCTION, NOT_SUPPORTED, INVALID_PARAMETER };
+pub const UNKNOWN_CALL := s32[_].{ INVALID_FUNCTION, NOT_SUPPORTED, INVALID_PARAMETER };
 
 /// What a call that opens something answers on failure.
 pub const HANDLE_NONE: u64 = u64.maximum;

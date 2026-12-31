@@ -66,7 +66,7 @@ const Suite.expect := fn(suite: *mut Suite, holds: b8, expected: String) -> Resu
 /// Asks every table and returns where one differs, in `memory`. An error is one of the suite's own making, as a
 /// directory that cannot be made. No fault may be drawn meanwhile.
 pub const conform := fn(options: ConformOptions, memory: *mut arena.Arena) -> Result(Slice(*Divergence), error.Error) {
-    let mut suite: Suite = .{ divergences = .create(memory) };
+    let mut suite := Suite.{ divergences = .create(memory) };
     suite.table = "clock";
     clock_suite(&mut suite)!;
     suite.table = "entropy";
@@ -102,8 +102,8 @@ const clock_suite := fn(suite: *mut Suite) -> Result(void, error.Error) {
 };
 
 const entropy_suite := fn(suite: *mut Suite) -> Result(void, error.Error) {
-    let mut first: u8[32] = .{};
-    let mut second: u8[32] = .{};
+    let mut first := u8[32].{};
+    let mut second := u8[32].{};
     context.entropy.fill(first[..])!;
     context.entropy.fill(second[..])!;
     suite.expect(first != second, "two draws differ")!;
@@ -128,7 +128,7 @@ const files_suite := fn(suite: *mut Suite, directory: String, memory: *mut arena
     suite.expect(is_taken, "`open` with `is_new` fails with `EXISTS`")!;
     let count := table.write(&mut written, TEXT.bytes())!;
     suite.expect(count > 0 and count <= TEXT.count, "`write` takes at least one byte and no more than given")!;
-    let mut into: u8[32] = .{};
+    let mut into := u8[32].{};
     suite.expect(table.read(&mut written, into[..])! == 0, "`read` at the end gives 0")!;
     _ = table.seek(&mut written, 100, .start)!;
     suite.expect(table.read(&mut written, into[..])! == 0, "`read` past the end gives 0")!;
@@ -162,8 +162,8 @@ const files_suite := fn(suite: *mut Suite, directory: String, memory: *mut arena
     table.unlock(&mut written)!;
     suite.expect(table.lock(&mut other, false)!, "`unlock` gives the file free")!;
     table.unlock(&mut other)!;
-    let near: file.ByteRange = .{ start = 0, count = 2 };
-    let far: file.ByteRange = .{ start = 2, count = 2 };
+    let near := file.ByteRange.{ start = 0, count = 2 };
+    let far := file.ByteRange.{ start = 2, count = 2 };
     let holds_near := table.range_lock(&mut written, near, .exclusive, false)!;
     suite.expect(holds_near, "`range_lock` takes a free range")!;
     suite.expect(table.range_lock(&mut other, far, .exclusive, false)!, "ranges side by side do not meet")!;
@@ -215,7 +215,7 @@ const possible_codes := fn(operation: faults.Operation) -> Slice(*s32) {
 /// The simulated disk under each of its faults, one at a time: a call either fails as a real one can or gives what a real
 /// one may. Returns each fault that does something else. Both listings are of the simulated disk alone.
 pub const conform_faults := fn(memory: *mut arena.Arena) -> Result(Slice(*Divergence), error.Error) {
-    let mut suite: Suite = .{ table = "files", divergences = .create(memory) };
+    let mut suite := Suite.{ table = "files", divergences = .create(memory) };
     for operation in meta.values(faults.Operation) {
         if possible_codes(*operation).count == 0 {
             continue;
@@ -265,7 +265,7 @@ const fault_try := fn(
 /// Makes the one call, and gives the number it failed with and whether its answer is in range.
 const fault_probe := fn(operation: faults.Operation) -> (?s32, b8) {
     let table := context.files;
-    let mut into: u8[32] = .{};
+    let mut into := u8[32].{};
     if operation == .file_open {
         return (code_of(&table.open("/new", .{ access = .write, creates = true })), true);
     }
@@ -315,9 +315,9 @@ const NEW: u8 = 2;
 /// flushed with its name, one overwritten after its flush, and one that never was flushed.
 pub const crash_prepare := fn(directory: String) -> Result(void, error.Error) {
     let table := context.files;
-    let mut old: u8[CRASH_BYTES] = .{};
+    let mut old := u8[CRASH_BYTES].{};
     storage.fill(old[..], OLD);
-    let mut new: u8[CRASH_BYTES] = .{};
+    let mut new := u8[CRASH_BYTES].{};
     storage.fill(new[..], NEW);
     file.Directory.create(directory, .{})!;
     file_fill(f"{directory}/kept", old[..], true)!;
@@ -342,7 +342,7 @@ const file_fill := fn(path: String, bytes: Slice(*u8), is_flushed: b8) -> Result
 /// Judges what a power loss left of `crash_prepare`'s files. What was flushed is there whole; of the rest, each byte is
 /// one that was written there or a zero past what was flushed.
 pub const crash_conform := fn(directory: String, memory: *mut arena.Arena) -> Result(Slice(*Divergence), error.Error) {
-    let mut suite: Suite = .{ table = "files", divergences = .create(memory) };
+    let mut suite := Suite.{ table = "files", divergences = .create(memory) };
     let kept := file.read_all(f"{directory}/kept", memory);
     let is_kept := if let .value(bytes) := kept { bytes.count == CRASH_BYTES and all_of(
         bytes,
@@ -412,7 +412,7 @@ const threads_suite := fn(suite: *mut Suite, memory: *mut arena.Arena) -> Result
 
 /// Waits until `socket` is ready for `interest`, and returns whether it was.
 const became_ready := fn(socket: net.Socket, interest: net.Interest) -> Result(b8, error.Error) {
-    let mut watches: net.Watch[1] = .{ .{ socket, interest } };
+    let mut watches := net.Watch[1].{ .{ socket, interest } };
     return .value(context.network.wait(watches[..], .some(PATIENCE))! > 0);
 };
 
@@ -441,7 +441,7 @@ const network_suite := fn(suite: *mut Suite) -> Result(void, error.Error) {
     }
     suite.expect(became_ready(client, .{ writable = true })!, "a connection becomes writable")!;
     suite.expect(table.pending_error(client) is .value(_), "a connection that stands has no error")!;
-    let mut into: u8[32] = .{};
+    let mut into := u8[32].{};
     suite.expect(table.receive(server, into[..])! is .none, "`receive` with nothing there is `.none`")!;
     let sent := table.send(client, TEXT.bytes())!.or(0);
     suite.expect(sent > 0 and sent <= TEXT.count, "`send` takes at least one byte and no more than given")!;
@@ -523,7 +523,7 @@ const platform_suite := fn(suite: *mut Suite) -> Result(void, error.Error) {
             table.close(server);
         }
     }
-    let mut into: u8[32] = .{};
+    let mut into := u8[32].{};
     suite.expect(table.receive(server, into[..]) == .some(0), "`receive` with nothing there gives 0")!;
     let sent := table.send(client, TEXT.bytes()).or(0);
     let got := table.receive(server, into[..]).or(0);
@@ -566,7 +566,7 @@ const platform_suite := fn(suite: *mut Suite) -> Result(void, error.Error) {
     table.close(late);
     is_late_open = false;
     let mut full: ?interprocess.Error = .none;
-    let mut waiting: interprocess.Handle[16] = .{};
+    let mut waiting := interprocess.Handle[16].{};
     let mut waiting_count: u64 = 0;
     defer(.error) {
         for index in 0 .. waiting_count {

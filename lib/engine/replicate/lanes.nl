@@ -306,7 +306,7 @@ const turn_write := fn(turn: *math.Quaternion) -> s64 {
 const turn_read := fn(lane: s64) -> math.Quaternion {
     let packed := convert.truncate(u64, lane) & 0xFFFFFFFF;
     let largest := packed >> (3 * TURN_BITS);
-    let mut turn: math.Quaternion = .{ lanes = .{ 0, 0, 0, 0 } };
+    let mut turn := math.Quaternion.{ lanes = .{ 0, 0, 0, 0 } };
     let mut rest: f64 = 1.0;
     let mut place: u32 = 3;
     for index in u64.(0) .. 4 {

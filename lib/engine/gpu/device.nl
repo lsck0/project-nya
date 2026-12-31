@@ -60,7 +60,7 @@ const SHADERS_REFUSED: u64 = 7;
 pub const UNTIMED: u64 = 8;
 const UNFRAMED: u64 = 9;
 
-const DEVICE: live.Kind = .{
+const DEVICE := live.Kind.{
     name = "gpu device",
     numbers = .{
         .{ name = "textures", unit = .bytes },
@@ -76,7 +76,7 @@ const DEVICE: live.Kind = .{
     },
 };
 
-const TEXTURE: live.Kind = .{
+const TEXTURE := live.Kind.{
     name = "gpu texture",
     numbers = .{
         .{ name = "size", unit = .bytes },
@@ -89,17 +89,17 @@ const TEXTURE: live.Kind = .{
     states = .{ "reserved", "ready", "failed" },
 };
 
-const BUFFER: live.Kind = .{
+const BUFFER := live.Kind.{
     name = "gpu buffer",
     numbers = .{ .{ name = "size", unit = .bytes }, .{ name = "elements" } },
 };
 
-const PIPELINE: live.Kind = .{
+const PIPELINE := live.Kind.{
     name = "gpu pipeline",
     numbers = .{ .{ name = "variants" }, .{ name = "draws", measured_only = true } },
 };
 
-const COMPUTE_PIPELINE: live.Kind = .{
+const COMPUTE_PIPELINE := live.Kind.{
     name = "gpu compute pipeline",
     numbers = .{ .{ name = "dispatches", measured_only = true } },
 };
@@ -347,13 +347,13 @@ pub const Device.open := fn(
     }
     // Only a validation layer or a capture tool reads the names, so SDL is told them where one may.
     let has_names := chosen.validates or context.environment.variable("ENABLE_VULKAN_RENDERDOC_CAPTURE") is .some(_);
-    let mut checks: validation.Validation = .{};
+    let mut checks := validation.Validation.{};
     if chosen.validates {
         checks = validation.begin(memory);
     }
     let before := context.clock.elapsed();
     let table := &mut context.gpu.table;
-    let request: tables.DeviceRequest = .{
+    let request := tables.DeviceRequest.{
         validates = chosen.validates,
         prefers_low_power = chosen.prefers_low_power,
         frames_in_flight = chosen.frames_in_flight,
@@ -797,7 +797,7 @@ pub const Device.sampler := fn(device: *mut Device, options: SamplerOptions) -> 
         information.compare_op = comparison;
     }
     let table := &mut context.gpu.table;
-    let mut entry: SamplerEntry = .{ options, raw = .none, asked_at = device.frames };
+    let mut entry := SamplerEntry.{ options, raw = .none, asked_at = device.frames };
     switch table.sampler_create(device.raw, &information) {
         case .value(made): { entry.raw = made; };
         case .error(refusal): {
@@ -878,7 +878,7 @@ pub const Device.texture_reserve := fn(
     site: meta.Location = meta.caller(),
 ) -> Result(Texture, Error) {
     let object := context.live.open(&TEXTURE, name, site);
-    let entry: TextureEntry = .{ name = Label.of(name), purpose = device.purpose, object };
+    let entry := TextureEntry.{ name = Label.of(name), purpose = device.purpose, object };
     return switch device.textures.insert(entry, site) {
         case .value(made): { .value(made) };
         case .error(full): {
@@ -1021,7 +1021,7 @@ pub const Device.texture_from_image := fn(
     };
     // The surface is this function's own copy, so its pixels are changed where they lie: its rows are packed over the
     // padding that SDL leaves after each, and the alpha is multiplied in, with no copy of the picture.
-    let rows: Slice(*mut u8) = .{ start = source, count = pitch * height };
+    let rows := Slice(*mut u8).{ start = source, count = pitch * height };
     if pitch != row_bytes {
         for row in 1 .. u64.(height) {
             storage.move(rows, row * pitch .. row * pitch + row_bytes, row * row_bytes);
@@ -1151,7 +1151,7 @@ requires options.size > 0
     }
     let object := context.live.open(&BUFFER, options.name, site);
     context.live.set(object, 0, options.size);
-    let entry: BufferEntry = .{
+    let entry := BufferEntry.{
         raw,
         name,
         purpose = device.purpose,
@@ -1279,7 +1279,7 @@ pub const Device.copy_on := fn(
     commands: ?*mut sdl.SDL_GPUCommandBuffer,
     is_submitted_at_end: b8,
 ) -> Copy {
-    let mut copy: Copy = .{ device, commands, pass = .none, is_submitted_at_end };
+    let mut copy := Copy.{ device, commands, pass = .none, is_submitted_at_end };
     copy.pass_begin();
     return copy;
 };
@@ -1335,7 +1335,7 @@ pub const Device.stage := fn(device: *mut Device, bytes: Slice(*u8)) -> Result(S
         staging.copies = taken;
     }
     if let .some(start) := table.transfer_map(device.raw, staging.raw, starts_over)! {
-        let whole: Slice(*mut u8) = .{ start, count = staging.size };
+        let whole := Slice(*mut u8).{ start, count = staging.size };
         let into := whole[u64.(offset) .. u64.(offset) + bytes.count];
         storage.copy(into, bytes);
         if let .some(gpu) := device.raw and let .some(raw) := staging.raw {
@@ -1413,13 +1413,13 @@ pub const Copy.texture := fn(
     let staged := copy.device.stage(pixels)!;
     copy.add(pixels.count);
     if let .some(pass) := copy.pass and entry.raw is .some(_) {
-        let source: sdl.SDL_GPUTextureTransferInfo = .{
+        let source := sdl.SDL_GPUTextureTransferInfo.{
             transfer_buffer = staged.transfer,
             offset = staged.offset,
             pixels_per_row = 0,
             rows_per_layer = 0,
         };
-        let destination: sdl.SDL_GPUTextureRegion = .{
+        let destination := sdl.SDL_GPUTextureRegion.{
             texture = entry.raw,
             mip_level = region.level,
             layer = region.layer,
@@ -1451,8 +1451,8 @@ pub const Copy.buffer := fn(
     let staged := copy.device.stage(bytes)!;
     copy.add(bytes.count);
     if let .some(pass) := copy.pass and entry.raw is .some(_) {
-        let source: sdl.SDL_GPUTransferBufferLocation = .{ transfer_buffer = staged.transfer, offset = staged.offset };
-        let destination: sdl.SDL_GPUBufferRegion = .{
+        let source := sdl.SDL_GPUTransferBufferLocation.{ transfer_buffer = staged.transfer, offset = staged.offset };
+        let destination := sdl.SDL_GPUBufferRegion.{
             buffer = entry.raw,
             offset,
             size = convert.exact(u32, bytes.count),
@@ -1539,7 +1539,7 @@ pub const Device.pipeline_create := fn(
         return .error(refusal);
     }
     let name := if options.name.count > 0 { options.name } else { shaders.name };
-    let mut entry: PipelineEntry = .{ name = Label.of(name), shaders, key = shaders.key, made = *shaders, options };
+    let mut entry := PipelineEntry.{ name = Label.of(name), shaders, key = shaders.key, made = *shaders, options };
     if let .error(refusal) := entry.shaders_make(device.raw) {
         device.shader_refuse(shaders, name, &refusal);
         return .error(refusal);
@@ -1560,7 +1560,7 @@ pub const Device.pipeline_create := fn(
 /// Remembers that no pipeline can be made of `shaders`, in place of what was said of their code before a patch.
 const Device.shader_refuse := fn(device: *mut Device, shaders: *Shaders, pipeline: String, refusal: *Refused) {
     log.error("a shader was refused", .{ pipeline, shader = shaders.name, reason = refusal.reason });
-    let kept: ShaderRefusal = .{
+    let kept := ShaderRefusal.{
         shaders,
         key = shaders.key,
         operation = refusal.operation,

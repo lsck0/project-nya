@@ -35,7 +35,7 @@ pub const Shares.create := fn(
 ) -> Result(Shares, union { unavailable; out_of_memory; })
 requires places_max > 0
 {
-    let mut drawn: u64[2] = .{};
+    let mut drawn := u64[2].{};
     secrets.entropy_fill(meta.bytes_mut(&mut drawn))!;
     // A power of two, so that a place is a mask of the holder and no probe divides.
     let mut slots_count: u64 = 1;

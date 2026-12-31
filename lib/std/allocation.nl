@@ -90,7 +90,7 @@ pub const Name := struct {
 
 pub const Name.of := fn(value: String) -> Name {
     let bytes := value.bytes();
-    let mut name: Name = .{ count = math.min(bytes.count, NAME_BYTES_MAX) };
+    let mut name := Name.{ count = math.min(bytes.count, NAME_BYTES_MAX) };
     while name.count > 0 and not value.is_boundary(name.count) limit iterations 4 {
         name.count -= 1;
     }
@@ -408,7 +408,7 @@ const Ledger.tally := fn(ledger: *Ledger, number: u32) -> ?Tally {
     if number > 0 and row.state.load(.acquire) != ROW_READY {
         return .none;
     }
-    let tally: Tally = .{
+    let tally := Tally.{
         owner = row.key.owner,
         name = if number > 0 { row.key.name } else { Name.of("(other places)") },
         site = row.key.site,
@@ -468,7 +468,7 @@ pub const Totals := struct {
 };
 
 pub const Ledger.totals := fn(ledger: *Ledger) -> Totals {
-    let mut totals: Totals = .{ unplaced_count = ledger.unplaced_count.load(.relaxed) };
+    let mut totals := Totals.{ unplaced_count = ledger.unplaced_count.load(.relaxed) };
     let mut next: u32 = 0;
     while let .some(number) := ledger.row_claimed(next) limit iterations ROWS_MAX {
         next = number + 1;
@@ -504,7 +504,7 @@ pub const Ledger.print := fn(ledger: *Ledger, count: u64 = 20, order: Ranking = 
         io.eprintln("allocations are not counted in this build");
         return;
     }
-    let mut tallies: Tally[PRINTED_MAX] = .{};
+    let mut tallies := Tally[PRINTED_MAX].{};
     let shown := ledger.sites(tallies[0 .. math.min(count, PRINTED_MAX)], order);
     let totals := ledger.totals();
     io.eprintln(
@@ -639,7 +639,7 @@ const Ledger.snapshot_read := fn(
             break;
         }
         next = number + 1;
-        let mut held: Counts = .{};
+        let mut held := Counts.{};
         if let .some(tally) := ledger.tally(number) {
             held = Counts.of(&tally);
         }
@@ -703,7 +703,7 @@ pub const Ledger.growth := fn(
         };
         let first := Snapshot.at(.some(before), number);
         let last := if after is .some { Snapshot.at(after, number) } else { Counts.of(&tally) };
-        let growth: Growth = .{
+        let growth := Growth.{
             tally,
             live_bytes = difference(last.live_bytes, first.live_bytes),
             live_count = difference(last.live_count, first.live_count),
@@ -729,7 +729,7 @@ const difference := fn(after: u64, before: u64) -> s64 {
 
 /// Prints the first `count` places of `growth` to standard error, `PRINTED_MAX` at most.
 pub const Ledger.growth_print := fn(ledger: *Ledger, count: u64, before: *Snapshot, after: ?*Snapshot = .none) {
-    let mut grown: Growth[PRINTED_MAX] = .{};
+    let mut grown := Growth[PRINTED_MAX].{};
     let shown := ledger.growth(grown[0 .. math.min(count, PRINTED_MAX)], before, after);
     io.eprintln(f"growth: {shown.count} places hold more than before");
     for growth in shown {
@@ -1017,7 +1017,7 @@ const LEFT_OPEN: u64 = 10;
 const BLOCKS: u64 = 6;
 const QUARANTINED: u64 = 7;
 
-const ARENA: live.Kind = .{
+const ARENA := live.Kind.{
     name = "arena",
     numbers = .{
         .{ name = "used", unit = .bytes, measured_only = not IS_TRACKED },
@@ -1037,7 +1037,7 @@ const ARENA: live.Kind = .{
     is_reported_apart = true,
 };
 
-const HEAP: live.Kind = .{
+const HEAP := live.Kind.{
     name = "heap",
     numbers = .{
         .{ name = "used", unit = .bytes, measured_only = not IS_TRACKED },
@@ -1165,7 +1165,7 @@ pub const Listing.numbers := fn(listing: *Listing) -> Numbers {
     };
     let readings := &resource.readings;
     let is_arena := resource.kind.name == ARENA.name;
-    let numbers: Numbers = .{
+    let numbers := Numbers.{
         peak_bytes = if IS_TRACKED { .some(readings[USED].peak) } else { .none },
         allocations_count = if IS_TRACKED { .some(readings[ALLOCATIONS].value) } else { .none },
         refused_count = .some(readings[REFUSED].value),
@@ -1300,7 +1300,7 @@ const Record.report := fn(
 
 /// Whether a fault refuses an allocation of `bytes`, or the creation of an arena or a heap with that capacity.
 pub const is_refused := fn(owner: Owner, name: String, bytes: u64, site: meta.Location) -> b8 {
-    let action: Action = .{ kind = .refused, owner, name, site, bytes };
+    let action := Action.{ kind = .refused, owner, name, site, bytes };
     let mut next: ?*mut Table = .some(context.allocating);
     while let .some(table) := next limit none {
         if table.is_refused(&action) {

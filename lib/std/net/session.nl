@@ -155,7 +155,7 @@ pub const Rejection := enum u8 {
 
 /// What `Link.receive` tells `context.live` of a rejection, by `Rejection` in its order, and no more often than
 /// `REJECTION_NOTED_EVERY`: the counters say how many, and the text is the last reason.
-const REJECTION_TEXT: String[4] = .{ "short", "replayed", "forged", "malformed" };
+const REJECTION_TEXT := String[4].{ "short", "replayed", "forged", "malformed" };
 const REJECTION_NOTED_EVERY: time.Duration = time.seconds(1);
 
 pub const Received := union {
@@ -242,7 +242,7 @@ const ABANDONED: u64 = 12;
 const ALLOWED: u64 = 13;
 const WITHHELD: u64 = 14;
 
-const LINK: live.Kind = .{
+const LINK := live.Kind.{
     name = "net peer",
     numbers = .{
         .{ name = "round trip", unit = .nanoseconds },
@@ -599,7 +599,7 @@ requires bytes.count > 0
             }
             let start := link.store_end;
             let pieces_end := link.pieces_queued + pieces_of(bytes.count);
-            let pending: Pending = .{ id = link.reliable_next, start, count = bytes.count, pieces_end };
+            let pending := Pending.{ id = link.reliable_next, start, count = bytes.count, pieces_end };
             // Nothing was owed before, so the peer had nothing to be slow with.
             if link.pending.count == 0 {
                 link.progress_last = now;
@@ -650,7 +650,7 @@ const Link.piece_append := fn(
     if link.outgoing_count + header + piece_count > BODY_BYTES {
         link.flush(line, now);
     }
-    let mut writer: wire.Writer = .{ bytes = link.outgoing[..], count = link.outgoing_count };
+    let mut writer := wire.Writer.{ bytes = link.outgoing[..], count = link.outgoing_count };
     writer.byte(meta.enum_value(channel) | (if is_whole { FLAG_WHOLE } else { 0 }));
     writer.fixed(convert.truncate(u16, id));
     if not is_whole {
@@ -706,8 +706,8 @@ const Link.packet_send := fn(
     carried: Carrying = .{},
 ) {
     let sequence := link.channel.counter_next();
-    let mut packet: u8[DATAGRAM_BYTES] = .{};
-    let mut writer: wire.Writer = .{ bytes = packet[..] };
+    let mut packet := u8[DATAGRAM_BYTES].{};
+    let mut writer := wire.Writer.{ bytes = packet[..] };
     writer.byte(meta.enum_value(kind));
     writer.fixed(convert.truncate(u16, sequence));
     writer.fixed(convert.truncate(u16, link.received.next));
@@ -737,7 +737,7 @@ const Link.packet_send := fn(
 /// Tells the peer that this side leaves, several times over, since nobody will answer. Then `destroy`.
 pub const Link.leave := fn(link: *mut Link, line: *Line, reason: Reason, now: time.Duration) {
     link.flush(line, now);
-    let said: u8[1] = .{ meta.enum_value(reason) };
+    let said := u8[1].{ meta.enum_value(reason) };
     for _ in 0 .. DISCONNECT_COPIES {
         link.packet_send(line, .disconnect, said[..], 0, now);
     }
@@ -1047,7 +1047,7 @@ const Link.packet_read := fn(
     if packet.count < HEADER_BYTES + aead.TAG_BYTES {
         return .rejected(.short);
     }
-    let mut header: wire.Reader = .{ bytes = packet[0 .. HEADER_BYTES] };
+    let mut header := wire.Reader.{ bytes = packet[0 .. HEADER_BYTES] };
     let kind := header.byte();
     let sequence := sequence_expand(link.received.next, header.fixed(u16));
     let acknowledged := header.fixed(u16);
@@ -1058,7 +1058,7 @@ const Link.packet_read := fn(
         return .rejected(.replayed);
     }
     let body_end := packet.count - aead.TAG_BYTES;
-    let mut proof: aead.Tag = .{ bytes = .{} };
+    let mut proof := aead.Tag.{ bytes = .{} };
     for index in 0 .. aead.TAG_BYTES {
         proof.bytes[index] = packet[body_end + index];
     }
@@ -1085,7 +1085,7 @@ const Link.packet_read := fn(
         link.owed_since = .some(link.owed_since.or(now));
         link.owed_count += 1;
     }
-    let mut reader: wire.Reader = .{ bytes = body };
+    let mut reader := wire.Reader.{ bytes = body };
     for _ in 0 .. pieces {
         if let .some(piece) := piece_read(&mut reader) {
             link.piece_take(&piece, memory, into, now);
@@ -1097,7 +1097,7 @@ const Link.packet_read := fn(
 };
 
 const is_well_formed := fn(body: Slice(*u8), pieces: u8) -> b8 {
-    let mut reader: wire.Reader = .{ bytes = body };
+    let mut reader := wire.Reader.{ bytes = body };
     for _ in 0 .. pieces {
         if piece_read(&mut reader) is .none {
             return false;

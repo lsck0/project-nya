@@ -131,7 +131,7 @@ requires field.type == DrawOrder
     let mut found := list.DynamicArray(Ranked).create(scratch);
     // Room for all that could be in view, so that the list grows no step by step: it is the frame's scratch.
     found.reserve(world.count(.{ without_status = .{ .dying, .hidden } }))!;
-    let box: Box = .{ low = .{ low - margin, -f32.infinity }, high = .{ high + margin, f32.infinity } };
+    let box := Box.{ low = .{ low - margin, -f32.infinity }, high = .{ high + margin, f32.infinity } };
     for row in world.in_box(box, .{ without_status = .{ .dying, .hidden } }) {
         let order := row.at(field);
         let depth := order.depth(row.transform_at(alpha).position);
@@ -193,7 +193,7 @@ pub const lights := fn(
 ) -> Kept
 requires field.type == Glow
 {
-    let mut kept: Kept = .{ count = 0, left_out = 0 };
+    let mut kept := Kept.{ count = 0, left_out = 0 };
     for row in world.query(.{ without_status = .{ .dying, .hidden } }) {
         let glow := row.at(field);
         light_keep(glow, row.transform_at(alpha).position.xy, low, high, out, &mut kept);
@@ -217,8 +217,8 @@ pub const lights_near := fn(
 ) -> Kept
 requires field.type == Glow
 {
-    let box: Box = .{ low = .{ low - reach_max, -f32.infinity }, high = .{ high + reach_max, f32.infinity } };
-    let mut kept: Kept = .{ count = 0, left_out = 0 };
+    let box := Box.{ low = .{ low - reach_max, -f32.infinity }, high = .{ high + reach_max, f32.infinity } };
+    let mut kept := Kept.{ count = 0, left_out = 0 };
     for row in world.in_box(box, .{ without_status = .{ .dying, .hidden } }) {
         let glow := row.at(field);
         light_keep(glow, row.transform_at(alpha).position.xy, low, high, out, &mut kept);
@@ -248,7 +248,7 @@ const light_keep := fn(
     if not is_reaching {
         return;
     }
-    let light: Lit = .{ position, glow = *glow };
+    let light := Lit.{ position, glow = *glow };
     let mut place := kept.count;
     while place > 0 and light.is_before(&out[place - 1], middle) limit iterations out.count {
         place -= 1;

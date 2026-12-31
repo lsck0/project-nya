@@ -482,7 +482,7 @@ pub const plan := fn(
     tables: Slice(*model.Table),
     drops: Slice(*String) = .{},
 ) -> Result(Migration, db.Error) {
-    let mut planner: Planner = .{
+    let mut planner := Planner.{
         memory,
         drops,
         pending = list.DynamicArray(Change).create(memory),
@@ -534,7 +534,7 @@ pub const between := fn(
     new: Slice(*model.Table),
     drops: Slice(*String) = .{},
 ) -> Result(Migration, arena.OutOfMemory) {
-    let mut planner: Planner = .{
+    let mut planner := Planner.{
         memory,
         drops,
         pending = list.DynamicArray(Change).create(memory),
@@ -642,7 +642,7 @@ const Planner.step := fn(
 
 /// The order one table's steps run in. SQLite drops no column that an index or a rule still names, a rule holds for the
 /// rows as the other steps left them, and an index is made over columns that are there.
-const STEP_ORDER: Slice(*ChangeKind) = .{
+const STEP_ORDER := Slice(*ChangeKind).{
     .create_table,
     .drop_index,
     .drop_rule,

@@ -329,7 +329,7 @@ pub const Errand.tick := fn(
     ground: ?*mut Ground,
     position: f32x3,
 ) -> Result(f32x3, ErrandError) {
-    let still: f32x3 = .{ 0.0, 0.0, 0.0 };
+    let still := f32x3.{ 0.0, 0.0, 0.0 };
     switch errand.goal {
         case .stand: {
             return still;
@@ -432,7 +432,7 @@ const ErrandRoute.plan := fn(route: *mut ErrandRoute, ground: ?*mut Ground, from
     let name_index := route.name_index;
     *route = .{ next = 1, is_planned = true, goal = to, name_index };
     let .some(land) := ground else {
-        let straight: f32x3[2] = .{ from, to };
+        let straight := f32x3[2].{ from, to };
         corners_keep(route, straight[..]);
         return;
     };

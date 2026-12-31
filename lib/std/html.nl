@@ -462,10 +462,10 @@ const Piece := struct {
 };
 
 /// Elements whose text is no HTML.
-const TEXT_ELEMENTS: struct {
+const TEXT_ELEMENTS := struct {
     name: String;
     state: State;
-}[9] = .{
+}[9].{
     .{ name = "script", state = .script },
     .{ name = "style", state = .style },
     .{ name = "title", state = .words },
@@ -478,7 +478,7 @@ const TEXT_ELEMENTS: struct {
 };
 
 /// Attributes that a browser follows, loads or sends a form to.
-const ADDRESS_ATTRIBUTES: String[10] = .{
+const ADDRESS_ATTRIBUTES := String[10].{
     "href",
     "xlink:href",
     "src",
@@ -492,13 +492,13 @@ const ADDRESS_ATTRIBUTES: String[10] = .{
 };
 
 /// Attributes that hold several addresses, with spaces or commas between them.
-const ADDRESS_LIST_ATTRIBUTES: String[4] = .{ "srcset", "imagesrcset", "ping", "attributionsrc" };
+const ADDRESS_LIST_ATTRIBUTES := String[4].{ "srcset", "imagesrcset", "ping", "attributionsrc" };
 
 /// Schemes that an address may begin with before a hole.
-const ADDRESS_SCHEMES: String[6] = .{ "http", "https", "ws", "wss", "mailto", "tel" };
+const ADDRESS_SCHEMES := String[6].{ "http", "https", "ws", "wss", "mailto", "tel" };
 
 /// What `animate` and `set` of SVG write into another attribute, which may be a `href`.
-const ANIMATED_ATTRIBUTES: String[4] = .{ "to", "from", "by", "values" };
+const ANIMATED_ATTRIBUTES := String[4].{ "to", "from", "by", "values" };
 
 const fail := fn(piece: *Piece, index: u64, message: String) -> noreturn {
     meta.fail_at(piece.source, text.escaped_offset(piece.source, piece.start, index), message);

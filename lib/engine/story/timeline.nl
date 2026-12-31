@@ -203,7 +203,7 @@ pub const Reel := struct {
     has_ended: b8 = false;
 } requires seconds >= 0;
 
-pub const Reel.KIND: live.Kind = .{
+pub const Reel.KIND := live.Kind.{
     name = "story timeline",
     numbers = .{ .{ name = "cues" }, .{ name = "cues skipped" }, .{ name = "time", unit = .nanoseconds } },
     states = .{ "playing", "waiting for the player", "over" },
@@ -501,7 +501,7 @@ const Timeline.place_of := fn(timeline: *Timeline($Cue), reel: *Reel) -> Place {
     }
 
     let known := &reel.mark;
-    let mut found: Found = .{};
+    let mut found := Found.{};
     for position in 0 .. known.here_count {
         found.at[position] = found.cue_like(cues, first .. end, known.here[position], u64.maximum);
     }
@@ -516,7 +516,7 @@ const Timeline.place_of := fn(timeline: *Timeline($Cue), reel: *Reel) -> Place {
         }
     }
 
-    let mut place: Place = .{ next = first };
+    let mut place := Place.{ next = first };
     let mut met: u32 = 0;
     for position in 0 .. known.here_count {
         if let .some(index) := found.at[position] {

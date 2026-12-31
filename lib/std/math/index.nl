@@ -931,7 +931,7 @@ requires V: Vector and V.Lane: Numeric
 pub const all := fn(mask: $M) -> b8
 requires M: Vector and M.Lane == b8
 {
-    let lanes: b8[_] = .{ mask };
+    let lanes := b8[_].{ mask };
     let mut every: b8 = true;
     for lane in lanes {
         every = *lane and every;
@@ -942,7 +942,7 @@ requires M: Vector and M.Lane == b8
 pub const any := fn(mask: $M) -> b8
 requires M: Vector and M.Lane == b8
 {
-    let lanes: b8[_] = .{ mask };
+    let lanes := b8[_].{ mask };
     let mut some: b8 = false;
     for lane in lanes {
         some = *lane or some;
@@ -960,7 +960,7 @@ requires V: Vector
 // `Vector` grants a body the lane type alone, so what walks the lanes is checked per instance, R-084. An array literal
 // lays a vector's lanes out in order, R-045, and takes its length from them.
 const lanes_counted := fn(vector: $V) -> u64 {
-    let lanes: V.Lane[_] = .{ vector };
+    let lanes := V.Lane[_].{ vector };
     return lanes.count;
 };
 

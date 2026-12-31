@@ -224,7 +224,7 @@ const OPEN_WETNESS: u64 = 1;
 const OPEN_SNOW: u64 = 2;
 const POOLS: u64 = 3;
 
-pub const Ground.KIND: live.Kind = .{
+pub const Ground.KIND := live.Kind.{
     name = "ground",
     numbers = .{
         .{ name = "columns traced" },
@@ -255,7 +255,7 @@ pub const Ground.create := fn(options: GroundOptions, caster: *$C) -> Ground
 requires C: Caster
 {
     let half := convert.exact(s32, CELLS / 2);
-    let mut ground: Ground = .{ options, grid = .{ cell_size = options.cell_size }, cell_x = -half, cell_z = -half };
+    let mut ground := Ground.{ options, grid = .{ cell_size = options.cell_size }, cell_x = -half, cell_z = -half };
     ground.all_forget();
     ground.unknown_trace(caster);
     ground.publish();
@@ -281,7 +281,7 @@ requires C: Caster
     let cell_z := cell_first(target.z, ground.options.cell_size);
     // The next tick's probes take the new height up by themselves.
     ground.centre_y = math.clamp(target.y, -HEIGHT_MOST ..= HEIGHT_MOST);
-    let shift: Shift = .{ x = cell_x - ground.cell_x, z = cell_z - ground.cell_z };
+    let shift := Shift.{ x = cell_x - ground.cell_x, z = cell_z - ground.cell_z };
     if shift.x == 0 and shift.z == 0 {
         return;
     }
@@ -409,7 +409,7 @@ requires C: Caster and math.is_finite(seconds) and seconds >= 0.0
         return;
     }
     ground.toward_sun = clock.sun_direction();
-    let mut cells: u32[PROBES_PER_TICK] = .{};
+    let mut cells := u32[PROBES_PER_TICK].{};
     for index in 0 .. PROBES_PER_TICK {
         cells[index] = (ground.probe_next + index) % CELL_COUNT;
     }
@@ -438,7 +438,7 @@ const Ground.column := fn(ground: *Ground, cell: u32) -> f32x2 {
 const Ground.unknown_trace := fn(ground: *mut Ground, caster: *$C)
 requires C: Caster
 {
-    let mut cells: u32[BATCH] = .{};
+    let mut cells := u32[BATCH].{};
     let mut count: u32 = 0;
     for cell in 0 .. CELL_COUNT {
         if ground.height[cell] != UNTRACED {
@@ -464,12 +464,12 @@ requires C: Caster and cells.count <= BATCH
     let top := ground.centre_y + options.ceiling;
     let side := options.cell_size / convert.round_nearest(f32, RAYS_PER_SIDE);
 
-    let mut rays: GroundRay[BATCH * RAYS_PER_COLUMN] = .{};
-    let mut shares: f32[BATCH * RAYS_PER_COLUMN] = .{};
+    let mut rays := GroundRay[BATCH * RAYS_PER_COLUMN].{};
+    let mut shares := f32[BATCH * RAYS_PER_COLUMN].{};
     for index in 0 .. cells.count * RAYS_PER_COLUMN {
         // Down the middles of the column's quarters, so none runs down a wall that stands on a cell's edge.
         let ray := index % RAYS_PER_COLUMN;
-        let within: f32x2 = .{
+        let within := f32x2.{
             convert.round_nearest(f32, ray % RAYS_PER_SIDE),
             convert.round_nearest(f32, ray / RAYS_PER_SIDE),
         };
@@ -481,8 +481,8 @@ requires C: Caster and cells.count <= BATCH
     let ray_count := cells.count * RAYS_PER_COLUMN;
     caster.ground_rays_cast(rays[0 .. ray_count], shares[0 .. ray_count]);
 
-    let mut shade_rays: GroundRay[BATCH] = .{};
-    let mut shade: f32[BATCH] = .{};
+    let mut shade_rays := GroundRay[BATCH].{};
+    let mut shade := f32[BATCH].{};
     for index in 0 .. cells.count {
         let mut cover := f32.maximum;
         let mut highest := -f32.maximum;
@@ -512,7 +512,7 @@ requires C: Caster and cells.count <= BATCH
         ground.grid.cells[cell].rise = convert.saturate(u8, rise);
         ground.height[cell] = if is_water { cover } else { cover + ground.relief_at(cell) };
 
-        let origin: f32x3 = .{ column.x, cover + SHADE_LIFT, column.y };
+        let origin := f32x3.{ column.x, cover + SHADE_LIFT, column.y };
         shade_rays[index] = .{ origin, direction = ground.toward_sun * reach };
         shade[index] = 1.0;
     }
@@ -550,7 +550,7 @@ const Ground.relief_at := fn(ground: *Ground, cell: u32) -> f32 {
 
 /// Looks upwind of each of this tick's columns for the shelter that takes most of its wind.
 const Ground.lees_step := fn(ground: *mut Ground, wind: f32x3) {
-    let level: f32x2 = .{ wind.x, wind.z };
+    let level := f32x2.{ wind.x, wind.z };
     let is_blowing := math.length(level) >= LEE_WIND_LEAST;
     let toward: f32x2 = if is_blowing { math.normalize(level) } else { .{ 0.0, 0.0 } };
     for index in 0 .. LEES_PER_TICK {
@@ -689,7 +689,7 @@ const Ground.level := fn(ground: *Ground, cell: u32) -> f32 {
 /// worked out before any is moved, so the order of the cells shows nowhere. What a surface at the grid's edge cannot
 /// hold runs off by its spill level: nothing crosses the edge.
 const Ground.flow := fn(ground: *mut Ground, share: f32) {
-    let mut moved: Columns(f32) = .{};
+    let mut moved := Columns(f32).{};
     for cell in 0 .. CELL_COUNT {
         let standing := ground.water[cell] - FILM;
         if standing <= 0.0 {
@@ -698,13 +698,13 @@ const Ground.flow := fn(ground: *mut Ground, share: f32) {
         let level := ground.height[cell] + standing;
         let x := cell % CELLS;
         let z := cell / CELLS;
-        let neighbours: (?u32)[4] = .{
+        let neighbours := (?u32)[4].{
             if x + 1 < CELLS { .some(cell + 1) } else { .none },
             if x > 0 { .some(cell - 1) } else { .none },
             if z + 1 < CELLS { .some(cell + CELLS) } else { .none },
             if z > 0 { .some(cell - CELLS) } else { .none },
         };
-        let mut wanted: f32[4] = .{};
+        let mut wanted := f32[4].{};
         let mut total: f32 = 0.0;
         for index in 0 .. neighbours.count {
             if let .some(neighbour) := neighbours[index] {

@@ -199,7 +199,7 @@ const SecurityHeader := struct {
 };
 
 /// The strictest of each. A page that needs more says so by setting its own.
-const SECURITY_HEADERS: SecurityHeader[9] = .{
+const SECURITY_HEADERS := SecurityHeader[9].{
     .{
         field = .content_security_policy,
         name = "Content-Security-Policy",
@@ -232,7 +232,7 @@ const SecurityHeaders.is_written := fn(security: *SecurityHeaders, field: meta.F
 /// All but those of a comma separated list, `Strict-Transport-Security, X-Frame-Options`, as a configuration names what
 /// the proxy writes. A name that is none of them is an error, so a typo cannot leave a header unwritten or doubled.
 pub const SecurityHeaders.without := fn(proxy_headers: String) -> Result(SecurityHeaders, union { unknown: String; }) {
-    let mut security: SecurityHeaders = .{};
+    let mut security := SecurityHeaders.{};
     for part in text.split(proxy_headers, ',') {
         let name := text.trim(part);
         if name.count == 0 {
@@ -336,7 +336,7 @@ const DIGITS: String = "0123456789abcdef";
 /// `value` in `radix`, at least `width` digits, as `f"{value:0>{width}x}"` writes it but with no string made: the digits
 /// are found from the last, then written from the first.
 const number_write := fn(out: *mut text.Buffer, value: u64, radix: u64, width: u64) -> Result(void, arena.OutOfMemory) {
-    let mut places: u64[20] = .{};
+    let mut places := u64[20].{};
     let mut count: u64 = 0;
     let mut rest := value;
     while rest > 0 or count < width limit iterations 20 {

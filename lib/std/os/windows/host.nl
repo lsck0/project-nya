@@ -66,7 +66,7 @@ pub const measure := fn(table: *mut platform.Table, asked: platform.Measure) -> 
         case .processor_count: { .some(start.processor_count()) };
         case .processor_idle_count: { processor_idle_count(table.times_started) };
         case .memory_bytes: {
-            let mut status: MemoryStatus = .{};
+            let mut status := MemoryStatus.{};
             if memory_status(&mut status) != 0 and status.physical_bytes > 0 {
                 .some(status.physical_bytes)
             } else {
@@ -84,7 +84,7 @@ const distribution_name := fn(into: Slice(*mut u8)) -> u64 {
     if count == 0 {
         return processor.text_write("Windows".bytes(), into);
     }
-    let mut build: u8[VALUE_BYTES_MAX] = .{};
+    let mut build := u8[VALUE_BYTES_MAX].{};
     let build_count := registry_read("CurrentBuild\0", build[..]);
     if build_count > 0 {
         count += processor.text_write(" (build ".bytes(), into[count..]);
@@ -95,7 +95,7 @@ const distribution_name := fn(into: Slice(*mut u8)) -> u64 {
 };
 
 const registry_read := fn(name: String, into: Slice(*mut u8)) -> u64 {
-    let mut value: u8[VALUE_BYTES_MAX] = .{};
+    let mut value := u8[VALUE_BYTES_MAX].{};
     let mut count := convert.exact(u32, VALUE_BYTES_MAX);
     let status := registry_value(
         LOCAL_MACHINE,

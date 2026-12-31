@@ -161,7 +161,7 @@ pub const Brain.pick := fn(
 ) -> Pick(Action)
 requires brain.choices.count > 0 and inertia >= 0
 {
-    let mut best: Pick(Action) = .{ action = brain.choices[0].action, score = -1.0, is_changed = true };
+    let mut best := Pick(Action).{ action = brain.choices[0].action, score = -1.0, is_changed = true };
     for index in 0 .. brain.choices.count {
         let choice := &brain.choices[index];
         let is_current := current == .some(choice.action);

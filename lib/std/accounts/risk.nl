@@ -101,7 +101,7 @@ pub const Policy := struct {
 };
 
 pub const Policy.is_valid := fn(policy: *Policy) -> b8 {
-    let weights: u32[7] = .{
+    let weights := u32[7].{
         policy.points_new_device,
         policy.points_new_network,
         policy.points_address_hot,
@@ -262,7 +262,7 @@ const Tables := struct {
 const ADDRESSES: u64 = 0;
 const ACCOUNTS: u64 = 1;
 const EVICTED: u64 = 2;
-const WATCH: live.Kind = .{
+const WATCH := live.Kind.{
     name = "login watch",
     numbers = .{
         .{ name = "addresses", bound = .evicts },
@@ -311,8 +311,8 @@ pub const Watch.counts := fn(watch: *Watch, address: String, name: String, now: 
     let address_key := watch.key_of(.address, address);
     let name_key := watch.key_of(.account, name);
     let seconds := moment.seconds(now);
-    let mut of_address: Counts = .{};
-    let mut of_account: Counts = .{};
+    let mut of_address := Counts.{};
+    let mut of_account := Counts.{};
     watch.tables.locked(
         fn[watch, address_key, name_key, seconds, mut of_address, mut of_account](tables) {
             if let .some(place) := watch.entry_find(tables, .address, address_key) {
@@ -350,8 +350,8 @@ pub const Watch.count := fn(watch: *Watch, attempt: Attempt, now: time.Instant) 
     let last := if let .some(stored) := attempt.last_stored { moment.seconds(stored) } else { 0 };
     let has_failed := attempt.has_failed;
     let seconds := moment.seconds(now);
-    let mut of_address: Counts = .{};
-    let mut of_account: Counts = .{};
+    let mut of_address := Counts.{};
+    let mut of_account := Counts.{};
     watch.tables.locked(
         fn[
             watch,
@@ -565,7 +565,7 @@ const Watch.entry_of := fn(watch: *Watch, tables: *mut Tables, side: Side, key: 
 };
 
 const Watch.key_of := fn(watch: *Watch, side: Side, value: String) -> u64 {
-    let mut message: u8[1 + NAME_BYTES_MAX] = .{};
+    let mut message := u8[1 + NAME_BYTES_MAX].{};
     message[0] = meta.enum_value(side);
     let count := math.min(value.count, NAME_BYTES_MAX);
     for index in 0 .. count {

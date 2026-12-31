@@ -172,7 +172,7 @@ pub const Inertializer.transition := fn(
     if inertializer.shown_count == 0 {
         return;
     }
-    let intervals: Intervals = .{
+    let intervals := Intervals.{
         shown = if inertializer.shown_count >= 2 { inertializer.shown_seconds } else { 0.0 },
         target = if let .some(earlier) := target_before { earlier.seconds } else { 0.0 },
     };

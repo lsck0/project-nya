@@ -74,7 +74,7 @@ pub const Records.place := fn(records: *mut Records, state: *core.State, label: 
     let depth := state.containers.count;
     // A panel is open already, so what holds it is one further out.
     let holder := if origin == .panel and depth > 1 { &state.containers[depth - 2] } else { top };
-    let mut record: Record = .{
+    let mut record := Record.{
         origin,
         placement = state.placement,
         key = if origin == .panel { top.key } else { 0 },

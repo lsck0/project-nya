@@ -65,8 +65,8 @@ requires T: Hashable + Equatable
 {
     @trace("story.explore_all") {
         let mut changes := list.DynamicArray(QuestChange(Quest)).create(memory);
-        let mut seen: QuestsSeen(Quest) = .{};
-        let mut start: Moment(Quest, T) = .{ at = .{ progress = .{}, tale } };
+        let mut seen := QuestsSeen(Quest).{};
+        let mut start := Moment(Quest, T).{ at = .{ progress = .{}, tale } };
         let begun := start.at.update(book, &mut changes);
         seen.note(book, begun, changes.items)!;
 

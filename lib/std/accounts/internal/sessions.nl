@@ -102,13 +102,13 @@ const draw := fn(
     family: ?String,
     memory: *mut arena.Arena,
 ) -> Result(Drawn, union { entropy_unavailable; out_of_memory; }) {
-    let mut own_bytes: secrets.Scratch(OWN_BYTES) = .{};
+    let mut own_bytes := secrets.Scratch(OWN_BYTES).{};
     defer secrets.wipe(own_bytes.bytes[..]);
     secrets.entropy_fill(own_bytes.bytes[..])!;
     let own := encoding.base64url_encode(own_bytes.bytes[..], memory)!;
     let mut first := family.or("");
     if family is .none {
-        let mut family_bytes: secrets.Scratch(FAMILY_BYTES) = .{};
+        let mut family_bytes := secrets.Scratch(FAMILY_BYTES).{};
         defer secrets.wipe(family_bytes.bytes[..]);
         secrets.entropy_fill(family_bytes.bytes[..])!;
         first = encoding.base64url_encode(family_bytes.bytes[..], memory)!;

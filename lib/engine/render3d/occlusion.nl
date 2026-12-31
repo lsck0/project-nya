@@ -114,7 +114,7 @@ const edge := fn(from: Projected, onto: Projected, x: f32, y: f32) -> f32 {
 /// left out whole.
 pub const Occlusion.quad := fn(occlusion: *mut Occlusion, a: f32x3, b: f32x3, c: f32x3, d: f32x3) {
     occlusion.statistics.occluders += 1;
-    let corners: f32x3[4] = .{ a, b, c, d };
+    let corners := f32x3[4].{ a, b, c, d };
     let mut points: Projected[4] = meta.zero(Projected[4]);
     for corner in 0 .. 4 {
         let .some(projected) := project(occlusion.view_projection * f32x4.{ corners[corner], 1 }) else {
@@ -128,7 +128,7 @@ pub const Occlusion.quad := fn(occlusion: *mut Occlusion, a: f32x3, b: f32x3, c:
 };
 
 /// The faces of a box as its corners' numbers, whose bits choose the high x, y and z.
-const FACES: u8[4][6] = .{
+const FACES := u8[4][6].{
     .{ 0, 2, 6, 4 },
     .{ 1, 5, 7, 3 },
     .{ 0, 4, 5, 1 },
@@ -139,7 +139,7 @@ const FACES: u8[4][6] = .{
 
 /// Claims a box along the world's axes: the faces that turn to `eye`, three at most.
 pub const Occlusion.box := fn(occlusion: *mut Occlusion, low: f32x3, high: f32x3, eye: f32x3) {
-    let outside: f32[6] = .{
+    let outside := f32[6].{
         low.x - eye.x,
         eye.x - high.x,
         low.y - eye.y,
@@ -190,9 +190,9 @@ const Occlusion.convex := fn(occlusion: *mut Occlusion, submitted: Projected[4])
     if math.abs(plane) <= EPSILON {
         return false;
     }
-    let covering: Covering = .{ points, first = points[0], middle = points[second], last = points[second + 1], plane };
+    let covering := Covering.{ points, first = points[0], middle = points[second], last = points[second + 1], plane };
 
-    let mut low: f32x2 = .{ covering.first.x, covering.first.y };
+    let mut low := f32x2.{ covering.first.x, covering.first.y };
     let mut high := low;
     for point in points[..] {
         low = math.min(low, f32x2.{ point.x, point.y });
@@ -314,8 +314,8 @@ pub const Occlusion.hides := fn(occlusion: *mut Occlusion, center: f32x3, radius
     let above := matrix[1] * radius;
     let toward := matrix[2] * radius;
 
-    let mut low: f32x2 = .{ 0, 0 };
-    let mut high: f32x2 = .{ 0, 0 };
+    let mut low := f32x2.{ 0, 0 };
+    let mut high := f32x2.{ 0, 0 };
     let mut nearest: f32 = 1.0;
     for step in u32.(0) .. 8 {
         let corner := step ^ occlusion.nearest_corner;
@@ -326,7 +326,7 @@ pub const Occlusion.hides := fn(occlusion: *mut Occlusion, center: f32x3, radius
         let .some(projected) := project(clip) else {
             return false;
         };
-        let at: f32x2 = .{ projected.x, projected.y };
+        let at := f32x2.{ projected.x, projected.y };
         if step == 0 {
             // At or nearer than every claim: most tests in an open scene end here.
             if projected.depth <= occlusion.nearest_claim {

@@ -74,9 +74,9 @@ requires T: Serializable and has_json_keys(T)
 {
     let mut findings := list.DynamicArray(Error).create(memory);
     let is_text := not is_binary(bytes);
-    let input: Input = .{ memory, bytes, source, is_text, findings = .some(&mut findings) };
+    let input := Input.{ memory, bytes, source, is_text, findings = .some(&mut findings) };
     let last := if not is_text {
-        let mut reader: BinaryReader = .{ input };
+        let mut reader := BinaryReader.{ input };
         switch binary_read(T, &mut reader) {
             case .value(_): { .none };
             case .error(stopped): { .some(reader.input.error(stopped)) };
@@ -107,7 +107,7 @@ const text_check := fn(T: type, start: $R) -> ?Error {
 /// The same where the file was written without its secrets. A text past `DUMP_BYTES_MAX`, or one of too many parts for
 /// `DUMP_LAYOUTS_MAX`, is `limit_exceeded`. An error leaves `out` as it was.
 pub const ns_dump := fn(out: *mut text.Buffer, bytes: Slice(*u8), source: String = "") -> Result(void, Error) {
-    let mut reader: BinaryReader = .{ input = .{ memory = context.temporary, bytes, source } };
+    let mut reader := BinaryReader.{ input = .{ memory = context.temporary, bytes, source } };
     let before := *out;
     if let .error(stopped) := dump_write(out, &mut reader) {
         output_restore(out, before);
@@ -155,7 +155,7 @@ const content_dump := fn(
     let content := header.start + header.schema_bytes;
     reader.entries = schema_read(input, content)!;
     input.start = content;
-    let root: Step = .{ offset = content };
+    let root := Step.{ offset = content };
     if let .error(stopped) := entry_dump(writer, reader, 0, false, &root) {
         if writer.input.failure is .some(_) {
             // The writer's own error is that of its depth.
@@ -327,7 +327,7 @@ limit depth CALLS_MAX
             let mut container := writer.list_open(if is_tall { .tall } else { .inline })!;
             let count := if entry.kind == .list { input.count_take()! } else { u64.(entry.count) };
             for index in 0 .. count {
-                let inner: Step = .{ above, index = .some(index), offset = input.position };
+                let inner := Step.{ above, index = .some(index), offset = input.position };
                 writer.element_begin(&mut container)!;
                 entry_dump(writer, reader, entry.element, false, &inner)!;
             }
@@ -346,7 +346,7 @@ limit depth CALLS_MAX
             let has_names := not is_tuple_entry(entry);
             let mut container := writer.list_open(if has_names { .inline } else { .tuple })!;
             for part in entry.parts {
-                let inner: Step = .{ above, name = part.name, offset = input.position };
+                let inner := Step.{ above, name = part.name, offset = input.position };
                 if has_names {
                     writer.member_begin(&mut container, part.name)!;
                 } else {
@@ -364,7 +364,7 @@ limit depth CALLS_MAX
             if part.number == PAYLOAD_NONE {
                 return writer.name_write(part.name);
             }
-            let inner: Step = .{ above, name = part.name, offset = input.position };
+            let inner := Step.{ above, name = part.name, offset = input.position };
             writer.variant_open(part.name)!;
             entry_dump(writer, reader, part.number, part.is_secret, &inner)!;
             writer.variant_close()!;
@@ -410,7 +410,7 @@ pub const differences := fn(out: *mut text.Buffer, left: *$T, right: *T) -> Resu
 requires T: Serializable
 {
     let before := *out;
-    let mut walk: DifferenceWalk = .{ input = .{ memory = context.temporary }, out };
+    let mut walk := DifferenceWalk.{ input = .{ memory = context.temporary }, out };
     if let .error(stopped) := step_compare(&mut walk, .none, left, right, secrecy_of(T)) {
         output_restore(out, before);
         return .error(walk.input.error(stopped));
@@ -526,7 +526,7 @@ limit depth CALLS_MAX
     input.enter()!;
     if SHAPE == .structure or SHAPE == .tuple {
         unroll for field in meta.fields(T) {
-            let step: Step = .{ above, name = field.name };
+            let step := Step.{ above, name = field.name };
             let before: stored(field.type) = meta.field_get(*left, field);
             let after: stored(field.type) = meta.field_get(*right, field);
             step_compare(walk, .some(&step), &before, &after, part_secrecy(field))!;
@@ -540,7 +540,7 @@ limit depth CALLS_MAX
     } else if SHAPE == .array {
         const E := stored(element_of(T));
         for index in 0 .. array_count(T) {
-            let step: Step = .{ above, index = .some(index) };
+            let step := Step.{ above, index = .some(index) };
             if element_of(T) == E {
                 step_compare(walk, .some(&step), &(*left)[index], &(*right)[index], secrecy_of(E))!;
             } else {
@@ -554,7 +554,7 @@ limit depth CALLS_MAX
         let before := list_items(left);
         let after := list_items(right);
         for index in 0 .. math.max(before.count, after.count) {
-            let step: Step = .{ above, index = .some(index) };
+            let step := Step.{ above, index = .some(index) };
             if index < before.count and index < after.count {
                 step_compare(walk, .some(&step), &before[index], &after[index], secrecy_of(E))!;
             } else {
@@ -588,7 +588,7 @@ limit depth CALLS_MAX
                     if let .some(before) := meta.variant_get(left, variant) and
                         let .some(after) := meta.variant_get(right, variant)
                         {
-                            let step: Step = .{ above, name = variant.name };
+                            let step := Step.{ above, name = variant.name };
                             step_compare(walk, .some(&step), before, after, part_secrecy(variant))!;
                         }
                 }
@@ -623,7 +623,7 @@ limit depth CALLS_MAX
             left[before].0.compare(&right[after].0)
         };
         let entry := if order is .greater { &right[after] } else { &left[before] };
-        let step: Step = .{ above, name = entry.0 };
+        let step := Step.{ above, name = entry.0 };
         if V == void {
             if not (order is .equal) {
                 let place := walk.input.step_begin(.some(&step), .open, "");

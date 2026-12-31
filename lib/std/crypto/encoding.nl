@@ -78,7 +78,7 @@ pub const base32_encode := fn(
         let start := group * BASE32_GROUP_BYTES;
         let left := bytes.count - start;
         let taken := if left < BASE32_GROUP_BYTES { left } else { BASE32_GROUP_BYTES };
-        let mut bits: secrets.Scratch(8) = .{};
+        let mut bits := secrets.Scratch(8).{};
         defer secrets.wipe(bits.bytes[..]);
         // Five bits to each of eight places, a short group filled with zeroes on its right.
         for index in 0 .. BASE32_GROUP_CHARACTERS {
@@ -174,7 +174,7 @@ const decode := fn(
     }
 
     let decoded := memory.push_uninitialized(u8, count)!;
-    let mut pending: secrets.Scratch(1) = .{};
+    let mut pending := secrets.Scratch(1).{};
     defer secrets.wipe(pending.bytes[..]);
     let mut pending_bits: u64 = 0;
     let mut written: u64 = 0;

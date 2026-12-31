@@ -495,7 +495,7 @@ const rows_set := fn(fresh: Slice(*SystemRow)) -> Result(void, SystemError) {
     let schedule := held();
     let memory := context.temporary;
     let mut sorted := SystemRow[].create(memory);
-    let mut starts: u64[PHASES.count + 1] = .{};
+    let mut starts := u64[PHASES.count + 1].{};
     for phase in PHASES {
         let mut links := Link[].create(memory);
         let mut places := u64[].create(memory);
@@ -672,7 +672,7 @@ const row_remove := fn(name: String) -> Result(void, SystemError) {
         // It is in the source: turning it off is what a program can do.
         return .error(.unknown_system(name));
     }
-    let gone: Link = .{ name = row.name, tag = row.tag };
+    let gone := Link.{ name = row.name, tag = row.tag };
     for other in schedule.rows {
         if other.name == gone.name or other.tag.phase != gone.tag.phase {
             continue;
@@ -916,7 +916,7 @@ const has_opened := fn(row: *SystemRow, opening: Phase) -> b8 {
 
 /// What the systems of the module that got through their opening provide.
 const provided_by := fn(row: *SystemRow, closing: Phase) -> Facilities {
-    let mut provided: Facilities = .{};
+    let mut provided := Facilities.{};
     if let .some(opening) := closing.opening() {
         let (from, to) := range_of(opening);
         for other in held().rows.items[from .. to] {

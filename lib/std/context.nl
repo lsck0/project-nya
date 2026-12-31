@@ -117,7 +117,7 @@ pub const ThreadOptions := struct {
 /// else belongs to the one thread, so a pool may start each of its workers from a copy. Until then it holds the arenas
 /// of this thread, which another must not use.
 pub const Context.for_thread := fn(parent: *Context, options: ThreadOptions) -> Context {
-    let mut made: Context = .{
+    let mut made := Context.{
         environment = parent.environment,
         allocator = options.allocator.or(parent.allocator),
         temporary = parent.temporary,
@@ -173,4 +173,4 @@ pub const Context.begin := fn(
 };
 
 /// The arena behind `context.temporary`. Address space alone: a page is taken once something is written there.
-pub const TEMPORARY: arena.Options = .{ name = "temporary", capacity_bytes = 1073741824, is_one_thread = true };
+pub const TEMPORARY := arena.Options.{ name = "temporary", capacity_bytes = 1073741824, is_one_thread = true };

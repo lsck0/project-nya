@@ -84,7 +84,7 @@ pub const Fixed.parse := fn(source: String) -> Result(Fixed($capacity), ParseErr
     if source.count > capacity {
         return .error(.too_long(source.count));
     }
-    let mut value: Fixed(capacity) = .{};
+    let mut value := Fixed(capacity).{};
     value.set(source);
     return .value(value);
 };

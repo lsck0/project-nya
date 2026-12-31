@@ -12,7 +12,7 @@ const meta := scope "std/meta";
 const value := scope "engine/world/value";
 
 const ENTRIES: u64 = 0;
-const SIDE: live.Kind = .{ name = "world side", numbers = .{ .{ name = "entries" } } };
+const SIDE := live.Kind.{ name = "world side", numbers = .{ .{ name = "entries" } } };
 
 /// By slot, so finding an entry is one read, and checked by generation, so the entry of an entity that is gone never
 /// answers for the one that took its slot.

@@ -43,7 +43,7 @@ pub const HeaderError := union {
 };
 
 /// The names a message writes itself.
-const RESERVED: String[9] = .{
+const RESERVED := String[9].{
     "content-length",
     "transfer-encoding",
     "connection",
@@ -56,7 +56,7 @@ const RESERVED: String[9] = .{
 };
 
 /// The names whose values are credentials, or name whoever holds one.
-const SECRET: String[13] = .{
+const SECRET := String[13].{
     "authorization",
     "proxy-authorization",
     "cookie",
@@ -267,7 +267,7 @@ pub const Headers.remove := fn(headers: *mut Headers, name: String) {
 
 /// The headers called `name` alone.
 pub const Headers.only := fn(headers: *Headers, name: String) -> Headers {
-    let mut kept: Headers = .{};
+    let mut kept := Headers.{};
     for index in 0 .. headers.used {
         if text.equal_ignore_ascii_case(headers.entries[index].name, name) {
             kept.entries[kept.used] = headers.entries[index];

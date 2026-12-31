@@ -142,7 +142,7 @@ const make := fn(
             };
         }
     }
-    let mut drawn: u8[HANDLE_BYTES] = .{};
+    let mut drawn := u8[HANDLE_BYTES].{};
     secrets.entropy_fill(drawn[..])!;
     let mut row := Account.{
         id = .{},

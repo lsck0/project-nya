@@ -41,7 +41,7 @@ const CAPTURES: u64 = 0;
 const VIEWS: u64 = 1;
 const MISSED: u64 = 2;
 
-const POSES: live.Kind = .{
+const POSES := live.Kind.{
     name = "rewind poses",
     numbers = .{ .{ name = "captures", bound = .overwrites }, .{ name = "views" }, .{ name = "views too old" } },
 };
@@ -114,7 +114,7 @@ const pose_read := fn(kept: *world.World($E), slot: u32) -> Pose {
     if not kept.is_live(slot) {
         return .{};
     }
-    let row: world.Row(*world.World(E)) = .{ world = kept, slot };
+    let row := world.Row(*world.World(E)).{ world = kept, slot };
     let placed := row.transform();
     return .{ generation = row.handle().generation, position = placed.position, rotation = placed.rotation };
 };
@@ -166,7 +166,7 @@ pub const Poses.view_begin := fn(
     };
     let from := poses.at(back);
     let to: ?*Capture = if back > 0 { .some(poses.at(back - 1)) } else { .none };
-    let mut view: View = .{ tick, slots_used = kept.column(.position).count, moved = 0 };
+    let mut view := View.{ tick, slots_used = kept.column(.position).count, moved = 0 };
     for index in 0 .. view.slots_used {
         let slot := convert.exact(u32, index);
         // The generation first: a slot nobody lives in, or one that came to be since, needs no pose read.
@@ -174,7 +174,7 @@ pub const Poses.view_begin := fn(
         if generation == 0 or index >= from.slots_used or from.poses[index].generation != generation {
             continue;
         }
-        let row: world.Row(*mut world.World(E)) = .{ world = kept, slot };
+        let row := world.Row(*mut world.World(E)).{ world = kept, slot };
         if spared == .some(row.handle()) or row.at(.status).contains(.driven) {
             continue;
         }
@@ -201,7 +201,7 @@ const generation_read := fn(kept: *world.World($E), slot: u32) -> u32 {
     if not kept.is_live(slot) {
         return 0;
     }
-    let row: world.Row(*world.World(E)) = .{ world = kept, slot };
+    let row := world.Row(*world.World(E)).{ world = kept, slot };
     return row.handle().generation;
 };
 
@@ -222,7 +222,7 @@ requires poses.is_viewing
         let was := &poses.present[place];
         let slot := poses.moved[place];
         if kept.is_live(slot) {
-            let row: world.Row(*mut world.World(E)) = .{ world = kept, slot };
+            let row := world.Row(*mut world.World(E)).{ world = kept, slot };
             if row.handle().generation == was.generation {
                 pose_write(row, was);
             }

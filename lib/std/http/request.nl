@@ -707,7 +707,7 @@ const RequestParser.head_read := fn(parser: *mut RequestParser, head: Slice(*u8)
     let lines := head[..head.count - wire.LINE_END.count];
     let first_end := wire.line_end_find(lines, 0);
     let mut request := parser.request_line_read(lines[..first_end])!;
-    let mut framed: wire.Framed = .{};
+    let mut framed := wire.Framed.{};
     let mut start := first_end + wire.LINE_END.count;
     while start < lines.count limit iterations lines.count {
         let end := wire.line_end_find(lines, start);

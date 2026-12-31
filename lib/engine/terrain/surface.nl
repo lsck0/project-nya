@@ -115,7 +115,7 @@ pub const TerrainChunk := struct {
 
 const VERTICES: u64 = 0;
 const REBUILT: u64 = 1;
-const TERRAIN: live.Kind = .{
+const TERRAIN := live.Kind.{
     name = "terrain",
     numbers = .{ .{ name = "vertices waiting" }, .{ name = "chunks rebuilt" } },
 };
@@ -166,7 +166,7 @@ pub const Terrain.create := fn(
             cells_z = math.min(cells, options.resolution - cell_z),
         };
     }
-    let mut terrain: Terrain = .{
+    let mut terrain := Terrain.{
         options,
         side,
         cell = options.extent / convert.round_nearest(f32, options.resolution),
@@ -394,7 +394,7 @@ pub const Terrain.levels_select := fn(
 
 /// To the chunk's ball and not to its middle: one the camera stands in would else read as half a chunk away.
 const Terrain.level_for := fn(terrain: *Terrain, chunk: *TerrainChunk, viewer: f32x3) -> u32 {
-    let aside: f32x2 = .{ chunk.centre.x - viewer.x, chunk.centre.z - viewer.z };
+    let aside := f32x2.{ chunk.centre.x - viewer.x, chunk.centre.z - viewer.z };
     let distance := math.max(math.length(aside) - chunk.radius, 0.0);
     let wanted := terrain.level_at(distance);
     let .some(level) := chunk.level else {
@@ -569,7 +569,7 @@ const Terrain.chunk_build := fn(
 const Terrain.skirt_push := fn(terrain: *mut Terrain, from: (u32, u32), to: (u32, u32)) {
     let (column, row) := from;
     let (column_to, row_to) := to;
-    let down: f32x3 = .{ 0.0, terrain.skirt(), 0.0 };
+    let down := f32x3.{ 0.0, terrain.skirt(), 0.0 };
     let top_from := terrain.corner(column, row);
     let top_to := terrain.corner(column_to, row_to);
     let resolution := terrain.options.resolution;

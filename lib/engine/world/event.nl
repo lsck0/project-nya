@@ -28,7 +28,7 @@ const value := scope "engine/world/value";
 
 const QUEUED: u64 = 0;
 const REFUSED: u64 = 1;
-const EVENTS: live.Kind = .{ name = "world events", numbers = .{ .{ name = "queued" }, .{ name = "refused" } } };
+const EVENTS := live.Kind.{ name = "world events", numbers = .{ .{ name = "queued" }, .{ name = "refused" } } };
 
 pub const Stamped := struct(T: type) {
     /// How many deliveries came before it.

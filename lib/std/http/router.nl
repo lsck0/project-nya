@@ -187,7 +187,7 @@ pub const Router.find := fn(
 ) -> Found {
     let entries := table.entries;
     // Split once, not once for each route that is tried. A path with more segments than a route may have fits none.
-    let mut words: String[route.SEGMENTS_MAX] = .{};
+    let mut words := String[route.SEGMENTS_MAX].{};
     let mut word_count: u64 = 0;
     for word in text.split(path[1..], '/') {
         if word_count == route.SEGMENTS_MAX {
@@ -254,7 +254,7 @@ pub const Router.admit := fn(table: *Router, exchange: *mut http.Exchange) -> ?h
         return .some(table.preflight(exchange));
     }
 
-    let mut parts: String[route.PARTS_MAX] = .{};
+    let mut parts := String[route.PARTS_MAX].{};
     let entry := switch table.find(exchange.request.method, exchange.request.path, &mut parts) {
         case .entry(entry): { entry };
         case .other_methods(entries): {
@@ -317,7 +317,7 @@ pub const Router.give_up := fn(_: *Router, exchange: *mut http.Exchange, status:
 
 const Router.preflight := fn(table: *Router, exchange: *mut http.Exchange) -> http.Status {
     let asked := http.Method.parse(exchange.request.header("Access-Control-Request-Method").or(""));
-    let mut parts: String[route.PARTS_MAX] = .{};
+    let mut parts := String[route.PARTS_MAX].{};
     let .value(method) := asked else {
         return cross_origin.preflight(.none, .{}, .none, exchange);
     };
@@ -337,7 +337,7 @@ const Router.preflight := fn(table: *Router, exchange: *mut http.Exchange) -> ht
 
 /// `Allow`, which a 405 carries.
 const allow_put := fn(exchange: *mut http.Exchange, entries: Slice(*Entry)) {
-    let mut names: list.Fixed(String, meta.values(http.Method).count) = .{};
+    let mut names := list.Fixed(String, meta.values(http.Method).count).{};
     for entry in entries {
         if names.push(entry.information.method.name()) is .error(_) {
             break;

@@ -29,7 +29,7 @@ pub const Tuning := struct {
 };
 
 /// For a side view with 32 pixels to a metre.
-pub const PLANAR: Tuning = .{
+pub const PLANAR := Tuning.{
     speed = 220.0,
     acceleration = 2400.0,
     deceleration = 2600.0,
@@ -41,7 +41,7 @@ pub const PLANAR: Tuning = .{
 };
 
 /// For a world in metres.
-pub const SPATIAL: Tuning = .{
+pub const SPATIAL := Tuning.{
     speed = 5.0,
     acceleration = 40.0,
     deceleration = 50.0,
@@ -171,7 +171,7 @@ pub const Character.reset := fn(character: *mut Character) {
 // SEEN WHILE IT RUNS
 
 /// What a character is in `context.live`: `context.live.open(&character.CHARACTER, "hero")`.
-pub const CHARACTER: live.Kind = .{
+pub const CHARACTER := live.Kind.{
     name = "character",
     numbers = .{
         .{ name = "speed along the ground, thousandths of a unit per second" },

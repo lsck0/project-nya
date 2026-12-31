@@ -114,7 +114,7 @@ const VERBATIM_SHARE := "\\\\?\\UNC\\";
 const DEVICE := "\\\\.\\";
 const SHARE := "\\\\";
 /// With `COM` and `LPT` and a digit, the names that are devices in every directory.
-const DEVICES: String[_] = .{ "CON", "PRN", "AUX", "NUL", "CONIN$", "CONOUT$" };
+const DEVICES := String[_].{ "CON", "PRN", "AUX", "NUL", "CONIN$", "CONOUT$" };
 /// What the system writes in front of where a link points.
 const INTERNAL := "\\??\\";
 const BACKSLASH: u16 = 92;
@@ -706,7 +706,7 @@ pub const file_status := fn(file: u64, reads_access: b8 = true) -> Result(Status
     if file_kind(file) != KIND_DISK {
         return .value(.{});
     }
-    let mut found: HandleInformation = .{};
+    let mut found := HandleInformation.{};
     code.done(information_read(file, &mut found))!;
     let kind := kind_of(file, found.attributes);
     return .value(
@@ -727,7 +727,7 @@ pub const file_status := fn(file: u64, reads_access: b8 = true) -> Result(Status
 
 const kind_of := fn(file: u64, attributes: u32) -> Kind {
     if (attributes & ATTRIBUTE_REPARSE) != 0 {
-        let mut information: TagInformation = .{};
+        let mut information := TagInformation.{};
         if information_ask(file, INFORMATION_TAG, raw.typed(u8, &mut information), 8) != 0 {
             if (information.tag & TAG_STANDS_FOR_ANOTHER) != 0 {
                 return .link;
@@ -774,14 +774,14 @@ pub const file_permissions_set := fn(file: u64, is_private: b8, is_read_only: b8
 const access_set := fn(file: u64, is_private: b8, is_read_only: b8) -> Result(void, code.Refused) {
     security.private_set(file, is_private)!;
 
-    let mut found: HandleInformation = .{};
+    let mut found := HandleInformation.{};
     code.done(information_read(file, &mut found))!;
     let kept := found.attributes & ~ATTRIBUTE_READ_ONLY;
     let is_marked := is_read_only and (found.attributes & ATTRIBUTE_DIRECTORY) == 0;
     let wanted := if is_marked { kept | ATTRIBUTE_READ_ONLY } else { kept };
     if wanted != found.attributes {
         // No attribute at all would mean to leave them alone.
-        let mut given: BasicInformation = .{ attributes = if wanted == 0 { ATTRIBUTE_NORMAL } else { wanted } };
+        let mut given := BasicInformation.{ attributes = if wanted == 0 { ATTRIBUTE_NORMAL } else { wanted } };
         code.done(information_set(file, INFORMATION_BASIC, raw.typed(u8, &mut given), 40))!;
     }
 };
@@ -795,7 +795,7 @@ pub const modified_set := fn(path: String, modified: s64) -> Result(void, code.R
     let since_epoch := math.div_floor(modified, convert.exact(s64, time.INTERVAL_NANOSECONDS));
     // No `s64` of nanoseconds reaches back to 1601, so this is never zero, which would leave the time alone.
     let since_start := since_epoch + convert.exact(s64, time.EPOCH_INTERVALS);
-    let mut given: BasicInformation = .{ modified = since_start };
+    let mut given := BasicInformation.{ modified = since_start };
     return code.done(information_set(file, INFORMATION_BASIC, raw.typed(u8, &mut given), 40));
 };
 
@@ -908,7 +908,7 @@ pub const link_read := fn(path: String, memory: *mut arena.Arena) -> Result(Slic
     let start := raw.typed(u8, code.pushed(scratch.push_slice(u64, LINK_BYTES_MAX / 8))!.start);
     let mut count: u32 = 0;
     code.done(device_control(file, LINK_READ, .none, 0, start, convert.exact(u32, LINK_BYTES_MAX), &mut count, .none))!;
-    let record: Slice(*mut u8) = .{ start, count };
+    let record := Slice(*mut u8).{ start, count };
     // The name to show, or where there is none the one the system follows, both behind the record's head.
     let names_start: u64 = switch u32_at(record, 0)! {
         case TAG_LINK: { 20 };
@@ -922,7 +922,7 @@ pub const link_read := fn(path: String, memory: *mut arena.Arena) -> Result(Slic
     if end > record.count or first % 2 != 0 {
         return .error(.refused(code.INVALID_PARAMETER));
     }
-    let units: Slice(*mut u16) = .{ start = raw.typed(u16, meta.element(start, first)), count = (end - first) / 2 };
+    let units := Slice(*mut u16).{ start = raw.typed(u16, meta.element(start, first)), count = (end - first) / 2 };
     return shown(memory, if starts_with(units, INTERNAL) { units[INTERNAL.count..] } else { units });
 };
 
@@ -1003,7 +1003,7 @@ pub const Listing.open := fn(path: String, memory: *mut arena.Arena) -> Result(L
     defer name.release();
     let directory := named_open(&name, LIST_DIRECTORY | READ_ATTRIBUTES, SHARE_ALL, 0)!;
     defer(.error) close(directory);
-    let mut found: HandleInformation = .{};
+    let mut found := HandleInformation.{};
     code.done(information_read(directory, &mut found))!;
     if (found.attributes & ATTRIBUTE_DIRECTORY) == 0 {
         return .error(.refused(code.NOT_DIRECTORY));
@@ -1045,7 +1045,7 @@ pub const Listing.next := fn(listing: *mut Listing) -> Result(?Slice(*u16), code
             return .error(.refused(code.INVALID_PARAMETER));
         }
         listing.position = if distance == 0 { .none } else { .some(position + distance) };
-        let name: Slice(*u16) = .{ start = raw.typed(u16, meta.element(entry, LISTING_NAME)), count = name_bytes / 2 };
+        let name := Slice(*u16).{ start = raw.typed(u16, meta.element(entry, LISTING_NAME)), count = name_bytes / 2 };
         let is_self := name.count == 1 and name[0] == DOT;
         let is_parent := name.count == 2 and name[0] == DOT and name[1] == DOT;
         if not is_self and not is_parent {
@@ -1123,7 +1123,7 @@ const held_open := fn(name: *Name) -> Result((u64, Kind), code.Refused) {
         };
     };
     defer(.error) close(file);
-    let mut found: HandleInformation = .{};
+    let mut found := HandleInformation.{};
     code.done(information_read(file, &mut found))!;
     let kind := kind_of(file, found.attributes);
     if first != 0 and kind == .directory {

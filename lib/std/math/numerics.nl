@@ -112,8 +112,8 @@ pub const AdvanceError := union {
 };
 
 // Dormand and Prince's tableau, J. Comp. Appl. Math. 6, 1980. The last row is also the fifth order result.
-const STAGE_TIMES: f64[7] = .{ 0.0, 1.0 / 5.0, 3.0 / 10.0, 4.0 / 5.0, 8.0 / 9.0, 1.0, 1.0 };
-const STAGE_WEIGHTS: f64[7][6] = .{
+const STAGE_TIMES := f64[7].{ 0.0, 1.0 / 5.0, 3.0 / 10.0, 4.0 / 5.0, 8.0 / 9.0, 1.0, 1.0 };
+const STAGE_WEIGHTS := f64[7][6].{
     .{ 0.0, 0.0, 0.0, 0.0, 0.0, 0.0 },
     .{ 1.0 / 5.0, 0.0, 0.0, 0.0, 0.0, 0.0 },
     .{ 3.0 / 40.0, 9.0 / 40.0, 0.0, 0.0, 0.0, 0.0 },
@@ -123,7 +123,7 @@ const STAGE_WEIGHTS: f64[7][6] = .{
     .{ 35.0 / 384.0, 0.0, 500.0 / 1113.0, 125.0 / 192.0, -2187.0 / 6784.0, 11.0 / 84.0 },
 };
 /// The fourth order result, whose distance from the fifth order one is the estimate of the error.
-const FOURTH_ORDER_WEIGHTS: f64[7] = .{
+const FOURTH_ORDER_WEIGHTS := f64[7].{
     5179.0 / 57600.0,
     0.0,
     7571.0 / 16695.0,
@@ -164,7 +164,7 @@ requires *time <= until
             step = left;
         }
 
-        let mut stages: f64[7][N] = .{};
+        let mut stages := f64[7][N].{};
         for stage in u64.(0) .. 7 {
             let at := combined(*state, step, stages[..stage], STAGE_WEIGHTS[stage][..stage]);
             stages[stage] = rate(*time + STAGE_TIMES[stage] * step, at);
@@ -558,7 +558,7 @@ requires tolerance > 0.0
     let mut total: f64 = 0.0;
 
     // The left half is always taken first, so at most one right half waits per level.
-    let mut waiting: Segment[INTEGRATE_DEPTH_MAX + 1] = .{};
+    let mut waiting := Segment[INTEGRATE_DEPTH_MAX + 1].{};
     let mut waiting_count: u32 = 1;
     waiting[0] = .{
         start = range.start,
@@ -637,8 +637,8 @@ pub const linear_solve := fn(rows: f64[$N][N], right: f64[N]) -> Result(f64[N], 
     let mut left := rows;
     let mut solution := right;
     // The exponent of each row's largest number, and of each column's once its rows are scaled.
-    let mut row_powers: s32[N] = .{};
-    let mut column_powers: s32[N] = .{};
+    let mut row_powers := s32[N].{};
+    let mut column_powers := s32[N].{};
     for row in 0 .. N {
         let mut largest: f64 = 0.0;
         for column in 0 .. N {
@@ -742,8 +742,8 @@ requires N >= 2
     }
 
     // The curvatures solve a system with three diagonals whose middle one dominates, so no pivoting is needed.
-    let mut diagonal: f64[N] = .{};
-    let mut curvatures: f64[N] = .{};
+    let mut diagonal := f64[N].{};
+    let mut curvatures := f64[N].{};
     for index in 1 .. N - 1 {
         let before := knots[index].x - knots[index - 1].x;
         let after := knots[index + 1].x - knots[index].x;

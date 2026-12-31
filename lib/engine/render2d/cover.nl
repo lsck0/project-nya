@@ -28,11 +28,11 @@ pub const draw := fn(view: *mut window.Window) {
     let size := canvas.size();
     switch overlay.kind {
         case .fade_out, .fade_in: {
-            let area: Rect = .{ width = size.x, height = size.y };
+            let area := Rect.{ width = size.x, height = size.y };
             shapes.rectangle(view, area, .{ color = faded(overlay.color, overlay.covered) });
         };
         case .wipe_out, .wipe_in: {
-            let area: Rect = .{ width = size.x * overlay.covered, height = size.y };
+            let area := Rect.{ width = size.x * overlay.covered, height = size.y };
             shapes.rectangle(view, area, .{ color = overlay.color });
         };
         case .iris: { iris_draw(view, &overlay, size); };
@@ -42,7 +42,7 @@ pub const draw := fn(view: *mut window.Window) {
 
 const iris_draw := fn(view: *mut window.Window, overlay: *transition.Overlay, size: f32x2) {
     let center := overlay.center.or(size * 0.5);
-    let reach: f32x2 = .{ math.max(center.x, size.x - center.x), math.max(center.y, size.y - center.y) };
+    let reach := f32x2.{ math.max(center.x, size.x - center.x), math.max(center.y, size.y - center.y) };
     // So far out that the straight pieces, and not only their corners, clear the farthest corner of the window.
     let open := math.length(reach) / math.cos(math.pi / convert.round_nearest(f32, SEGMENTS));
     let feather := overlay.feather * size.y;

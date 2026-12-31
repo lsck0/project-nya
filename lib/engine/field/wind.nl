@@ -26,7 +26,7 @@ const Layer := struct {
     amplitude: f32;
 };
 
-const LAYERS: Layer[3] = .{
+const LAYERS := Layer[3].{
     .{ frequency = 0.045, carry = 1.0, turnover = 0.012, amplitude = 0.50 },
     .{ frequency = 0.11, carry = 0.92, turnover = 0.03, amplitude = 0.30 },
     .{ frequency = 0.27, carry = 0.85, turnover = 0.07, amplitude = 0.20 },
@@ -91,7 +91,7 @@ const is_unit_long := fn(way: f32x3) -> b8 {
 };
 
 pub const Wind.create := fn(options: WindOptions = .{}) -> Wind {
-    let mut wind: Wind = .{
+    let mut wind := Wind.{
         direction = .{ 1.0, 0.0, 0.0 },
         across = .{ 0.0, 0.0, 1.0 },
         strength = 0.0,
@@ -107,7 +107,7 @@ const GUSTINESS: u64 = 1;
 const HEADING: u64 = 2;
 const AGE: u64 = 3;
 
-pub const Wind.KIND: live.Kind = .{
+pub const Wind.KIND := live.Kind.{
     name = "wind",
     numbers = .{
         .{ name = "strength, thousandths of a unit a second" },
@@ -187,7 +187,7 @@ pub const Air.share := fn(air: *Air, position: f32x3) -> f32 {
 pub const Air.sample := fn(air: *Air, position: f32x3) -> f32x3 {
     let wind := air.wind;
     let share := air.share(position);
-    let mut gust: f32x2 = .{ 0.0, 0.0 };
+    let mut gust := f32x2.{ 0.0, 0.0 };
     if wind.strength * wind.gustiness * share > 0.0 {
         let seed := wind.lattice_seed();
         for index in 0 .. LAYERS.count {
@@ -264,7 +264,7 @@ pub const SWAY_LEAN: f32 = 0.55;
 pub const SWAY_SWING: f32 = 0.45;
 
 /// Radians the swing is ahead for each world unit on x and z, so a field ripples and does not pulse.
-pub const SWAY_TRAVEL: f32x2 = .{ 0.35, 0.27 };
+pub const SWAY_TRAVEL := f32x2.{ 0.35, 0.27 };
 
 /// Of a sway's reach, how much it takes at an angle of its swing. A shader's plants and the CPU's lean alike by it.
 pub const sway_share := fn(angle: f32) -> f32 {
@@ -292,7 +292,7 @@ const READERS_LEAST: u32 = 64;
 const SIGNALS: u64 = LAYERS.count * 2;
 
 const GRID_NODES: u64 = 0;
-const GRID: live.Kind = .{ name = "wind grid", numbers = .{ .{ name = "nodes" } } };
+const GRID := live.Kind.{ name = "wind grid", numbers = .{ .{ name = "nodes" } } };
 
 /// The gusts over an area, read once a tick for a crowd of readers in it: a storm's drops read four nodes each in place
 /// of six noises. The shelter is read by each reader, since it changes with height.
@@ -371,7 +371,7 @@ const offset_of := fn(signal: u64) -> f64 {
 const WindGrid.nodes_fill := fn(grid: *mut WindGrid, wind: *Wind) {
     let seed := wind.lattice_seed();
     // Along x every row is alike, so each signal's cells and eased places are found once.
-    let mut firsts: s64[SIGNALS] = .{};
+    let mut firsts := s64[SIGNALS].{};
     for signal in 0 .. SIGNALS {
         let layer := &LAYERS[signal / 2];
         let kept := &mut grid.signals[signal];
@@ -388,8 +388,8 @@ const WindGrid.nodes_fill := fn(grid: *mut WindGrid, wind: *Wind) {
     }
     let mut rows_kept: ?s64[SIGNALS] = .none;
     for row in 0 .. grid.rows {
-        let mut gusts: f32x2[COLUMNS_MAX] = .{};
-        let mut rows_now: s64[SIGNALS] = .{};
+        let mut gusts := f32x2[COLUMNS_MAX].{};
+        let mut rows_now := s64[SIGNALS].{};
         for signal in 0 .. SIGNALS {
             let layer := &LAYERS[signal / 2];
             let layer_seed := seed +% convert.truncate(u32, signal / 2);
@@ -417,7 +417,7 @@ const WindGrid.nodes_fill := fn(grid: *mut WindGrid, wind: *Wind) {
             }
             // Eased down z once a lattice column, then across x once a node.
             let along_z := math.smoothstep(0.0 .. 1.0, convert.round_nearest(f32, at - floor));
-            let mut eased: f32[COLUMNS_MAX + 2] = .{};
+            let mut eased := f32[COLUMNS_MAX + 2].{};
             for at_column in 0 .. lattice_columns {
                 eased[at_column] = math.lerp(kept.under[at_column], kept.over[at_column], along_z) * layer.amplitude;
             }

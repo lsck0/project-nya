@@ -81,7 +81,7 @@ pub const summary := fn() -> Summary {
     if intervals.reserve(kept.count) is .error(_) or works.reserve(kept.count) is .error(_) {
         return .{};
     }
-    let mut told: Summary = .{};
+    let mut told := Summary.{};
     for one in kept {
         if one.number <= FRAMES_WARMING and context.app.ring_count > FRAMES_WARMING {
             continue;

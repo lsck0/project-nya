@@ -390,7 +390,7 @@ pub const spawn := fn(start: Start, memory: *mut arena.Arena) -> Result(Child, c
         // From its very first instruction, so nothing it starts is born outside.
         attributes.add(ATTRIBUTE_JOBS, &job, 1)!;
     }
-    let information: StartInformation = .{
+    let information := StartInformation.{
         flags = START_WITH_STREAMS,
         streams = .{ streams.handles[0], streams.handles[1], streams.handles[2] },
         attributes = .some(attributes.start),
@@ -404,7 +404,7 @@ pub const spawn := fn(start: Start, memory: *mut arena.Arena) -> Result(Child, c
         // A program without a console would have the system open one, an empty window, for a child that needs it.
         flags |= CREATE_WITHOUT_WINDOW;
     }
-    let mut started: Started = .{};
+    let mut started := Started.{};
     code.done(
         process_create(
             path.start(),
@@ -436,7 +436,7 @@ const Streams := struct {
 };
 
 const Streams.copy := fn(asked: (?u64)[3], channel: ?u64) -> Result(Streams, code.Refused) {
-    let mut streams: Streams = .{};
+    let mut streams := Streams.{};
     defer(.error) streams.close();
     for index in 0 .. streams.handles.count {
         let own := if index == CHANNEL {
@@ -610,19 +610,19 @@ pub const reap := fn(process: u64, job: u64) -> Result(End, code.Refused) {
     _ = has_ended(process, u64.maximum)!;
     let mut status: u32 = 0;
     let is_known := exit_code_read(process, &mut status) != 0;
-    let mut end: End = .{
+    let mut end := End.{
         exit_code = if is_known { exit_code_of(status) } else { EXIT_PAST_BYTE },
         status,
         processor_nanoseconds = processor_nanoseconds(process).or(0),
         resident_bytes_max = if let .value(held) := memory_read(process) { held.resident_bytes_max } else { 0 },
     };
     if job != HANDLE_NONE {
-        let mut accounting: JobAccounting = .{};
+        let mut accounting := JobAccounting.{};
         if job_ask(job, JOB_ACCOUNTING, raw.typed(u8, &mut accounting), 48, .none) != 0 {
             let intervals := accounting.user_intervals + accounting.kernel_intervals;
             end.processor_nanoseconds = intervals * time.INTERVAL_NANOSECONDS;
         }
-        let mut limits: JobLimits = .{};
+        let mut limits := JobLimits.{};
         if job_ask(job, JOB_LIMITS, raw.typed(u8, &mut limits), 144, .none) != 0 {
             end.resident_bytes_max = math.max(end.resident_bytes_max, limits.process_bytes_max);
         }
@@ -782,7 +782,7 @@ pub const Exchange.look := fn(exchange: *mut Exchange, writer: ?u64, input: Slic
         }
     }
 
-    let mut ready: Ready = .{};
+    let mut ready := Ready.{};
     if let .some(handle) := writer and input.count > 0 {
         ready.can_write = exchange.writing.has_ended(handle);
     }
@@ -936,10 +936,10 @@ const process_ask_open := fn(id: u32) -> Result(u64, code.Refused) {
 };
 
 const processor_nanoseconds := fn(process: u64) -> ?u64 {
-    let mut created: time.FileTime = .{};
-    let mut exited: time.FileTime = .{};
-    let mut kernel: time.FileTime = .{};
-    let mut user: time.FileTime = .{};
+    let mut created := time.FileTime.{};
+    let mut exited := time.FileTime.{};
+    let mut kernel := time.FileTime.{};
+    let mut user := time.FileTime.{};
     if times_read(process, &mut created, &mut exited, &mut kernel, &mut user) == 0 {
         return .none;
     }
@@ -947,7 +947,7 @@ const processor_nanoseconds := fn(process: u64) -> ?u64 {
 };
 
 const memory_read := fn(process: u64) -> Result(Memory, code.Refused) {
-    let mut held: Memory = .{};
+    let mut held := Memory.{};
     let status := process_ask(process, PROCESS_MEMORY, raw.typed(u8, &mut held), 88, .none);
     if status < 0 {
         return .error(.refused(status));
@@ -1018,7 +1018,7 @@ pub const Handles := struct {
 };
 
 pub const Handles.open := fn() -> Result(Handles, code.Refused) {
-    let mut found: Handles = .{};
+    let mut found := Handles.{};
     code.done(handle_count(current_process(), &mut found.rest))!;
     return found;
 };
@@ -1042,7 +1042,7 @@ pub const Handles.next := fn(handles: *mut Handles, memory: *mut arena.Arena) ->
 };
 
 const handle_target := fn(handle: u64, memory: *mut arena.Arena) -> Result(Slice(*u8), code.Refused) {
-    let mut kind: HandleKind = .{};
+    let mut kind := HandleKind.{};
     if object_ask(
         handle,
         OBJECT_KIND,
@@ -1055,8 +1055,8 @@ const handle_target := fn(handle: u64, memory: *mut arena.Arena) -> Result(Slice
     let .some(start) := kind.name else {
         return "unknown".bytes();
     };
-    let kind_name: Slice(*u16) = .{ start, count = kind.bytes / 2 };
-    let mut room: u8[4 * HANDLE_KIND_WORDS] = .{};
+    let kind_name := Slice(*u16).{ start, count = kind.bytes / 2 };
+    let mut room := u8[4 * HANDLE_KIND_WORDS].{};
     let shown := room[..code.wide_read(kind_name, room[..])];
     let is_file := text.starts_with(shown, "File".bytes()) and shown.count == 4;
     if not is_file {

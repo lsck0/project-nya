@@ -51,7 +51,7 @@ const KeySequence := struct {
     last: u8 = '~';
 };
 
-const KEYS: Slice(*KeySequence) = .{
+const KEYS := Slice(*KeySequence).{
     .{ key = 0x26, last = 'A' },
     .{ key = 0x28, last = 'B' },
     .{ key = 0x27, last = 'C' },
@@ -177,7 +177,7 @@ pub const read := fn(table: *mut screens.Input, into: Slice(*mut u8)) -> Result(
 
 /// From a console as UTF-16, since read as bytes it gives a zero for every character past ASCII on older systems.
 const line_read := fn(table: *mut screens.Input, handle: u64, into: Slice(*mut u8)) -> Result(u64, screens.Failure) {
-    let mut units: u16[LINE_UNITS_MAX] = .{};
+    let mut units := u16[LINE_UNITS_MAX].{};
     units[0] = table.surrogate;
     let kept: u64 = if table.surrogate == 0 { 0 } else { 1 };
     table.surrogate = 0;
@@ -214,7 +214,7 @@ pub const read_waiting := fn(table: *mut screens.Input, into: Slice(*mut u8)) ->
         if room == 0 or get_number_of_console_input_events(handle, &mut waiting) == 0 or waiting == 0 {
             break;
         }
-        let mut records: Record[RECORDS_MAX] = .{};
+        let mut records := Record[RECORDS_MAX].{};
         let mut count: u32 = 0;
         let wanted := convert.exact(u32, math.min(room, waiting));
         if read_console_input(handle, records[..].start, wanted, &mut count) == 0 or count == 0 {
@@ -249,7 +249,7 @@ const EncodedKey.push := fn(encoded: *mut EncodedKey, byte: u8) {
 
 /// What xterm sends for the key, nothing for one that is only held, like shift.
 const key_encode := fn(table: *mut screens.Input, record: Record) -> EncodedKey {
-    let mut encoded: EncodedKey = .{};
+    let mut encoded := EncodedKey.{};
     let modifiers := modifiers_of(record.control_state);
     if record.unit == 0 {
         for sequence in KEYS {
@@ -303,7 +303,7 @@ const modifiers_of := fn(state: u32) -> u8 {
 };
 
 const sequence_encode := fn(sequence: KeySequence, modifiers: u8) -> EncodedKey {
-    let mut encoded: EncodedKey = .{};
+    let mut encoded := EncodedKey.{};
     encoded.push('\x1B');
     encoded.push('[');
     if modifiers != 0 or sequence.last == '~' {
@@ -337,7 +337,7 @@ pub const raw_begin := fn(_: *mut screens.Input) -> Result(screens.Saved, screen
         let _ := set_console_mode(input, input_mode);
         return .error(.{ operation = .raw_mode, code = refused });
     }
-    let mut saved: screens.Saved = .{};
+    let mut saved := screens.Saved.{};
     saved.words[0] = input_mode;
     saved.words[1] = output_mode;
     saved.words[2] = get_console_output_code_page();
@@ -356,7 +356,7 @@ pub const raw_end := fn(_: *mut screens.Input, saved: *screens.Saved) {
 
 /// Of the window. The buffer behind it is taller and scrolls.
 pub const size := fn(_: *mut screens.Output) -> ?screens.Size {
-    let mut found: BufferInformation = .{};
+    let mut found := BufferInformation.{};
     if get_console_screen_buffer_info(get_std_handle(OUTPUT), &mut found) == 0 {
         return .none;
     }

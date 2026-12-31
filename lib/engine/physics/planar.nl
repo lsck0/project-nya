@@ -22,8 +22,8 @@ pub const NAME := "planar physics";
 /// World units, pixels, for a metre. Box2D is tuned for bodies of 0.1 to 10 metres.
 pub const UNITS_PER_METER: f32 = 32.0;
 /// Metres per second squared. `y` grows downward.
-pub const GRAVITY: Coordinates = .{ 0, 9.81 };
-pub const DOWN: Coordinates = .{ 0, 1 };
+pub const GRAVITY := Coordinates.{ 0, 9.81 };
+pub const DOWN := Coordinates.{ 0, 1 };
 pub const DENSITY: f32 = 1.0;
 /// What a square metre of the plane holds of a cubic metre's density.
 pub const DENSITY_SHARE: f32 = 0.001;
@@ -354,7 +354,7 @@ const shape_create := fn(body: BodyId, plan: *Plan, units: f32) -> Result(void, 
             if not terms.is_size(ball.radius * 2.0 / units) {
                 return .error(.refused(.size_out_of_bounds));
             }
-            let circle: box2d.b2Circle = .{ center = .{ x = 0.0, y = 0.0 }, radius = ball.radius / units };
+            let circle := box2d.b2Circle.{ center = .{ x = 0.0, y = 0.0 }, radius = ball.radius / units };
             shape_check(box2d.b2CreateCircleShape(body, &definition, &circle))!;
         };
         case .capsule(capsule): {
@@ -364,7 +364,7 @@ const shape_create := fn(body: BodyId, plan: *Plan, units: f32) -> Result(void, 
                 return .error(.refused(.size_out_of_bounds));
             }
             let half := capsule.length * 0.5 / units;
-            let upright: box2d.b2Capsule = .{
+            let upright := box2d.b2Capsule.{
                 center1 = .{ x = 0.0, y = -half },
                 center2 = .{ x = 0.0, y = half },
                 radius = capsule.radius / units,
@@ -392,7 +392,7 @@ const chain_create := fn(
     if points.count < CHAIN_POINTS_MIN or points.count > CHAIN_POINTS_MAX {
         return .error(.refused(.points_out_of_bounds));
     }
-    let mut placed: box2d.b2Vec2[CHAIN_POINTS_MAX] = .{};
+    let mut placed := box2d.b2Vec2[CHAIN_POINTS_MAX].{};
     for (index, point) in points |> iter.enumerate() {
         if not math.is_finite(*point) {
             return .error(.refused(.number_out_of_bounds));
@@ -439,7 +439,7 @@ pub const body_kind_set := fn(body: BodyId, kind: terms.Kind) {
 
 /// Sends a body to where it shall be at the end of the next step.
 pub const body_drive := fn(body: BodyId, position: Coordinates, rotation: Rotation, seconds: f32, units: f32) {
-    let target: box2d.b2Transform = .{ p = metres(position, units), q = rotation_native(rotation) };
+    let target := box2d.b2Transform.{ p = metres(position, units), q = rotation_native(rotation) };
     box2d.b2Body_SetTargetTransform(body, target, seconds, true);
 };
 
@@ -507,8 +507,8 @@ pub const point_met := fn(world: WorldId, point: Coordinates, meets: u64, units:
     let mut filter := box2d.b2DefaultQueryFilter();
     filter.categoryBits = u64.maximum;
     filter.maskBits = meets;
-    let mut query: wiring.Query = .{ point = widened(point / units) };
-    let nothing: box2d.b2Vec2 = .{ x = 0.0, y = 0.0 };
+    let mut query := wiring.Query.{ point = widened(point / units) };
+    let nothing := box2d.b2Vec2.{ x = 0.0, y = 0.0 };
     with context.physics = .{ query = .some(&mut query) } {
         _ = box2d.b2World_OverlapAABB(
             world,
@@ -545,7 +545,7 @@ pub const joint_create := fn(
     units: f32,
 ) -> Result(JointId, union { refused: terms.Refusal; }) {
     // A slider moves along the frame's own x; the rest do not mind how it is turned.
-    let mut frame: box2d.b2Rot = .{ c = 1.0, s = 0.0 };
+    let mut frame := box2d.b2Rot.{ c = 1.0, s = 0.0 };
     if options.kind == .slider {
         let way := math.normalize_or(options.axis, .{});
         if way == Coordinates.{} {
@@ -787,7 +787,7 @@ const solid_circle_drawn := fn(
     nothing: ?*mut u8,
 ) {
     let from := placed_in(place, centre);
-    let to: box2d.b2Vec2 = .{ x = from.x + place.q.c * radius, y = from.y + place.q.s * radius };
+    let to := box2d.b2Vec2.{ x = from.x + place.q.c * radius, y = from.y + place.q.s * radius };
     circle_drawn(from, radius, color, nothing);
     line_drawn(from, to, color, nothing);
 };

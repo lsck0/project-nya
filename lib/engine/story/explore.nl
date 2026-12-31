@@ -76,7 +76,7 @@ requires S: Hashable + Equatable
         let mut visits := list.DynamicArray(Visit(S, Move)).create(memory);
         let mut ends := list.DynamicArray(u32).create(memory);
         // By hash and place, so no state is kept twice.
-        let mut met: Met = .{
+        let mut met := Met.{
             last = map.Map(u64, u32).create(memory),
             earlier = list.DynamicArray(?u32).create(memory),
         };

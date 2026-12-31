@@ -247,7 +247,7 @@ pub const Statement := union {
 
 /// The one statement `source` holds, a `?` for each hole. `std/sql` has read it before and refused what is no SQL.
 pub const parse := fn(source: String) -> Result(Statement, Failure) {
-    let mut parser: Parser = .{ source, tokens = tokens_read(source)! };
+    let mut parser := Parser.{ source, tokens = tokens_read(source)! };
     let statement := parser.statement()!;
     _ = parser.take_symbol(";");
     let rest := parser.token();
@@ -312,7 +312,7 @@ const tokens_read := fn(source: String) -> Result(Slice(*Token), Failure) {
             };
         };
         let start := found.start;
-        let mut token: Token = .{ kind = .symbol, text = source[start .. found.end], start, end = found.end };
+        let mut token := Token.{ kind = .symbol, text = source[start .. found.end], start, end = found.end };
         switch found.kind {
             case .end: {
                 token.kind = .end;
@@ -376,7 +376,7 @@ const Parser := struct {
 
 /// Names to SQLite in some places and keywords in others, or the clock's time, `current_date`. Here they are keywords, so
 /// a name spelled like one stands in quotes, beside those `syntax.RESERVED` lists.
-const KEYWORDS: Slice(*String) = .{
+const KEYWORDS := Slice(*String).{
     "asc",
     "by",
     "conflict",
@@ -1021,7 +1021,7 @@ const Parser.binary_at := fn(parser: *Parser) -> ?(Binary, u8) {
     };
 };
 
-const WORD_OPERATORS: Slice(*(String, Binary, u8)) = .{
+const WORD_OPERATORS := Slice(*(String, Binary, u8)).{
     ("or", .logical_or, 1),
     ("and", .logical_and, 2),
     ("is", .same, LEVEL_EQUALITY),
@@ -1159,7 +1159,7 @@ limit depth DEPTH_MAX
     parser.expect_symbol("(")!;
     let is_distinct := parser.take_word("distinct");
     let is_star := parser.take_symbol("*");
-    let mut arguments: Slice(**Expression) = .{};
+    let mut arguments := Slice(**Expression).{};
     if not is_star and not parser.is_at_symbol(")") {
         arguments = parser.expressions()!;
     }

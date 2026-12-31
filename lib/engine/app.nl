@@ -191,7 +191,7 @@ const APP_FRAMES: u64 = 0;
 const APP_TICKS: u64 = 1;
 const APP_DROPPED: u64 = 2;
 const APP_SLEPT: u64 = 3;
-const APP: live.Kind = .{
+const APP := live.Kind.{
     name = "app",
     numbers = .{
         .{ name = "frames" },
@@ -559,7 +559,7 @@ pub const frame_begin := fn() {
     app.began = .some(now);
     app.behind = app.behind + elapsed;
     let owed_max := app.pace.tick * convert.exact(s64, app.pace.ticks_per_frame_max);
-    let mut dropped: time.Duration = .{};
+    let mut dropped := time.Duration.{};
     if app.behind > owed_max {
         dropped = app.behind - owed_max;
         app.behind = owed_max;
@@ -679,7 +679,7 @@ pub const tick_begin := fn() -> ?Tick {
     if not app.is_running or app.behind < app.pace.tick {
         return .none;
     }
-    let tick: Tick = .{
+    let tick := Tick.{
         number = app.now.tick,
         seconds = convert.round_nearest(f32, app.pace.tick.seconds()),
         step = app.pace.tick,

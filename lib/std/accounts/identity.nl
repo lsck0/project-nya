@@ -212,7 +212,7 @@ const store := fn(accounts: *Accounts, owner: orm.Id(Account), claim: *Claim) ->
 
 /// `steam_k7q2m4xa`, for its owner to change. Drawn, since the subject in it would tell everyone who they are there.
 const name_draw := fn(claim: *Claim, memory: *mut arena.Arena) -> Result(String, error.Error) {
-    let mut drawn: u8[5] = .{};
+    let mut drawn := u8[5].{};
     secrets.entropy_fill(drawn[..])!;
     let suffix := text.to_ascii_lower(memory, encoding.base32_encode(drawn[..], memory)!)!;
     return arena.print(memory, f"{claim.provider}_{suffix}")!;

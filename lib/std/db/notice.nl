@@ -44,7 +44,7 @@ pub const Change := struct {
 };
 
 pub const Change.create := fn(operation: Operation, table: String, rowid: s64) -> Change {
-    let mut change: Change = .{ operation, rowid };
+    let mut change := Change.{ operation, rowid };
     let kept := text.truncate(table, TABLE_BYTES_MAX).bytes();
     for index in 0 .. kept.count {
         change.table_bytes[index] = kept[index];

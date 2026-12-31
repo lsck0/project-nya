@@ -65,7 +65,7 @@ const variable_set := fn(name: String, value: String) {
 /// The layer makes the file with its first line, so none is nothing to report. A line it has not finished is read by
 /// the call after the one that found it.
 pub const read := fn(validation: *mut Validation) -> Counts {
-    let mut counts: Counts = .{};
+    let mut counts := Counts.{};
     if validation.path.count == 0 {
         return counts;
     }

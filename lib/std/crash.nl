@@ -178,7 +178,7 @@ pub const Module := struct {
 
 /// A path that is too long keeps its end.
 pub const Module.create := fn(path: Slice(*u8), start: u64, end: u64) -> Module {
-    let mut module: Module = .{ path_count = math.min(path.count, 256), start, end };
+    let mut module := Module.{ path_count = math.min(path.count, 256), start, end };
     let cut_count := path.count - module.path_count;
     for index in 0 .. module.path_count {
         module.path_bytes[index] = path[cut_count + index];
@@ -295,7 +295,7 @@ pub const State.create := fn() -> Result(State, arena.OutOfMemory) {
     return .{ scratch = arena.Arena.create_early(SCRATCH)! };
 };
 
-const SCRATCH: arena.Options = .{ name = "crash capture", capacity_bytes = SCRATCH_BYTES };
+const SCRATCH := arena.Options.{ name = "crash capture", capacity_bytes = SCRATCH_BYTES };
 
 /// Sets up everything a capture needs and reads what a crash cannot ask for any more. A startup function calls it.
 pub const State.prepare := fn(state: *mut State, memory: *mut arena.Arena) -> Result(void, arena.OutOfMemory) {
@@ -716,7 +716,7 @@ const State.report_tell := fn(state: *State) {
 
 /// `trapped <kind>` to `told_to`.
 const State.kind_tell := fn(state: *State, kind: meta.TrapKind) {
-    let mut room: u8[64] = .{};
+    let mut room := u8[64].{};
     let mut line := io.Writer.over(room[..]);
     for part in .{ "\ntrapped ", meta.type_info(meta.TrapKind).variants[meta.enum_value(kind)].name, "\n" } {
         _ = line.write(part);
@@ -736,7 +736,7 @@ const State.trapped_again := fn(state: *mut State, trap: *meta.Trap) -> noreturn
     let is_handling := state.is_handling.load(.acquire);
     let site := trap.site;
     // Not in the scratch arena, which may be what is full.
-    let mut room: u8[1024] = .{};
+    let mut room := u8[1024].{};
     let mut out := io.Writer.over(room[..]);
     _ = text.message_write(
         &mut out,
@@ -812,7 +812,7 @@ const Section := struct {
 };
 
 /// The most wanted first, in case the capture ends early.
-const SECTIONS: Slice(*Section) = .{
+const SECTIONS := Slice(*Section).{
     .{ title = "", write = head_write },
     .{ title = "stack", write = stack_write },
     .{ title = "other threads that trapped at the same time", write = seconds_write },
@@ -857,7 +857,7 @@ const State.report_fill := fn(state: *mut State, trap: *meta.Trap) {
 /// Writes text with the user's home, user name and machine name replaced. The home directory goes first, since it holds
 /// the user name.
 const State.scrubbed_write := fn(state: *State, words: String) {
-    let wanted: (String, String)[3] = .{ (state.home, "~"), (state.host, "[host]"), (state.user, "[user]") };
+    let wanted := (String, String)[3].{ (state.home, "~"), (state.host, "[host]"), (state.user, "[user]") };
     let bytes := words.bytes();
     let mut start: u64 = 0;
     let mut at: u64 = 0;
@@ -925,7 +925,7 @@ const State.stack_frames_write := fn(
     is_named: b8,
 ) -> Result(void, error.Error) {
     state.modules_find();
-    let mut frames: u64[FRAMES_MAX] = .{};
+    let mut frames := u64[FRAMES_MAX].{};
     // A fault's own registers know where it was, which the handler's stack does not say.
     let mut count := if let .some(fault) := &state.fault { frames_read(&fault.registers, frames[..]) } else { 0 };
     if count == 0 {
@@ -954,7 +954,7 @@ const State.frame_write := fn(
         }
     }
     if raw.IS_SANITIZED and is_named {
-        let mut line: u8[1024] = .{};
+        let mut line := u8[1024].{};
         // A return address stands behind its call, which may be the last code of its line.
         raw.frame_describe(math.subtract_saturate(address, 1), line[..]);
         let mut start: u64 = 0;
@@ -1105,13 +1105,13 @@ const seconds_write := fn(state: *mut State, _: *meta.Trap, out: *mut io.Writer)
         }
         let site := second.site;
         out.write(f": {second.kind} at {site.file}:{site.line}:{site.column}\n    ")!;
-        let words: String = .{ start = &second.words_bytes[0], count = second.words_count };
+        let words := String.{ start = &second.words_bytes[0], count = second.words_count };
         text.plain_write(out, words, false, true)!;
         out.write("\n")!;
         if let .some(fault) := &second.fault {
             out.write(f"    number {fault.number}, code {fault.code}, address 0x{fault.address:x}\n")!;
             registers_write(&fault.registers, out)!;
-            let mut frames: u64[FRAMES_OTHER_MAX] = .{};
+            let mut frames := u64[FRAMES_OTHER_MAX].{};
             let count := frames_read(&fault.registers, frames[..]);
             for frame in frames[..count] {
                 state.frame_write(*frame, out)!;
@@ -1155,7 +1155,7 @@ const threads_write := fn(state: *mut State, _: *meta.Trap, out: *mut io.Writer)
         registers_write(registers, out)!;
         // The stack of the one that crashed stands above.
         if slot.id != crashed {
-            let mut frames: u64[FRAMES_OTHER_MAX] = .{};
+            let mut frames := u64[FRAMES_OTHER_MAX].{};
             let count := frames_read(registers, frames[..]);
             for frame in frames[..count] {
                 state.frame_write(*frame, out)!;
@@ -1434,8 +1434,8 @@ const Supervisor.from_environment := fn(memory: *mut arena.Arena) -> Result(?Sup
     if context.environment.variable(SUPERVISE).or("") != "1" {
         return .value(.none);
     }
-    let usual: rate.RestartOptions = .{};
-    let options: rate.RestartOptions = .{
+    let usual := rate.RestartOptions.{};
+    let options := rate.RestartOptions.{
         restarts_max = number_of("NYA_SUPERVISE_MAX", usual.restarts_max),
         window = time.seconds(number_of("NYA_SUPERVISE_WINDOW_S", 60)),
         backoff = .{
@@ -1478,7 +1478,7 @@ const Supervisor.create := fn(
     let carried := memory.push_slice(u8, CARRIED_BYTES)!;
     variables[used] = .some(carried.start);
 
-    let mut restart_state: rate.Restart = .{ options };
+    let mut restart_state := rate.Restart.{ options };
     if let .some((count, start)) := text.cut(program.variable(CARRIED).or(""), ' ') {
         restart_state.restarts = u32.parse(count).or(0);
         restart_state.window_start = time.EPOCH + time.seconds(u32.parse(start).or(0));

@@ -83,7 +83,7 @@ const number_of := fn(signal: signals.Signal) -> s32 {
 };
 
 const set_of := fn(watched: signals.Set) -> SignalSet {
-    let mut set: SignalSet = .{};
+    let mut set := SignalSet.{};
     for signal in meta.values(signals.Signal) {
         if watched.has(*signal) {
             set.words[0] |= 1 << (convert.exact(u64, number_of(*signal)) - 1);
@@ -112,7 +112,7 @@ pub const next := fn(_: *mut platform.Table, handle: u64, timeout: ?time.Duratio
     let descriptor := convert.exact(s32, handle);
     let started := clock.monotonic();
     loop limit none {
-        let mut record: Record = .{};
+        let mut record := Record.{};
         if let .value(count) := file.read(descriptor, meta.bytes_mut(&mut record)) and count > 0 {
             return switch convert.exact(s32, record.number) {
                 case INTERRUPT: { .some(.interrupt) };
@@ -133,7 +133,7 @@ pub const next := fn(_: *mut platform.Table, handle: u64, timeout: ?time.Duratio
                 convert.saturate(s32, math.div_ceil(left, NANOSECONDS_PER_MILLISECOND))
             };
         };
-        let mut entry: PollEntry = .{ descriptor };
+        let mut entry := PollEntry.{ descriptor };
         // Whatever it answers, the read and the clock decide.
         poll(&mut entry, 1, milliseconds);
     }
@@ -163,7 +163,7 @@ pub const suspend := fn(_: *mut platform.Table) -> Result(void, platform.Failure
     let mut only := signals.NOTHING;
     only.suspend = true;
     let set := set_of(only);
-    let mut before: SignalSet = .{};
+    let mut before := SignalSet.{};
     // To this thread and then to the group, and let in after both. So the program stops at the call that lets it in and
     // not somewhere behind it, and what is left of the two goes away as the program is continued.
     pthread_sigmask(BLOCK, &set, .some(&mut before));

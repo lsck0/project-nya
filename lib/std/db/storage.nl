@@ -39,11 +39,11 @@ const INDEX_LOCKS: u32 = 8;
 
 /// The bytes SQLite's own VFS locks, one for a writer that waits, one for a writer and 510 for the readers. No page of a
 /// database is kept there. A program that uses the file in any way holds some of them.
-const PROGRAM_RANGE: file.ByteRange = .{ start = 0x40000000, count = 512 };
+const PROGRAM_RANGE := file.ByteRange.{ start = 0x40000000, count = 512 };
 
 /// What the writer of a copy locks in its file, far past any page a database can have, so that SQLite's own locks on the
 /// copy go on beside it.
-const COPY_RANGE: file.ByteRange = .{ start = 0x4000000000000000, count = 1 };
+const COPY_RANGE := file.ByteRange.{ start = 0x4000000000000000, count = 1 };
 
 /// Julian milliseconds at the Unix epoch.
 const JULIAN_EPOCH_MILLISECONDS: s64 = 210866760000000;
@@ -381,7 +381,7 @@ const vfs_open := fn(
     };
 
     let creates := has(flags, sqlite.SQLITE_OPEN_CREATE);
-    let mut options: file.OpenOptions = .{
+    let mut options := file.OpenOptions.{
         access = if has(flags, sqlite.SQLITE_OPEN_READWRITE) { .read_write } else { .read },
         creates,
         is_new = has(flags, sqlite.SQLITE_OPEN_EXCLUSIVE),
@@ -510,7 +510,7 @@ const vfs_full_path := fn(_: *mut sqlite.sqlite3_vfs, name: *u8, room: c_int, ou
     if path.count + 1 > convert.exact(u64, room) {
         return sqlite.SQLITE_CANTOPEN;
     }
-    let into: Slice(*mut u8) = .{ start = out, count = path.count + 1 };
+    let into := Slice(*mut u8).{ start = out, count = path.count + 1 };
     for index in 0 .. path.count {
         into[index] = path[index];
     }
@@ -520,7 +520,7 @@ const vfs_full_path := fn(_: *mut sqlite.sqlite3_vfs, name: *u8, room: c_int, ou
 
 @c_export("nya_sqlite_randomness")
 const vfs_randomness := fn(_: *mut sqlite.sqlite3_vfs, count: c_int, out: *mut u8) -> c_int {
-    let bytes: Slice(*mut u8) = .{ start = out, count = convert.exact(u64, count) };
+    let bytes := Slice(*mut u8).{ start = out, count = convert.exact(u64, count) };
     if context.entropy.fill(bytes) is .error(_) {
         // SQLite has no way to hear of it and would salt an encrypted page with zeroes.
         meta.trap(.assert, "the system gave SQLite no randomness");
@@ -559,7 +559,7 @@ const vfs_last_error := fn(_: *mut sqlite.sqlite3_vfs, _: c_int, _: ?*mut u8) ->
 // An open file.
 
 /// Version 2, without the mapped reads of 3: a mapping reads past `context.files`, and a failed disk is a signal there.
-const METHODS: sqlite.sqlite3_io_methods = .{
+const METHODS := sqlite.sqlite3_io_methods.{
     iVersion = 2,
     xClose = file_close,
     xRead = file_read,
@@ -594,7 +594,7 @@ const file_close := fn(base: *mut sqlite.sqlite3_file) -> c_int {
 @c_export("nya_sqlite_read")
 const file_read := fn(base: *mut sqlite.sqlite3_file, out: *mut u8, count: c_int, offset: s64) -> c_int {
     let opened := opened_of(base);
-    let into: Slice(*mut u8) = .{ start = out, count = convert.exact(u64, count) };
+    let into := Slice(*mut u8).{ start = out, count = convert.exact(u64, count) };
     let start := convert.exact(u64, offset);
     let mut filled: u64 = 0;
     while filled < into.count limit iterations into.count {
@@ -620,7 +620,7 @@ const file_read := fn(base: *mut sqlite.sqlite3_file, out: *mut u8, count: c_int
 @c_export("nya_sqlite_write")
 const file_write := fn(base: *mut sqlite.sqlite3_file, bytes: *u8, count: c_int, offset: s64) -> c_int {
     let opened := opened_of(base);
-    let from: Slice(*u8) = .{ start = bytes, count = convert.exact(u64, count) };
+    let from := Slice(*u8).{ start = bytes, count = convert.exact(u64, count) };
     if let .error(problem) := opened.handle.write_at(from, convert.exact(u64, offset)) {
         return write_code(&problem, sqlite.SQLITE_IOERR_WRITE);
     }

@@ -313,7 +313,7 @@ const attempt_run := fn(
     plan.link.log_set(.some(captured));
     defer plan.link.log_set(.none);
     // What the case starts logs and traces here, too.
-    let mut defaults: contexts.Defaults = .{ logger = captured.logger(), profiler = &mut room.profiler };
+    let mut defaults := contexts.Defaults.{ logger = captured.logger(), profiler = &mut room.profiler };
     let before := report.Before.{
         opened_count = context.live.opened_count,
         double_release_count = context.live.double_release_count,

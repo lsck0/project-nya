@@ -323,7 +323,7 @@ pub const Faults.create := fn(
     source: *mut sources.Source,
     memory: *mut arena.Arena,
 ) -> Result(Faults, arena.OutOfMemory) {
-    let mut faults: Faults = .{
+    let mut faults := Faults.{
         weights,
         scripts,
         source,

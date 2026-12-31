@@ -18,7 +18,7 @@ const CELL_LIMIT := 268435456;
 /// one always add up to more than the border.
 const BORDERS_MAX := 1048576.0;
 
-const HASH_GRID: live.Kind = .{ name = "spatial hash grid", numbers = search.NUMBERS[..] };
+const HASH_GRID := live.Kind.{ name = "spatial hash grid", numbers = search.NUMBERS[..] };
 
 /// Its cell on each axis, 0 on one the vector does not have.
 const Cell := s32[3];
@@ -70,7 +70,7 @@ pub const HashGrid.create := fn(
     while bucket_count < u64.(options.capacity) * 2 limit iterations 32 {
         bucket_count *= 2;
     }
-    let mut grid: HashGrid(V) = .{
+    let mut grid := HashGrid(V).{
         cell_size = options.cell_size,
         boxes = memory.push_uninitialized(Box(V), options.capacity, site)!,
         links = memory.push_uninitialized(Link, options.capacity, site)!,
@@ -191,8 +191,8 @@ pub const HashGrid.query := fn(grid: *HashGrid($V), region: $R, found: Slice(*mu
     if grid.count == 0 or bounds.is_empty() {
         return 0;
     }
-    let mut matches: search.Matches = .{ ids = found };
-    let mut work: search.Work = .{};
+    let mut matches := search.Matches.{ ids = found };
+    let mut work := search.Work.{};
     let range := grid.reached(bounds);
     if range.cell_count() > grid.count {
         work.is_scan = true;
@@ -229,16 +229,16 @@ pub const HashGrid.raycast := fn(grid: *HashGrid($V), ray: Ray(V), within: f32 =
     let .some(span) := ray.span(grid.extent, within) else {
         return .none;
     };
-    let mut first: search.First = .{ within };
-    let mut work: search.Work = .{};
+    let mut first := search.First.{ within };
+    let mut work := search.Work.{};
     // The walk counts from where the ray enters the extent, so its numbers stay small however far off the ray started.
     // What the start was rounded by stays, and is looked past.
     let start := ray.at(span.enter);
     let length := span.leave - span.enter;
     let rounding := (math.abs(ray.origin) + math.abs(ray.direction) * span.leave) * (2.0 * search.ROUNDING);
     // For each axis how far the ray goes between two borders of cells, and where it meets the next one.
-    let mut stride: f32[3] = .{ f32.infinity, f32.infinity, f32.infinity };
-    let mut border: f32[3] = .{ f32.infinity, f32.infinity, f32.infinity };
+    let mut stride := f32[3].{ f32.infinity, f32.infinity, f32.infinity };
+    let mut border := f32[3].{ f32.infinity, f32.infinity, f32.infinity };
     let mut borders_total: f32 = 1.0;
     let mut cells_per_step: f32 = 1.0;
     let mut is_moving: b8 = false;
@@ -307,11 +307,11 @@ pub const HashGrid.raycast := fn(grid: *HashGrid($V), ray: Ray(V), within: f32 =
 
 /// The items nearest to `point`, 0 away where they hold it, as many as `hits` has room for. Returns the filled part.
 pub const HashGrid.nearest := fn(grid: *HashGrid($V), point: V, hits: Slice(*mut Hit)) -> Slice(*mut Hit) {
-    let mut nearest: search.Nearest = .{ hits };
+    let mut nearest := search.Nearest.{ hits };
     if hits.count == 0 or grid.count == 0 {
         return nearest.finish();
     }
-    let mut work: search.Work = .{};
+    let mut work := search.Work.{};
     let center := grid.cell_at(point);
     let filled := grid.range_of(grid.extent);
     let axes := math.lanes_count(V);
@@ -382,7 +382,7 @@ pub const HashGrid.statistics := fn(grid: *HashGrid($V)) -> Statistics {
     for axis in 0 .. math.lanes_count(V) {
         reach = math.max(reach, grid.reach[axis]);
     }
-    let mut result: Statistics = .{
+    let mut result := Statistics.{
         items = grid.count,
         capacity = grid.boxes.count,
         cell_size = grid.cell_size,
@@ -478,7 +478,7 @@ const HashGrid.cell_along := fn(grid: *HashGrid($V), coordinate: f32) -> s32 {
 };
 
 const HashGrid.cell_at := fn(grid: *HashGrid($V), point: V) -> Cell {
-    let mut cell: Cell = .{ 0, 0, 0 };
+    let mut cell := Cell.{ 0, 0, 0 };
     for axis in 0 .. math.lanes_count(V) {
         cell[axis] = grid.cell_along(point[axis]);
     }

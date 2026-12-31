@@ -212,13 +212,13 @@ requires meta.fields(F).count <= FIELDS_MAX
     with context.thread.is_looking = true {
         let mark := context.temporary.scope_begin();
         defer context.temporary.scope_end(mark);
-        let mut list: Field[FIELDS_MAX] = .{};
+        let mut list := Field[FIELDS_MAX].{};
         let mut used: u64 = 0;
         unroll for field in meta.fields(F) {
             list[used] = .{ name = field.name, value = value_of(&meta.field_get(fields, field)) };
             used += 1;
         }
-        let mut record: Record = .{
+        let mut record := Record.{
             level,
             message,
             fields = list[..used],
@@ -493,7 +493,7 @@ pub const LevelsError := union {
 /// counts. Nothing changes when any of it cannot be read.
 pub const Levels.set := fn(levels: *Levels, source: String) -> Result(void, LevelsError) {
     let mut level: ?Level = .none;
-    let mut filters: Filter[FILTERS_MAX] = .{};
+    let mut filters := Filter[FILTERS_MAX].{};
     let mut filters_count: u64 = 0;
     let mut start: u64 = 0;
     for part in text.split(source, ',') {
@@ -691,7 +691,7 @@ const RECORDS: u64 = 0;
 const BYTES: u64 = 1;
 const DROPPED: u64 = 2;
 
-const EXPORTER: live.Kind = .{
+const EXPORTER := live.Kind.{
     name = "log exporter",
     numbers = .{ .{ name = "records" }, .{ name = "written", unit = .bytes }, .{ name = "dropped" } },
 };
@@ -1122,7 +1122,7 @@ const Files.day_open := fn(files: *Files, day: time.Date) -> Result(void, file.E
     }
     files.opened = .none;
     let path := f"{files.options.directory}/{day}.log";
-    let options: file.OpenOptions = .{ access = .write, creates = true, appends = true, permissions = 0o600 };
+    let options := file.OpenOptions.{ access = .write, creates = true, appends = true, permissions = 0o600 };
     files.opened = .some(file.File.open(path, options)!);
     files.day = day;
     files.old_remove(day);
@@ -1408,7 +1408,7 @@ const history_write := fn(logger: *mut Logger, record: *Record) {
     defer pass_on(logger, record);
     context.live.add(history.object, RECORDS);
     // From the record, since an exporter that logged meanwhile left another line last in the thread's ring.
-    let mut line: Line = .{};
+    let mut line := Line.{};
     line.fill(record);
     let filled := &line;
     locked(

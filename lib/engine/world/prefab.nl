@@ -94,7 +94,7 @@ pub const Prefabs.spawn := fn(
 pub const Prefabs.refresh := fn(prefabs: *mut Prefabs($P), entities: *mut world.World(catalog.EntryOf(P))) -> u32 {
     let mut written: u32 = 0;
     while let .some(edit) := prefabs.watch.next() limit none {
-        let mark: PrefabMark = .{ name_hash = catalog.name_hash(edit.name) };
+        let mark := PrefabMark.{ name_hash = catalog.name_hash(edit.name) };
         let written_before := written;
         for row in entities.query() {
             if row.at(.prefab).name_hash != mark.name_hash {
@@ -132,7 +132,7 @@ pub const Prefabs.level_load := fn(
     level: *Level(P),
     site: meta.Location = meta.caller(),
 ) -> LevelLoaded {
-    let mut loaded: LevelLoaded = .{};
+    let mut loaded := LevelLoaded.{};
     for spawn in level.spawns {
         let mut entity := prefabs.entity(spawn);
         entity.status = entity.status.with(.authored);
@@ -188,7 +188,7 @@ pub const Prefabs.level_of := fn(
             continue;
         };
         let prototype := catalog.entry(prefabs.watch.entries, name);
-        let mut found: list.Fixed(Override(E), OVERRIDES_MOST) = .{};
+        let mut found := list.Fixed(Override(E), OVERRIDES_MOST).{};
         // A status is part of the difference, but for what the level sets itself. Whether a body drives it stays as the
         // prefab says, since a level brings no body.
         let made_status := prototype.status;

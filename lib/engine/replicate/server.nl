@@ -250,7 +250,7 @@ const DROPPED: u64 = 8;
 const COMMANDS_LOST: u64 = 9;
 const HELD: u64 = 10;
 
-const HOST: live.Kind = .{
+const HOST := live.Kind.{
     name = "replicate host",
     numbers = .{
         .{ name = "players" },
@@ -335,7 +335,7 @@ requires options.interval > 0 and options.players_max <= transport.PEERS_MAX and
     };
     let out := into.push_uninitialized(u8, transport.MESSAGE_BYTES_MAX)!;
     let snapshots := into.push_uninitialized(u8, LOCAL * transport.MESSAGE_BYTES_MAX)!;
-    let mut positions: Slice(*mut f32x3) = .{};
+    let mut positions := Slice(*mut f32x3).{};
     let mut grid: ?Grid = .none;
     if let .near(near) := options.interest {
         positions = into.push_uninitialized(f32x3, rows)!;
@@ -554,7 +554,7 @@ const Server.message_take := fn(server: *mut Server($E, $Input, $Event, $C), pee
     if server.seats[index].peer != .some(peer) or server.seats[index].refused is .some(_) {
         return;
     }
-    let mut reader: wire.Reader = .{ bytes = arrived.bytes };
+    let mut reader := wire.Reader.{ bytes = arrived.bytes };
     let kind := message.Kind.from_value(reader.byte());
     if server.seats[index].player is .none {
         if kind == .some(.hello) and arrived.channel == .reliable and arrived.bytes.count <= message.HELLO_BYTES_MAX {
@@ -668,7 +668,7 @@ const Server.hello_take := fn(server: *mut Server($E, $Input, $Event, $C), index
         return;
     }
     let player := server.player_seat(index, hello.name, hello.tick);
-    let welcome: message.Welcome = .{
+    let welcome := message.Welcome.{
         player,
         tick_length = server.options.tick_length.nanoseconds(),
         interval = server.options.interval,
@@ -783,7 +783,7 @@ pub const Server.eye_set := fn(server: *mut Server($E, $Input, $Event, $C), play
 };
 
 const Server.commands_take := fn(server: *mut Server($E, $Input, $Event, $C), index: u64, reader: *mut wire.Reader) {
-    let mut run: list.Fixed(message.Command(Input), message.RUN_MAX) = .{};
+    let mut run := list.Fixed(message.Command(Input), message.RUN_MAX).{};
     let .some(seen) := message.commands_read(reader, &mut run) else {
         server.violate(index, .malformed);
         return;
@@ -960,7 +960,7 @@ const Server.snapshots_plan := fn(server: *mut Server($E, $Input, $Event, $C), k
 const Server.snapshots_encode := fn(server: *mut Server($E, $Input, $Event, $C)) {
     let mark := context.temporary.scope_begin();
     defer context.temporary.scope_end(mark);
-    let mut planned: list.Fixed(u64, LOCAL) = .{};
+    let mut planned := list.Fixed(u64, LOCAL).{};
     for index in 0 .. LOCAL {
         if server.seats[index].outgoing is .some(_) {
             _ = planned.push(index);
@@ -1030,7 +1030,7 @@ const Server.snapshot_plan := fn(
     if from is .none and seat.base_tick != 0 and seat.base_after < FRAMES - 1 {
         from = .some(.{ frame = &seat.base, marks = seat.base_marks });
     }
-    let to: frame.Seen = .{ frame = &server.frames[place], marks = server.marks_of(index, place) };
+    let to := frame.Seen.{ frame = &server.frames[place], marks = server.marks_of(index, place) };
     seat.outgoing = .some(.{ from, to, out = .{ bytes = server.snapshot_room(index) } });
 };
 
@@ -1202,7 +1202,7 @@ const Server.interest_near_mark := fn(
         unreachable("an interest of near has a grid");
     };
     let cell := grid.cell_of(centre);
-    let mut visited: u32[GRID_CELLS_AROUND] = .{};
+    let mut visited := u32[GRID_CELLS_AROUND].{};
     let mut visited_count: u64 = 0;
     for step in 0 .. GRID_CELLS_AROUND {
         let bucket := grid.bucket_of(
@@ -1293,7 +1293,7 @@ const Server.is_of_interest := fn(
         };
         case .custom(rule): {
             let now := &server.frames[number % FRAMES];
-            let entity: handle.Handle(E) = .{ slot = now.slots[row], generation = now.generations[row] };
+            let entity := handle.Handle(E).{ slot = now.slots[row], generation = now.generations[row] };
             rule(kept, &looker.viewer, entity, server.row_was_sent(index, number, row))
         };
     };
@@ -1460,7 +1460,7 @@ pub const Server.entity := fn(
     if named.generation == 0 or named.slot >= server.slots {
         return .none;
     }
-    let entity: handle.Handle(E) = .{ slot = named.slot, generation = named.generation };
+    let entity := handle.Handle(E).{ slot = named.slot, generation = named.generation };
     if not kept.contains(entity) {
         return .none;
     }
@@ -1503,7 +1503,7 @@ const Server.seat_send := fn(server: *mut Server($E, $Input, $Event, $C), index:
     let .some(peer) := server.seats[index].peer else {
         return;
     };
-    let mut out: wire.Writer = .{ bytes = server.out };
+    let mut out := wire.Writer.{ bytes = server.out };
     out.byte(meta.enum_value(kind));
     if plain.plain_write(&mut out, body) is .error(_) {
         log.error("an event with a number that is not finite is not sent", .{ kind });

@@ -85,7 +85,7 @@ pub const Stat.value := fn(stat: *Stat($Source)) -> f32 {
 /// The value and every step to it, flats before shares before factors, in each group the largest amount first. A step
 /// past what an `f32` holds stops at its end, so a factor of 0 still makes 0 of it.
 pub const Stat.explain := fn(stat: *Stat($Source)) -> explain.Steps(Source, STEPS_MAX) {
-    let mut explained: explain.Steps(Source, STEPS_MAX) = .{};
+    let mut explained := explain.Steps(Source, STEPS_MAX).{};
     explained.take(.base, .none, stat.base, stat.base);
     for modifier in stat.modifiers {
         if modifier.operation == .flat {
@@ -233,7 +233,7 @@ const MODIFIERS: u64 = 0;
 const MODIFIERS_MOST: u64 = 1;
 const NEXT_END: u64 = 2;
 /// What `context.live` shows of it, see `show`.
-pub const STATS: live.Kind = .{
+pub const STATS := live.Kind.{
     name = "stats",
     numbers = .{
         .{ name = "modifiers" },

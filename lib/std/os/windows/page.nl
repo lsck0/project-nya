@@ -92,7 +92,7 @@ const current_process: fn() -> u64;
 const working_set_query: fn(process: u64, pages: *mut Residence, bytes: u32) -> s32;
 
 const information := fn() -> SystemInformation {
-    let mut found: SystemInformation = .{};
+    let mut found := SystemInformation.{};
     system_information(&mut found);
     return found;
 };
@@ -149,7 +149,7 @@ pub const release := fn(bytes: Slice(*mut u8)) {
 pub const resident_bytes := fn(first: u64, page_count: u64) -> Result(u64, code.Refused) {
     let page_bytes := size();
     let process := current_process();
-    let mut pages: Residence[RESIDENCE_BATCH] = .{};
+    let mut pages := Residence[RESIDENCE_BATCH].{};
     let mut total: u64 = 0;
     let mut asked: u64 = 0;
     while asked < page_count limit none {
@@ -174,7 +174,7 @@ pub const evict := fn(start: *u8, count: u64) {
 
 /// The region that holds `address`, `.none` past the last one a program may have.
 pub const Region.of := fn(address: u64) -> ?Region {
-    let mut region: Region = .{};
+    let mut region := Region.{};
     if virtual_query(address, &mut region, meta.size_of(Region)) == 0 {
         return .none;
     }

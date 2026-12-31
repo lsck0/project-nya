@@ -25,7 +25,7 @@ const LINES_MAX: u64 = NEIGHBOURS_MAX + WALLS_MAX;
 const LENGTH_MIN: f32 = 1e-6;
 const PARALLEL: f32 = 1e-5;
 const COVERED: f32 = 1e-5;
-const ZERO: f32x2 = .{ 0.0, 0.0 };
+const ZERO := f32x2.{ 0.0, 0.0 };
 
 /// A moving disc.
 pub const Body := struct {
@@ -75,7 +75,7 @@ pub const Wander := struct {
 pub const Wander.steer := fn(wander: *mut Wander, body: Body, generator: *mut random.Generator, seconds: f32) -> f32x2 {
     let draw := generator.unit(f32) * 2.0 - 1.0;
     wander.angle = math.fmod(wander.angle + draw * wander.drift * seconds, math.tau);
-    let circle: f32x2 = .{ math.cos(wander.angle), math.sin(wander.angle) };
+    let circle := f32x2.{ math.cos(wander.angle), math.sin(wander.angle) };
     // One that stands has no ahead, and the circle alone still gives it a direction to set off in.
     let target := heading(body.velocity) * wander.distance + circle * wander.radius;
     return heading(target) * body.speed_max - body.velocity;
@@ -221,7 +221,7 @@ pub const walls_from_rectangle := fn(
 requires size.x > 0 and size.y > 0
 {
     // In this order the inside is on the left of every edge, whichever way y points.
-    let corners: f32x2[4] = .{
+    let corners := f32x2[4].{
         corner,
         .{ corner.x + size.x, corner.y },
         corner + size,
@@ -315,7 +315,7 @@ const wall_between := fn(grid: *Grid, start: Cell, end: Cell, cell_size: f32) ->
     let ahead_right := is_solid_beside(grid, end, x + y, y - x);
     let behind_left := is_solid_beside(grid, start, -y - x, x - y);
     let behind_right := is_solid_beside(grid, start, y - x, -x - y);
-    let forward: f32x2 = .{ convert.exact(f32, x), convert.exact(f32, y) };
+    let forward := f32x2.{ convert.exact(f32, x), convert.exact(f32, y) };
     let inward := turned_left(forward);
     return .{
         start = corner_point(start) * cell_size,
@@ -337,7 +337,7 @@ const corner_point := fn(corner: Cell) -> f32x2 {
 
 /// Whether the cell that touches `corner` on the diagonal `x`, `y`, each -1 or 1, is solid.
 const is_solid_beside := fn(grid: *Grid, corner: Cell, x: s32, y: s32) -> b8 {
-    let cell: Cell = .{
+    let cell := Cell.{
         x = if x < 0 { corner.x - 1 } else { corner.x },
         y = if y < 0 { corner.y - 1 } else { corner.y },
     };
@@ -366,8 +366,8 @@ pub const Nearest := list.Fixed(Wall, WALLS_MAX);
 /// The walls whose open side `position` stands on within `range`, the nearest first, at most what `avoid` weighs.
 /// Equally near ones keep the order given. It looks at every wall: for a map, `WallIndex` looks at the near ones only.
 pub const walls_nearest := fn(walls: Slice(*Wall), position: f32x2, range: f32) -> Nearest {
-    let mut nearest: Nearest = .{};
-    let mut candidates: Candidates = .{};
+    let mut nearest := Nearest.{};
+    let mut candidates := Candidates.{};
     for number in 0 .. walls.count {
         candidates.offer(&mut nearest, &walls[number], number, position, range * range);
     }
@@ -482,7 +482,7 @@ requires square_size > 0
     let columns := convert.saturate(u32, math.floor((high.x - low.x) / square_size) + 1.0);
     let rows := convert.saturate(u32, math.floor((high.y - low.y) / square_size) + 1.0);
     let squares := u64.(columns) * rows;
-    let mut index: WallIndex = .{
+    let mut index := WallIndex.{
         walls,
         origin = low,
         square_size,
@@ -550,8 +550,8 @@ const WallIndex.row_of := fn(index: *WallIndex, y: f32) -> u32 {
 /// squares within `range` of `position`, a wall that touches several in the first of them.
 pub const WallIndex.nearest_find := fn(index: *WallIndex, position: f32x2, range: f32, nearest: *mut Nearest) {
     nearest.clear();
-    let mut candidates: Candidates = .{};
-    let reach: f32x2 = .{ range, range };
+    let mut candidates := Candidates.{};
+    let reach := f32x2.{ range, range };
     let asked := index.squares_between(position - reach, position + reach);
     for row in asked.first_row ..= asked.last_row {
         for column in asked.first_column ..= asked.last_column {
@@ -623,7 +623,7 @@ const WALLS_MOST: u64 = 4;
 const NEIGHBOURS_MOST: u64 = 5;
 
 /// What `context.live` shows of a frame's steering.
-pub const Steering.KIND: live.Kind = .{
+pub const Steering.KIND := live.Kind.{
     name = "nav steering",
     numbers = .{
         .{ name = "agents" },
@@ -700,7 +700,7 @@ pub const avoid := fn(
         return .error(.too_many_walls(walls.count));
     }
 
-    let mut lines: HalfPlanes = .{};
+    let mut lines := HalfPlanes.{};
     let range := options.walls_seconds * body.speed_max + body.radius;
     for wall in walls {
         if wall.is_near(body.position, range * range) {
@@ -830,8 +830,8 @@ const wall_line := fn(body: Body, wall: *Wall, inverse_horizon: f32, lines: Slic
     }
 
     // Seen end on, one end stands for the whole wall and both legs leave from it.
-    let mut left: End = .{ at = start, is_convex = wall.is_start_convex, beyond = -wall.before };
-    let mut right: End = .{ at = end, is_convex = wall.is_end_convex, beyond = wall.after };
+    let mut left := End.{ at = start, is_convex = wall.is_start_convex, beyond = -wall.before };
+    let mut right := End.{ at = end, is_convex = wall.is_end_convex, beyond = wall.after };
     let is_single := touches_line and (along < 0 or along > 1);
     if is_single and along < 0 {
         right = .{ at = start, is_convex = wall.is_start_convex, beyond = unit };
@@ -986,7 +986,7 @@ const least_broken := fn(lines: Slice(*HalfPlane), hard_count: u64, failed: u64,
         if line.broken_by(velocity) <= worst {
             continue;
         }
-        let mut halfway: HalfPlanes = .{};
+        let mut halfway := HalfPlanes.{};
         for wall in lines[0 .. hard_count] {
             line_add(&mut halfway, *wall);
         }

@@ -11,7 +11,7 @@ const DRAWN_AND_READ := sdl.SDL_GPU_TEXTUREUSAGE_COLOR_TARGET | sdl.SDL_GPU_TEXT
 
 /// What a camera draws into to be looked at again, by glass, water and smoke as by the effects that come after:
 /// colour over 1, then normals and the distance, 0 where nothing was drawn.
-pub const SCENE_FORMATS: sdl.SDL_GPUTextureFormat[2] = .{
+pub const SCENE_FORMATS := sdl.SDL_GPUTextureFormat[2].{
     sdl.SDL_GPU_TEXTUREFORMAT_R16G16B16A16_FLOAT,
     sdl.SDL_GPU_TEXTUREFORMAT_R16G16B16A16_FLOAT,
 };
@@ -34,13 +34,13 @@ pub const create := fn(
 ) -> Result(engine_gpu.Target, engine_gpu.Error)
 requires size.x > 0 and size.y > 0
 {
-    let mut target: engine_gpu.Target = .{};
+    let mut target := engine_gpu.Target.{};
     defer(.error) release(device, &target);
     let mut samples := options.samples;
     for format in options.formats {
         samples = device.sample_count(*format, samples);
     }
-    let mut wanted: engine_gpu.TextureOptions = .{
+    let mut wanted := engine_gpu.TextureOptions.{
         name,
         width = size.x,
         height = size.y,
@@ -198,6 +198,6 @@ pub const copy_fragment := fn(
     @gpu.sampler(1) normal_and_distance: gpu.Texture2D(f32x4),
 ) -> Surface {
     // A texture's rows run down, a target's up.
-    let at: f32x2 = .{ point.uv.x, 1.0 - point.uv.y };
+    let at := f32x2.{ point.uv.x, 1.0 - point.uv.y };
     return .{ color = color.sample_level(at, 0.0), normal_and_distance = normal_and_distance.sample_level(at, 0.0) };
 };

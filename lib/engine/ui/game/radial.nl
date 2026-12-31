@@ -129,7 +129,7 @@ requires items.count > 0 and items.count <= ITEMS_MAX and options.radius >= 0.0
 const ring_of := fn(interface: *Interface($State, $presenter), radius: f32) -> Ring {
     let surface := interface.surface();
     let middle := surface.center();
-    let center: f32x2 = .{ math.round(middle.x), math.round(middle.y) };
+    let center := f32x2.{ math.round(middle.x), math.round(middle.y) };
     let item := interface.item_height();
 
     // An item's height beyond the ring and the margin beyond that, so the outermost item stays on a small surface.

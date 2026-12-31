@@ -24,7 +24,7 @@ const clock_gettime: fn(clock: s32, moment: *mut Moment) -> s32;
 const nanosleep: fn(request: *Moment, remaining: ?*mut Moment) -> s32;
 
 const clock_read := fn(clock: s32) -> s64 {
-    let mut moment: Moment = .{};
+    let mut moment := Moment.{};
     // The clocks named above exist on every kernel, and `moment` is this frame's, so the call has nothing to refuse.
     let answer := clock_gettime(clock, &mut moment);
     assert answer == 0;
@@ -54,7 +54,7 @@ pub const thread_processor := fn() -> s64 {
 
 /// Waits at least `nanoseconds`; zero gives up the rest of the time slice.
 pub const sleep := fn(nanoseconds: u64) {
-    let mut moment: Moment = .{
+    let mut moment := Moment.{
         seconds = convert.exact(s64, nanoseconds / NANOSECONDS_PER_SECOND),
         nanoseconds = convert.exact(s64, nanoseconds % NANOSECONDS_PER_SECOND),
     };

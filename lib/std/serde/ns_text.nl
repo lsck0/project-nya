@@ -508,7 +508,7 @@ pub const NsWriter.list_open := fn(writer: *mut NsWriter, style: ListStyle) -> R
     let is_root := writer.body.count == 0;
     let group: u32 = convert.exact(u32, writer.layouts.items.count);
     writer.write(if style == .tuple { "(" } else { ".{" })!;
-    let opened: Layout = .{
+    let opened := Layout.{
         kind = .open,
         at = writer.body.count,
         width = writer.width,
@@ -525,7 +525,7 @@ pub const NsWriter.list_open := fn(writer: *mut NsWriter, style: ListStyle) -> R
 pub const NsWriter.element_begin := fn(writer: *mut NsWriter, container: *mut Container) -> Result(void, Stopped) {
     let is_first := container.count == 0;
     let group := container.group;
-    let part: Layout = .{ kind = .part, at = writer.body.count, width = writer.width, group, is_first };
+    let part := Layout.{ kind = .part, at = writer.body.count, width = writer.width, group, is_first };
     writer.layout_push(part)!;
     let has_space := writer.layouts.items[group].has_space;
     writer.width += if not is_first { 2 } else if has_space { 1 } else { 0 };

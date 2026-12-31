@@ -10,7 +10,7 @@ use std::path::Path;
 use std::sync::{Arc, LazyLock, Mutex, PoisonError};
 
 use frontend::diagnostic::{Code, Diagnostic, FileId, Severity, Span};
-use frontend::format::tree_format;
+use frontend::format::tree_layout;
 use frontend::lang;
 use frontend::loader::{file_read, path_normalize};
 use frontend::outline::outline_read;
@@ -610,7 +610,7 @@ fn comment_wrap(mark: &str, text: &str) -> String {
 /// The interface in the one style of R-004. The binder writes only what the grammar takes, so a refusal is its own bug.
 fn interface_format(text: &str, stem: &str) -> String {
     let tree = parse(text.as_bytes(), FileId(0), stem);
-    let formatted = tree_format(&tree, text.as_bytes(), stem)
+    let formatted = tree_layout(&tree, text.as_bytes(), stem)
         .unwrap_or_else(|refusal| panic!("the interface of `{stem}` does not format: {refusal:?}\n{text}"));
     String::from_utf8(formatted).unwrap_or_else(|error| panic!("the interface of `{stem}` is not UTF-8: {error}"))
 }

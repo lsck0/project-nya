@@ -108,7 +108,7 @@ const strlen: fn(bytes: *u8) -> u64;
 
 @c_export("nya_keyring_text_hash")
 const text_hash := fn(key: *u8) -> u32 {
-    let bytes: Slice(*u8) = .{ start = key, count = strlen(key) };
+    let bytes := Slice(*u8).{ start = key, count = strlen(key) };
     let mut hash: u32 = 5381;
     for index in 0 .. bytes.count {
         hash = hash *% 33 +% bytes[index];
@@ -118,8 +118,8 @@ const text_hash := fn(key: *u8) -> u32 {
 
 @c_export("nya_keyring_text_equal")
 const text_equal := fn(left: *u8, right: *u8) -> s32 {
-    let left_bytes: Slice(*u8) = .{ start = left, count = strlen(left) };
-    let right_bytes: Slice(*u8) = .{ start = right, count = strlen(right) };
+    let left_bytes := Slice(*u8).{ start = left, count = strlen(left) };
+    let right_bytes := Slice(*u8).{ start = right, count = strlen(right) };
     let is_same := left_bytes.count == right_bytes.count and text.starts_with(left_bytes, right_bytes);
     return if is_same { 1 } else { 0 };
 };
@@ -131,7 +131,7 @@ const Name := struct {
 const Name.from := fn(value: String) -> Name
 requires value.count < TERMINATED_BYTES
 {
-    let mut name: Name = .{};
+    let mut name := Name.{};
     processor.text_write(value.bytes(), name.bytes[..]);
     return name;
 };
@@ -164,7 +164,7 @@ pub const probe := fn(_: *mut platform.Table) -> b8 {
     if build.target.os == .android or dlopen(LIBRARY.start, OPEN_LAZY) is .none {
         return false;
     }
-    let schema: Schema = .{};
+    let schema := Schema.{};
     let mut refusal: ?*mut Refusal = .none;
     let mut found: ?*mut u8 = .none;
     with_attributes(
@@ -181,16 +181,16 @@ pub const probe := fn(_: *mut platform.Table) -> b8 {
 
 pub const add := fn(_: *mut platform.Table, key: keyring.Key, secret: String) -> Result(void, platform.Failure) {
     // What a keyring manager lists it under, "service: account".
-    let mut label: u8[2 * TERMINATED_BYTES + 2] = .{};
+    let mut label := u8[2 * TERMINATED_BYTES + 2].{};
     let mut count := processor.text_write(key.service.bytes(), label[..]);
     count += processor.text_write(": ".bytes(), label[count..]);
     processor.text_write(key.account.bytes(), label[count..]);
 
-    let mut password: u8[keyring.SECRET_BYTES_MAX + 1] = .{};
+    let mut password := u8[keyring.SECRET_BYTES_MAX + 1].{};
     defer secrets.wipe(password[..]);
     processor.text_write(secret.bytes(), password[..]);
 
-    let schema: Schema = .{};
+    let schema := Schema.{};
     let mut refusal: ?*mut Refusal = .none;
     let mut stored: s32 = 0;
     with_attributes(
@@ -214,7 +214,7 @@ pub const add := fn(_: *mut platform.Table, key: keyring.Key, secret: String) ->
 };
 
 pub const read := fn(_: *mut platform.Table, key: keyring.Key, into: Slice(*mut u8)) -> Result(?u64, platform.Failure) {
-    let schema: Schema = .{};
+    let schema := Schema.{};
     let mut refusal: ?*mut Refusal = .none;
     let mut found: ?*mut u8 = .none;
     with_attributes(
@@ -236,7 +236,7 @@ pub const read := fn(_: *mut platform.Table, key: keyring.Key, into: Slice(*mut 
 };
 
 pub const remove := fn(_: *mut platform.Table, key: keyring.Key) -> Result(void, platform.Failure) {
-    let schema: Schema = .{};
+    let schema := Schema.{};
     let mut refusal: ?*mut Refusal = .none;
     with_attributes(
         key,

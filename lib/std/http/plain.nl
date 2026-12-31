@@ -89,7 +89,7 @@ const plain_transfer := fn(
         if wanted.destination == .public and not transport.literal_is_public(wanted.target) {
             return .error(.destination_refused);
         }
-        let mut exchange: Exchange = .{ wanted, memory, started = context.clock.elapsed() };
+        let mut exchange := Exchange.{ wanted, memory, started = context.clock.elapsed() };
         let port := parts.port.or(if parts.scheme == .https { 443 } else { 80 });
         let mut found := meta.zero(net.Address[ADDRESSES_MAX]);
         let found_count := exchange.look_up(parts.host, port, found[..])!;
@@ -184,7 +184,7 @@ requires addresses.count > 0 and addresses.count <= ADDRESSES_MAX
 {
     let first := addresses[0].host.family();
     let mut ordered := meta.zero(net.Address[ADDRESSES_MAX]);
-    let mut is_taken: b8[ADDRESSES_MAX] = .{};
+    let mut is_taken := b8[ADDRESSES_MAX].{};
     for place in 0 .. addresses.count {
         let wants_first := place % 2 == 0;
         let mut chosen: ?u64 = .none;
@@ -221,7 +221,7 @@ const Exchange.connect := fn(
 ) -> Result(net.Stream, TransferError) {
     @trace("http.connect") {
         let ordered := families_alternate(addresses);
-        let mut attempts: Attempt[ADDRESSES_MAX] = .{};
+        let mut attempts := Attempt[ADDRESSES_MAX].{};
         // The one that won is taken out before.
         defer attempts_close(attempts[..]);
         let mut begun: u64 = 0;
@@ -390,10 +390,10 @@ const Exchange.talk := fn(exchange: *mut Exchange, stream: *net.Stream) -> Resul
 
     let mut sent: u64 = 0;
     let mut is_sending := true;
-    let mut received: Received = .{};
-    let mut parser: ReplyParser = .{ memory = exchange.memory, method = wanted.method, chunks_max, wanted };
+    let mut received := Received.{};
+    let mut parser := ReplyParser.{ memory = exchange.memory, method = wanted.method, chunks_max, wanted };
     loop limit none {
-        let mut watches: net.Watch[1] = .{
+        let mut watches := net.Watch[1].{
             .{ socket = stream.socket, interest = .{ readable = true, writable = is_sending } },
         };
         net.wait(watches[..], .some(exchange.rest()!)).map_error(talk_failure)!;
@@ -529,8 +529,8 @@ const ReplyParser.head_read := fn(
 ) -> Result(transport.Reply, wire.ParseError) {
     let lines := head[..head.count - wire.LINE_END.count];
     let first_end := wire.line_end_find(lines, 0);
-    let mut reply: transport.Reply = .{ status = status_read(lines[..first_end])! };
-    let mut framed: wire.Framed = .{};
+    let mut reply := transport.Reply.{ status = status_read(lines[..first_end])! };
+    let mut framed := wire.Framed.{};
     let mut start := first_end + wire.LINE_END.count;
     while start < lines.count limit iterations lines.count {
         let end := wire.line_end_find(lines, start);

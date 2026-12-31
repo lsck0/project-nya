@@ -60,7 +60,7 @@ pub const Label := struct {
 };
 
 pub const Label.of := fn(name: String) -> Label {
-    let mut label: Label = .{};
+    let mut label := Label.{};
     label.words.set(text.truncate(name, LABEL_BYTES_MAX));
     label.words.bytes[label.words.count] = 0;
     return label;
@@ -407,7 +407,7 @@ const sdl_swapchain_acquire := fn(
     let .some(shown) := window else {
         return .value(.{});
     };
-    let mut taken: Swapchain = .{};
+    let mut taken := Swapchain.{};
     if not sdl.SDL_WaitAndAcquireGPUSwapchainTexture(
         buffer,
         shown,

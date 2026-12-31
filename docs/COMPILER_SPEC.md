@@ -254,14 +254,15 @@ empty, so a text costs one look at a length more and no allocation. Nodes are fo
 variable-length children in `extra`, a list being a `[start, end]` pair there: 17 bytes per node, the 13 measured below
 and 4 for `last_token`, since an error node and a node's own closing tokens, `)`, `}` and `;`, lie past its last child,
 so its end cannot be derived from its children. `named_items` holds the `field = name` items of patterns and literals, 8
-bytes each, which the check of pattern names reads. A node is a `NodeIndex(u32)`. Node 0 is the root and never a child,
-so 0 in a child slot means absent, and the one item walker never visits it. Nesting deeper than 256 is an error node, so
-the parser and every recursive walk of the tree are bounded; an error node never covers `Eof`. Parsing a file allocates
-nothing: the columns of the tree and the parser's own lists, the indices of the significant tokens and the one stack
-lists build on, lie in the job's scope, The memory system, which measured no faster than vectors kept per thread and is
-taken for R-378, the two token columns sized from the byte count, about one token per 2.5 bytes and 32 more, the node
-columns and `extra` from the lexed token count. The compiler reads a tree, a file's or a declaration's copy, through one
-borrowed view, `TreeView`. Doc comments attach to the declaration that follows them through the token stream.
+bytes each, which the check of pattern names reads and `nya format`. A node is a `NodeIndex(u32)`. Node 0 is the root
+and never a child, so 0 in a child slot means absent, and the one item walker never visits it. Nesting deeper than 256
+is an error node, so the parser and every recursive walk of the tree are bounded; an error node never covers `Eof`.
+Parsing a file allocates nothing: the columns of the tree and the parser's own lists, the indices of the significant
+tokens and the one stack lists build on, lie in the job's scope, The memory system, which measured no faster than
+vectors kept per thread and is taken for R-378, the two token columns sized from the byte count, about one token per 2.5
+bytes and 32 more, the node columns and `extra` from the lexed token count. The compiler reads a tree, a file's or a
+declaration's copy, through one borrowed view, `TreeView`. Doc comments attach to the declaration that follows them
+through the token stream.
 
 The tree is flat, with no pointer tree beside it, and `CheckedBody` below holds parallel arrays; rowan's green trees are
 not used. The parser, the formatter, the documentation writer and the language server read one structure. A pass that

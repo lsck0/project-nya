@@ -297,7 +297,7 @@ const Exchange.problem_write := fn(
 ) -> Result(void, responses.ResponseError) {
     let fields := exchange.fields;
     if not exchange.request.accepts_html() {
-        let problem: message.Problem = .{ status = status.code(), error = status.reason(), detail, fields };
+        let problem := message.Problem.{ status = status.code(), error = status.reason(), detail, fields };
         return exchange.response.json(&problem);
     }
     let code := status.code();
@@ -452,7 +452,7 @@ pub const Exchange.range_refuse := fn(exchange: *mut Exchange, size: u64) -> Res
 /// Holds the answer until `floor` and a random part of `jitter` after the request began, so how long it took tells
 /// nobody whether an account exists.
 pub const Exchange.pad := fn(exchange: *mut Exchange, floor: time.Duration, jitter: time.Duration) {
-    let mut part: time.Duration = .{};
+    let mut part := time.Duration.{};
     if jitter.nanoseconds() > 0 {
         // From the system's entropy: whoever can guess the part can take it off again. Without any the floor still
         // hides every branch.

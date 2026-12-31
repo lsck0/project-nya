@@ -147,7 +147,7 @@ const POOL_WAITED: u64 = 5;
 
 const POOL_ENDING: u64 = 1;
 
-const POOL: live.Kind = .{
+const POOL := live.Kind.{
     name = "job pool",
     numbers = .{
         .{ name = "unfinished", measured_only = true },
@@ -170,7 +170,7 @@ const WORKER_LOOKS: u64 = 0;
 const WORKER_RUNS: u64 = 1;
 const WORKER_IDLES: u64 = 2;
 
-const WORKER: live.Kind = .{
+const WORKER := live.Kind.{
     name = "job worker",
     numbers = .{
         .{ name = "ran", measured_only = true },
@@ -192,7 +192,7 @@ const GROUP_SKIPPED: u64 = 2;
 const GROUP_OPEN: u64 = 0;
 const GROUP_WAITED: u64 = 1;
 
-const GROUP: live.Kind = .{
+const GROUP := live.Kind.{
     name = "job group",
     numbers = .{
         .{ name = "jobs", measured_only = true },
@@ -642,7 +642,7 @@ requires options.after.count <= AFTER_MAX
     };
     let slot := &mut pool.slots[index];
     let generation := slot.word.load(.relaxed) >> STATE_BITS;
-    let ticket: Ticket = .{ number = (generation << PLACE_BITS) | index };
+    let ticket := Ticket.{ number = (generation << PLACE_BITS) | index };
 
     slot.run = run;
     slot.value = .some(value);
@@ -1335,7 +1335,7 @@ pub const Pool.wait := fn(pool: *mut Pool, ticket: Ticket, site: meta.Location =
         }
     }
     let mut path: u64[PATH_MAX] = meta.unwritten(u64[PATH_MAX]);
-    let mut waiting: Waiting = .{ site, path = path[..] };
+    let mut waiting := Waiting.{ site, path = path[..] };
     waiting.path[0] = ticket.number;
     while pool.state_of(ticket.number) != FREE limit none {
         pool.advance(&mut waiting);
@@ -1527,7 +1527,7 @@ const Pool.leads_to := fn(pool: *Pool, number: u64, sought: u64) -> b8 {
     if number != sought and (state == QUEUED or (state == RUNNING and slot.waits_for.load(.sequential) == 0)) {
         return false;
     }
-    let mut chain: Chain = .{};
+    let mut chain := Chain.{};
     chain.add(number);
     let mut next: u64 = 0;
     while next < chain.count limit iterations CHAIN_JOBS_MAX {
@@ -1713,14 +1713,14 @@ pub const Pool.for_chunks := fn(
         return;
     }
     let size := chunk_size(count, options.grain);
-    let mut sweep: Sweep = .{
+    let mut sweep := Sweep.{
         chunks = (count - 1) / size + 1,
         size,
         count,
         body,
         random = context.random.child(context.random.next(u64)),
     };
-    let mut tickets: Ticket[workers_max] = .{};
+    let mut tickets := Ticket[workers_max].{};
     let mut started: u64 = 0;
     let wanted := math.min(u64.(pool.count()), sweep.chunks - 1);
     let held := pool.helper_hold();
@@ -1977,7 +1977,7 @@ requires group.count < group.members.count
         return member.ticket;
     }
     meta.check(options.after.count == 0, .assert, "a job that waits outside comes after no other");
-    let given: SubmitOptions = .{ priority = options.priority, waits_outside = true };
+    let given := SubmitOptions.{ priority = options.priority, waits_outside = true };
     let queue := convert.exact(u32, OUTSIDE);
     let .some(ticket) := pool.put(member_run_any, meta.any(member), queue, given, context.random.next(u64), site) else {
         pool.print();
@@ -2090,7 +2090,7 @@ pub const Group.wait := fn(group: *mut Group, site: meta.Location = meta.caller(
     }
     if failed != NONE {
         // Into this thread's own ring, where every other error stands, so it outlives the group.
-        let message: String = .{ start = &group.failure_bytes[0], count = group.failure_count };
+        let message := String.{ start = &group.failure_bytes[0], count = group.failure_count };
         return .error(error.carried(group.failure_name, message, group.failure_exit_code, site));
     }
 };
@@ -2281,7 +2281,7 @@ pub const Pool.job_read := fn(pool: *Pool, ticket: Ticket) -> ?JobState {
     let number := ticket.number;
     let slot := &pool.slots[number & JOBS_MAX];
     pool.ticket_check(number);
-    let waits_for: Ticket = .{ number = pool.next_awaited(number).or(0) };
+    let waits_for := Ticket.{ number = pool.next_awaited(number).or(0) };
     // The job ends under the guard, so what is read here is all one job's.
     slot.guard.acquire();
     defer slot.guard.release();
@@ -2327,7 +2327,7 @@ pub const Jobs.next := fn(jobs: *mut Jobs) -> ?JobState {
         jobs.place += 1;
         let word := jobs.pool.slots[place].word.load(.acquire);
         if (word & STATE_MASK) != FREE {
-            let ticket: Ticket = .{ number = ((word >> STATE_BITS) << PLACE_BITS) | place };
+            let ticket := Ticket.{ number = ((word >> STATE_BITS) << PLACE_BITS) | place };
             if let .some(state) := jobs.pool.job_read(ticket) {
                 return .some(state);
             }
@@ -2433,7 +2433,7 @@ pub const Pool.write := fn(pool: *Pool, out: *mut io.Writer) -> Result(void, err
         out.write(f"  worker {worker.index}: {stands}, {worker.queued} queued, {worker.ran} ran, ")!;
         out.write(f"{worker.stolen} stolen, busy {worker.busy}, idle {worker.idle}\n")!;
     }
-    let mut rows: SiteTime[REPORT_STEPS_MAX] = .{};
+    let mut rows := SiteTime[REPORT_STEPS_MAX].{};
     for row in pool.sites(rows[..]) {
         site_write(out, f"jobs from {place_text(row.site)}", row)!;
     }
@@ -2480,7 +2480,7 @@ pub const Pool.verify := fn(pool: *Pool) -> Result(void, union { broken: Broken;
             while index != NONE and depth <= pool.slots.count limit iterations pool.slots.count + 1 {
                 let slot := &pool.slots[index];
                 let word := slot.word.load(.relaxed);
-                let ticket: Ticket = .{ number = ((word >> STATE_BITS) << PLACE_BITS) | index };
+                let ticket := Ticket.{ number = ((word >> STATE_BITS) << PLACE_BITS) | index };
                 if (word & STATE_MASK) != QUEUED {
                     return .error(.broken(.{ rule = "a job in a queue is queued", ticket }));
                 }

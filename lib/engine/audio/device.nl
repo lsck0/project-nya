@@ -131,7 +131,7 @@ const sdl_prepare := fn(device: *mut Device, wanted: Format) -> Result(Format, R
         return .error(reason());
     }
     own.is_initialized = true;
-    let mut found: sdl.SDL_AudioSpec = .{ format = sdl.SDL_AUDIO_F32, channels = 0, freq = 0 };
+    let mut found := sdl.SDL_AudioSpec.{ format = sdl.SDL_AUDIO_F32, channels = 0, freq = 0 };
     // A device that does not say is played in stereo, and SDL fits that to it.
     if not sdl.SDL_GetAudioDeviceFormat(sdl.SDL_AUDIO_DEVICE_DEFAULT_PLAYBACK, &mut found, .none) {
         found.channels = 2;
@@ -169,7 +169,7 @@ const sdl_start := fn(device: *mut Device, mixing: *mut mixer.Mixer) -> Result(v
         };
     };
     let quiet := arenas.context_make();
-    let spec: sdl.SDL_AudioSpec = .{
+    let spec := sdl.SDL_AudioSpec.{
         format = sdl.SDL_AUDIO_F32,
         channels = convert.exact(s32, mixing.channels),
         freq = convert.exact(s32, mixing.rate_hz),

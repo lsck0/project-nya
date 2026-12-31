@@ -162,7 +162,7 @@ pub const yield := fn() {
 
 /// Names the calling thread for debuggers and profilers. A name too long for them is left out.
 pub const name_set := fn(name: String) {
-    let mut wide: u16[NAME_UNITS_MAX] = .{};
+    let mut wide := u16[NAME_UNITS_MAX].{};
     if code.wide_write(name, wide[..]) is .some(_) {
         set_thread_description(get_current_thread(), &wide[0]);
     }

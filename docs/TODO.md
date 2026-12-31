@@ -291,8 +291,10 @@ Found by writing `tests/syntax/exposition.nl`, LANGUAGE-1, section 7:
 - [ ] The checker refuses the `\` that joins two lines of a string, R-106, as an unknown escape; overloads of `T.(_)`,
   `(_ in _)`, `+%` and prefix `~`; a scope's own precedence groups, R-269; and `@niche` as an unknown mark. Each is
   built or told as a form of its phase.
-- [ ] `nya format` leaves `let v: T = .{ ... };`, `const v: T = .{ ... };` and `let v: T = T.{ ... };` as they are, and
-  `x = x` in a literal, where R-102 has it write `T.{ ... }` and `x`.
+- [ ] `nya format` leaves a `T.{ ... }` where `T` is expected anyway, `return Size.{ ... }` in a function that gives a
+  `Size`, where R-102 has it write `.{ ... }`: fields and arguments need their types, which the formatter does not have,
+  R-004. `r102_format_writes_the_placed_literal_and_the_short_field_form` holds it, P3.
+
 Limits met, each a dead end that names a phase which will not lift it:
 
 - [ ] 24 result types of a use, 32 owners of an operator, 1,024 bindings, `check/uses.rs`, `check/operator_uses.rs`,
@@ -716,7 +718,6 @@ parentheses, a 50 MB string and 5,000 imports in a row. The whole table with pla
 - [ ] Headers that no longer hold: "week 4" in `lang.rs`, `std/core` for `language/core` at 14 places of the checker,
   `calls.rs`, `early_return.rs`, `check.rs:1479`; 305 comment lines are wider than 120 columns, most in `database.rs`
   (RESOLUTION-18, SYN-19).
-- [ ] `nya format` writes `.{ x = x }` as `.{ x }`, R-102 (SYN-8); its other work stands under Open work.
 
 ### The specs
 

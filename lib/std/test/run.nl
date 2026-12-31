@@ -194,7 +194,7 @@ const parent_run := fn(options: *Options, entries: Slice(*Entry)) -> Result(b8, 
     return not is_failed.load(.relaxed);
 };
 
-const RUNNING_TEST: live.Kind = .{ name = "running test", numbers = .{ .{ name = "number" } } };
+const RUNNING_TEST := live.Kind.{ name = "running test", numbers = .{ .{ name = "number" } } };
 
 /// The test a child has begun and not ended.
 const Open := struct {
@@ -382,7 +382,7 @@ const Lane.kept := fn(lane: *Lane, words: String) -> String {
 /// Takes in what has come: first what was written past `std/io`, since that was written before the line that ends the
 /// test. It may still be the next test's when that one was quick to print.
 const Lane.take := fn(lane: *mut Lane, child: *mut process.Process) {
-    let streams: (process.Kept, Slice(*u8))[2] = .{ (.output, child.output()), (.error_output, child.error_output()) };
+    let streams := (process.Kept, Slice(*u8))[2].{ (.output, child.output()), (.error_output, child.error_output()) };
     for index in 0 .. streams.count {
         let (kept, bytes) := streams[index];
         let room := math.min(bytes.count, RAW_BYTES_MAX - lane.raw[index].items.count);
@@ -653,7 +653,7 @@ const Lane.lost_tell := fn(lane: *mut Lane, number: u32, how: String) {
         }
         _ = stack.push(line);
     }
-    let mut logs: Slice(*String) = .{};
+    let mut logs := Slice(*String).{};
     let mut is_hung := false;
     if let .some(open) := &lane.open {
         logs = open.logs.items;

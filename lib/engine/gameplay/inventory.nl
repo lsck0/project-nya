@@ -178,7 +178,7 @@ const SLOTS_USED: u64 = 0;
 const ITEMS: u64 = 1;
 const WEIGHT: u64 = 2;
 /// What `context.live` shows of it, see `show`.
-pub const INVENTORY: live.Kind = .{
+pub const INVENTORY := live.Kind.{
     name = "inventory",
     numbers = .{
         .{ name = "slots used", bound = .refuses },
@@ -231,14 +231,10 @@ pub const Inventory.written_as := fn() -> type {
 };
 
 pub const Inventory.written := fn(bag: *Inventory($Item, $slot_count)) -> Saved(Item, slot_count) {
-    let mut saved: Saved(Item, slot_count) = .{ weight_max_kg = bag.weight_max_kg };
+    let mut saved := Saved(Item, slot_count).{ weight_max_kg = bag.weight_max_kg };
     for slot in 0 .. slot_count {
         if let .some(stack) := bag.slots[slot] {
-            let written: SavedStack(Item) = .{
-                slot = convert.exact(u32, slot),
-                item = stack.item,
-                count = stack.count,
-            };
+            let written := SavedStack(Item).{ slot = convert.exact(u32, slot), item = stack.item, count = stack.count };
             if saved.stacks.push(written) is .error(_) {
                 meta.trap(.unreachable, "a save has room for every slot");
             }
@@ -250,7 +246,7 @@ pub const Inventory.written := fn(bag: *Inventory($Item, $slot_count)) -> Saved(
 /// `.none` for two stacks in one slot, which no bag had. A stack from a slot past the last goes into a free one, and
 /// where none is left it is lost and logged.
 pub const Inventory.from_written := fn(saved: Saved($Item, $slot_count)) -> ?Inventory(Item, slot_count) {
-    let mut bag: Inventory(Item, slot_count) = .{ weight_max_kg = saved.weight_max_kg };
+    let mut bag := Inventory(Item, slot_count).{ weight_max_kg = saved.weight_max_kg };
     for stack in saved.stacks {
         if stack.slot < slot_count {
             if bag.slots[stack.slot] is .some(_) {

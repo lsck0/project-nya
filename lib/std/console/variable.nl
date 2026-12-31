@@ -145,7 +145,7 @@ const informations := fn() -> Slice(*Information) {
     let mut found := list.DynamicArray(Information).create(meta.arena());
     let mut roots: u64 = 0;
     unroll for entry in VARIABLES {
-        let root: Information = .{
+        let root := Information.{
             name = name_of(entry),
             documentation = meta.documentation(entry.target),
             type_name = "",
@@ -560,7 +560,7 @@ const leaf_write := fn(
     position: u64,
 ) -> Result(void, SetError) {
     if path.count == 0 {
-        let mut owned: Slice(*mut u8) = .{};
+        let mut owned := Slice(*mut u8).{};
         let value := text_owned(*wanted, texts, &mut owned)!;
         let replaced := texts.held[position];
         if replaced.count > 0 and let .some(memory) := texts.memory {

@@ -79,7 +79,7 @@ pub const Decoder.open := fn(bytes: Slice(*u8)) -> Result(Decoder, Error) {
         return .error(.malformed(sdl_reason()));
     };
     defer(.error) mix.MIX_DestroyAudioDecoder(raw);
-    let mut spec: sdl.SDL_AudioSpec = .{ format = sdl.SDL_AUDIO_F32, channels = 0, freq = 0 };
+    let mut spec := sdl.SDL_AudioSpec.{ format = sdl.SDL_AUDIO_F32, channels = 0, freq = 0 };
     if not mix.MIX_GetAudioDecoderFormat(raw, &mut spec) {
         return .error(.malformed(sdl_reason()));
     }
@@ -99,7 +99,7 @@ pub const Decoder.close := fn(decoder: *mut Decoder) {
 pub const Decoder.read := fn(decoder: *mut Decoder, samples: Slice(*mut f32)) -> Result(u64, Error)
 requires samples.count > 0 and samples.count % decoder.channels == 0
 {
-    let spec: sdl.SDL_AudioSpec = .{
+    let spec := sdl.SDL_AudioSpec.{
         format = sdl.SDL_AUDIO_F32,
         channels = convert.exact(s32, decoder.channels),
         freq = convert.exact(s32, decoder.rate_hz),
@@ -125,7 +125,7 @@ pub const whole := fn(bytes: Slice(*u8), memory: *mut arena.Arena) -> Result(Who
     let mut decoder := Decoder.open(bytes)!;
     defer decoder.close();
     let mut values: f32[] = .create(memory);
-    let mut piece: f32[PIECE_FRAMES * CHANNELS_MAX] = .{};
+    let mut piece := f32[PIECE_FRAMES * CHANNELS_MAX].{};
     loop limit none {
         let frames := decoder.read(piece[0 .. PIECE_FRAMES * decoder.channels])!;
         if frames == 0 {
@@ -153,7 +153,7 @@ const QUEUED: u64 = 0;
 const DECODED: u64 = 1;
 const LOOPS: u64 = 2;
 
-const STREAM: live.Kind = .{
+const STREAM := live.Kind.{
     name = "sound stream",
     numbers = .{ .{ name = "queued frames", bound = .refuses }, .{ name = "decoded frames" }, .{ name = "loops" } },
     states = .{ "playing", "ended", "failed" },

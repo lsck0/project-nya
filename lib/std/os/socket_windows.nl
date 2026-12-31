@@ -214,7 +214,7 @@ const HOST_UNREACHABLE: s32 = 10065;
 const HOST_NOT_FOUND: s32 = 11001;
 const NO_DATA: s32 = 11004;
 
-pub const native: socket.Native = .{
+pub const native := socket.Native.{
     family_v6 = 23,
     open,
     close,
@@ -254,14 +254,14 @@ pub const native: socket.Native = .{
 const winsock_load := fn() {
     if build.target.os == .windows {
         // `WSADATA` is 408 bytes nothing here reads.
-        let mut description: u64[51] = .{};
+        let mut description := u64[51].{};
         let refusal := winsock_start(0x0202, description[..].start);
         if refusal != 0 {
             log.error("Winsock did not load, and every socket will fail", .{ code = refusal });
         }
 
         // `OSVERSIONINFOW`: its own size first, the build in the fourth word.
-        let mut version: u32[69] = .{};
+        let mut version := u32[69].{};
         version[0] = 276;
         if system_version_get(version[..].start) == 0 and version[3] < BUILD_MIN {
             log.error(
@@ -419,7 +419,7 @@ const option_read := fn(handle: u64, name: s32) -> ?u64 {
 
 /// Windows tells neither what waits to be accepted nor what it dropped.
 const condition := fn(handle: u64) -> net.Condition {
-    let mut answer: net.Condition = .{
+    let mut answer := net.Condition.{
         receive_buffer_bytes = option_read(handle, OPTION_RECEIVE_BUFFER),
         send_buffer_bytes = option_read(handle, OPTION_SEND_BUFFER),
     };
@@ -429,7 +429,7 @@ const condition := fn(handle: u64) -> net.Condition {
     }
 
     let version: u32 = 0;
-    let mut transport: u32[TRANSPORT_WORDS] = .{};
+    let mut transport := u32[TRANSPORT_WORDS].{};
     let mut written_bytes: u32 = 0;
     let refused := transport_info_get(
         handle,
@@ -623,7 +623,7 @@ const Watcher := struct {
 const waker_open := fn() -> Result(u64, s32) {
     let handle := open(FAMILY_V4, .datagram)!;
     defer(.error) close(handle);
-    let mut address: socket.SocketAddress = .{ family = FAMILY_V4, v4 = .{ 127, 0, 0, 1 } };
+    let mut address := socket.SocketAddress.{ family = FAMILY_V4, v4 = .{ 127, 0, 0, 1 } };
     bind(handle, &address, ADDRESS_V4_BYTES)!;
     local_address(handle, &mut address)!;
     connect(handle, &address, ADDRESS_V4_BYTES)!;
@@ -632,7 +632,7 @@ const waker_open := fn() -> Result(u64, s32) {
 
 /// Takes every byte the waker holds. One sent after this ends the next wait.
 const waker_clear := fn(waker: u64) {
-    let mut taken: u8[16] = .{};
+    let mut taken := u8[16].{};
     while receive(waker, taken[..]) is .value(_) limit none {
     }
 };
@@ -663,7 +663,7 @@ const watcher_open := fn(capacity: u32) -> Result(meta.Any, net.Error) {
     let waker := waker_open().map_error(fn(code) error_from(.watch, code))!;
     defer(.error) close(waker);
 
-    let list: Watched = .{ entries = .{ start = entries, count }, places = .{ start = places, count = places_count } };
+    let list := Watched.{ entries = .{ start = entries, count }, places = .{ start = places, count = places_count } };
     let .value(watched) := thread.Mutex.create(Watched, list) else {
         return .error(.out_of_memory);
     };
@@ -717,7 +717,7 @@ const watcher_watch := fn(watcher: meta.Any, handle: u64, key: u64, interest: ne
     }
     if is_waiting {
         // No room in the waker means it holds bytes, and the wait ends without this one.
-        let wake: u8[1] = .{ 1 };
+        let wake := u8[1].{ 1 };
         _ = send(state.waker, wake[..]);
     }
 };

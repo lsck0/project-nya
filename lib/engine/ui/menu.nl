@@ -247,7 +247,7 @@ const Interface.entry_end := fn(interface: *mut Interface($State, $presenter), e
         return 0.0;
     };
     // Written where it is measured and no longer: what is drawn lives longer, and is made only where it is drawn.
-    let mut words: text.Fixed(CHORD_BYTES_MAX) = .{};
+    let mut words := text.Fixed(CHORD_BYTES_MAX).{};
     chord_write(&mut words, entry.shortcut);
     return padding * 2.0 + interface.text_width(interface.role(), words.view());
 };
@@ -327,7 +327,7 @@ requires menus.count > 0 and menus.count <= MENUS_MAX
         return picked;
     }
 
-    let mut titles: u64[MENUS_MAX] = .{};
+    let mut titles := u64[MENUS_MAX].{};
     let mut is_ours: b8 = false;
     for index in 0 .. menus.count {
         titles[index] = interface.id(menus[index].label, site);
@@ -339,7 +339,7 @@ requires menus.count > 0 and menus.count <= MENUS_MAX
     }
 
     let mut shown: ?u64 = .none;
-    let mut shown_bounds: Rect = .{};
+    let mut shown_bounds := Rect.{};
     let mut shown_opener: u64 = 0;
     for index in 0 .. menus.count {
         let first := state.widgets.count;
@@ -372,7 +372,7 @@ requires menus.count > 0 and menus.count <= MENUS_MAX
     state.is_open_seen = true;
     let mut step: s64 = 0;
     let mut menu: ?*Menu = .some(&menus[open]);
-    let mut at: f32x2 = .{ shown_bounds.x, shown_bounds.far().y };
+    let mut at := f32x2.{ shown_bounds.x, shown_bounds.far().y };
     let mut opener := shown_opener;
     // Each after the one it hangs off, so it has the pointer where they overlap.
     for level in 0 .. DEPTH_MAX {
@@ -454,9 +454,9 @@ requires level < DEPTH_MAX
 {
     let state := &mut interface.state;
     let is_input := interface.is_input();
-    let mut shown: Shown = .{};
+    let mut shown := Shown.{};
     let mut width: f32 = 0.0;
-    let mut measured: Measured[MEASURED_MAX] = .{};
+    let mut measured := Measured[MEASURED_MAX].{};
     for index in 0 .. menu.items.count {
         let item := &menu.items[index];
         if item.label == "" {
@@ -470,7 +470,7 @@ requires level < DEPTH_MAX
         }
     }
     let insets := state.insets(&.{});
-    let under: Rect = .{ x = at.x, y = at.y, width = width + insets.before.x + insets.after.x };
+    let under := Rect.{ x = at.x, y = at.y, width = width + insets.before.x + insets.after.x };
     // A submenu named as the menu it is in is another panel: the level and the menu say which, not a string made of them.
     let around := interface.identity();
     interface.identity_set(ui.id_named(ui.id_ordinal(around, level), menu.label));
@@ -674,7 +674,7 @@ const matches_of := fn(
     menus: Slice(*Menu),
     query: String,
 ) -> list.Fixed(Match, PALETTE_ROWS) {
-    let mut matches: list.Fixed(Match, PALETTE_ROWS) = .{};
+    let mut matches := list.Fixed(Match, PALETTE_ROWS).{};
     for index in 0 .. commands.count {
         let command := &commands[index];
         let .some(score) := command_score(command, query) else {
@@ -690,7 +690,7 @@ const matches_of := fn(
         if matches.count == PALETTE_ROWS {
             matches.truncate(PALETTE_ROWS - 1);
         }
-        let row: Match = .{ index, score, shortcut = shortcut_in(menus, command.name) };
+        let row := Match.{ index, score, shortcut = shortcut_in(menus, command.name) };
         let is_kept := matches.insert(place, row) is .value(_);
         assert is_kept;
     }
@@ -713,10 +713,10 @@ pub const Interface.command_palette := fn(
         *palette = .{ is_open = true, is_shown = true, is_entering = true };
     }
     let mut line: ?String = .none;
-    let dialog: ui.Panel = .{ title = PALETTE_TITLE, anchor = .center };
+    let dialog := ui.Panel.{ title = PALETTE_TITLE, anchor = .center };
     if interface.modal_begin(id, dialog, true, &mut palette.is_open, site) {
         let width := math.min(PALETTE_WIDTH, interface.state.safe.width / interface.scale());
-        let panel: ui.Panel = .{ width = ui.fixed(width), is_frameless = true, overflow = .wrap };
+        let panel := ui.Panel.{ width = ui.fixed(width), is_frameless = true, overflow = .wrap };
         if interface.panel_begin("palette", panel) {
             line = interface.palette_fill(palette, commands, menus, site);
             interface.panel_end();
@@ -744,7 +744,7 @@ const Interface.palette_fill := fn(
 
     // A dialog that slides in may leave its widgets out of its first pass.
     let first := state.widgets.count;
-    let options: ui.TextInput = .{ placeholder = PALETTE_HINT, is_typing_started = palette.is_entering };
+    let options := ui.TextInput.{ placeholder = PALETTE_HINT, is_typing_started = palette.is_entering };
     if interface.text_input("##command", &mut palette.query, options) {
         palette.chosen = 0;
     }
@@ -779,7 +779,7 @@ const Interface.palette_fill := fn(
     let mut hit: ?u64 = .none;
     for index in 0 .. matches.count {
         let command := &commands[matches[index].index];
-        let entry: Entry = .{ label = command.name, shortcut = matches[index].shortcut, is_lit = index == chosen };
+        let entry := Entry.{ label = command.name, shortcut = matches[index].shortcut, is_lit = index == chosen };
         let size := interface.entry_measure(&entry);
         let widget := interface.entry_place(&entry, size, site);
         if widget.is_focused and not was_typing {

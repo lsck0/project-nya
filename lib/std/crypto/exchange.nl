@@ -59,7 +59,7 @@ pub const Fresh := struct {
     bytes: u8[FRESH_BYTES] = .{};
 };
 
-const OPENING: live.Kind = .{ name = "key exchange" };
+const OPENING := live.Kind.{ name = "key exchange" };
 
 const OpeningState := struct {
     fresh: Fresh;
@@ -84,7 +84,7 @@ pub const Opening.create := fn(
     site: meta.Location = meta.caller(),
 ) -> Result(Opening, union { entropy_unavailable; unsupported; out_of_memory; }) {
     let state := memory.push_uninitialized(OpeningState, 1, site)!.start;
-    let mut fresh: Fresh = .{};
+    let mut fresh := Fresh.{};
     secrets.entropy_fill(fresh.bytes[..])!;
     *state = .{
         fresh,
@@ -181,7 +181,7 @@ pub const KeyPair.channel := fn(
     let own_fresh := opening.spend(site);
     let is_first := is_before(&pair.public, other);
     let (first, second) := if is_first { (&own_fresh, other_fresh) } else { (other_fresh, &own_fresh) };
-    let mut derived: secrets.Scratch(aead.KEY_BYTES) = .{};
+    let mut derived := secrets.Scratch(aead.KEY_BYTES).{};
     defer secrets.wipe(derived.bytes[..]);
     pair.derive(other, purpose, .{ *first, *second }, &mut derived)!;
     let side := if is_first { aead.Side.first } else { aead.Side.second };
@@ -285,7 +285,7 @@ pub const KeyPair.channel_signed_by_anybody_known := fn(
 /// The domain, then BLAKE2b over the purpose and both sides. Every text stands behind its length, so none runs on into
 /// what follows.
 const proof_message := fn(signer: *Party, other: *Party, purpose: String) -> u8[PROOF_BYTES] {
-    let mut message: u8[PROOF_BYTES] = .{};
+    let mut message := u8[PROOF_BYTES].{};
     let domain := PROOF_DOMAIN.bytes();
     for index in 0 .. domain.count {
         message[index] = domain[index];
@@ -321,7 +321,7 @@ pub const KeyPair.agree := fn(
     key: *mut aead.Key,
     site: meta.Location = meta.caller(),
 ) -> Result(void, WeakKey) {
-    let mut derived: secrets.Scratch(aead.KEY_BYTES) = .{};
+    let mut derived := secrets.Scratch(aead.KEY_BYTES).{};
     defer secrets.wipe(derived.bytes[..]);
     pair.derive(other, purpose, .{}, &mut derived)!;
     key.set(derived.bytes[..], site);
@@ -336,7 +336,7 @@ const KeyPair.derive := fn(
     added: Slice(*Fresh),
     into: *mut secrets.Scratch(aead.KEY_BYTES),
 ) -> Result(void, WeakKey) {
-    let mut shared: secrets.Scratch(KEY_BYTES) = .{};
+    let mut shared := secrets.Scratch(KEY_BYTES).{};
     defer secrets.wipe(shared.bytes[..]);
     pair.agree_raw(other, &mut shared)!;
 

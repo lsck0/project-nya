@@ -26,7 +26,7 @@ requires has_parts(T)
             meta.trap(.out_of_memory, "no memory is left for the layout of a struct's parts");
         }
     }
-    let layout: meta.Layout = .{
+    let layout := meta.Layout.{
         offsets = offsets.items,
         size = meta.size_of(T),
         alignment = meta.type_info(T).alignment,

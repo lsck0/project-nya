@@ -31,7 +31,7 @@ pub const Tween := handle.Handle(Running);
 pub const Tween.IS_OF_ONE_RUN: b8 = true;
 
 /// What a repeated step gets for its tween. Its slot is one no pool has.
-const NOT_STARTED: Tween = .{ generation = 1, slot = u32.maximum };
+const NOT_STARTED := Tween.{ generation = 1, slot = u32.maximum };
 
 /// What ends when a tween has arrived. The tween is gone by then, so it may start another, and cancel any that arrives in
 /// the same tick after it.
@@ -556,7 +556,7 @@ const COURSE_WAITING: u64 = 0;
 const COURSE_MOVING: u64 = 1;
 const COURSE_ARRIVED: u64 = 2;
 
-pub const Course.KIND: live.Kind = .{
+pub const Course.KIND := live.Kind.{
     name = "tween course",
     numbers = .{
         .{ name = "into this run", unit = .nanoseconds, bound = .overwrites },

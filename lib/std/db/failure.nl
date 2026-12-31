@@ -99,7 +99,7 @@ pub const is_code := fn(code: s32, wanted: c_int) -> b8 {
 
 /// The error for a result code of SQLite with its message.
 pub const create := fn(answer: c_int, message: String, offset: ?u64 = .none) -> Error {
-    let mut failure: Failure = .{ code = convert.exact(s32, answer), offset };
+    let mut failure := Failure.{ code = convert.exact(s32, answer), offset };
     let kept := text.truncate(message, MESSAGE_BYTES_MAX).bytes();
     storage.copy(failure.message_bytes[0 .. kept.count], kept);
     failure.message_count = kept.count;

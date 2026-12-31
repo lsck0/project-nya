@@ -264,7 +264,7 @@ pub const open := fn(capacity: u32, descriptors_most: ?u64) -> Result(Ring, Open
         return .error(.unsupported);
     }
 
-    let mut parameters: Parameters = .{
+    let mut parameters := Parameters.{
         completion_count = ring_size(2 * u64.(capacity), COMPLETION_COUNT_MIN, COMPLETION_COUNT_MAX),
         flags = SETUP_COMPLETION_COUNT | SETUP_CLAMP,
     };
@@ -415,11 +415,11 @@ pub const Ring.wait := fn(ring: *Ring, events: Slice(*mut net.Event), timeout: ?
         return count;
     }
 
-    let longest: Timespec = .{
+    let longest := Timespec.{
         seconds = math.div_truncate(nanoseconds.or(0), 1_000_000_000),
         nanoseconds = math.rem_truncate(nanoseconds.or(0), 1_000_000_000),
     };
-    let argument: WaitArgument = .{ timeout = if nanoseconds is .some(_) { .some(&longest) } else { .none } };
+    let argument := WaitArgument.{ timeout = if nanoseconds is .some(_) { .some(&longest) } else { .none } };
     // One call submits and waits. Another thread may hand over some of these first, and the kernel takes what is left.
     let entered := ring_enter(
         CALL_ENTER,

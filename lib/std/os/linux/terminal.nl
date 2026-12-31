@@ -117,7 +117,7 @@ pub const read := fn(_: *mut screens.Input, into: Slice(*mut u8)) -> Result(u64,
         }
         let refused := code.last();
         if refused == code.WOULD_BLOCK {
-            let mut waiting: PollEntry = .{ descriptor = INPUT, wanted = POLL_READABLE };
+            let mut waiting := PollEntry.{ descriptor = INPUT, wanted = POLL_READABLE };
             let _ := poll(&mut waiting, 1, -1);
         } else if refused != code.INTERRUPTED {
             return .error(.{ operation = .read, code = refused });
@@ -128,7 +128,7 @@ pub const read := fn(_: *mut screens.Input, into: Slice(*mut u8)) -> Result(u64,
 /// It asks first whether a byte is there, since standard input stays as it is: it and standard output are one open file
 /// on a terminal, and set not to wait it would cut every frame short.
 pub const read_waiting := fn(_: *mut screens.Input, into: Slice(*mut u8)) -> u64 {
-    let mut waiting: PollEntry = .{ descriptor = INPUT, wanted = POLL_READABLE };
+    let mut waiting := PollEntry.{ descriptor = INPUT, wanted = POLL_READABLE };
     if into.count == 0 or poll(&mut waiting, 1, 0) <= 0 or (waiting.ready & POLL_READABLE) == 0 {
         return 0;
     }
@@ -136,7 +136,7 @@ pub const read_waiting := fn(_: *mut screens.Input, into: Slice(*mut u8)) -> u64
 };
 
 pub const raw_begin := fn(_: *mut screens.Input) -> Result(screens.Saved, screens.Failure) {
-    let mut attributes: Attributes = .{};
+    let mut attributes := Attributes.{};
     if tcgetattr(INPUT, &mut attributes) != 0 {
         return .error(.{ operation = .raw_mode, code = code.last() });
     }
@@ -168,7 +168,7 @@ pub const raw_end := fn(_: *mut screens.Input, saved: *screens.Saved) {
 };
 
 const saved_from := fn(attributes: *Attributes) -> screens.Saved {
-    let mut saved: screens.Saved = .{};
+    let mut saved := screens.Saved.{};
     saved.words[0] = attributes.input;
     saved.words[1] = attributes.output;
     saved.words[2] = attributes.control;
@@ -183,7 +183,7 @@ const saved_from := fn(attributes: *Attributes) -> screens.Saved {
 };
 
 const attributes_from := fn(saved: *screens.Saved) -> Attributes {
-    let mut attributes: Attributes = .{
+    let mut attributes := Attributes.{
         input = saved.words[0],
         output = saved.words[1],
         control = saved.words[2],
@@ -199,7 +199,7 @@ const attributes_from := fn(saved: *screens.Saved) -> Attributes {
 };
 
 pub const size := fn(_: *mut screens.Output) -> ?screens.Size {
-    let mut found: WindowSize = .{};
+    let mut found := WindowSize.{};
     // A terminal nobody gave a size yet says 0.
     if window_size_get(OUTPUT, WINDOW_SIZE_GET, &mut found) != 0 or found.columns == 0 or found.rows == 0 {
         return .none;
@@ -225,7 +225,7 @@ pub const write := fn(
         if refused == code.INTERRUPTED {
             continue;
         }
-        let mut waiting: PollEntry = .{ descriptor, wanted = POLL_WRITABLE };
+        let mut waiting := PollEntry.{ descriptor, wanted = POLL_WRITABLE };
         if refused != code.WOULD_BLOCK or poll(&mut waiting, 1, WRITE_STALL_MILLISECONDS) == 0 {
             return .error(.{ operation = .write, code = refused });
         }

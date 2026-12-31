@@ -42,7 +42,7 @@ const SHOWN_BEFORE_MAX: u64 = 80;
 const SHOWN_AFTER_MAX: u64 = 120;
 
 /// No place in any file, for a field that holds none yet.
-pub const NOWHERE: meta.Location = .{ file = "", line = 0, column = 0 };
+pub const NOWHERE := meta.Location.{ file = "", line = 0, column = 0 };
 
 const LINE_FEED: u8 = 10;
 const CARRIAGE_RETURN: u8 = 13;
@@ -228,7 +228,7 @@ pub const Stack := struct {
 
 /// The calling thread's stack, empty where `std/os` cannot walk one.
 pub const Stack.capture := fn() -> Stack {
-    let mut stack: Stack = .{};
+    let mut stack := Stack.{};
     if build.target.os == .linux {
         stack.count = thread.stack_read(stack.frames[..]);
     }
@@ -238,7 +238,7 @@ pub const Stack.capture := fn() -> Stack {
 /// Prints a line for each frame, `path:line:column function`, R-242, from the first one outside `std`. A build without
 /// AddressSanitizer, whose runtime reads the debug info, prints the addresses.
 pub const Stack.print := fn(stack: *Stack) {
-    let mut line: u8[NOTE_BYTES_MAX] = .{};
+    let mut line := u8[NOTE_BYTES_MAX].{};
     let mut is_outside: b8 = false;
     for frame in stack.frames[0 .. stack.count] {
         if not raw.IS_SANITIZED {
@@ -254,7 +254,7 @@ pub const Stack.print := fn(stack: *Stack) {
             while end < line.count and line[end] != 0 limit iterations NOTE_BYTES_MAX {
                 end += 1;
             }
-            let described: String = .{ start = &line[start], count = end - start };
+            let described := String.{ start = &line[start], count = end - start };
             is_outside = is_outside or not (text.starts_with(described, "std/") or text.contains(described, "/std/"));
             if is_outside {
                 io.eprintln(described);
@@ -297,12 +297,12 @@ pub const print := fn(failure: *Error, is_whole: b8 = build.mode != .release) {
     for back in 1 ..= ring.count - first {
         let entry := &ring.entries[(ring.count - back) % SITES_MAX];
         if entry.trace == failure.trace and entry.kind == .noted {
-            let note: text.Plain = .{ words = ring.text_read(entry.note) };
+            let note := text.Plain.{ words = ring.text_read(entry.note) };
             io.eprintln(f"note: {note}");
         }
     }
     if failure.message.count > 0 {
-        let message: text.Plain = .{ words = failure.message };
+        let message := text.Plain.{ words = failure.message };
         io.eprintln(f"note: {message}");
     }
 
@@ -379,7 +379,7 @@ pub const Located.format := fn(located: *Located, out: *mut io.Writer, options: 
     let is_cut := first > begin;
     out.write(f"{line} | ")!;
     out.write(if is_cut { "..." } else { "" })!;
-    let shown: String = .{ start = bytes[first .. last].start, count = last - first };
+    let shown := String.{ start = bytes[first .. last].start, count = last - first };
     for character in shown {
         // One column each, or the mark would stand beside its place.
         out.write(if character != '\t' and text.is_unprintable(character.value()) { '\u{FFFD}' } else { character })!;

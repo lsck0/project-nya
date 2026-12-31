@@ -87,7 +87,7 @@ pub const prune := fn(connection: connections.Connection, retention: Retention) 
         );
     }
 
-    let mut pruned: Pruned = .{ rows = 0, is_complete = false };
+    let mut pruned := Pruned.{ rows = 0, is_complete = false };
     for _ in 0 .. CHUNKS_MAX {
         let rows := connection.execute(query)!.rows;
         pruned.rows += rows;

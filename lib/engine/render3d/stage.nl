@@ -48,7 +48,7 @@ const PURPOSE_SCENE := gpu.Label.of("render3d scene");
 const PURPOSE_EFFECTS := gpu.Label.of("render3d effects");
 
 /// Nothing drawn, at no distance.
-const CLEAR: f32x4 = .{ 0, 0, 0, 0 };
+const CLEAR := f32x4.{ 0, 0, 0, 0 };
 
 const PICTURE_FORMAT := sdl.SDL_GPU_TEXTUREFORMAT_R16G16B16A16_FLOAT;
 /// How hidden a place is, one number.
@@ -61,7 +61,7 @@ const NUMBER_SAMPLES: u64 = 3;
 const NUMBER_SCENE_BYTES: u64 = 4;
 const NUMBER_EFFECT_BYTES: u64 = 5;
 const STATE_REFUSED: u64 = 1;
-const STAGE: live.Kind = .{
+const STAGE := live.Kind.{
     name = "3d stage",
     numbers = .{
         .{ name = "passes" },
@@ -146,7 +146,7 @@ pub const Stage.size := fn(_: *Stage, frame: *gpu.Frame) -> f32x2 {
         return .{ 0, 0 };
     }
     let scale := math.clamp(settings.graphics().render_scale, 0.25 ..= 1.0);
-    let size: f32x2 = .{ convert.round_nearest(f32, whole.x) * scale, convert.round_nearest(f32, whole.y) * scale };
+    let size := f32x2.{ convert.round_nearest(f32, whole.x) * scale, convert.round_nearest(f32, whole.y) * scale };
     return .{ math.max(math.round(size.x), 1.0), math.max(math.round(size.y), 1.0) };
 };
 
@@ -160,13 +160,13 @@ pub const Stage.open := fn(stage: *mut Stage, frame: *mut gpu.Frame, scene: *Sce
     }
     stage.is_open = false;
     stage.frame = frame.number;
-    let size: u32x2 = .{ convert.saturate(u32, scene.view.size.x), convert.saturate(u32, scene.view.size.y) };
+    let size := u32x2.{ convert.saturate(u32, scene.view.size.x), convert.saturate(u32, scene.view.size.y) };
     if size.x == 0 or size.y == 0 {
         return .none;
     }
     stage.size = size;
     stage.samples = math.max(frame.target_shape().samples, 1);
-    let options: targets.TargetOptions = .{ samples = stage.samples, has_depth = true };
+    let options := targets.TargetOptions.{ samples = stage.samples, has_depth = true };
     let made := stage.hold(&mut stage.drawn, "3d scene", PURPOSE_SCENE, size, options);
     let .some(target) := made else {
         return .none;
@@ -217,7 +217,7 @@ const Plan.add := fn(
     textures: gpu.Binding[$count],
     target: ?gpu.Texture = .none,
 ) -> Result(void, arena.OutOfMemory) {
-    let pass: render2d.Pass = .{
+    let pass := render2d.Pass.{
         name,
         shaders,
         textures = plan.memory.copy(textures[..])!,
@@ -267,7 +267,7 @@ pub const Stage.passes := fn(
     let shafts := chosen(effects.light_shafts, switches.light_shafts, shown, .light_shafts);
 
     // Rounded up, so that an odd size still covers its last row.
-    let half: u32x2 = .{ (stage.size.x + 1) / 2, (stage.size.y + 1) / 2 };
+    let half := u32x2.{ (stage.size.x + 1) / 2, (stage.size.y + 1) / 2 };
     let mut shade: ?gpu.Texture = .none;
     if contact is .some(_) or occlusion is .some(_) {
         let made := stage.hold(&mut stage.shade, "3d shade", PURPOSE_EFFECTS, half, .{ formats = .{ SHADE_FORMAT } });
@@ -283,7 +283,7 @@ pub const Stage.passes := fn(
         stage.soft.drop(stage.device);
     }
 
-    let mut plan: Plan = .{
+    let mut plan := Plan.{
         memory,
         passes = list.DynamicArray(render2d.Pass).create(memory),
         normals = stage.normals(),
@@ -353,7 +353,7 @@ const contact_add := fn(
         .{ plan.normals },
         .some(target),
     )!;
-    let laid: effect.ShadeUniform = .{
+    let laid := effect.ShadeUniform.{
         eye,
         strength = gpu.saturate(options.strength),
         band = options.band,
@@ -384,7 +384,7 @@ const occlusion_add := fn(
         .{ plan.normals },
         .some(target),
     )!;
-    let laid: effect.ShadeUniform = .{
+    let laid := effect.ShadeUniform.{
         eye,
         strength = gpu.saturate(options.strength),
         band = 0.0,
@@ -500,7 +500,7 @@ const focus_add := fn(
 
 const hot_air_add := fn(plan: *mut Plan, options: *effect.HotAir, eye: Eye) -> Result(void, arena.OutOfMemory) {
     let scale := math.clamp(options.scale, 1.0 ..= 128.0);
-    let mut uniform: effect.HotAirUniform = .{
+    let mut uniform := effect.HotAirUniform.{
         eye,
         strength = math.min(options.strength, 0.05),
         scale,
@@ -585,7 +585,7 @@ pub const Stage.close := fn(
     };
     let mut picture := targets.pictures(drawn)[0];
     if passes.count > 0 {
-        let options: targets.TargetOptions = .{ formats = .{ PICTURE_FORMAT } };
+        let options := targets.TargetOptions.{ formats = .{ PICTURE_FORMAT } };
         let made := stage.hold(&mut stage.between, "3d between", PURPOSE_EFFECTS, stage.size, options);
         if let .some(between) := made {
             let passed := render2d.passes_run(frame.screen.view, picture, between.colors[0], passes, site);
@@ -598,7 +598,7 @@ pub const Stage.close := fn(
     target_open(frame, .none);
     if let .some(pipeline) := render2d.pipeline_of(frame.device, &effect.SHOW, .alpha) {
         let before := frame.section_set(gpu.Label.of("3d scene"));
-        let source: gpu.Binding = .{ texture = picture };
+        let source := gpu.Binding.{ texture = picture };
         if let .error(failure) := frame.fullscreen(pipeline, slice.of_one(&source), .{}, site) {
             log.error("a 3d scene is not shown", .{ failure = f"{failure}" });
         }

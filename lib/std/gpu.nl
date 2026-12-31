@@ -529,7 +529,7 @@ requires shader_info(entry).stage == .compute
             lane = .{ trap_word(report, 3), trap_word(report, 4), trap_word(report, 5) },
             index = if found.is_indexed { .some(trap_word(report, 6)) } else { .none },
             length = if found.is_indexed { .some(trap_word(report, 7)) } else { .none },
-            count = count,
+            count,
         },
     );
 };
@@ -575,7 +575,7 @@ const layout_make := fn(fields: Slice(*meta.FieldInfo), packing: Packing) -> Res
         end = offset + part.size;
         alignment = math.max(alignment, part.alignment);
     }
-    let layout: meta.Layout = .{ offsets = offsets.items, size = round_up(end, alignment), alignment = alignment };
+    let layout := meta.Layout.{ offsets = offsets.items, size = round_up(end, alignment), alignment };
     return layout;
 };
 
@@ -600,7 +600,7 @@ const placed := fn(T: type, packing: Packing) -> ?Placed {
         return elements_placed(f32x4, size, packing);
     } else {
         // A struct has the same mark, so its own layout is the rules' already.
-        return .some(.{ size = size, alignment = meta.type_info(T).alignment });
+        return .some(.{ size, alignment = meta.type_info(T).alignment });
     }
 };
 
@@ -608,7 +608,7 @@ const elements_placed := fn(Element: type, size: u64, packing: Packing) -> ?Plac
     let element := placed(Element, packing)?;
     let alignment := if packing == .std140 { round_up(element.alignment, 16) } else { element.alignment };
     let is_kept := round_up(element.size, alignment) == meta.size_of(Element);
-    return if is_kept { .some(.{ size = size, alignment = alignment }) } else { .none };
+    return if is_kept { .some(.{ size, alignment }) } else { .none };
 };
 
 const round_up := fn(value: u64, multiple: u64) -> u64 {

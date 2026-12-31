@@ -22,7 +22,7 @@ pub const CALLER_BYTES_MAX: u64 = 256;
 pub const TOKEN_SUFFIX := ".control-token";
 
 /// What Windows takes for a device, whatever stands behind a dot.
-const DEVICES: Slice(*String) = .{ "con", "prn", "aux", "nul", "com", "lpt", "conin", "conout" };
+const DEVICES := Slice(*String).{ "con", "prn", "aux", "nul", "com", "lpt", "conin", "conout" };
 
 /// Where a command comes from.
 pub const Origin := enum u8 {
@@ -68,7 +68,7 @@ pub const Caller := struct {
 };
 
 /// The person at the program itself, who may do everything.
-pub const Caller.LOCAL: Caller = .{ origin = .terminal, role = .owner, effect_most = .destroys, name = "local" };
+pub const Caller.LOCAL := Caller.{ origin = .terminal, role = .owner, effect_most = .destroys, name = "local" };
 
 /// Whether it is the person at the program, whose surfaces, scripts and bindings count as one.
 pub const Caller.is_program := fn(caller: *Caller) -> b8 {

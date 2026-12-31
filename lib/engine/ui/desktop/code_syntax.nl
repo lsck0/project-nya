@@ -60,7 +60,7 @@ pub const State := union {
     long_string: u64;
 };
 
-const C_KEYWORDS: Slice(*String) = .{
+const C_KEYWORDS := Slice(*String).{
     "alignas",
     "alignof",
     "auto",
@@ -95,7 +95,7 @@ const C_KEYWORDS: Slice(*String) = .{
     "while",
 };
 
-const C_TYPES: Slice(*String) = .{
+const C_TYPES := Slice(*String).{
     "void",
     "char",
     "short",
@@ -126,9 +126,9 @@ const C_TYPES: Slice(*String) = .{
     "f32x4",
 };
 
-const C_CONSTANTS: Slice(*String) = .{ "true", "false", "nullptr" };
+const C_CONSTANTS := Slice(*String).{ "true", "false", "nullptr" };
 
-const LUA_KEYWORDS: Slice(*String) = .{
+const LUA_KEYWORDS := Slice(*String).{
     "and",
     "break",
     "do",
@@ -150,12 +150,12 @@ const LUA_KEYWORDS: Slice(*String) = .{
     "while",
 };
 
-const LUA_CONSTANTS: Slice(*String) = .{ "nil", "true", "false" };
+const LUA_CONSTANTS := Slice(*String).{ "nil", "true", "false" };
 
-const NYA_KEYWORDS: Slice(*String) = .{ "nya" };
+const NYA_KEYWORDS := Slice(*String).{ "nya" };
 
 /// The value types of the format's grammar, and `object` and `any`, which head its arrays.
-const NYA_TYPES: Slice(*String) = .{
+const NYA_TYPES := Slice(*String).{
     "void",
     "b8",
     "b16",
@@ -185,7 +185,7 @@ const NYA_TYPES: Slice(*String) = .{
     "any",
 };
 
-const NYA_CONSTANTS: Slice(*String) = .{ "true", "false", "null" };
+const NYA_CONSTANTS := Slice(*String).{ "true", "false", "null" };
 
 /// Where spans go: into the last one when it is of the same kind, and into one plain run once the room is used up.
 const Output := struct {
@@ -421,7 +421,7 @@ pub const highlight := fn(
     room: Slice(*mut Span) = .{},
 ) -> Slice(*Span) {
     let bytes := line.bytes();
-    let mut output: Output = .{ room };
+    let mut output := Output.{ room };
     if language == .plain {
         output.add(0, bytes.count, .text);
         return room[..output.count];

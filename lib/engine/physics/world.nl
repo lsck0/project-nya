@@ -271,7 +271,7 @@ pub const World := struct(Layer: type, Owner: type) {
     listed: live.Object;
 };
 
-const WORLD: live.Kind = .{
+const WORLD := live.Kind.{
     name = solver.NAME,
     numbers = .{
         .{ name = "bodies", unit = .count },
@@ -387,7 +387,7 @@ pub const World.add := fn(
         return .error(world.body_refused(options.name, .needs_solid, site));
     }
     let name := terms.Name.of(options.name);
-    let plan: solver.Plan = .{
+    let plan := solver.Plan.{
         kind = options.kind,
         shape = options.shape,
         surface = options.surface,
@@ -794,7 +794,7 @@ pub const World.layers_set := fn(
     world.touching_wake(held);
     held.layers = layer_bits(layers);
     held.meets = layer_bits(meets);
-    let mut shapes: solver.ShapeId[solver.SHAPES_MAX] = .{};
+    let mut shapes := solver.ShapeId[solver.SHAPES_MAX].{};
     for shape in held.shapes(&mut shapes) {
         solver.shape_filter_set(*shape, held.layers, held.meets);
     }
@@ -808,7 +808,7 @@ pub const World.surface_set := fn(world: *mut World($Layer, $Owner), body: BodyI
     }
     let held := world.state.bodies.get(body);
     held.surface = surface;
-    let mut shapes: solver.ShapeId[solver.SHAPES_MAX] = .{};
+    let mut shapes := solver.ShapeId[solver.SHAPES_MAX].{};
     let all := held.shapes(&mut shapes);
     for (index, shape) in all |> iter.enumerate() {
         solver.shape_friction_set(*shape, surface.friction);
@@ -844,7 +844,7 @@ pub const World.through_set := fn(
     world.state.passages[solver.body_index(held.id)].through = math.normalize_or(solver.widened(through), .{});
     // Only a body with a way through is put to the veto. A contact keeps the flag its shapes had when it began, which
     // `is_asking_anew` renews.
-    let mut shapes: solver.ShapeId[solver.SHAPES_MAX] = .{};
+    let mut shapes := solver.ShapeId[solver.SHAPES_MAX].{};
     for shape in held.shapes(&mut shapes) {
         solver.shape_presolve_set(*shape, through != Coordinates.{});
     }
@@ -1464,7 +1464,7 @@ const Trigger.go := fn(trigger: *mut Trigger, body: BodyId) {
 };
 
 /// What a trigger is in `context.live`: `context.live.open(&physics.spatial.Trigger.KIND, "den")`.
-pub const Trigger.KIND: live.Kind = .{
+pub const Trigger.KIND := live.Kind.{
     name = "trigger",
     numbers = .{ .{ name = "occupants" }, .{ name = "events of the last update" } },
     states = .{ "open", "some went unseen" },
@@ -1509,7 +1509,7 @@ pub const World.walk := fn(
         world.ground_motion(body),
         seconds,
     );
-    let velocity: f32x3 = .{ motion.along.x, motion.up * UPWARD, motion.along.y };
+    let velocity := f32x3.{ motion.along.x, motion.up * UPWARD, motion.along.y };
     world.velocity_set(body, solver.narrowed(velocity));
 };
 
@@ -1808,7 +1808,7 @@ pub const World.copy_restore := fn(world: *mut World($Layer, $Owner), copy: *Ima
     @trace("physics.copy_restore") {
         for (slot, held) in state.bodies.slots.items |> iter.enumerate() {
             if held.live and held.value.is_lasting {
-                let body: BodyId = .{ generation = held.generation, slot = convert.exact(u32, slot) };
+                let body := BodyId.{ generation = held.generation, slot = convert.exact(u32, slot) };
                 let (position, rotation) := (held.value.position, held.value.rotation);
                 let pushed := world.lasting.push(.{ body, position, rotation, motion = world.motion(body) });
                 assert pushed is .value(_);
@@ -1969,7 +1969,7 @@ pub const World.draw := fn(
     bounds: (Coordinates, Coordinates) = (solver.narrowed(FAR * -1.0), solver.narrowed(FAR)),
 ) -> Result(void, arena.OutOfMemory) {
     @trace("physics.draw") {
-        let mut drawing: wiring.Drawing = .{ shapes, units = world.units_per_meter };
+        let mut drawing := wiring.Drawing.{ shapes, units = world.units_per_meter };
         let (from, to) := bounds;
         solver.world_draw(world.id, picture, solver.widened(from), solver.widened(to), &mut drawing);
         if drawing.is_full {
@@ -1986,7 +1986,7 @@ pub const World.draw := fn(
 };
 
 /// Far enough for any world, and no infinity, which the solvers' boxes do not take.
-const FAR: f32x3 = .{ 1e6, 1e6, 1e6 };
+const FAR := f32x3.{ 1e6, 1e6, 1e6 };
 
 const frame_drawn := fn(frame: *water.Frame, color: u32) -> terms.Drawn {
     return switch frame.outline {

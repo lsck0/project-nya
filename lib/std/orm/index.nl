@@ -108,7 +108,7 @@ const ROWS_RESERVE_MAX: u64 = 1024;
 const READ: u64 = 0;
 const WRITTEN: u64 = 1;
 const STATEMENTS: u64 = 2;
-const TABLE: live.Kind = .{
+const TABLE := live.Kind.{
     name = "table",
     numbers = .{ .{ name = "rows read" }, .{ name = "rows written" }, .{ name = "statements" } },
 };
@@ -260,7 +260,7 @@ const row_refused := fn(
     memory: *mut arena.Arena,
 ) -> Result(noreturn, Error) {
     const KEY := model.key_position(Row);
-    let mut refused: Unreadable = .{ table = model.type_name_of(Row), column, row = place };
+    let mut refused := Unreadable.{ table = model.type_name_of(Row), column, row = place };
     if let .some(position) := KEY {
         refused.table = model.table_name_of(Row);
         let value := switch row.value(position) {

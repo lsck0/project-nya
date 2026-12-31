@@ -13,7 +13,7 @@ pub const ROUND_SEGMENTS: u32 = 16;
 pub const SPHERE_SEGMENTS: u32 = 24;
 pub const SPHERE_RINGS: u32 = 12;
 
-const WHITE: f32x4 = .{ 1, 1, 1, 1 };
+const WHITE := f32x4.{ 1, 1, 1, 1 };
 
 pub const triangle := fn(out: *mut Vertices, a: f32x3, b: f32x3, c: f32x3, color: f32x4 = WHITE) -> Built {
     // A triangle of no area has no way to face and is lit as if it faced nowhere, which nobody sees.
@@ -27,7 +27,7 @@ pub const triangle := fn(out: *mut Vertices, a: f32x3, b: f32x3, c: f32x3, color
 /// `a` is the corner a picture on it has at its bottom left. One normal for all of it, or a cube's edges would round.
 pub const quad := fn(out: *mut Vertices, a: f32x3, b: f32x3, c: f32x3, d: f32x3, color: f32x4 = WHITE) -> Built {
     let normal := math.normalize_or(math.cross(b - a, c - a), .{ 0, 0, 0 });
-    let corners: Vertex[6] = .{
+    let corners := Vertex[6].{
         .{ position = a, normal, color, uv = .{ 0, 1 } },
         .{ position = b, normal, color, uv = .{ 1, 1 } },
         .{ position = c, normal, color, uv = .{ 1, 0 } },
@@ -47,7 +47,7 @@ pub const cube := fn(out: *mut Vertices) -> Built {
 /// A box around `center` that reaches `half` along each axis from it, its sides on the axes.
 pub const box := fn(out: *mut Vertices, center: f32x3, half: f32x3, color: f32x4 = WHITE) -> Built {
     // For each face its outward axis and its right; up is what stands square to both.
-    const FACES: (f32x3, f32x3)[6] = .{
+    const FACES := (f32x3, f32x3)[6].{
         (f32x3.{ 0, 0, 1 }, f32x3.{ 1, 0, 0 }),
         (f32x3.{ 0, 0, -1 }, f32x3.{ -1, 0, 0 }),
         (f32x3.{ 1, 0, 0 }, f32x3.{ 0, 0, -1 }),
@@ -126,10 +126,10 @@ pub const round := fn(out: *mut Vertices, body: Round) -> Built {
         let out_end := across * math.cos(end) + along * math.sin(end);
         let normal_start := math.normalize(out_start * length + lean);
         let normal_end := math.normalize(out_end * length + lean);
-        let low_start: Vertex = .{ position = body.from + out_start * body.radius_from, normal = normal_start, color };
-        let low_end: Vertex = .{ position = body.from + out_end * body.radius_from, normal = normal_end, color };
-        let high_start: Vertex = .{ position = body.to + out_start * body.radius_to, normal = normal_start, color };
-        let high_end: Vertex = .{ position = body.to + out_end * body.radius_to, normal = normal_end, color };
+        let low_start := Vertex.{ position = body.from + out_start * body.radius_from, normal = normal_start, color };
+        let low_end := Vertex.{ position = body.from + out_end * body.radius_from, normal = normal_end, color };
+        let high_start := Vertex.{ position = body.to + out_start * body.radius_to, normal = normal_start, color };
+        let high_end := Vertex.{ position = body.to + out_end * body.radius_to, normal = normal_end, color };
         for corner in Vertex[6].{ low_start, low_end, high_end, low_start, high_end, high_start } {
             out.push(corner)!;
         }
@@ -211,7 +211,7 @@ pub const is_convex := fn(outline: Slice(*f32x2)) -> b8 {
 pub const ICOSAHEDRON_CORNERS: u32 = 12;
 
 const GOLDEN: f32 = 1.6180339887;
-const ICOSAHEDRON_CORNER: f32x3[12] = .{
+const ICOSAHEDRON_CORNER := f32x3[12].{
     .{ -1, GOLDEN, 0 },
     .{ 1, GOLDEN, 0 },
     .{ -1, -GOLDEN, 0 },
@@ -225,7 +225,7 @@ const ICOSAHEDRON_CORNER: f32x3[12] = .{
     .{ -GOLDEN, 0, -1 },
     .{ -GOLDEN, 0, 1 },
 };
-const ICOSAHEDRON_FACE: u32x3[20] = .{
+const ICOSAHEDRON_FACE := u32x3[20].{
     .{ 0, 11, 5 },
     .{ 0, 5, 1 },
     .{ 0, 1, 7 },

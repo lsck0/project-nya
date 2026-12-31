@@ -34,7 +34,7 @@ pub const Scheme := enum {
     wss;
 };
 
-const SCHEMES: Scheme[4] = .{ .http, .https, .ws, .wss };
+const SCHEMES := Scheme[4].{ .http, .https, .ws, .wss };
 
 pub const Scheme.name := fn(scheme: Scheme) -> String {
     return switch scheme {
@@ -806,7 +806,7 @@ const rest_parse := fn(source: String, start: u64, takes_fragment: b8) -> Result
     let path_end := end_find(bytes[..fragment_start], start, "?");
     path_check(source, start, path_end)!;
 
-    let mut rest: Rest = .{ path = source[start .. path_end], query = .none, fragment = .none };
+    let mut rest := Rest.{ path = source[start .. path_end], query = .none, fragment = .none };
     if path_end < fragment_start {
         component_check(source, path_end + 1, fragment_start, true)!;
         rest.query = source[path_end + 1 .. fragment_start];

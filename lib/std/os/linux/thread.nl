@@ -171,7 +171,7 @@ const munmap: fn(first: *mut u8, bytes: u64) -> s32;
 
 /// Starts a thread that calls `begun.run()` with the context `begun` carries. `join` or `detach` takes the handle.
 pub const start := fn(begun: *mut threads.Start) -> Result(u64, code.Refused) {
-    let mut attributes: Attributes = .{};
+    let mut attributes := Attributes.{};
     answered(pthread_attr_init(&mut attributes))!;
     defer pthread_attr_destroy(&mut attributes);
     if begun.stack_bytes != 0 {
@@ -205,7 +205,7 @@ pub const signal_stack_begin := fn() -> ?*mut u8 {
         return .none;
     }
     let base := meta.element(mapped, GRANULE_BYTES);
-    let stack: SignalStack = .{ start = .some(base), bytes = SIGNAL_STACK_BYTES };
+    let stack := SignalStack.{ start = .some(base), bytes = SIGNAL_STACK_BYTES };
     if mprotect(base, SIGNAL_STACK_BYTES, MAP_READ_WRITE) != 0 or sigaltstack(&stack, .none) != 0 {
         munmap(mapped, SIGNAL_STACK_MAPPED_BYTES);
         return .none;
@@ -217,7 +217,7 @@ const signal_stack_end := fn(mapped: ?*mut u8) {
     let .some(whole) := mapped else {
         return;
     };
-    let disabled: SignalStack = .{ flags = SIGNAL_STACK_DISABLE };
+    let disabled := SignalStack.{ flags = SIGNAL_STACK_DISABLE };
     if sigaltstack(&disabled, .none) == 0 {
         munmap(whole, SIGNAL_STACK_MAPPED_BYTES);
     }
@@ -236,7 +236,7 @@ pub const detach := fn(handle: u64) -> Result(void, code.Refused) {
 /// Sleeps while `word` holds `expected`, until a `wake`, a signal or `timeout_nanoseconds`; false only when the time
 /// ran out. It may return early for no reason, so the caller looks at the word again.
 pub const wait := fn(word: *atomic.Atomic(u32), expected: u32, timeout_nanoseconds: ?u64) -> b8 {
-    let mut moment: Timeout = .{ seconds = 0, nanoseconds = 0 };
+    let mut moment := Timeout.{ seconds = 0, nanoseconds = 0 };
     let mut timeout: ?*Timeout = .none;
     if let .some(nanoseconds) := timeout_nanoseconds {
         let signed := convert.saturate(s64, nanoseconds);
@@ -269,7 +269,7 @@ pub const name_set := fn(name: String) {
     while count > 0 and count < bytes.count and (bytes[count] & 0xC0) == 0x80 limit iterations 4 {
         count -= 1;
     }
-    let mut terminated: u8[NAME_BYTES_MAX] = .{};
+    let mut terminated := u8[NAME_BYTES_MAX].{};
     for index in 0 .. count {
         terminated[index] = bytes[index];
     }
@@ -357,9 +357,9 @@ pub const link_read := fn(address: u64) -> ?FrameLink {
 
 /// `link_read` in the process `process`, which a caller that reads many has asked for once.
 const link_read_in := fn(process: s32, address: u64) -> ?FrameLink {
-    let mut link: FrameLink = .{};
-    let room: Room = .{ address = meta.address(&mut link), bytes = meta.size_of(FrameLink) };
-    let source: Room = .{ address, bytes = room.bytes };
+    let mut link := FrameLink.{};
+    let room := Room.{ address = meta.address(&mut link), bytes = meta.size_of(FrameLink) };
+    let source := Room.{ address, bytes = room.bytes };
     if memory_read(CALL_MEMORY_READ, process, &room, 1, &source, 1, 0) != convert.exact(s64, meta.size_of(FrameLink)) {
         return .none;
     }

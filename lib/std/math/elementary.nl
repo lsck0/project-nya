@@ -25,13 +25,13 @@ pub const Double := struct {
     low: f64 = 0.0;
 };
 
-const HALF_PI: Double = .{ high = 0x1.921FB54442D18p0, low = 0x1.1A62633145C07p-54 };
-const PI: Double = .{ high = 0x1.921FB54442D18p1, low = 0x1.1A62633145C07p-53 };
-const LN_2: Double = .{ high = 0x1.62E42FEFA39EFp-1, low = 0x1.ABC9E3B39803Fp-56 };
-const INVERSE_LN_2: Double = .{ high = 0x1.71547652B82FEp0, low = 0x1.777D0FFDA0D24p-56 };
-const INVERSE_LN_10: Double = .{ high = 0x1.BCB7B1526E50Ep-2, low = 0x1.95355BAAAFAD3p-57 };
-const TWO_THIRDS: Double = .{ high = 0x1.5555555555555p-1, low = 0x1.5555555555555p-55 };
-const ONE_SIXTH: Double = .{ high = 0x1.5555555555555p-3, low = 0x1.5555555555555p-57 };
+const HALF_PI := Double.{ high = 0x1.921FB54442D18p0, low = 0x1.1A62633145C07p-54 };
+const PI := Double.{ high = 0x1.921FB54442D18p1, low = 0x1.1A62633145C07p-53 };
+const LN_2 := Double.{ high = 0x1.62E42FEFA39EFp-1, low = 0x1.ABC9E3B39803Fp-56 };
+const INVERSE_LN_2 := Double.{ high = 0x1.71547652B82FEp0, low = 0x1.777D0FFDA0D24p-56 };
+const INVERSE_LN_10 := Double.{ high = 0x1.BCB7B1526E50Ep-2, low = 0x1.95355BAAAFAD3p-57 };
+const TWO_THIRDS := Double.{ high = 0x1.5555555555555p-1, low = 0x1.5555555555555p-55 };
+const ONE_SIXTH := Double.{ high = 0x1.5555555555555p-3, low = 0x1.5555555555555p-57 };
 const HALF_LN_TAU: f64 = 0x1.D67F1C864BEB5p-1;
 const QUARTER_PI: f64 = 0x1.921FB54442D18p-1;
 const SQUARE_ROOT_2: f64 = 0x1.6A09E667F3BCDp0;
@@ -41,7 +41,7 @@ const LN_2_COARSE: f64 = 0x1.62E42FEEp-1;
 const LN_2_REST: f64 = 0x1.A39EF35793C76p-33;
 
 /// The bits of `2 / pi`, 64 zero bits before its binary point so that a window of them never starts before the table.
-const TWO_OVER_PI: u64[_] = .{
+const TWO_OVER_PI := u64[_].{
     0x0000000000000000,
     0xA2F9836E4E441529,
     0xFC2757D1F534DDC0,
@@ -65,7 +65,7 @@ const TWO_OVER_PI: u64[_] = .{
 };
 
 /// `arctangent(index / 8)`.
-const ARCTANGENTS: Double[_] = .{
+const ARCTANGENTS := Double[_].{
     .{ high = 0.0 },
     .{ high = 0x1.FD5BA9AAC2F6Ep-4, low = -0x1.CD37686760C17p-59 },
     .{ high = 0x1.F5B75F92C80DDp-3, low = 0x1.8AB6E3CF7AFBDp-57 },
@@ -81,7 +81,7 @@ const ARCTANGENTS: Double[_] = .{
 // reduces to. The comment is the power the first one multiplies; a series in `x * x` steps by two.
 
 // x^3
-const SINE: f64[_] = .{
+const SINE := f64[_].{
     -1.0 / 6.0,
     1.0 / 120.0,
     -1.0 / 5040.0,
@@ -92,7 +92,7 @@ const SINE: f64[_] = .{
     1.0 / 355687428096000.0,
 };
 // x^4
-const COSINE: f64[_] = .{
+const COSINE := f64[_].{
     1.0 / 24.0,
     -1.0 / 720.0,
     1.0 / 40320.0,
@@ -103,7 +103,7 @@ const COSINE: f64[_] = .{
     -1.0 / 6402373705728000.0,
 };
 // x^5
-const SINE_HYPERBOLIC: f64[_] = .{
+const SINE_HYPERBOLIC := f64[_].{
     1.0 / 120.0,
     1.0 / 5040.0,
     1.0 / 362880.0,
@@ -113,7 +113,7 @@ const SINE_HYPERBOLIC: f64[_] = .{
     1.0 / 355687428096000.0,
 };
 // x^3, in steps of one
-const EXPONENTIAL: f64[_] = .{
+const EXPONENTIAL := f64[_].{
     1.0 / 6.0,
     1.0 / 24.0,
     1.0 / 120.0,
@@ -128,7 +128,7 @@ const EXPONENTIAL: f64[_] = .{
     1.0 / 87178291200.0,
 };
 // x^5
-const LOGARITHM: f64[_] = .{
+const LOGARITHM := f64[_].{
     2.0 / 5.0,
     2.0 / 7.0,
     2.0 / 9.0,
@@ -142,9 +142,9 @@ const LOGARITHM: f64[_] = .{
     2.0 / 25.0,
 };
 // x^3
-const ARCTANGENT: f64[_] = .{ -1.0 / 3.0, 1.0 / 5.0, -1.0 / 7.0, 1.0 / 9.0, -1.0 / 11.0, 1.0 / 13.0, -1.0 / 15.0 };
+const ARCTANGENT := f64[_].{ -1.0 / 3.0, 1.0 / 5.0, -1.0 / 7.0, 1.0 / 9.0, -1.0 / 11.0, 1.0 / 13.0, -1.0 / 15.0 };
 // x^-1, Stirling's series
-const STIRLING: f64[_] = .{
+const STIRLING := f64[_].{
     1.0 / 12.0,
     -1.0 / 360.0,
     1.0 / 1260.0,
@@ -566,7 +566,7 @@ requires angle >= 0.0 and angle < f64.infinity
     let offset := convert.exact(u64, exponent(angle) - MANTISSA_BITS + 62);
     let word := offset / 64;
     let shift := offset % 64;
-    let mut window: u64[3] = .{ 0, 0, 0 };
+    let mut window := u64[3].{ 0, 0, 0 };
     for index in u64.(0) .. 3 {
         let pair := (u128.(TWO_OVER_PI[word + index]) << 64) | TWO_OVER_PI[word + index + 1];
         window[index] = convert.truncate(u64, (pair << shift) >> 64);
@@ -589,7 +589,7 @@ requires angle >= 0.0 and angle < f64.infinity
     let turn := fraction >> 1;
     let high := convert.round_nearest(f64, turn);
     let low_whole := convert.exact(s128, turn) - convert.exact(s128, high);
-    let quarter: Double = .{
+    let quarter := Double.{
         high = sign * high * 0x1p-127,
         low = sign * convert.round_nearest(f64, low_whole) * 0x1p-127,
     };
@@ -739,7 +739,7 @@ const logarithm_near_1 := fn(beyond_1: Double) -> Double {
 };
 
 const Logarithm.natural := fn(parts: Logarithm) -> Double {
-    let coarse: Double = .{ high = parts.power * LN_2_COARSE };
+    let coarse := Double.{ high = parts.power * LN_2_COARSE };
     return coarse + (Double.{ high = parts.power * LN_2_REST } + parts.rest);
 };
 
@@ -850,7 +850,7 @@ pub const to_power := fn(base: f64, exponent_wanted: f64) -> f64 {
 /// The angle of a point in the first half quadrant, `0 <= y <= x`, both near 1 in scale.
 const arctangent_reduced := fn(y: Double, x: Double) -> Double {
     let step := convert.truncate(u32, y.high / x.high * 8.0 + 0.5);
-    let near: Double = .{ high = convert.exact(f64, step) * 0.125 };
+    let near := Double.{ high = convert.exact(f64, step) * 0.125 };
     let ratio := (y - x * near) / (x + y * near);
     let square := ratio.high * ratio.high;
     let angle := ARCTANGENTS[step] + ratio;
@@ -931,7 +931,7 @@ const leg_of_unit := fn(leg: f64) -> Double {
 /// The hyperbolic sine of an `x` in [0, 1], by its series, since the two exponentials cancel there.
 const sine_hyperbolic_near_0 := fn(x: f64) -> Double {
     let square := two_product(x, x);
-    let first: Double = .{ high = x };
+    let first := Double.{ high = x };
     let sum := first + first * square * ONE_SIXTH;
     let rest_sum := x * square.high * square.high * series(square.high, SINE_HYPERBOLIC[..]);
     return two_sum(sum.high, sum.low + rest_sum);

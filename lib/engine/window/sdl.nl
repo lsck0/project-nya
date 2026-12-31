@@ -324,7 +324,7 @@ const window_change := fn(
         };
         case .typing_area(pixels): {
             let points := pixels / view.density;
-            let area: sdl.SDL_Rect = .{
+            let area := sdl.SDL_Rect.{
                 x = convert.saturate(s32, points.x),
                 y = convert.saturate(s32, points.y),
                 w = convert.saturate(s32, points.z),
@@ -421,7 +421,7 @@ const screens_read := fn(_: *mut window.Display, memory: *mut arena.Arena) -> Re
     let mut count: s32 = 0;
     let start := present(sdl.SDL_GetDisplays(&mut count), "display.screens")!;
     defer sdl.SDL_free(start);
-    let found: Slice(*sdl.SDL_DisplayID) = .{ start, count = convert.exact(u64, count) };
+    let found := Slice(*sdl.SDL_DisplayID).{ start, count = convert.exact(u64, count) };
     let screens := memory.push_uninitialized(window.Screen, found.count).map_error(fn[no_memory](_) no_memory)!;
     for index in 0 .. found.count {
         let id := found[index];
@@ -519,7 +519,7 @@ const clipboard_types := fn(_: *mut window.Display, memory: *mut arena.Arena) ->
         return .{};
     };
     defer sdl.SDL_free(start);
-    let found: Slice(*?*u8) = .{ start, count };
+    let found := Slice(*?*u8).{ start, count };
     let types := memory.push_uninitialized(String, count).map_error(fn[no_memory](_) no_memory)!;
     for index in 0 .. count {
         let name := if let .some(words) := found[index] { text.from_c(words).or("") } else { "" };
@@ -540,7 +540,7 @@ const clipboard_read := fn(
     let mut count: u64 = 0;
     let start := present(sdl.SDL_GetClipboardData(name, &mut count), "clipboard.read")!;
     defer sdl.SDL_free(start);
-    let bytes: Slice(*u8) = .{ start, count };
+    let bytes := Slice(*u8).{ start, count };
     let .value(copied) := memory.copy(bytes) else {
         return .error(.failed(.{ operation = "clipboard.read", reason = "no memory" }));
     };
@@ -894,7 +894,7 @@ const mouse_source := fn(id: sdl.SDL_MouseID) -> ?input.Source {
 };
 
 const modifiers_of := fn(held: sdl.SDL_Keymod) -> input.Modifiers {
-    let mut modifiers: input.Modifiers = .{};
+    let mut modifiers := input.Modifiers.{};
     if (held & sdl.SDL_KMOD_LSHIFT) != 0 { modifiers |= .{ .left_shift }; }
     if (held & sdl.SDL_KMOD_RSHIFT) != 0 { modifiers |= .{ .right_shift }; }
     if (held & sdl.SDL_KMOD_LCTRL) != 0 { modifiers |= .{ .left_control }; }
@@ -943,7 +943,7 @@ const event_translate := fn(table: *mut window.Display, happened: *sdl.SDL_Event
         case .SDL_EVENT_KEY_DOWN, .SDL_EVENT_KEY_UP: {
             let key := meta.c_union_read(sdl.SDL_KeyboardEvent, *happened);
             let place := input.key_of_place(meta.enum_value(key.scancode));
-            let stroke: event.Key = .{
+            let stroke := event.Key.{
                 key = input.key_of_symbol(key.key),
                 place,
                 symbol = key.key,
@@ -1002,7 +1002,7 @@ const event_translate := fn(table: *mut window.Display, happened: *sdl.SDL_Event
                 case sdl.SDL_BUTTON_X2: { .some(.forward) };
                 case _: { .none };
             };
-            let press: event.Press = .{
+            let press := event.Press.{
                 button = named?,
                 position = place_in(view, button.x, button.y),
                 clicks = button.clicks,
@@ -1038,9 +1038,9 @@ const event_translate := fn(table: *mut window.Display, happened: *sdl.SDL_Event
         case .SDL_EVENT_FINGER_DOWN, .SDL_EVENT_FINGER_MOTION, .SDL_EVENT_FINGER_UP, .SDL_EVENT_FINGER_CANCELED: {
             let touch := meta.c_union_read(sdl.SDL_TouchFingerEvent, *happened);
             let view := view_find(touch.windowID)?;
-            let size: f32x2 = .{ convert.round_nearest(f32, view.pixels.x), convert.round_nearest(f32, view.pixels.y) };
+            let size := f32x2.{ convert.round_nearest(f32, view.pixels.x), convert.round_nearest(f32, view.pixels.y) };
             // SDL tells shares of the window here and points everywhere else.
-            let finger: event.Finger = .{
+            let finger := event.Finger.{
                 finger = touch.fingerID,
                 position = size * f32x2.{ touch.x, touch.y },
                 delta = size * f32x2.{ touch.dx, touch.dy },

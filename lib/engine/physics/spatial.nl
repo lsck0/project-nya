@@ -22,8 +22,8 @@ pub const NAME := "spatial physics";
 
 pub const UNITS_PER_METER: f32 = 1.0;
 /// Metres per second squared. `y` is up.
-pub const GRAVITY: Coordinates = .{ 0, -9.81, 0 };
-pub const DOWN: Coordinates = .{ 0, -1, 0 };
+pub const GRAVITY := Coordinates.{ 0, -9.81, 0 };
+pub const DOWN := Coordinates.{ 0, -1, 0 };
 pub const DENSITY: f32 = 1000.0;
 /// What a cubic metre of this world holds of a cubic metre's density: all of it.
 pub const DENSITY_SHARE: f32 = 1.0;
@@ -38,7 +38,7 @@ pub const Plan := terms.Plan(Shape, Coordinates, Rotation, Spin);
 pub const JointOptions := terms.JointOptions(Coordinates);
 
 pub const UNTURNED := math.Quaternion.identity;
-pub const UNSPUN: Spin = .{};
+pub const UNSPUN := Spin.{};
 
 /// A body made here has one; the solver's own functions may give it more.
 pub const SHAPES_MAX: u64 = 4;
@@ -363,7 +363,7 @@ const shape_create := fn(body: BodyId, plan: *Plan, units: f32) -> Result(Geomet
             if not terms.is_size(ball.radius * 2.0 / units) {
                 return .error(.refused(.size_out_of_bounds));
             }
-            let sphere: box3d.b3Sphere = .{ center = native(.{}), radius = ball.radius / units };
+            let sphere := box3d.b3Sphere.{ center = native(.{}), radius = ball.radius / units };
             shape_check(box3d.b3CreateSphereShape(body, &definition, &sphere))!;
         };
         case .capsule(capsule): {
@@ -372,8 +372,8 @@ const shape_create := fn(body: BodyId, plan: *Plan, units: f32) -> Result(Geomet
             if not (terms.is_size(thickness) and terms.is_size(length) and terms.is_size(length + thickness)) {
                 return .error(.refused(.size_out_of_bounds));
             }
-            let half: Coordinates = .{ 0.0, capsule.length * 0.5 / units, 0.0 };
-            let upright: box3d.b3Capsule = .{
+            let half := Coordinates.{ 0.0, capsule.length * 0.5 / units, 0.0 };
+            let upright := box3d.b3Capsule.{
                 center1 = native(-half),
                 center2 = native(half),
                 radius = capsule.radius / units,
@@ -444,7 +444,7 @@ const mesh_create := fn(
     definition.triangleCount = c_int.(convert.exact(s32, indices.count / 3));
     // Far quicker to build than by surface area, and no slower to ask.
     definition.useMedianSplit = true;
-    let mut flat: s32[8] = .{};
+    let mut flat := s32[8].{};
     return box3d.b3CreateMesh(&definition, &mut flat[0], 8).or_error(.refused(.solver_refused));
 };
 
@@ -462,7 +462,7 @@ const ground_create := fn(
         return .error(.refused(.points_out_of_bounds));
     }
     let cell := ground.cell / units;
-    let corner: f32x3 = .{
+    let corner := f32x3.{
         cell.x * convert.exact(f32, ground.columns - 1),
         0.0,
         cell.y * convert.exact(f32, ground.rows - 1),
@@ -526,7 +526,7 @@ pub const body_kind_set := fn(body: BodyId, kind: terms.Kind) {
 
 /// Sends a body to where it shall be at the end of the next step.
 pub const body_drive := fn(body: BodyId, position: Coordinates, rotation: Rotation, seconds: f32, units: f32) {
-    let target: box3d.b3Transform = .{ p = metres(position, units), q = rotation_native(rotation) };
+    let target := box3d.b3Transform.{ p = metres(position, units), q = rotation_native(rotation) };
     box3d.b3Body_SetTargetTransform(body, target, seconds, true);
 };
 
@@ -613,9 +613,9 @@ pub const point_met := fn(world: WorldId, point: Coordinates, meets: u64, units:
     let mut filter := box3d.b3DefaultQueryFilter();
     filter.categoryBits = u64.maximum;
     filter.maskBits = meets;
-    let mut query: wiring.Query = .{ point = widened(point / units) };
+    let mut query := wiring.Query.{ point = widened(point / units) };
     let at := metres(point, units);
-    let probe: box3d.b3ShapeProxy = .{ points = &at, count = 1, radius = 0.0 };
+    let probe := box3d.b3ShapeProxy.{ points = &at, count = 1, radius = 0.0 };
     with context.physics = .{ query = .some(&mut query) } {
         _ = box3d.b3World_OverlapShape(world, native(.{}), &probe, filter, c.callback(shape_met, context), .none);
     }
@@ -780,7 +780,7 @@ const has_kept_world := fn() -> b8 {
         return false;
     }
     for generation in 0 .. 65536 {
-        let first: WorldId = .{ index1 = 1, generation = convert.exact(u16, generation) };
+        let first := WorldId.{ index1 = 1, generation = convert.exact(u16, generation) };
         if box3d.b3World_IsValid(first) {
             return box3d.b3World_GetUserData(first) is .some(_);
         }

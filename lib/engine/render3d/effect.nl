@@ -257,7 +257,7 @@ const Eye.pixel_under := fn(eye: *Eye, uv: f32x2) -> f32x2 {
 };
 
 /// Sixteen steps in four by four pixels, none beside its like, which a blur as wide takes out again.
-const PATTERN: f32[16] = .{ 0, 8, 2, 10, 12, 4, 14, 6, 3, 11, 1, 9, 15, 7, 13, 5 };
+const PATTERN := f32[16].{ 0, 8, 2, 10, 12, 4, 14, 6, 3, 11, 1, 9, 15, 7, 13, 5 };
 
 const pattern_at := fn(position: f32x2) -> f32 {
     let column := convert.truncate(u32, position.x) % 4;
@@ -314,7 +314,7 @@ pub const contact_gather := fn(
         let angle := step * TURN + turned;
         let spread := math.sqrt((step + 0.5) / convert.exact(f32, CONTACT_TAPS)) * reach;
         // Whole pixels, so no tap mixes the distances of two surfaces.
-        let offset: f32x2 = .{ math.round(math.cos(angle) * spread), math.round(math.sin(angle) * spread) };
+        let offset := f32x2.{ math.round(math.cos(angle) * spread), math.round(math.sin(angle) * spread) };
         let tap := eye.surface(normals, pixel, offset);
         if tap.w <= 0.0 {
             continue;
@@ -420,7 +420,7 @@ pub const shade_apply := fn(
     let mut weight: f32 = 0.0;
     // Four by four, one for each step of the pattern.
     for index in 0 .. 16 {
-        let at: f32x2 = .{ convert.exact(f32, index % 4) - 1.5, convert.exact(f32, index / 4) - 1.5 };
+        let at := f32x2.{ convert.exact(f32, index % 4) - 1.5, convert.exact(f32, index / 4) - 1.5 };
         let place := input.uv + at * eye.texel * 2.0;
         let beside := normals.sample_level(place, 0.0).w;
         if beside <= 0.0 {
@@ -532,7 +532,7 @@ pub const InkUniform := struct {
 };
 
 /// Opposite ones stand side by side, so the one across from a number is that number with its lowest bit turned.
-const AROUND: f32x2[8] = .{
+const AROUND := f32x2[8].{
     .{ 1, 0 },
     .{ -1, 0 },
     .{ 0, 1 },
@@ -577,7 +577,7 @@ pub const InkUniform.at := fn(ink: *InkUniform, normals: Picture, pixel: f32x2) 
     // What a plane at this angle gains over the reach, twice over.
     let steep := across / facing * 2.0 + distance * 0.002;
 
-    let mut sides: f32[8] = .{ 0, 0, 0, 0, 0, 0, 0, 0 };
+    let mut sides := f32[8].{ 0, 0, 0, 0, 0, 0, 0, 0 };
     for index in 0 .. 8 {
         sides[index] = eye.surface(normals, pixel, AROUND[index] * outline_reach).w;
     }
@@ -688,10 +688,10 @@ pub const motion_fragment := fn(
     let stored := normals.sample_level(input.uv, 0.0).w;
     let position := motion.eye.point(input.uv, if stored > 0.0 { stored } else { SKY_DISTANCE });
     let clip := motion.view_projection * f32x4.{ position, 1 };
-    let mut moved: f32x2 = .{ 0, 0 };
+    let mut moved := f32x2.{ 0, 0 };
     // What was behind the camera has no place it came from.
     if clip.w > 1e-4 {
-        let before: f32x2 = .{ clip.x / clip.w * 0.5 + 0.5, 0.5 - clip.y / clip.w * 0.5 };
+        let before := f32x2.{ clip.x / clip.w * 0.5 + 0.5, 0.5 - clip.y / clip.w * 0.5 };
         moved = (input.uv - before) * motion.scale;
     }
     let travelled := math.length(moved);
@@ -704,7 +704,7 @@ pub const motion_fragment := fn(
     if travelled < motion.eye.texel.y * 0.5 {
         return .{ color = picture.sample_level(input.uv, 0.0) };
     }
-    let mut sum: f32x4 = .{ 0, 0, 0, 0 };
+    let mut sum := f32x4.{ 0, 0, 0, 0 };
     for index in 0 .. MOTION_TAPS {
         let share := (convert.exact(f32, index) + 0.5) / convert.exact(f32, MOTION_TAPS) - 0.5;
         sum += picture.sample_level(input.uv + moved * share, 0.0);
@@ -878,7 +878,7 @@ pub const shafts_gather := fn(
     @gpu.sampler(1) normals: Picture,
     @gpu.uniform(0) shafts: *ShaftsUniform,
 ) -> gpu.Shaded {
-    let stretch: f32x2 = .{ shafts.aspect, 1 };
+    let stretch := f32x2.{ shafts.aspect, 1 };
     let stride := (shafts.sun - input.uv) * (shafts.length / SHAFT_TAPS);
     let offset := pattern_at(input.position.xy);
     // Only one run of taps lies near the sun, and the rest would add nothing.
@@ -887,7 +887,7 @@ pub const shafts_gather := fn(
     let taps_whole := SHAFT_TAPS / shafts.length;
     let first := math.clamp(math.floor((1.0 - near) * taps_whole - offset) - 1.0, 0.0 ..= SHAFT_TAPS);
     let last := math.clamp(math.ceil((1.0 + near) * taps_whole - offset) + 1.0, 0.0 ..= SHAFT_TAPS);
-    let mut sum: f32x3 = .{ 0, 0, 0 };
+    let mut sum := f32x3.{ 0, 0, 0 };
     let mut weight := math.pow(SHAFT_DECAY, first);
     for index in convert.truncate(u32, first) .. convert.truncate(u32, last) {
         let place := input.uv + stride * (convert.exact(f32, index) + offset);
@@ -935,7 +935,7 @@ pub const BuffersUniform := struct {
 
 /// The distance shown as the middle grey.
 const DISTANCE_GREY: f32 = 20.0;
-const CASCADE_TINTS: f32x3[CASCADES_MAX] = .{ .{ 1, 0.35, 0.35 }, .{ 0.35, 1, 0.35 }, .{ 0.35, 0.35, 1 } };
+const CASCADE_TINTS := f32x3[CASCADES_MAX].{ .{ 1, 0.35, 0.35 }, .{ 0.35, 1, 0.35 }, .{ 0.35, 0.35, 1 } };
 
 @shader(.fragment)
 pub const buffers_fragment := fn(

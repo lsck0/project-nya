@@ -224,7 +224,7 @@ const Edges.show := fn(edges: *mut Edges($COUNT), index: u64) {
 };
 
 pub const Gamepad.create := fn(id: GamepadId, information: *GamepadInformation) -> Gamepad {
-    let mut pad: Gamepad = .{
+    let mut pad := Gamepad.{
         id,
         kind = information.kind,
         has_rumble = information.has_rumble,
@@ -335,7 +335,7 @@ pub const Gamepad.roll := fn(pad: *mut Gamepad) {
 };
 
 /// By kind, in the order of `Button`, the four of the pad left out since they are called the same everywhere.
-const LABELS: String[11][5] = .{
+const LABELS := String[11][5].{
     .{
         "South",
         "East",

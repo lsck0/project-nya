@@ -23,7 +23,7 @@ pub const CAPSULES_MAX: u64 = 16;
 pub const SUBSTEPS_MAX: u32 = 64;
 
 const EPSILON: f32 = 1e-6;
-const UP: f32x3 = .{ 0, 1, 0 };
+const UP := f32x3.{ 0, 1, 0 };
 
 pub const Options := struct {
     name: String = "cloth";
@@ -94,7 +94,7 @@ const Link := struct {
     is_bend: b8 = false;
 };
 
-const LINKS: Link[6] = .{
+const LINKS := Link[6].{
     .{ first_column = 0, second_column = 1, second_row = 0 },
     .{ first_column = 0, second_column = 0, second_row = 1 },
     .{ first_column = 0, second_column = 1, second_row = 1 },
@@ -103,7 +103,7 @@ const LINKS: Link[6] = .{
     .{ first_column = 0, second_column = 0, second_row = 2, is_bend = true },
 };
 
-const CLOTH: live.Kind = .{
+const CLOTH := live.Kind.{
     name = "cloth",
     numbers = .{
         .{ name = "particles", unit = .count },
@@ -437,7 +437,7 @@ const Core := struct {
 
 /// Pushes the free particles out of every capsule, each `sweep` of the way from where the last step left it.
 const Cloth.capsules_solve := fn(cloth: *mut Cloth, sweep: f32) {
-    let mut cores: list.Fixed(Core, CAPSULES_MAX) = .{};
+    let mut cores := list.Fixed(Core, CAPSULES_MAX).{};
     for held in cloth.capsules {
         if let .some(capsule) := *held {
             let from := swept(capsule.from_before, capsule.from, sweep);

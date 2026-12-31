@@ -82,7 +82,7 @@ pub const seal := fn(
 ) -> Result(Slice(*u8), union { entropy_unavailable; out_of_memory; }) {
     let count := plaintext.bytes.count;
     let box := memory.push_uninitialized(u8, count + OVERHEAD_BYTES)!;
-    let mut nonce: Nonce = .{};
+    let mut nonce := Nonce.{};
     secrets.entropy_fill(nonce.bytes[..])!;
     storage.copy(box[..NONCE_BYTES], nonce.bytes[..]);
     monocypher.crypto_aead_lock(
@@ -150,7 +150,7 @@ pub const seal_in_place_with := fn(
 ) -> Result(struct { nonce: Nonce; tag: Tag; }, secrets.Unavailable)
 requires key.bytes.count == KEY_BYTES
 {
-    let mut nonce: Nonce = .{};
+    let mut nonce := Nonce.{};
     secrets.entropy_fill(nonce.bytes[..])!;
     return .{ nonce, tag = lock(key, &nonce, associated, text) };
 };
@@ -194,7 +194,7 @@ requires key.bytes.count == KEY_BYTES
 };
 
 const lock := fn(key: secrets.Sensitive, nonce: *Nonce, associated: Slice(*u8), text: Slice(*mut u8)) -> Tag {
-    let mut tag: Tag = .{};
+    let mut tag := Tag.{};
     monocypher.crypto_aead_lock(
         text.start,
         &mut tag.bytes[0],
@@ -228,7 +228,7 @@ const CHANNEL_ID_DOMAIN := "nya-crypto-aead-channel-id-v1";
 
 const SENT: u64 = 0;
 const OPENED: u64 = 1;
-const CHANNEL: live.Kind = .{ name = "aead channel", numbers = .{ .{ name = "sent" }, .{ name = "opened" } } };
+const CHANNEL := live.Kind.{ name = "aead channel", numbers = .{ .{ name = "sent" }, .{ name = "opened" } } };
 
 const ChannelState := struct {
     sending: Key = .{};
@@ -271,7 +271,7 @@ pub const Channel.create_from_fresh_key := fn(
     let id := hash.blake2b_code(counter.ID_BYTES, key, CHANNEL_ID_DOMAIN.bytes());
     *state = .{ sent = counter.Counter.create(id.bytes[..])! };
 
-    let mut derived: secrets.Scratch(2 * KEY_BYTES) = .{};
+    let mut derived := secrets.Scratch(2 * KEY_BYTES).{};
     defer secrets.wipe(derived.bytes[..]);
     hash.blake2b_fill(derived.bytes[..], key, CHANNEL_DOMAIN.bytes());
     // The first half is for what the first side sends.
@@ -347,7 +347,7 @@ const Channel.opened_state := fn(channel: Channel) -> *mut ChannelState {
 
 /// The counter's bytes, lowest first; the rest stay zero.
 const nonce_counted := fn(number: u64) -> Nonce {
-    let mut nonce: Nonce = .{};
+    let mut nonce := Nonce.{};
     for index in u64.(0) .. 8 {
         nonce.bytes[index] = convert.truncate(u8, number >> (index * 8));
     }

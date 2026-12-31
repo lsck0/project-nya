@@ -86,7 +86,7 @@ pub const Misses := fn(Name: type) -> type {
 pub const Book.create := fn(
     tables: keyed.Keyed($Name, Table($Item, Name)),
 ) -> Result(Book(Item, Name), union { invalid: Invalid; }) {
-    let mut visits: keyed.Keyed(Name, Visit) = .{};
+    let mut visits := keyed.Keyed(Name, Visit).{};
     for (name, table) in tables {
         table_check(name, table)!;
         if reaches_itself(&tables, name, &mut visits) {
@@ -224,7 +224,7 @@ pub const Book.roll := fn(
     let generator_before := *generator;
     let misses_before := *misses;
     let origin := explain.Origin.of(generator);
-    let mut rolling: Rolling(Item, Name) = .{
+    let mut rolling := Rolling(Item, Name).{
         book,
         generator,
         misses,
@@ -257,7 +257,7 @@ limit depth 2 * TABLES_MAX
 {
     let table := rolling.book.table(name);
     // In `f64`, since a draw in `f32` has steps of 2^-24 and an entry rarer than that would never fall.
-    let mut weights: f64[ENTRIES_MAX] = .{};
+    let mut weights := f64[ENTRIES_MAX].{};
     let mut total: f64 = 0.0;
     let mut pity_at: ?u64 = .none;
     for position in 0 .. table.entries.count {
@@ -414,7 +414,7 @@ pub const Book.odds := fn(
             if is_listed {
                 continue;
             }
-            let mut known: keyed.Keyed(Name, ?Yield) = .{};
+            let mut known := keyed.Keyed(Name, ?Yield).{};
             let yields := book.yield_of(name, &item, &mut known);
             if yields.none < 1.0 {
                 _ = lines.push(.{ item, chance = 1.0 - yields.none, mean = yields.mean })!;
@@ -436,9 +436,9 @@ limit depth TABLES_MAX
         return yields;
     }
     let table := book.table(name);
-    let mut whole: Yield = .{ none = 1.0, mean = 0.0 };
+    let mut whole := Yield.{ none = 1.0, mean = 0.0 };
     // One weighted pick: the entries' own yields, each by its chance.
-    let mut pick: Yield = .{ none = 0.0, mean = 0.0 };
+    let mut pick := Yield.{ none = 0.0, mean = 0.0 };
     let mut total: f64 = 0.0;
     for entry in table.entries {
         total += entry.pool_weight();
@@ -460,7 +460,7 @@ limit depth TABLES_MAX
         }
     }
     let picks := pick.repeated(table.rolls_minimum, table.rolls_maximum);
-    let yields: Yield = .{ none = whole.none * picks.none, mean = whole.mean + picks.mean };
+    let yields := Yield.{ none = whole.none * picks.none, mean = whole.mean + picks.mean };
     known[name] = .some(yields);
     return yields;
 };
@@ -483,7 +483,7 @@ const Yield.repeated := fn(single: Yield, minimum: u32, maximum: u32) -> Yield {
 const TABLES_MISSED: u64 = 0;
 const MISSES_MOST: u64 = 1;
 /// What `context.live` shows of it, see `show`.
-pub const MISSES: live.Kind = .{
+pub const MISSES := live.Kind.{
     name = "loot misses",
     numbers = .{ .{ name = "tables missed" }, .{ name = "most misses in a row" } },
 };

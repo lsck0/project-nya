@@ -36,7 +36,7 @@ const CROWDED_EVERY: time.Duration = time.seconds(60);
 /// The longest `Limiter.wait` waits.
 pub const WAIT_MAX: time.Duration = time.seconds(60);
 
-const ZERO: time.Duration = .{};
+const ZERO := time.Duration.{};
 
 /// How long to wait before the next try, longer with each one. Spread out, so that those who failed together do not all
 /// come back together.
@@ -146,7 +146,7 @@ const Crowd.add := fn(crowd: *mut Crowd, now: time.Duration) -> ?u64 {
 const Key.create := fn(name: String) -> Key
 requires name.count <= KEY_BYTES_MAX
 {
-    let mut key: Key = .{ count = name.count };
+    let mut key := Key.{ count = name.count };
     storage.copy(key.bytes[0 .. name.count], name.bytes());
     return key;
 };
@@ -190,7 +190,7 @@ const LIMITER_REFUSED: u64 = 2;
 const LIMITER_HELD: u64 = 3;
 const LIMITER_WAITED: u64 = 4;
 
-const LIMITER: live.Kind = .{
+const LIMITER := live.Kind.{
     name = "rate limiter",
     numbers = .{
         .{ name = "keys", bound = .evicts },
@@ -423,7 +423,7 @@ const BREAKER_KEYS: u64 = 0;
 const BREAKER_REFUSED: u64 = 1;
 const BREAKER_OPENED: u64 = 2;
 
-const BREAKER: live.Kind = .{
+const BREAKER := live.Kind.{
     name = "circuit breaker",
     numbers = .{ .{ name = "keys", bound = .evicts }, .{ name = "refused" }, .{ name = "opened" } },
 };

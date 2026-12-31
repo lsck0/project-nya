@@ -54,7 +54,7 @@ pub const create := fn(
 ) -> Result(String, union { entropy_unavailable; out_of_memory; })
 requires bound.bits > 0 and bound.bits <= BITS_MAX
 {
-    let mut content: u8[CONTENT_BYTES] = .{};
+    let mut content := u8[CONTENT_BYTES].{};
     content[0] = convert.exact(u8, bound.bits);
     holder_write(content[1 .. NONCE_START], bound.address, bound.name);
     secrets.entropy_fill(content[NONCE_START..])!;
@@ -80,7 +80,7 @@ const holder_write := fn(out: Slice(*mut u8), address: String, name: String) {
         out[index] = of_address.bytes[index];
     }
     // Names past the longest an account can have name nobody, so the first bytes do.
-    let mut folded: u8[NAME_FOLDED_BYTES_MAX] = .{};
+    let mut folded := u8[NAME_FOLDED_BYTES_MAX].{};
     let count := math.min(name.count, NAME_FOLDED_BYTES_MAX);
     for index in 0 .. count {
         folded[index] = text.to_ascii_lower(name.bytes()[index]);
@@ -120,7 +120,7 @@ pub const is_solved := fn(
     if content.count != CONTENT_BYTES {
         return false;
     }
-    let mut holder: u8[ADDRESS_BYTES + NAME_BYTES] = .{};
+    let mut holder := u8[ADDRESS_BYTES + NAME_BYTES].{};
     holder_write(holder[..], address, name);
     if not secrets.equal(content[1 .. NONCE_START], holder[..]) {
         return false;

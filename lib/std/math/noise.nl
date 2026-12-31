@@ -25,7 +25,7 @@ const CELL_REACH: s32 = 2;
 
 /// The offsets of those cells along an axis, the position's own first and then by their distance, so that the nearest
 /// feature points are found first. Of `-CELL_REACH ..= CELL_REACH`, which is why it holds five.
-const CELL_ORDER: s32[5] = .{ 0, -1, 1, -2, 2 };
+const CELL_ORDER := s32[5].{ 0, -1, 1, -2, 2 };
 const CELL_ORDER_COUNT: u64 = 5;
 
 /// Mixed into the seed for the second and the third coordinate of a feature point, so the three do not follow another.
@@ -36,7 +36,7 @@ const CELL_SALT_Z: u32 = 0x7F4A7C15;
 const SCATTER_CELLS_MAX: u64 = 1 << 24;
 
 /// The middles of a cube's twelve edges, four of them twice so a hash's low bits choose one.
-const GRADIENTS: f32x3[16] = .{
+const GRADIENTS := f32x3[16].{
     .{ 1.0, 1.0, 0.0 },
     .{ -1.0, 1.0, 0.0 },
     .{ 1.0, -1.0, 0.0 },
@@ -63,7 +63,7 @@ pub const Noise := struct {
 
 /// Takes one shuffle of 256 from the generator.
 pub const create := fn(generator: *mut random.Generator) -> Noise {
-    let mut order: u8[PERIOD] = .{};
+    let mut order := u8[PERIOD].{};
     for index in 0 .. PERIOD {
         order[index] = convert.exact(u8, index);
     }
@@ -136,18 +136,18 @@ requires period_x >= 1 and period_x <= PERIOD and period_y >= 1 and period_y <= 
 /// The value alone, which `perlin_with_gradient` also makes but with all that a curl noise reads besides: what `fractal`,
 /// `ridged` and `turbulence` over a position in 3D call once for each octave.
 pub const Noise.perlin := fn(noise: *Noise, position: f32x3) -> f32 {
-    let start: f32x3 = .{ math.floor(position.x), math.floor(position.y), math.floor(position.z) };
+    let start := f32x3.{ math.floor(position.x), math.floor(position.y), math.floor(position.z) };
     let within := position - start;
-    let share: f32x3 = .{ fade(within.x), fade(within.y), fade(within.z) };
+    let share := f32x3.{ fade(within.x), fade(within.y), fade(within.z) };
     let hashes := corner_hashes(
         noise,
         lattice_of_floor(start.x, PERIOD),
         lattice_of_floor(start.y, PERIOD),
         lattice_of_floor(start.z, PERIOD),
     );
-    let mut values: f32[8] = .{};
+    let mut values := f32[8].{};
     for corner in u32.(0) .. 8 {
-        let corner_at: f32x3 = .{
+        let corner_at := f32x3.{
             convert.exact(f32, corner & 1),
             convert.exact(f32, (corner >> 1) & 1),
             convert.exact(f32, corner >> 2),
@@ -164,10 +164,10 @@ pub const Noise.perlin := fn(noise: *Noise, position: f32x3) -> f32 {
 /// The value and how fast it changes along each axis: exact, where the difference of two samples loses its digits far
 /// from the origin. What a curl noise is made from.
 pub const Noise.perlin_with_gradient := fn(noise: *Noise, position: f32x3) -> struct { value: f32; gradient: f32x3; } {
-    let start: f32x3 = .{ math.floor(position.x), math.floor(position.y), math.floor(position.z) };
+    let start := f32x3.{ math.floor(position.x), math.floor(position.y), math.floor(position.z) };
     let within := position - start;
-    let share: f32x3 = .{ fade(within.x), fade(within.y), fade(within.z) };
-    let share_slope: f32x3 = .{ fade_slope(within.x), fade_slope(within.y), fade_slope(within.z) };
+    let share := f32x3.{ fade(within.x), fade(within.y), fade(within.z) };
+    let share_slope := f32x3.{ fade_slope(within.x), fade_slope(within.y), fade_slope(within.z) };
     let hashes := corner_hashes(
         noise,
         lattice_of_floor(start.x, PERIOD),
@@ -176,10 +176,10 @@ pub const Noise.perlin_with_gradient := fn(noise: *Noise, position: f32x3) -> st
     );
 
     // The corner's place is x in bit 0, y in bit 1 and z in bit 2.
-    let mut values: f32[8] = .{};
-    let mut gradients: f32x3[8] = .{};
+    let mut values := f32[8].{};
+    let mut gradients := f32x3[8].{};
     for corner in u32.(0) .. 8 {
-        let corner_at: f32x3 = .{
+        let corner_at := f32x3.{
             convert.exact(f32, corner & 1),
             convert.exact(f32, (corner >> 1) & 1),
             convert.exact(f32, corner >> 2),
@@ -190,7 +190,7 @@ pub const Noise.perlin_with_gradient := fn(noise: *Noise, position: f32x3) -> st
 
     // The product rule over the blend: the corners' gradients blend as their values do, and to them comes each axis'
     // slope of the fade times the step from one side to the other.
-    let across: f32x3 = .{
+    let across := f32x3.{
         blend(
             .{ values[1] - values[0], values[3] - values[2], values[5] - values[4], values[7] - values[6] },
             share.y,
@@ -228,7 +228,7 @@ const blend := fn(corners: $T[4], first: f32, second: f32) -> T {
 /// The hash of each corner of a cell, the corner's place being x in bit 0, y in bit 1 and z in bit 2. The table is read
 /// 2 + 4 + 8 times, each lookup that corners share made once.
 const corner_hashes := fn(noise: *Noise, cell_x: u32, cell_y: u32, cell_z: u32) -> u32[8] {
-    let mut hashes: u32[8] = .{};
+    let mut hashes := u32[8].{};
     for x in u32.(0) .. 2 {
         let along_x := noise.at(cell_x + x);
         for y in u32.(0) .. 2 {
@@ -324,7 +324,7 @@ const layered := fn(noise: *Noise, position: $P, octaves: Octaves, $shaped: fn(s
 /// `position` pushed by two fields that do not follow each other, by up to about `strength`. Any noise read there bends
 /// into swirls.
 pub const Noise.warp := fn(noise: *Noise, position: f32x2, strength: f32, octaves: Octaves = .{}) -> f32x2 {
-    let push: f32x2 = .{ noise.fractal(position, octaves), noise.fractal(position + f32x2.{ 5.2, 1.3 }, octaves) };
+    let push := f32x2.{ noise.fractal(position, octaves), noise.fractal(position + f32x2.{ 5.2, 1.3 }, octaves) };
     return position + push * strength;
 };
 
@@ -355,7 +355,7 @@ const worley := fn(noise: *Noise, position: f32x3, reach_z: s32) -> Cell
 requires math.is_finite(position.x) and math.is_finite(position.y) and math.is_finite(position.z)
 {
     let seed := noise.seed();
-    let start: f32x3 = .{ math.floor(position.x), math.floor(position.y), math.floor(position.z) };
+    let start := f32x3.{ math.floor(position.x), math.floor(position.y), math.floor(position.z) };
     let within := position - start;
     // Far out the cell's number wraps, as `perlin`'s does. The distances there are the fraction's, which is 0.
     let cell_x := convert.truncate(u32, convert.saturate(s64, start.x));
@@ -368,9 +368,9 @@ requires math.is_finite(position.x) and math.is_finite(position.y) and math.is_f
     let mut id: u32 = 0;
     // The cell the position lies in first, then those around it, so that `second` is tight after a few and the rest
     // fall to the test of their gap.
-    let mut gaps_x: f32[CELL_ORDER_COUNT] = .{};
-    let mut gaps_y: f32[CELL_ORDER_COUNT] = .{};
-    let mut gaps_z: f32[CELL_ORDER_COUNT] = .{};
+    let mut gaps_x := f32[CELL_ORDER_COUNT].{};
+    let mut gaps_y := f32[CELL_ORDER_COUNT].{};
+    let mut gaps_z := f32[CELL_ORDER_COUNT].{};
     for order in 0 .. CELL_ORDER_COUNT {
         gaps_x[order] = gap(CELL_ORDER[order], within.x);
         gaps_y[order] = gap(CELL_ORDER[order], within.y);
@@ -532,7 +532,7 @@ pub const scatter_with_density := fn(
     let mark := working.scope_begin();
     defer working.scope_end(mark);
     let points := working.push_uninitialized(f32x2, count_max)!;
-    let mut run: Scatter = .{
+    let mut run := Scatter.{
         minimum = options.minimum,
         side,
         columns,
@@ -557,7 +557,7 @@ pub const scatter_with_density := fn(
         if run.count > 0 or count_max == 0 {
             break;
         }
-        let point: f32x2 = .{
+        let point := f32x2.{
             generator.range(options.minimum.x .. options.maximum.x),
             generator.range(options.minimum.y .. options.maximum.y),
         };

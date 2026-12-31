@@ -205,8 +205,8 @@ pub const Themes.apply := fn(themes: *mut Themes, interface: *mut ui.Interface($
     } else {
         options.dark
     };
-    let mut made: Made = .{};
-    let mut own: Slice(*u8) = .{};
+    let mut made := Made.{};
+    let mut own := Slice(*u8).{};
     if let .some(store) := context.assets.store {
         if let .some(selected) := themes.selected and not preferences.has_high_contrast {
             // Until it is ready the program's own is shown.

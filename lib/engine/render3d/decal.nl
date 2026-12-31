@@ -69,7 +69,7 @@ const Draped := struct {
 const NUMBER_GRIDS: u64 = 0;
 const NUMBER_PROBED: u64 = 1;
 const NUMBER_FOUND: u64 = 2;
-const DRAPES: live.Kind = .{
+const DRAPES := live.Kind.{
     name = "decal grids",
     numbers = .{ .{ name = "grids", bound = .evicts }, .{ name = "probed" }, .{ name = "found again" } },
 };
@@ -114,7 +114,7 @@ pub const Drapes.forget := fn(drapes: *mut Drapes) {
 /// The grid under a decal, from memory or probed now. It stands in its slot until the next call.
 const Drapes.under := fn(drapes: *mut Drapes, decal: *Decal, probe: Probe) -> Result(*Draped, arena.OutOfMemory) {
     drapes.slots_make()!;
-    let box: Box = .{
+    let box := Box.{
         center = .{ math.bits(decal.center.x), math.bits(decal.center.y), math.bits(decal.center.z) },
         depth = math.bits(decal.size.y),
         rotation = math.bits(decal.rotation),
@@ -175,8 +175,8 @@ const drape := fn(decal: *Decal, probe: Probe) -> Draped {
     let sine := math.sin(decal.rotation);
     let across := f32x3.{ cosine, 0, -sine } * decal.size.x;
     let along := f32x3.{ sine, 0, cosine } * decal.size.z;
-    let down: f32x3 = .{ 0, -decal.size.y, 0 };
-    let mut draped: Draped = .{ size = decal.size.xz, points = .{}, normals = .{} };
+    let down := f32x3.{ 0, -decal.size.y, 0 };
+    let mut draped := Draped.{ size = decal.size.xz, points = .{}, normals = .{} };
     for corner in 0 .. CORNERS {
         let column := convert.exact(f32, corner % SIDE) / convert.exact(f32, CELLS) - 0.5;
         let row := convert.exact(f32, corner / SIDE) / convert.exact(f32, CELLS) - 0.5;
@@ -200,8 +200,8 @@ pub const Drapes.lay := fn(drapes: *mut Drapes, out: *mut shape.Vertices, decal:
     context.live.set(drapes.object, NUMBER_PROBED, drapes.probed);
     context.live.set(drapes.object, NUMBER_FOUND, drapes.found);
     let scale := decal.size.xz / draped.size;
-    let sheet: f32x2 = .{ convert.exact(f32, decal.columns), convert.exact(f32, decal.rows) };
-    let picture: f32x2 = .{
+    let sheet := f32x2.{ convert.exact(f32, decal.columns), convert.exact(f32, decal.rows) };
+    let picture := f32x2.{
         convert.exact(f32, decal.cell % decal.columns),
         convert.exact(f32, decal.cell / decal.columns),
     };

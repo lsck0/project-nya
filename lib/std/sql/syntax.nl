@@ -38,7 +38,7 @@ pub const Token := struct {
 const DEPTH_MAX: u32 = 200;
 
 /// Longer ones first, so that the longest fits.
-const SYMBOLS: Slice(*String) = .{
+const SYMBOLS := Slice(*String).{
     "->>",
     "||",
     "->",
@@ -67,7 +67,7 @@ const SYMBOLS: Slice(*String) = .{
     "=",
 };
 
-const BINARY: Slice(*String) = .{
+const BINARY := Slice(*String).{
     "->>",
     "||",
     "->",
@@ -91,7 +91,7 @@ const BINARY: Slice(*String) = .{
 };
 
 /// The keywords SQLite does not read as a name wherever one stands. Every checker of SQL in `std` asks this one list.
-pub const RESERVED: Slice(*String) = .{
+pub const RESERVED := Slice(*String).{
     "add",
     "all",
     "alter",
@@ -156,20 +156,10 @@ pub const RESERVED: Slice(*String) = .{
 };
 
 /// Names everywhere but as an alias without `as`, where they begin the next clause.
-const NO_ALIAS: Slice(*String) = .{
-    "cross",
-    "full",
-    "indexed",
-    "inner",
-    "left",
-    "natural",
-    "outer",
-    "right",
-    "window",
-};
+const NO_ALIAS := Slice(*String).{ "cross", "full", "indexed", "inner", "left", "natural", "outer", "right", "window" };
 
 /// Statements checked for their first word, literals and brackets alone.
-const OTHERS: Slice(*String) = .{
+const OTHERS := Slice(*String).{
     "alter",
     "analyze",
     "attach",

@@ -15,7 +15,7 @@ pub const NS_MAGIC := "ns ";
 pub const NS_VERSION: u16 = 1;
 
 /// `\x89nys`.
-pub const BINARY_MAGIC: u8[4] = .{ 0x89, 'n', 'y', 's' };
+pub const BINARY_MAGIC := u8[4].{ 0x89, 'n', 'y', 's' };
 
 pub const BINARY_HEADER_BYTES: u64 = 24;
 
@@ -47,7 +47,7 @@ pub const ns_parse := fn(
 requires T: Serializable
 {
     let is_text := not is_binary(bytes);
-    let input: Input = .{
+    let input := Input.{
         memory,
         bytes,
         source,
@@ -56,10 +56,10 @@ requires T: Serializable
         skipped_more = options.skipped_more,
     };
     if is_text {
-        let mut reader: NsReader = .{ input };
+        let mut reader := NsReader.{ input };
         return read_finish(T, "ns text", &mut reader.input, document_read(T, &mut reader));
     }
-    let mut reader: BinaryReader = .{ input };
+    let mut reader := BinaryReader.{ input };
     return read_finish(T, "ns binary", &mut reader.input, binary_read(T, &mut reader));
 };
 
@@ -91,7 +91,7 @@ pub const ns_write_binary := fn(
 requires T: Serializable and meta.require(are_secrets_settled(T, secrets), SECRETS_HELP)
 {
     let start := out.items.count;
-    let mut writer: BinaryWriter = .{
+    let mut writer := BinaryWriter.{
         input = .{ memory = context.temporary },
         out,
         redacts = secrets == .redact and secrecy_of(T) != .open,
@@ -106,7 +106,7 @@ requires T: Serializable and meta.require(are_secrets_settled(T, secrets), SECRE
 /// The data's version of either form, for a program that reads an old file as the old struct.
 pub const ns_version := fn(bytes: Slice(*u8), source: String = "") -> Result(u32, Error) {
     let is_text := not is_binary(bytes);
-    let mut input: Input = .{ memory = context.temporary, bytes, source, is_text };
+    let mut input := Input.{ memory = context.temporary, bytes, source, is_text };
     let header := if is_text { ns_header_read(&mut input) } else { binary_header_read(&mut input) };
     return switch header {
         case .value(found): { .value(found.data_version) };

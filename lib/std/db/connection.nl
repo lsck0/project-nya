@@ -44,7 +44,7 @@ const BUSY_SLEEP_MAX: time.Duration = time.milliseconds(1);
 /// Steps of SQLite's machine between two looks at how long a statement runs, about a tenth of a millisecond.
 const PROGRESS_STEPS: c_int = 10000;
 
-const CONNECTION: live.Kind = .{
+const CONNECTION := live.Kind.{
     name = "database connection",
     numbers = .{
         .{ name = "statements" },
@@ -71,7 +71,7 @@ const WAITING: u64 = 2;
 const IN_TRANSACTION: u64 = 3;
 const UNUSABLE: u64 = 4;
 
-const TRANSACTION: live.Kind = .{
+const TRANSACTION := live.Kind.{
     name = "database transaction",
     numbers = .{ .{ name = "statements" }, .{ name = "nested" } },
     states = .{ "writing", "reading", "cannot end" },
@@ -83,7 +83,7 @@ const TRANSACTION_READING: u64 = 1;
 const TRANSACTION_STUCK: u64 = 2;
 
 /// A statement that waits for a lock or runs longer than `slow_query`, under its text, `?` for each value.
-const QUERY: live.Kind = .{
+const QUERY := live.Kind.{
     name = "database query",
     numbers = .{ .{ name = "running since", unit = .nanoseconds }, .{ name = "rows" } },
     states = .{ "running", "slow", "waiting for a lock" },
@@ -377,7 +377,7 @@ const key_set := fn(
     handle: *mut sqlite.sqlite3,
     key: *crypto.Secret(database.KEY_BYTES),
 ) -> Result(void, failure.Error) {
-    let mut quoted: u8[2 * database.KEY_BYTES + 3] = .{};
+    let mut quoted := u8[2 * database.KEY_BYTES + 3].{};
     defer crypto.wipe(quoted[..]);
     let bytes := key.view().bytes;
     quoted[0] = 'x';
@@ -448,7 +448,7 @@ const Setting := struct {
 
 /// SQL is `std/sql`'s, but the schema comes with the file: it must neither run what only the program may nor write
 /// SQLite's own tables, and a quoted name that names nothing is a mistake and not a text.
-const SETTINGS: Slice(*Setting) = .{
+const SETTINGS := Slice(*Setting).{
     .{ option = sqlite.SQLITE_DBCONFIG_DEFENSIVE, value = 1 },
     .{ option = sqlite.SQLITE_DBCONFIG_TRUSTED_SCHEMA, value = 0 },
     .{ option = sqlite.SQLITE_DBCONFIG_DQS_DML, value = 0 },
@@ -479,7 +479,7 @@ const Extension := struct {
     is_posix: b8 = false;
 };
 
-const EXTENSIONS: Slice(*Extension) = .{
+const EXTENSIONS := Slice(*Extension).{
     .{ name = "fuzzy", start = sqlite.sqlite3_fuzzy_init },
     .{ name = "math", start = sqlite.sqlite3_math_init },
     .{ name = "stats", start = sqlite.sqlite3_stats_init },
@@ -621,7 +621,7 @@ const progress := fn(data: ?*mut u8) -> c_int {
 };
 
 /// Runs text: `define` keeps one as a function, `eval` runs one, and `load_extension` runs a library.
-const REFUSED_FUNCTIONS: Slice(*String) = .{
+const REFUSED_FUNCTIONS := Slice(*String).{
     "define",
     "undefine",
     "define_free",
@@ -629,10 +629,10 @@ const REFUSED_FUNCTIONS: Slice(*String) = .{
     "eval",
     "load_extension",
 };
-const REFUSED_MODULES: Slice(*String) = .{ "define", "vsv" };
+const REFUSED_MODULES := Slice(*String).{ "define", "vsv" };
 /// A pragma that is not listed is refused: many take the place of a callback of this module, change what a commit or a
 /// foreign key is worth, or tell the key. Those that a virtual table asks for itself pass here too.
-const PRAGMAS: Slice(*String) = .{
+const PRAGMAS := Slice(*String).{
     "table_info",
     "table_xinfo",
     "table_list",
@@ -649,7 +649,7 @@ const PRAGMAS: Slice(*String) = .{
     "defer_foreign_keys",
 };
 /// These only without a value.
-const PRAGMAS_READ: Slice(*String) = .{
+const PRAGMAS_READ := Slice(*String).{
     "foreign_keys",
     "journal_mode",
     "synchronous",
@@ -820,7 +820,7 @@ const State.prepare := fn(
     let .some(copy) := sqlite.sqlite3_sql(handle) else {
         return (handle, .none);
     };
-    let kept: Prepared = .{
+    let kept := Prepared.{
         handle,
         source = failure.text_of(.some(copy)),
         key,
@@ -901,7 +901,7 @@ const State.compile := fn(
 };
 
 /// SQLite takes a missing pointer for null, and an empty text is not null.
-const NO_BYTES: u8[1] = .{ 0 };
+const NO_BYTES := u8[1].{ 0 };
 
 const start_of := fn(bytes: Slice(*u8)) -> *u8 {
     return if bytes.count == 0 { &NO_BYTES[0] } else { bytes.start };
@@ -942,7 +942,7 @@ pub const Connection.statement := fn(
         state.record_end(&mut kept, source, .some(&problem), true);
         return .error(problem);
     };
-    let mut statement: Statement = .{
+    let mut statement := Statement.{
         state,
         handle,
         place,
@@ -1797,7 +1797,7 @@ pub const State.checkpoint := fn(state: *mut State, mode: c_int, site: meta.Loca
         // SQLite forgets a stop that hit nothing only with the next statement, and this is none.
         _ = state.run("select 1");
     }
-    let mut answer: CheckpointAnswer = .{ code = sqlite.SQLITE_OK };
+    let mut answer := CheckpointAnswer.{ code = sqlite.SQLITE_OK };
     state.work_begin(.{ source = "checkpoint", site, started = context.clock.elapsed() });
     @trace("db.checkpoint") {
         answer.code = sqlite.sqlite3_wal_checkpoint_v2(
@@ -1929,7 +1929,7 @@ pub const Connection.ping := fn(connection: Connection) -> Result(void, failure.
     };
     let mut held := opened;
     defer held.close();
-    let mut header: u8[database.HEADER_BYTES] = .{};
+    let mut header := u8[database.HEADER_BYTES].{};
     if held.read(header[..]) is .error(_) {
         return .error(unreadable);
     }

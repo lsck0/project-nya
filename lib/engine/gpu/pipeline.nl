@@ -89,7 +89,7 @@ pub const ComputeShader := struct {
 /// `const PICTURE := gpu.shaders(picture_vertex, picture_fragment);`
 pub const shaders := fn($vertex: $V, $fragment: $F) -> Shaders {
     let joined := graphics.pipeline(.{ vertex, fragment });
-    let mut attributes: Attribute[ATTRIBUTES_MAX] = .{};
+    let mut attributes := Attribute[ATTRIBUTES_MAX].{};
     let mut count: u64 = 0;
     for attribute in joined.vertex_attributes {
         attributes[count] = .{
@@ -206,7 +206,7 @@ pub const compute_shader := fn($entry: $F) -> ComputeShader {
 
 const stage_of := fn($entry: $F) -> Stage {
     let information := graphics.shader_info(entry);
-    let mut stage: Stage = .{
+    let mut stage := Stage.{
         code = graphics.spirv(entry),
         entry = information.entry_name,
         samplers = information.sampler_count,
@@ -542,7 +542,7 @@ pub const PipelineEntry.variant := fn(
         }
         return kept;
     }
-    let mut made: Variant = .{ shape = *shape, asked_at = frame };
+    let mut made := Variant.{ shape = *shape, asked_at = frame };
     switch entry.variant_make(device, shape) {
         case .value(raw): { made.raw = raw; };
         case .error(refusal): {
@@ -688,7 +688,7 @@ pub const PipelineEntry.shaders_make := fn(
     entry.oldest = 0;
     for index in 0 .. before.variants.count {
         let old := &before.variants[index];
-        let mut variant: Variant = .{ shape = old.shape, asked_at = old.asked_at };
+        let mut variant := Variant.{ shape = old.shape, asked_at = old.asked_at };
         switch entry.variant_make(device, &old.shape) {
             case .value(raw): { variant.raw = raw; };
             case .error(refusal): {

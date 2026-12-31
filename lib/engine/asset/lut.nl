@@ -48,12 +48,12 @@ pub const parse := fn(content: Slice(*u8), memory: *mut arena.Arena) -> Result(T
         return .error(wrong(0, "the file is no UTF-8"));
     };
     let mut side: u32 = 0;
-    let mut texels: Slice(*mut u8) = .{};
+    let mut texels := Slice(*mut u8).{};
     let mut written: u64 = 0;
     for (index, row) in text.lines(words) |> iter.enumerate() {
         let line := index + 1;
         // Four, so a row with a fourth value is seen as one.
-        let mut fields: String[4] = .{};
+        let mut fields := String[4].{};
         let mut count: u64 = 0;
         for field in text.fields(row) {
             if count < fields.count {
@@ -264,14 +264,14 @@ pub const Table.sample := fn(table: *Table, color: f32x3) -> f32x3
 requires math.min(color.x, math.min(color.y, color.z)) >= 0.0 and math.max(color.x, math.max(color.y, color.z)) <= 1.0
 {
     let scaled := color * convert.round_nearest(f32, table.side - 1);
-    let mut base: u64[3] = .{};
-    let mut weights: f32[3] = .{};
+    let mut base := u64[3].{};
+    let mut weights := f32[3].{};
     for axis in 0 .. 3 {
         // The last cell reaches to the table's edge, so nothing is read past it.
         base[axis] = math.min(convert.truncate(u64, scaled[axis]), u64.(table.side - 2));
         weights[axis] = scaled[axis] - convert.exact(f32, base[axis]);
     }
-    let mut mixed: f32x3 = .{ 0, 0, 0 };
+    let mut mixed := f32x3.{ 0, 0, 0 };
     for corner in u64.(0) .. 8 {
         let mut weight: f32 = 1.0;
         let mut offset: u64 = 0;

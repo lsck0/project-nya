@@ -29,7 +29,7 @@ pub const json_schema_write := fn(T: type, out: *mut text.Buffer, options: Schem
 requires T: Serializable and has_json_keys(T)
 {
     let before := *out;
-    let mut writer: JsonWriter = .{
+    let mut writer := JsonWriter.{
         input = .{ memory = context.temporary },
         out,
         options = .{ pretty = options.pretty, absent = options.absent },

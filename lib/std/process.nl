@@ -43,7 +43,7 @@ const windows_time := scope "std/os/windows/time";
 
 /// Where `find` looks after the directories of `PATH` but on Windows, since a program started from a desktop may have a
 /// short one.
-const PROGRAM_DIRECTORIES: String[_] = .{
+const PROGRAM_DIRECTORIES := String[_].{
     "/usr/local/bin",
     "/usr/bin",
     "/bin",
@@ -184,7 +184,7 @@ const recorded := fn(result: Result($T, Error), object: live.Object = .{}) -> Re
 
 // What the module shows.
 
-const PROGRAM: live.Kind = .{
+const PROGRAM := live.Kind.{
     name = "process",
     numbers = .{
         .{ name = "id" },
@@ -476,7 +476,7 @@ pub const gpu_usage := fn(monitor: *mut GpuMonitor) -> Result(GpuUsage, Error) {
     return context.processes.gpu_usage(monitor);
 };
 
-const CHANNEL: live.Kind = .{ name = "process channel", numbers = .{ .{ name = "written", unit = .bytes } } };
+const CHANNEL := live.Kind.{ name = "process channel", numbers = .{ .{ name = "written", unit = .bytes } } };
 
 /// This program's side of `StartOptions.has_channel`. It keeps the tables it was taken with, so a test that has tables
 /// of its own neither gets in its way nor sees it.
@@ -553,7 +553,7 @@ requires arguments.count > 0
     let .some(end) := process.wait_until(options.timeout)! else {
         return recorded(.error(.timed_out(.{ program = process.program })), process.object);
     };
-    let result: RunResult = .{
+    let result := RunResult.{
         exit_code = end.exit_code,
         output = pushed(text.from_utf8_lossy(memory, process.output()), process.program, .read)!,
         error_output = pushed(text.from_utf8_lossy(memory, process.error_output()), process.program, .read)!,
@@ -922,7 +922,7 @@ const Capture.wait := fn(capture: *mut Capture, timeout_milliseconds: s32) -> Re
         let ready := exchange.wait(writer, capture.input, readers, timeout_milliseconds)!;
         return .value(.{ can_write = ready.can_write, can_read = ready.can_read });
     }
-    let mut readers: (?s32)[OUTPUT_COUNT] = .{ .none, .none, .none };
+    let mut readers := (?s32)[OUTPUT_COUNT].{ .none, .none, .none };
     for index in 0 .. readers.count {
         if let .some(reader) := capture.readers[index] {
             readers[index] = .some(convert.exact(s32, reader));
@@ -1347,7 +1347,7 @@ const linux_spawn := fn(
     }
     _ = pushed(settings.push(.none), program, .start)!;
 
-    let mut given: (?s32)[4] = .{ .none, .none, .none, .none };
+    let mut given := (?s32)[4].{ .none, .none, .none, .none };
     for index in 0 .. given.count {
         if let .some(stream) := streams[index] {
             given[index] = .some(convert.exact(s32, stream));
@@ -1488,7 +1488,7 @@ const linux_list := fn(_: *mut Table, memory: *mut arena.Arena) -> Result(Slice(
 const linux_descriptors := fn(_: *mut Table, memory: *mut arena.Arena) -> Result(Slice(*Descriptor), Error) {
     let path := "/proc/self/fd";
     let mut found := list.DynamicArray(Descriptor).create(memory);
-    let mut target: u8[linux_file.PATH_BYTES_MAX] = .{};
+    let mut target := u8[linux_file.PATH_BYTES_MAX].{};
     for number in linux_numbers(path, memory)! {
         // The listing's own descriptor is among them, and gone by now.
         let .value(count) := linux_file.link_read(f"{path}/{*number}", &mut target) else {
@@ -1575,7 +1575,7 @@ const hexadecimal_read := fn(digits: String) -> ?u64 {
 };
 
 const linux_name := fn(_: *mut Table, id: u32, memory: *mut arena.Arena) -> Result(String, Error) {
-    let mut bytes: u8[linux_file.PATH_BYTES_MAX] = .{};
+    let mut bytes := u8[linux_file.PATH_BYTES_MAX].{};
     let count := answer_id(linux.name(id, &mut bytes), id, .information)!;
     let name := text.from_utf8_lossy(memory, bytes[..count]);
     if name is .value(_) {
@@ -1608,7 +1608,7 @@ const linux_exit := fn(_: *mut Table, exit_code: u8) -> noreturn {
 
 /// This side of a capture's pipes as the system's handles.
 const windows_ends := fn(capture: *Capture) -> (?u64, (?u64)[OUTPUT_COUNT]) {
-    let mut readers: (?u64)[OUTPUT_COUNT] = .{ .none, .none, .none };
+    let mut readers := (?u64)[OUTPUT_COUNT].{ .none, .none, .none };
     for index in 0 .. readers.count {
         if let .some(reader) := capture.readers[index] {
             readers[index] = .some(convert.exact(u64, reader));
@@ -1638,7 +1638,7 @@ const windows_spawn := fn(
     let .some(found) := pushed(windows_find(program, path, scratch), program, .start)! else {
         return .error(.not_found(.{ program }));
     };
-    let mut given: (?u64)[3] = .{ .none, .none, .none };
+    let mut given := (?u64)[3].{ .none, .none, .none };
     for index in 0 .. given.count {
         if let .some(stream) := streams[index] {
             given[index] = .some(convert.exact(u64, stream));
@@ -1726,7 +1726,7 @@ const windows_wait_ready := fn(
     processes: Slice(**Process),
     timeout: ?time.Duration,
 ) -> Result(void, Error) {
-    let mut handles: u64[windows.WAITS_MAX] = .{};
+    let mut handles := u64[windows.WAITS_MAX].{};
     let mut count: u64 = 0;
     for index in 0 .. processes.count {
         let process := processes[index];
@@ -1811,14 +1811,14 @@ const windows_maps := fn(_: *mut Table, memory: *mut arena.Arena) -> Result(Slic
         if region.state == windows_page.REGION_FREE {
             continue;
         }
-        let mut map: Map = .{ start = region.start, end = address };
+        let mut map := Map.{ start = region.start, end = address };
         // Pages that are only reserved have no access and nothing resident, and there may be terabytes of them.
         if region.state == windows_page.REGION_COMMITTED {
             let is_open := (region.access & windows_page.ACCESS_GUARD) == 0;
             map.is_readable = is_open and (region.access & windows_page.ACCESS_READ) != 0;
             map.is_writable = is_open and (region.access & windows_page.ACCESS_WRITE) != 0;
             map.is_executable = is_open and (region.access & windows_page.ACCESS_EXECUTE) != 0;
-            let bytes: Slice(*u8) = .{ start = raw.at(region.start), count = region.bytes };
+            let bytes := Slice(*u8).{ start = raw.at(region.start), count = region.bytes };
             map.resident_bytes = answer(page.resident_bytes(bytes), program, .information)!;
         }
         map.is_shared = region.kind == windows_page.REGION_MAPPED;

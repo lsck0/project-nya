@@ -194,7 +194,7 @@ const HOST_UNREACHABLE: s32 = 113;
 const IN_PROGRESS: s32 = 115;
 const MACHINE_NOT_ON_NETWORK: s32 = 64;
 
-pub const native: socket.Native = .{
+pub const native := socket.Native.{
     family_v6 = 10,
     open,
     close,
@@ -382,13 +382,13 @@ const queue_bytes := fn(descriptor: s32, request: u64) -> ?u64 {
 
 const condition := fn(handle: u64) -> net.Condition {
     let descriptor := descriptor_of(handle);
-    let mut answer: net.Condition = .{
+    let mut answer := net.Condition.{
         unread_bytes = queue_bytes(descriptor, REQUEST_UNREAD),
         unacknowledged_bytes = queue_bytes(descriptor, REQUEST_UNACKNOWLEDGED),
     };
 
     // A kernel older than a word leaves it out and says so in the size.
-    let mut memory: u32[9] = .{};
+    let mut memory := u32[9].{};
     let mut memory_bytes: u32 = 36;
     let memory_answer :=
         socket_words_get(descriptor, LEVEL_SOCKET, OPTION_MEMORY, memory[..].start, &mut memory_bytes);
@@ -400,7 +400,7 @@ const condition := fn(handle: u64) -> net.Condition {
         answer.dropped = u64.(memory[MEMORY_DROPPED]);
     }
 
-    let mut transport: u32[TCP_WORDS] = .{};
+    let mut transport := u32[TCP_WORDS].{};
     let mut transport_bytes: u32 = 104;
     let transport_answer :=
         socket_words_get(descriptor, LEVEL_TCP, OPTION_TCP_INFO, transport[..].start, &mut transport_bytes);
@@ -418,7 +418,7 @@ const condition := fn(handle: u64) -> net.Condition {
 };
 
 const socket_limit_raise := fn(wanted: u64) -> Result(u64, s32) {
-    let mut held: Limit = .{};
+    let mut held := Limit.{};
     done(limit_get(LIMIT_DESCRIPTORS, &mut held))!;
     if held.current < wanted {
         held.current = math.min(held.maximum, wanted);
@@ -515,7 +515,7 @@ const watcher_open := fn(capacity: u32) -> Result(meta.Any, net.Error) {
 
 /// One past the highest descriptor the process can ever hold, `.none` where nothing bounds it.
 const descriptors_most := fn() -> ?u64 {
-    let mut held: Limit = .{};
+    let mut held := Limit.{};
     if limit_get(LIMIT_DESCRIPTORS, &mut held) != 0 or held.maximum == u64.maximum {
         return .none;
     }
@@ -549,7 +549,7 @@ const watcher_watch := fn(watcher: meta.Any, handle: u64, key: u64, interest: ne
         case .epoll(kept): { kept };
     };
 
-    let mut event: u32[4] = .{};
+    let mut event := u32[4].{};
     event[0] = wanted;
     event[EPOLL_KEY_WORD] = convert.truncate(u32, key);
     event[EPOLL_KEY_WORD + 1] = convert.truncate(u32, key >> 32);

@@ -24,13 +24,13 @@ pub const Uuid := struct {
 };
 
 /// All zeros, which neither kind ever gives.
-pub const NIL: Uuid = .{};
+pub const NIL := Uuid.{};
 
 pub const Uuid.compare := Ordered.lexicographic(Uuid);
 
 /// 122 random bits.
 pub const create_v4 := fn(generator: *mut random.Generator) -> Uuid {
-    let mut id: Uuid = .{};
+    let mut id := Uuid.{};
     generator.fill(id.bytes[..]);
     return id.marked(4);
 };
@@ -41,7 +41,7 @@ pub const create_v7 := fn(generator: *mut random.Generator, created: time.Instan
 requires created.count >= 0
 {
     let milliseconds := convert.exact(u64, (created - time.EPOCH).nanoseconds()) / 1_000_000;
-    let mut id: Uuid = .{};
+    let mut id := Uuid.{};
     for index in u64.(0) .. 6 {
         id.bytes[index] = convert.truncate(u8, milliseconds >> (40 - 8 * index));
     }
@@ -84,7 +84,7 @@ pub const Uuid.parse := fn(source: String) -> Result(Uuid, text.Unexpected) {
     if characters.count != 32 and characters.count != 36 {
         return .error(.{ offset = characters.count, expected = UNEXPECTED_LENGTH });
     }
-    let mut id: Uuid = .{};
+    let mut id := Uuid.{};
     let mut digits: u64 = 0;
     for offset in 0 .. characters.count {
         let is_hyphen_place := offset == 8 or offset == 13 or offset == 18 or offset == 23;

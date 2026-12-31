@@ -61,7 +61,7 @@ pub const content_hash := fn(files: Slice(*BundleFile)) -> Content {
 
 /// Little endian, on every machine.
 const length_bytes := fn(value: u64) -> u8[8] {
-    let mut bytes: u8[8] = .{};
+    let mut bytes := u8[8].{};
     let mut rest := value;
     for index in u64.(0) .. 8 {
         bytes[index] = convert.exact(u8, rest & 0xFF);
@@ -96,7 +96,7 @@ const message_of := fn(statement: *Statement) -> Result(Message, Malformed) {
     if statement.issued < time.EPOCH {
         return .error(.time_malformed);
     }
-    let mut message: Message = .{};
+    let mut message := Message.{};
     message.push(MAGIC.bytes());
     message.push(length_bytes(statement.origin.count)[..]);
     message.push(statement.origin.bytes());
@@ -208,7 +208,7 @@ const bytes_read := fn($COUNT: u64, source: String, memory: *mut arena.Arena) ->
     if decoded.count != COUNT {
         return .error(.malformed);
     }
-    let mut bytes: u8[COUNT] = .{};
+    let mut bytes := u8[COUNT].{};
     for index in 0 .. COUNT {
         bytes[index] = decoded[index];
     }

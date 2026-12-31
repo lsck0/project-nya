@@ -167,7 +167,7 @@ pub const Error := union {
 
 pub const Refusal := struct { operation: String; reason: String; };
 
-const WINDOW: live.Kind = .{
+const WINDOW := live.Kind.{
     name = "window",
     numbers = .{ .{ name = "width" }, .{ name = "height" }, .{ name = "changes" }, .{ name = "refusals" } },
     states = .{ "opening", "shown", "hidden", "minimized", "covered" },
@@ -810,7 +810,7 @@ const Window.refit_among := fn(view: *mut Window, found: Slice(*Screen)) {
     if view.change(.size_points(fitted)) is .error(_) or not display.capabilities.has_client_geometry {
         return;
     }
-    let middle: s32x2 = .{
+    let middle := s32x2.{
         screen.usable.x + (screen.usable.z - convert.exact(s32, fitted.x)) / 2,
         screen.usable.y + (screen.usable.w - convert.exact(s32, fitted.y)) / 2,
     };
@@ -971,7 +971,7 @@ pub const clipboard_text := fn(memory: *mut arena.Arena) -> Result(String, Error
 };
 
 pub const clipboard_text_set := fn(words: String) -> Result(void, Error) {
-    let item: ClipboardItem = .{ mime_type = TEXT_TYPE, bytes = words.bytes() };
+    let item := ClipboardItem.{ mime_type = TEXT_TYPE, bytes = words.bytes() };
     return clipboard_write(slice.of_one(&item));
 };
 
@@ -1063,7 +1063,7 @@ pub const headless := fn() -> Display {
     };
 };
 
-const HEADLESS_SCREEN: Screen = .{
+const HEADLESS_SCREEN := Screen.{
     id = DisplayId.(1),
     name = "headless",
     bounds = .{ 0, 0, 1920, 1080 },
@@ -1141,7 +1141,7 @@ const headless_change := fn(_: *mut Display, view: *mut Window, change: Change) 
 
 /// What a display would answer a change with.
 const headless_answer := fn(view: *Window, change: Change) -> list.Fixed(event.Kind, 4) {
-    let mut said: list.Fixed(event.Kind, 4) = .{};
+    let mut said := list.Fixed(event.Kind, 4).{};
     // Not the window's own fields, for the events that change them may still wait.
     let asked := &context.headless.windows[view.handle.slot];
     let mut size: ?u32x2 = .none;

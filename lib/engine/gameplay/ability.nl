@@ -347,7 +347,7 @@ const aim_place := fn(targeting: Targeting, aim: Aim) -> ?Aim {
     if not (math.is_finite(aim.origin) and math.is_finite(aim.direction) and math.is_finite(aim.point)) {
         return .none;
     }
-    let nowhere: f32x3 = .{ 0.0, 0.0, 0.0 };
+    let nowhere := f32x3.{ 0.0, 0.0, 0.0 };
     switch targeting {
         case .self: { return .some(.{ origin = aim.origin, direction = nowhere, point = aim.origin }); };
         case .cone(_), .projectile(_): {
@@ -411,7 +411,7 @@ const NOT_READY: u64 = 1;
 const NEXT_CHARGE: u64 = 2;
 const CAST: u64 = 3;
 /// What `context.live` shows of it, see `show`.
-pub const Abilities.KIND: live.Kind = .{
+pub const Abilities.KIND := live.Kind.{
     name = "abilities",
     numbers = .{
         .{ name = "held", bound = .refuses },

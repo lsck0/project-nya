@@ -180,7 +180,7 @@ const IS_PENDING: u64 = 1;
 const IS_HELD: u64 = 2;
 const WANTS_RERUN: u64 = 3;
 
-const AGENT: live.Kind = .{
+const AGENT := live.Kind.{
     name = "hot reload",
     numbers = .{
         .{ name = "running revision" },
@@ -487,7 +487,7 @@ const Agent.attempt := fn(agent: *mut Agent) -> Applied {
         return .{};
     }
     agent.is_held_told = true;
-    let event: Event = .{
+    let event := Event.{
         kind = .held,
         revision = number,
         patches = agent.patches.count,
@@ -509,7 +509,7 @@ const Agent.first_running := fn(agent: *Agent) -> ?*Member {
 /// While nobody runs. What comes in or cannot is over either way: a revision that needs a rerun waits for no thread, and
 /// none comes in after it.
 const Agent.swap := fn(agent: *mut Agent, number: u32, waited: time.Duration) -> Event {
-    let mut event: Event = .{ kind = .applied, revision = number, patches = agent.patches.count, waited };
+    let mut event := Event.{ kind = .applied, revision = number, patches = agent.patches.count, waited };
     if let .some((caller, index)) := agent.caller_find() {
         event.kind = .rerun;
         agent.wants_rerun = true;
@@ -617,7 +617,7 @@ pub const Agent.offer := fn(agent: *mut Agent, offered: Revision) -> Result(void
     agent.guard.acquire();
     agent.link = link;
     let refusal := agent.join(offered);
-    let mut event: Event = .{ revision = offered.number, patches = agent.patches.count };
+    let mut event := Event.{ revision = offered.number, patches = agent.patches.count };
     if refusal is .none {
         agent.source = offered.number;
         if agent.pending.load(.relaxed) == 0 {
@@ -858,7 +858,7 @@ pub const Agent.write := fn(agent: *Agent, out: *mut io.Writer) -> Result(void, 
         let stands := if state.is_still { "stands still" } else { "runs" };
         out.write(f"  thread {state.name}, index {state.index}, {stands}, last safe point {state.since} ago\n")!;
     }
-    let mut kept: Event[EVENTS_MAX] = .{};
+    let mut kept := Event[EVENTS_MAX].{};
     for event in agent.events(kept[..]) {
         out.write(f"  revision {event.revision} {event.kind}, {event.patches} patches, waited {event.waited}")!;
         out.write(if event.caller.count > 0 { f", in the old code of {event.caller}\n" } else { "\n" })!;

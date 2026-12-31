@@ -27,7 +27,7 @@ pub const Plane := enum {
 /// From rows of the matrix, Gribb and Hartmann. The near plane is the third row alone, since depth starts at 0.
 pub const Frustum.from_matrix := fn(view_projection: f32x4x4) -> Frustum {
     let rows := math.transpose(view_projection);
-    let mut planes: f32x4[6] = .{
+    let mut planes := f32x4[6].{
         rows[3] + rows[0],
         rows[3] - rows[0],
         rows[3] + rows[1],
@@ -35,7 +35,7 @@ pub const Frustum.from_matrix := fn(view_projection: f32x4x4) -> Frustum {
         rows[2],
         rows[3] - rows[2],
     };
-    let mut frustum: Frustum = .{
+    let mut frustum := Frustum.{
         x = .{ 0, 0, 0, 0, 0, 0, 0, 0 },
         y = .{ 0, 0, 0, 0, 0, 0, 0, 0 },
         z = .{ 0, 0, 0, 0, 0, 0, 0, 0 },
@@ -74,7 +74,7 @@ pub const Frustum.sees := fn(frustum: *Frustum, center: f32x3, radius: f32) -> b
 /// The first plane the sphere is wholly behind, which is the answer to why something was not drawn.
 pub const Frustum.rejecting := fn(frustum: *Frustum, center: f32x3, radius: f32) -> ?Plane {
     let distances := frustum.distances(center);
-    const ORDER: Plane[6] = .{ .left, .right, .bottom, .top, .near, .far };
+    const ORDER := Plane[6].{ .left, .right, .bottom, .top, .near, .far };
     for lane in 0 .. 6 {
         if distances[lane] < -radius {
             return .some(ORDER[lane]);
@@ -107,7 +107,7 @@ pub const Passes := struct {
     bits: u8 = 0;
 };
 
-pub const Passes.camera: Passes = .{ bits = 1 };
+pub const Passes.camera := Passes.{ bits = 1 };
 
 pub const Passes.has := fn(passes: Passes, pass: u32) -> b8 {
     return ((passes.bits >> pass) & 1) != 0;

@@ -123,8 +123,8 @@ pub const Host.family := fn(host: *Host) -> Family {
 };
 
 /// What stands before the four bytes of an IPv4 address in `::ffff:0:0/96` and in RFC 6052's `64:ff9b::/96`.
-const V4_MAPPED: u8[12] = .{ 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0xFF, 0xFF };
-const V4_TRANSLATED: u8[12] = .{ 0, 0x64, 0xFF, 0x9B, 0, 0, 0, 0, 0, 0, 0, 0 };
+const V4_MAPPED := u8[12].{ 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0xFF, 0xFF };
+const V4_TRANSLATED := u8[12].{ 0, 0x64, 0xFF, 0x9B, 0, 0, 0, 0, 0, 0, 0, 0 };
 
 /// Whom a limit counts, the one rule of all of std: an IPv4 address whole and an IPv6 one's /64, the least a provider
 /// gives one customer, who may call from any part of it. An IPv4 address in IPv6 form is the IPv4 one, behind a NAT64's
@@ -137,7 +137,7 @@ pub const Host.customer := fn(host: *Host) -> Host {
     if text.starts_with(bytes[..], V4_MAPPED[..]) or text.starts_with(bytes[..], V4_TRANSLATED[..]) {
         return .v4(.{ bytes[12], bytes[13], bytes[14], bytes[15] });
     }
-    let mut kept: u8[16] = .{};
+    let mut kept := u8[16].{};
     for index in u64.(0) .. 8 {
         kept[index] = bytes[index];
     }
@@ -198,7 +198,7 @@ pub const Address.format := fn(address: *Address, out: *mut io.Writer, _: text.O
 
 /// Reads four octets that are all of `bytes`, which start at byte `start` of the text an error counts from.
 const octets_parse := fn(bytes: Slice(*u8), start: u64) -> Result(u8[4], convert.ParseError) {
-    let mut octets: u8[4] = .{};
+    let mut octets := u8[4].{};
     let mut octet_index: u64 = 0;
     let mut digit_count: u64 = 0;
     let mut value: u32 = 0;
@@ -236,7 +236,7 @@ const octets_parse := fn(bytes: Slice(*u8), start: u64) -> Result(u8[4], convert
 
 /// Reads the eight groups of an IPv6 address, one run of zeros left out as `::`, the last two as four octets or not.
 const groups_parse := fn(bytes: Slice(*u8)) -> Result(u8[16], convert.ParseError) {
-    let mut groups: u16[8] = .{};
+    let mut groups := u16[8].{};
     let mut group_count: u64 = 0;
     let mut gap: ?u64 = .none;
     let mut offset: u64 = 0;
@@ -298,7 +298,7 @@ const groups_parse := fn(bytes: Slice(*u8)) -> Result(u8[16], convert.ParseError
         return .error(.invalid(bytes.count));
     }
 
-    let mut address: u8[16] = .{};
+    let mut address := u8[16].{};
     let gap_start := gap.or(group_count);
     for index in 0 .. group_count {
         let place := if index < gap_start { index } else { index + groups.count - group_count };
@@ -309,7 +309,7 @@ const groups_parse := fn(bytes: Slice(*u8)) -> Result(u8[16], convert.ParseError
 };
 
 const groups_format := fn(bytes: *u8[16], out: *mut io.Writer) -> Result(void, error.Error) {
-    let mut groups: u16[8] = .{};
+    let mut groups := u16[8].{};
     for index in 0 .. groups.count {
         groups[index] = (u16.(bytes[index * 2]) << 8) | bytes[index * 2 + 1];
     }
@@ -363,7 +363,7 @@ const State := enum u8 {
     reset;
     failed;
 };
-const STREAM_STATES: String[6] = .{ "connecting", "open", "send closed", "closed by peer", "reset by peer", "failed" };
+const STREAM_STATES := String[6].{ "connecting", "open", "send closed", "closed by peer", "reset by peer", "failed" };
 
 // The numbers of a socket, first those a listener has too. The last ones are the system's and read when somebody walks
 // the list, so a crash report shows them as unknown.
@@ -386,7 +386,7 @@ const SEND_QUEUE: u64 = 11;
 const DROPPED: u64 = 12;
 const ROUND_TRIP: u64 = 13;
 const RETRANSMITTED: u64 = 14;
-const SOCKET_NUMBERS: live.Number[15] = .{
+const SOCKET_NUMBERS := live.Number[15].{
     .{ name = "last used at", unit = .nanoseconds },
     .{ name = "idle", unit = .nanoseconds, is_sampled = true },
     .{ name = "sent", unit = .bytes },
@@ -403,13 +403,13 @@ const SOCKET_NUMBERS: live.Number[15] = .{
     .{ name = "round trip", unit = .nanoseconds, is_sampled = true },
     .{ name = "retransmitted", is_sampled = true },
 };
-const STREAM: live.Kind = .{
+const STREAM := live.Kind.{
     name = "stream",
     numbers = SOCKET_NUMBERS[..],
     states = STREAM_STATES[..],
     sample = socket_sample,
 };
-const DATAGRAM: live.Kind = .{
+const DATAGRAM := live.Kind.{
     name = "datagram",
     numbers = SOCKET_NUMBERS[..],
     states = .{ "bound" },
@@ -420,7 +420,7 @@ const ACCEPTED: u64 = 2;
 /// Calls that found nobody waiting.
 const ACCEPT_BLOCKED: u64 = 3;
 const ACCEPT_WAITING: u64 = 4;
-const LISTENER: live.Kind = .{
+const LISTENER := live.Kind.{
     name = "listener",
     numbers = .{
         .{ name = "last used at", unit = .nanoseconds },
@@ -444,7 +444,7 @@ const WAITS_EMPTY: u64 = 1;
 const EVENTS: u64 = 2;
 /// Stored and not sampled: asking a watcher takes its lock, and a walk samples while it holds the registry's.
 const WATCHED: u64 = 3;
-const WATCHER: live.Kind = .{
+const WATCHER := live.Kind.{
     name = "watcher",
     numbers = .{ .{ name = "waits" }, .{ name = "empty waits" }, .{ name = "events" }, .{ name = "watched" } },
     states = .{ "idle", "waiting" },
@@ -453,7 +453,7 @@ const WATCHER: live.Kind = .{
 const LOOKUP_ASKING: u64 = 0;
 const LOOKUP_FOUND: u64 = 1;
 const LOOKUP_FAILED: u64 = 2;
-const LOOKUP: live.Kind = .{ name = "lookup", states = .{ "asking", "found", "failed" } };
+const LOOKUP := live.Kind.{ name = "lookup", states = .{ "asking", "found", "failed" } };
 
 const nanoseconds_of := fn(duration: time.Duration) -> u64 {
     return convert.saturate(u64, duration.nanoseconds());
@@ -765,7 +765,7 @@ pub const Listener.accept := fn(
         context.live.add(listener.object, ACCEPTED, 1);
         used_now(listener.object);
         let object := object_open(&STREAM, name, f"{local_text(socket)} to {peer}", site, .some(socket));
-        let stream: Stream = .{ socket, object, peer };
+        let stream := Stream.{ socket, object, peer };
         stream.state_set(.open);
         return (stream, peer);
     }
@@ -843,7 +843,7 @@ pub const Stream.close := fn(stream: *mut Stream, site: meta.Location = meta.cal
 
 /// Whether `connect` is through, `false` while it is under way. A connection that failed is its error.
 pub const Stream.connected := fn(stream: *Stream) -> Result(b8, Error) {
-    let mut watches: Watch[1] = .{ .{ socket = stream.socket, interest = .{ writable = true } } };
+    let mut watches := Watch[1].{ .{ socket = stream.socket, interest = .{ writable = true } } };
     let waited := context.network.wait(watches[..], time.milliseconds(0));
     stream.checked(.wait, waited)!;
     let ready := watches[0].ready;

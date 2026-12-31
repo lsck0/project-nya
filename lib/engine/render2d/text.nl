@@ -54,7 +54,7 @@ const LETTERS: u64 = 3;
 const PAGES: u64 = 4;
 const CLEARED: u64 = 5;
 
-const FONTS: live.Kind = .{
+const FONTS := live.Kind.{
     name = "fonts",
     numbers = .{
         .{ name = "layouts found" },
@@ -631,7 +631,7 @@ pub const run_of := fn(font: Font, words: String, room: f32 = 0.0) -> ?*Run {
     };
     let fonts := &mut context.render2d.fonts;
     let wrap := math.max(convert.saturate(s32, room), 0);
-    let shape: RunKey = .{
+    let shape := RunKey.{
         face = font.face.index,
         size = font.size,
         letter_spacing = font.letter_spacing,
@@ -716,7 +716,7 @@ const run_copy := fn(memory: *mut arena.Arena, run: *Run) -> Result(*mut Run, ar
 const run_make := fn(opened: *mut Opened, words: String, wrap: s32) -> Result(Run, gpu.Error) {
     // Every offset into the text fits as well then.
     let length := gpu.number(u32, words.count, .text_shape, "a text's length")!;
-    let mut run: Run = .{ words, font = opened.font, room = wrap, opened = opened.id };
+    let mut run := Run.{ words, font = opened.font, room = wrap, opened = opened.id };
     if words.count == 0 {
         // A line of no width, which whoever stacks rows needs.
         let height := ttf.TTF_GetFontLineSkip(opened.raw);
@@ -830,7 +830,7 @@ const part_shape := fn(
     }
     if let .some(start) := data.clusters {
         let count := gpu.number(u64, data.num_clusters, .text_shape, "the number of a text's clusters")!;
-        let spans: Slice(*ttf.TTF_SubString) = .{ start, count };
+        let spans := Slice(*ttf.TTF_SubString).{ start, count };
         for span in spans {
             // Those of no bytes mark the ends of lines.
             if span.length <= 0 {
@@ -861,7 +861,7 @@ const copies_of := fn(data: *ttf.TTF_TextData) -> Result(Slice(*mut ttf.TTF_Copy
         return .value(.{});
     };
     let count := gpu.number(u64, data.num_ops, .text_shape, "the number of a text's drawing steps")!;
-    let operations: Slice(*ttf.TTF_DrawOperation) = .{ start, count };
+    let operations := Slice(*ttf.TTF_DrawOperation).{ start, count };
     let mut copies := list.DynamicArray(ttf.TTF_CopyOperation).create(context.temporary);
     copies.reserve(operations.count)!;
     for operation in operations {
@@ -1135,7 +1135,7 @@ const letters_upload := fn(
     let fonts := &mut context.render2d.fonts;
     for index in 0 .. glyphs.count {
         let glyph := &glyphs[index];
-        let key: GlyphKey = .{ font = opened.id, index = glyph.index, face = glyph.face };
+        let key := GlyphKey.{ font = opened.id, index = glyph.index, face = glyph.face };
         if let .some(known) := fonts.glyphs.get(key) {
             places[index] = known;
             if known.width > 0 {
@@ -1145,7 +1145,7 @@ const letters_upload := fn(
         }
         let raw := if glyph.face == 0 { opened.raw } else { opened.behind[u64.(glyph.face) - 1] };
         let picture := glyph_draw(raw, glyph.index)!;
-        let mut place: GlyphPlace = .{};
+        let mut place := GlyphPlace.{};
         if picture.size.x > 0 and picture.size.y > 0 {
             place = place_find(device, copy, picture.size)!;
         }
@@ -1154,7 +1154,7 @@ const letters_upload := fn(
                 *copy = .some(device.copy_begin()!);
             }
             if let .some(open) := &mut *copy {
-                let region: gpu.Region = .{ x = place.x, y = place.y, width = place.width, height = place.height };
+                let region := gpu.Region.{ x = place.x, y = place.y, width = place.width, height = place.height };
                 open.texture(fonts.pages[place.page].texture, region, picture.coverage)!;
             }
         }
@@ -1193,7 +1193,7 @@ const glyph_draw := fn(raw: *mut ttf.TTF_Font, index: u32) -> Result(GlyphPictur
     let width := gpu.number(u64, surface.w, .text_shape, "a letter's width")!;
     let height := gpu.number(u64, surface.h, .text_shape, "a letter's height")!;
     let pitch := gpu.number(u64, surface.pitch, .text_shape, "the bytes of a letter's row")!;
-    let texels: Slice(*u8) = .{ start, count = pitch * height };
+    let texels := Slice(*u8).{ start, count = pitch * height };
     let coverage := context.temporary.push_uninitialized(u8, width * height)!;
     for row in 0 .. height {
         for column in 0 .. width {
@@ -1310,7 +1310,7 @@ const page_take := fn(page: *mut Page, index: u32, size: u32x2) -> ?GlyphPlace {
     let .some(shelf) := shelf_find(page, size, height) else {
         return .none;
     };
-    let place: GlyphPlace = .{ page = index, x = shelf.x + 1, y = shelf.y + 1, width = size.x, height = size.y };
+    let place := GlyphPlace.{ page = index, x = shelf.x + 1, y = shelf.y + 1, width = size.x, height = size.y };
     shelf.x += size.x + 1;
     return .some(place);
 };
@@ -1395,7 +1395,7 @@ pub const text := fn(
     for index in 0 .. count {
         widest = math.max(widest, convert.round_nearest(f32, run.lines[index].width));
     }
-    let size: f32x2 = .{ widest, line_height * convert.round_nearest(f32, count) };
+    let size := f32x2.{ widest, line_height * convert.round_nearest(f32, count) };
     let .some(canvas) := canvases.canvas_of(view) else {
         return size;
     };
@@ -1500,8 +1500,8 @@ const glyphs_draw := fn(
             continue;
         }
         fonts.pages[page].used = fonts.uses;
-        let texture: gpu.Binding = .{ texture = fonts.pages[page].texture, sampler = .some(.{ filter }) };
-        let need: canvases.Need = .{ texture = .some(texture), vertices = on_page * 4, indices = on_page * 6 };
+        let texture := gpu.Binding.{ texture = fonts.pages[page].texture, sampler = .some(.{ filter }) };
+        let need := canvases.Need.{ texture = .some(texture), vertices = on_page * 4, indices = on_page * 6 };
         let .some(room) := canvas.room("text", &need, site) else {
             return;
         };

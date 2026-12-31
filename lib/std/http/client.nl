@@ -150,7 +150,7 @@ const REDIRECTS: u64 = 1;
 const STATUS: u64 = 2;
 const SENT: u64 = 3;
 const RECEIVED: u64 = 4;
-const CALL: live.Kind = .{
+const CALL := live.Kind.{
     name = "http call",
     numbers = .{
         .{ name = "tries" },
@@ -277,7 +277,7 @@ pub const post := fn(
     if let .error(failure) := serde.json_write(&mut out, value, .{}, secrets) {
         return .error(.serialize(failure));
     }
-    let call: Call = .{ method = .post, url = source, media_type = .some(.json), body = out.view().bytes() };
+    let call := Call.{ method = .post, url = source, media_type = .some(.json), body = out.view().bytes() };
     return send(call, memory, site).map_error(fn(failure) .call(failure));
 };
 
@@ -314,7 +314,7 @@ const hop_create := fn(call: *Call, memory: *mut arena.Arena) -> Result(Hop, Cal
     if call.body.count > 0 and not call.method.takes_body() {
         return .error(.body_not_allowed);
     }
-    let mut held: headers.Headers = .{};
+    let mut held := headers.Headers.{};
     for header in call.headers {
         // `Host` follows the URL: another one would take the credentials to a place the checks never saw.
         if headers.is_reserved(header.name) or text.equal_ignore_ascii_case(header.name, "host") {
@@ -543,7 +543,7 @@ const hops_follow := fn(
         if rest <= time.Duration.{} {
             return .error(.timed_out);
         }
-        let wanted: transport.Transfer = .{
+        let wanted := transport.Transfer.{
             method = hop.method,
             target = hop.target,
             target_text = hop.target_text,
@@ -645,7 +645,7 @@ const redirect_take := fn(
     hop.target_text = target_text(memory, source)!;
 };
 
-const BODY_HEADERS: String[4] = .{ "content-type", "content-encoding", "content-language", "content-location" };
+const BODY_HEADERS := String[4].{ "content-type", "content-encoding", "content-language", "content-location" };
 
 // Answers.
 

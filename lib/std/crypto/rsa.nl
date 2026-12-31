@@ -16,7 +16,7 @@ const BYTES_MAX: u64 = BITS_MAX / 8;
 
 /// What stands before the digest inside a signature: the DER of "SHA-256, no parameters, 32 bytes follow", RFC 8017,
 /// section 9.2.
-const DIGEST_HEAD: u8[19] = .{
+const DIGEST_HEAD := u8[19].{
     0x30,
     0x31,
     0x30,
@@ -146,7 +146,7 @@ pub const LoadedKey.verify := fn(
     if signed.count != count {
         return signature_refused(message.count, signed.count);
     }
-    let mut opened: u8[BYTES_MAX] = .{};
+    let mut opened := u8[BYTES_MAX].{};
     let mut opened_count := convert.exact(c_ulong, count);
     let answer := big_numbers.accepted(
         tomcrypt.rsa_exptmod(

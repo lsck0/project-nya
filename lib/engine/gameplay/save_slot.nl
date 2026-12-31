@@ -261,12 +261,12 @@ pub const Slots.read := fn(
     Read,
     union { invalid_name; not_found: file.NotFound; failed: file.Failure; corrupt: Corrupt; out_of_memory; },
 ) {
-    let mut skipped: Skipped = .{ names = .create(memory) };
+    let mut skipped := Skipped.{ names = .create(memory) };
     let whole := slots.game_read(name, memory)!;
     // One entry for each part, a few bytes of `memory` for all that follow.
     let parts := parts_index(whole, memory)!;
     let mut filled := *game;
-    let mut read: Read = .{ meta = .{} };
+    let mut read := Read.{ meta = .{} };
     switch slots.meta_in(whole, parts, name, memory) {
         case .value(found): { read.meta = found; };
         case .error(.corrupt(corrupt)): {
@@ -406,7 +406,7 @@ const part_read := fn(
     };
     let mut own := list.DynamicArray(serde.Error).create(memory);
     let mut own_more: u64 = 0;
-    let options: serde.NsOptions = .{ skipped = .some(&mut own), skipped_more = .some(&mut own_more) };
+    let options := serde.NsOptions.{ skipped = .some(&mut own), skipped_more = .some(&mut own_more) };
     let mut value := switch serde.ns_parse(T, document, memory, name, options) {
         case .value(read): { read };
         case .error(cause): { return .error(.corrupt(.{ part = name, cause = .unreadable(cause) })); };
@@ -578,7 +578,7 @@ const Slots.meta_in := fn(
     name: String,
     memory: *mut arena.Arena,
 ) -> Result(Meta, union { corrupt: Corrupt; out_of_memory; }) {
-    let mut skipped: Skipped = .{ names = .create(memory) };
+    let mut skipped := Skipped.{ names = .create(memory) };
     return switch part_read(Meta, whole, parts, META_PART, &mut skipped, memory) {
         case .value(read): { .value(read) };
         case .error(failure): {
@@ -616,7 +616,7 @@ const Slots.meta_read := fn(
     }
     let head := slots.head_read(name, memory)!;
     let parts := parts_index(head, memory)!;
-    let mut skipped: Skipped = .{ names = .create(memory) };
+    let mut skipped := Skipped.{ names = .create(memory) };
     if let .value(read) := part_read(Meta, head, parts, META_PART, &mut skipped, memory) {
         return .value(read);
     }

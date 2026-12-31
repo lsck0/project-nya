@@ -928,25 +928,25 @@ pub const RangeFull := struct {};
 pub const (_ .. _) := fn(start: $T, end: T) -> Range(T)
 requires T: Addable
 {
-    return Range(T).{ start = start, end = end };
+    return Range(T).{ start, end };
 };
 @precedence(.range)
 pub const (_ ..= _) := fn(start: $T, end: T) -> RangeInclusive(T)
 requires T: Addable
 {
-    return RangeInclusive(T).{ start = start, end = end };
+    return RangeInclusive(T).{ start, end };
 };
 @precedence(.range)
 pub const (_ ..) := fn(start: $T) -> RangeFrom(T)
 requires T: Addable
 {
-    return RangeFrom(T).{ start = start };
+    return RangeFrom(T).{ start };
 };
 @precedence(.range)
 pub const (.. _) := fn(end: $T) -> Range(T)
 requires T: Integer
 {
-    return Range(T).{ start = T.(0), end = end };
+    return Range(T).{ start = T.(0), end };
 };
 @precedence(.range)
 pub const (..) := fn() -> RangeFull {
@@ -993,7 +993,7 @@ requires T: Integer
 {
     let end := edge(range.end, count);
     let start := edge(range.start, end);
-    return Span.{ start = start, count = end - start };
+    return Span.{ start, count = end - start };
 };
 
 const RangeInclusive.within := fn(range: RangeInclusive($T), count: u64) -> Span
@@ -1002,18 +1002,18 @@ requires T: Integer
     let last := bound(range.end, count);
     let end := last + 1;
     let start := bound(range.start, end);
-    return Span.{ start = start, count = end - start };
+    return Span.{ start, count = end - start };
 };
 
 const RangeFrom.within := fn(range: RangeFrom($T), count: u64) -> Span
 requires T: Integer
 {
     let start := edge(range.start, count);
-    return Span.{ start = start, count = count - start };
+    return Span.{ start, count = count - start };
 };
 
 const RangeFull.within := fn(range: RangeFull, count: u64) -> Span {
-    return Span.{ start = 0, count = count };
+    return Span.{ start = 0, count };
 };
 
 // Indexing and slicing, R-278: a place through the pointer `(_[_])` returns, reading or writing as the place needs, and
@@ -1043,14 +1043,14 @@ requires T != b1 and R: Slicing
 {
     let taken := range.within(count);
     let start := meta.element(meta.storage_start(&array.items), taken.start);
-    return Slice(*T).{ start = start, count = taken.count };
+    return Slice(*T).{ start, count = taken.count };
 };
 pub const Array.(_[_]) := fn(array: *mut Array($T, $count), range: $R) -> Slice(*mut T)
 requires T != b1 and R: Slicing
 {
     let taken := range.within(count);
     let start := meta.element(meta.storage_start(&mut array.items), taken.start);
-    return Slice(*mut T).{ start = start, count = taken.count };
+    return Slice(*mut T).{ start, count = taken.count };
 };
 pub const Slice.(_[_]) := fn(slice: Slice($P), index: $I) -> P
 requires I: Integer

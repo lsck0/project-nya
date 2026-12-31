@@ -47,7 +47,7 @@ const FAMILY_V4: u16 = 2;
 const V4_BYTES: u32 = 16;
 const V6_BYTES: u32 = 28;
 /// What an IPv4 address starts with inside an IPv6 one, `::ffff:1.2.3.4`.
-const V4_MAPPED: u8[12] = .{ 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0xFF, 0xFF };
+const V4_MAPPED := u8[12].{ 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0xFF, 0xFF };
 
 /// One entry of `getaddrinfo`'s list. The C library of Linux puts the address before the canonical name, the others put
 /// it after, and the name is never asked for.
@@ -157,7 +157,7 @@ const address_encode := fn(native: *Native, address: net.Address, family: net.Fa
             if family == .v4 {
                 return (.{ family = FAMILY_V4, port, v4 = octets }, V4_BYTES);
             }
-            let mut mapped: SocketAddress = .{ family = native.family_v6, port };
+            let mut mapped := SocketAddress.{ family = native.family_v6, port };
             for index in 0 .. mapped.v6.count {
                 mapped.v6[index] = if index < 12 { V4_MAPPED[index] } else { octets[index - 12] };
             }
@@ -179,7 +179,7 @@ const address_decode := fn(native: *Native, encoded: *SocketAddress) -> ?net.Add
         return .none;
     }
     if slice.equal(encoded.v6[..12], V4_MAPPED[..]) {
-        let octets: u8[4] = .{ encoded.v6[12], encoded.v6[13], encoded.v6[14], encoded.v6[15] };
+        let octets := u8[4].{ encoded.v6[12], encoded.v6[13], encoded.v6[14], encoded.v6[15] };
         return .some(.{ host = .v4(octets), port });
     }
     return .some(.{ host = .v6(.{ bytes = encoded.v6, zone = encoded.zone }), port });
@@ -320,7 +320,7 @@ const handle_connect := fn(
 
 pub const accept := fn(_: *mut net.Network, listener: net.Socket) -> Result(?(net.Socket, net.Address), net.Error) {
     let native := native_get()!;
-    let mut encoded: SocketAddress = .{};
+    let mut encoded := SocketAddress.{};
     let handle := switch native.accept(handle_of(listener), &mut encoded) {
         case .value(accepted): { accepted };
         case .error(code) if native.is_would_block(code): { return .none; };
@@ -401,7 +401,7 @@ pub const receive_from := fn(
     into: Slice(*mut u8),
 ) -> Result(?(u64, net.Address), net.Error) {
     let native := native_get()!;
-    let mut encoded: SocketAddress = .{};
+    let mut encoded := SocketAddress.{};
     let received := moved(&native, .receive, native.receive_from(handle_of(socket), into, &mut encoded))!;
     let .some(count) := received else {
         return .none;
@@ -441,7 +441,7 @@ pub const pending_error := fn(_: *mut net.Network, socket: net.Socket) -> Result
 
 pub const local_address := fn(_: *mut net.Network, socket: net.Socket) -> Result(net.Address, net.Error) {
     let native := native_get()!;
-    let mut encoded: SocketAddress = .{};
+    let mut encoded := SocketAddress.{};
     if let .error(code) := native.local_address(handle_of(socket), &mut encoded) {
         return .error(native.error_from(.configure, code));
     }
@@ -680,7 +680,7 @@ const resolve := fn(
     hosts: Slice(*mut net.Host),
 ) -> Result(u64, net.Error) {
     // One kind of socket, or the host answers every address once per kind.
-    let mut hints: AddressInfo = .{ kind = KIND_STREAM };
+    let mut hints := AddressInfo.{ kind = KIND_STREAM };
     if let .some(wanted) := family {
         hints.family = family_number(native, wanted);
     }

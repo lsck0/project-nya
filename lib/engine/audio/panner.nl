@@ -200,7 +200,7 @@ pub const heard := fn(relative: f32x3) -> Heard {
 
 /// Where each loudspeaker of SDL's layouts stands, in degrees to the right of ahead. The subwoofer has no place.
 const LOW: f32 = 1000.0;
-const LAYOUTS: f32[SPEAKERS_MAX][SPEAKERS_MAX] = .{
+const LAYOUTS := f32[SPEAKERS_MAX][SPEAKERS_MAX].{
     .{ 0, LOW, LOW, LOW, LOW, LOW, LOW, LOW },
     .{ -30, 30, LOW, LOW, LOW, LOW, LOW, LOW },
     .{ -30, 30, LOW, LOW, LOW, LOW, LOW, LOW },
@@ -222,7 +222,7 @@ requires count >= 1 and count <= 8
 };
 
 const speakers_at := fn(degrees: f32, count: u32) -> f32[SPEAKERS_MAX] {
-    let mut gains: f32[SPEAKERS_MAX] = .{};
+    let mut gains := f32[SPEAKERS_MAX].{};
     if count == 1 {
         gains[0] = 1.0;
         return gains;
@@ -269,7 +269,7 @@ const around := fn(degrees: f32) -> f32 {
 pub const spread := fn(from: u32, to: u32) -> f32[SPEAKERS_MAX * SPEAKERS_MAX]
 requires from >= 1 and from <= 8 and to >= 1 and to <= 8
 {
-    let mut gains: f32[SPEAKERS_MAX * SPEAKERS_MAX] = .{};
+    let mut gains := f32[SPEAKERS_MAX * SPEAKERS_MAX].{};
     if from == to {
         for channel in 0 .. to {
             gains[channel * SPEAKERS_MAX + channel] = 1.0;

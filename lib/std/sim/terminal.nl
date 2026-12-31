@@ -80,7 +80,7 @@ pub const create := fn(options: TerminalOptions = .{}, world: ?*mut worlds.World
         turns = .create(memory),
     };
     worlds.kept(state.input.append(options.input.bytes()));
-    let mut made: Terminal = .{
+    let mut made := Terminal.{
         input = .{
             read = input_read,
             read_waiting = input_read_waiting,
@@ -110,7 +110,7 @@ pub const Terminal.parts := fn(
 ) -> Result(Slice(*Part), arena.OutOfMemory) {
     let state := terminal.state;
     let mut parts: Part[] = .create(memory);
-    let mut starts: u64[2] = .{};
+    let mut starts := u64[2].{};
     state.lock.acquire();
     defer state.lock.release();
     for turn in state.turns.items {

@@ -87,7 +87,7 @@ const RUN_AGAIN: u64 = 4;
 const DIVERGED: u64 = 5;
 const FAILED: u64 = 6;
 
-const HISTORY: live.Kind = .{
+const HISTORY := live.Kind.{
     name = "rewind history",
     numbers = .{
         .{ name = "ticks", bound = .overwrites },
@@ -441,7 +441,7 @@ pub const History.seek := fn(
         return .error(.not_kept(.{ oldest = past.oldest(), newest = past.newest }));
     };
     @trace("rewind.seek") {
-        let mut sought: Sought = .{ from = past.cursor, to = tick, restored = .none, run_again = 0 };
+        let mut sought := Sought.{ from = past.cursor, to = tick, restored = .none, run_again = 0 };
         // Forwards it may be cheaper to go on from here.
         if past.cursor > tick or moment.tick > past.cursor {
             // All that can fail comes before the first change.
@@ -453,7 +453,7 @@ pub const History.seek := fn(
             past.cursor = moment.tick;
             sought.restored = .some(moment.tick);
         }
-        let mut parts: u64[copies.digests_count(Rest)] = .{};
+        let mut parts := u64[copies.digests_count(Rest)].{};
         for next in past.cursor + 1 ..= tick {
             let .some(record) := past.record(next) else {
                 break;
@@ -511,7 +511,7 @@ const History.divergence_note := fn(
     if let .some(record) := past.record(tick) and record.digest != whole_digest(kept.digest(), before) {
         log.error("  the world differs", .{ history = past.options.name });
     }
-    let mut found: world.Difference(E)[DIFFERENCES_LOGGED] = .{};
+    let mut found := world.Difference(E)[DIFFERENCES_LOGGED].{};
     let .some(count) := past.differences(kept, tick, found[..]) else {
         return;
     };

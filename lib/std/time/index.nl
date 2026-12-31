@@ -36,7 +36,7 @@ pub const Instant := struct {
     count: s64 = 0;
 };
 
-pub const EPOCH: Instant = .{};
+pub const EPOCH := Instant.{};
 
 pub const nanoseconds := fn(count: s64) -> Duration {
     return .{ count };
@@ -292,7 +292,7 @@ pub const ParseError := union {
 /// Reads what `format` writes: numbers each with a unit, `h`, `m`, `s`, `ms`, `us` or `ns`, smaller than the one
 /// before.
 pub const Duration.parse := fn(source: String) -> Result(Duration, ParseError) {
-    let mut cursor: Cursor = .{ bytes = source.bytes() };
+    let mut cursor := Cursor.{ bytes = source.bytes() };
     let is_negative := cursor.take('-');
     let mut total: s128 = 0;
     let mut unit_last: s128 = s128.(PER_HOUR) + 1;
@@ -384,7 +384,7 @@ requires month >= 1 and month <= 12
 };
 
 pub const Date.checked := fn(year: s32, month: u8, day: u8) -> ?Date {
-    let date: Date = .{ year, month, day };
+    let date := Date.{ year, month, day };
     return if date.is_valid() { .some(date) } else { .none };
 };
 
@@ -549,7 +549,7 @@ const REGIONS_LIKELY := "am-ET ar-EG bn-BD en-US fa-IR he-IL hi-IN id-ID ja-JP k
 /// every other.
 pub const first_weekday := fn(locale: String) -> Weekday {
     let bytes := locale.bytes();
-    let mut region_bytes: u8[2] = .{};
+    let mut region_bytes := u8[2].{};
     let mut language_count := bytes.count;
     let mut start: u64 = 0;
     for at in 0 ..= bytes.count {
@@ -602,7 +602,7 @@ pub const Date.format := fn(date: *Date, out: *mut io.Writer, options: text.Opti
 };
 
 pub const Date.parse := fn(source: String) -> Result(Date, ParseError) {
-    let mut cursor: Cursor = .{ bytes = source.bytes() };
+    let mut cursor := Cursor.{ bytes = source.bytes() };
     let date := cursor.date()!;
     cursor.finish()!;
     return date;
@@ -624,7 +624,7 @@ pub const TimeOfDay.format := fn(
 
 /// Reads `14:03:11.5`.
 pub const TimeOfDay.parse := fn(source: String) -> Result(TimeOfDay, ParseError) {
-    let mut cursor: Cursor = .{ bytes = source.bytes() };
+    let mut cursor := Cursor.{ bytes = source.bytes() };
     let clock := cursor.clock(.fraction)!;
     cursor.finish()!;
     return clock;
@@ -669,7 +669,7 @@ pub const Instant.http_date := fn(instant: Instant) -> String {
 
 /// Reads RFC 3339 strictly: `T` and `Z` in either case, an offset as `+02:00`, up to nine digits of a second.
 pub const Instant.parse := fn(source: String) -> Result(Instant, ParseError) {
-    let mut cursor: Cursor = .{ bytes = source.bytes() };
+    let mut cursor := Cursor.{ bytes = source.bytes() };
     let date := cursor.date()!;
     if not cursor.take('T') {
         cursor.expect('t')!;
@@ -685,7 +685,7 @@ pub const Instant.parse := fn(source: String) -> Result(Instant, ParseError) {
 
 /// Reads the one form `http_date` writes. The weekday has to be the date's.
 pub const http_date_parse := fn(source: String) -> Result(Instant, ParseError) {
-    let mut cursor: Cursor = .{ bytes = source.bytes() };
+    let mut cursor := Cursor.{ bytes = source.bytes() };
     let .some(weekday) := cursor.name(DAY_NAMES) else {
         return .error(cursor.missing(.day_name(0)));
     };

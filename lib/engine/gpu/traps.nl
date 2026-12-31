@@ -43,7 +43,7 @@ pub const Submission := struct {
 
 /// `TRAP_SIZE` as SDL counts bytes.
 const REPORT_BYTES: u32 = convert.exact(u32, graphics.TRAP_SIZE);
-const EMPTY: u8[graphics.TRAP_SIZE] = .{};
+const EMPTY := u8[graphics.TRAP_SIZE].{};
 
 /// A zeroed place for one dispatch in the screen's open frame. No pass may be open. Places wait zeroed, so that the
 /// dispatches of a frame share one copy pass for it.
@@ -99,9 +99,9 @@ const zero_places := fn(device: *mut Device, commands: ?*mut sdl.SDL_GPUCommandB
     let .some(pass) := sdl.SDL_BeginGPUCopyPass(raw) else {
         return .error(device.refused(tables.refused(.pass_begin)));
     };
-    let source: sdl.SDL_GPUTransferBufferLocation = .{ transfer_buffer = staged.transfer, offset = staged.offset };
+    let source := sdl.SDL_GPUTransferBufferLocation.{ transfer_buffer = staged.transfer, offset = staged.offset };
     for index in 0 .. device.trap_places.items.count {
-        let destination: sdl.SDL_GPUBufferRegion = .{
+        let destination := sdl.SDL_GPUBufferRegion.{
             buffer = device.trap_places[index].buffer,
             offset = 0,
             size = REPORT_BYTES,
@@ -172,8 +172,8 @@ pub const collect := fn(device: *mut Device, commands: *mut sdl.SDL_GPUCommandBu
         withdraw(device);
         return;
     };
-    let source: sdl.SDL_GPUBufferRegion = .{ buffer = place.buffer, offset = 0, size = REPORT_BYTES };
-    let destination: sdl.SDL_GPUTransferBufferLocation = .{ transfer_buffer = place.download, offset = 0 };
+    let source := sdl.SDL_GPUBufferRegion.{ buffer = place.buffer, offset = 0, size = REPORT_BYTES };
+    let destination := sdl.SDL_GPUTransferBufferLocation.{ transfer_buffer = place.download, offset = 0 };
     sdl.SDL_DownloadFromGPUBuffer(pass, &source, &destination);
     sdl.SDL_EndGPUCopyPass(pass);
 };

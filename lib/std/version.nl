@@ -37,7 +37,7 @@ pub const parse := fn(source: String) -> Result(Version, ParseError) {
 pub const numbers_parse := fn(source: String, count: u64) -> Result(u32[3], ParseError)
 requires count >= 1 and count <= 3
 {
-    let mut numbers: u32[3] = .{};
+    let mut numbers := u32[3].{};
     let mut at: u64 = 0;
     for part in text.split(source, '.') {
         if at == count or part.count == 0 {

@@ -35,7 +35,7 @@ pub const padded_write := fn(
         return write(out);
     }
     let mut count: u64 = 0;
-    let mut room: u8[COUNTED_BYTES] = .{};
+    let mut room := u8[COUNTED_BYTES].{};
     let mut counting := io.Writer.through(room[..], .{ state = meta.any(&mut count), write = counted });
     write(&mut counting)!;
     counting.flush()!;
@@ -93,7 +93,7 @@ const fill_write := fn(out: *mut io.Writer, fill: char, count: u64) -> Result(vo
         return .{};
     }
     // An ASCII fill is one byte, so a run of it is written in as few calls as the width needs.
-    let mut run: u8[FILL_BLOCK_BYTES] = .{};
+    let mut run := u8[FILL_BLOCK_BYTES].{};
     storage.fill(run[..], convert.truncate(u8, scalar));
     let mut left := count;
     while left > 0 limit iterations count / FILL_BLOCK_BYTES + 1 {
@@ -125,7 +125,7 @@ requires T: Integer and options.precision is .none
     let is_hexadecimal := options.form == .hexadecimal;
     let is_negative := value < T.zero and not is_hexadecimal;
     let magnitude := magnitude_of(value, is_hexadecimal);
-    let mut bytes: u8[INTEGER_BYTES_MAX] = .{};
+    let mut bytes := u8[INTEGER_BYTES_MAX].{};
     // 64 bits divide in one instruction, 128 in a call.
     let start := if magnitude <= u64.maximum {
         digits_fill(convert.truncate(u64, magnitude), is_hexadecimal, bytes[..])
@@ -316,8 +316,8 @@ const Decimal := struct {
 };
 
 const Decimal.from := fn(value: u64) -> Decimal {
-    let mut made: Decimal = .{};
-    let mut bytes: u8[INTEGER_BYTES_MAX] = .{};
+    let mut made := Decimal.{};
+    let mut bytes := u8[INTEGER_BYTES_MAX].{};
     let start := digits_fill(value, false, bytes[..]);
     for index in start .. bytes.count {
         made.push(bytes[index] - '0');
@@ -427,7 +427,7 @@ requires places <= SHIFT_MAX
 /// Puts the digits of `carry` before the digits that stand, and counts them in. What no longer fits is cut off, and
 /// `is_cut` says if it was more than zeros.
 const Decimal.front_insert := fn(value: *mut Decimal, carry: u64) {
-    let mut front: u8[INTEGER_BYTES_MAX] = .{};
+    let mut front := u8[INTEGER_BYTES_MAX].{};
     let start := digits_fill(carry, false, front[..]);
     let added := front.count - start;
     let kept := math.min(value.count, DIGITS_MAX - added);
@@ -492,7 +492,7 @@ const Decimal.round_places := fn(value: *mut Decimal, places: u64) {
 // Floats
 
 /// Powers of ten that both a `f64` and its product with a 53-bit integer's digits keep exact, R-262.
-const POWERS: f64[23] = .{
+const POWERS := f64[23].{
     1e0,
     1e1,
     1e2,
@@ -634,7 +634,7 @@ requires is_float(F) and options.form != .hexadecimal
         return text_write(out, name, aligned);
     }
     let parts := unpacked(value);
-    let mut digits: Decimal = .{};
+    let mut digits := Decimal.{};
     let mut places: u64 = 0;
     if let .some(precision) := options.precision {
         digits = Decimal.scaled(parts.significand, parts.exponent);
@@ -674,7 +674,7 @@ const is_unbounded := fn(value: $F) -> b8 {
 
 /// The digits of `digits` from the `from`th up to the `to`th as characters, a chunk at a time.
 const digits_write := fn(out: *mut io.Writer, digits: *Decimal, from: u64, to: u64) -> Result(void, error.Error) {
-    let mut chunk: u8[DIGIT_CHUNK_BYTES] = .{};
+    let mut chunk := u8[DIGIT_CHUNK_BYTES].{};
     let mut at := from;
     while at < to limit iterations DIGITS_MAX / DIGIT_CHUNK_BYTES + 1 {
         let step := math.min(to - at, DIGIT_CHUNK_BYTES);
@@ -838,7 +838,7 @@ const decimal_packed := fn(F: type, digits: *Decimal) -> ?F {
     if digits.point > 310 {
         return .none;
     }
-    let mut dividend: Whole = .{};
+    let mut dividend := Whole.{};
     let mut read: u64 = 0;
     while read < digits.count limit iterations DIGITS_MAX {
         let end := math.min(read + WORD_DIGITS, digits.count);
@@ -853,7 +853,7 @@ const decimal_packed := fn(F: type, digits: *Decimal) -> ?F {
     }
     // Ten to a power is five to it times two to it, and the twos go into the exponent.
     let scale := digits.point - convert.exact(s64, digits.count);
-    let mut divisor: Whole = .{};
+    let mut divisor := Whole.{};
     divisor.multiply_add(1, 1);
     if scale >= 0 {
         dividend.multiply_fives(convert.exact(u64, scale));
@@ -956,7 +956,7 @@ const decimal_read := fn(
     start: u64,
     options: ParseOptions,
 ) -> Result((F, u64), convert.ParseError) {
-    let mut read: FloatText = .{};
+    let mut read := FloatText.{};
     let mut at := digits_read(bytes, start, options, false, &mut read)!;
     if at < bytes.count and bytes[at] == '.' and digit_at(bytes, at + 1, 10) is .some(_) {
         at = digits_read(bytes, at + 1, options, true, &mut read)!;

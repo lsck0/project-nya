@@ -179,7 +179,7 @@ pub const TESTS: u64 = 3;
 /// Searches that looked at every item, because that was cheaper than the index or the index had nothing to offer.
 pub const SCANS: u64 = 4;
 
-pub const NUMBERS: live.Number[5] = .{
+pub const NUMBERS := live.Number[5].{
     .{ name = "items", measured_only = true },
     .{ name = "nodes", measured_only = true },
     .{ name = "searches", measured_only = true },

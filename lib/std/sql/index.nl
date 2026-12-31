@@ -495,7 +495,7 @@ const query_code := fn(source_literal: meta.Literal, is_condition: b8) -> meta.C
         binds.append(quote { values[$index] = parameter_of($value); });
     }
     return quote {
-        let mut values: Parameter[$count] = .{};
+        let mut values := Parameter[$count].{};
         $binds;
         query_bound($source, $text_hash, values[..])
     };

@@ -78,7 +78,7 @@ requires line.replies.count <= REPLIES_MAX and line.elapsed_seconds >= 0.0
     let shown := letters_of(line.content, line.letters_shown);
     let is_whole := shown.count == line.content.count;
     let is_choosing := is_whole and line.replies.count > 0;
-    let panel: ui.Panel = .{
+    let panel := ui.Panel.{
         anchor = .bottom,
         width = ui.fixed(WIDTH),
         height = .{ kind = .auto, minimum = HEIGHT_MIN },

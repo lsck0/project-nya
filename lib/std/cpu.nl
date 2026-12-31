@@ -331,7 +331,7 @@ const EXCLUDES_HYPERVISOR: u64 = 1 << 6;
 const CLOSES_ON_EXECUTE: u64 = 1 << 3;
 
 /// Of the hardware events: instructions, cycles, branch misses, cache misses.
-const EVENTS: u64[COUNTERS] = .{ 1, 0, 5, 3 };
+const EVENTS := u64[COUNTERS].{ 1, 0, 5, 3 };
 
 const CALL_PERF_EVENT_OPEN: s64 = switch build.target.arch {
     case .x86_64: { 298 };
@@ -387,7 +387,7 @@ const READING_WORDS: u64 = COUNTERS + 3;
 
 /// The counts since `open`.
 pub const CounterGroup.read := fn(group: *CounterGroup) -> Reading {
-    let mut words: u64[READING_WORDS] = .{};
+    let mut words := u64[READING_WORDS].{};
     let wanted := READING_WORDS * 8;
     // Elsewhere no group is ever open, and the system's C library has no such function to link.
     let got: s64 = if build.target.os == .linux {

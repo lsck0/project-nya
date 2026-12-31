@@ -103,7 +103,7 @@ const DEPARTURES_MAX: u64 = 1024;
 pub const STREAM_SCRIPT := file.embed("stream.js");
 
 /// What a route that upgrades states.
-pub const UPGRADE_STATUSES: Slice(*http.Status) = .{
+pub const UPGRADE_STATUSES := Slice(*http.Status).{
     .switching_protocols,
     .bad_request,
     .unauthorized,
@@ -285,7 +285,7 @@ const HUB_REFUSED: u64 = 2;
 const HUB_SKIPPED: u64 = 3;
 const HUB_ORDERS: u64 = 4;
 const HUB_EVICTED: u64 = 5;
-const HUB: live.Kind = .{
+const HUB := live.Kind.{
     name = "http websocket hub",
     numbers = .{
         .{ name = "sockets", bound = .evicts },
@@ -305,7 +305,7 @@ const QUEUED_BYTES: u64 = 4;
 const TOPICS: u64 = 5;
 const OPEN: u64 = 0;
 const CLOSING: u64 = 1;
-const SOCKET: live.Kind = .{
+const SOCKET := live.Kind.{
     name = "http websocket",
     numbers = .{
         .{ name = "messages received" },
@@ -525,8 +525,8 @@ requires options.sockets_max > 0 and options.per_account_max > 0 and options.per
     orders.reserve(options.orders_max, site)!;
     let mut drained := list.DynamicArray(Dispatch).create(memory, site);
     drained.reserve(options.orders_max, site)!;
-    let mut pair: arena.Arena[2] = .{};
-    let bounds: arena.Options = .{ name = "http websocket orders", capacity_bytes = options.order_bytes_max };
+    let mut pair := arena.Arena[2].{};
+    let bounds := arena.Options.{ name = "http websocket orders", capacity_bytes = options.order_bytes_max };
     pair[0] = arena.Arena.create(bounds, site)!;
     pair[1] = switch arena.Arena.create(bounds, site) {
         case .value(second): { second };
@@ -1073,7 +1073,7 @@ pub const Socket.send_text := fn(socket: *mut Socket, words: String) -> Result(v
 /// `m <number> <words>`, written into the frame: the envelope is made on the stack, no string is made of the two.
 const Socket.numbered_send := fn(socket: *mut Socket, number: u64, words: String) -> Result(void, websocket.SendError) {
     let digits := DECIMAL_DIGITS.bytes();
-    let mut envelope: u8[ENVELOPE_BYTES_MAX] = .{};
+    let mut envelope := u8[ENVELOPE_BYTES_MAX].{};
     let mut place := ENVELOPE_BYTES_MAX - 1;
     envelope[place] = ' ';
     let mut rest := number;
@@ -1313,7 +1313,7 @@ pub const Hub.adopt := fn(
     // The protocol keeps twice the queue's bound.
     let queue_bytes := options.limits.queue_bytes_max * 2;
     let capacity_bytes := options.limits.message_bytes_max + queue_bytes + frame_bytes + 65536;
-    let bounds: arena.Options = .{ name = "http websocket", capacity_bytes };
+    let bounds := arena.Options.{ name = "http websocket", capacity_bytes };
     let mut memory := if let .some(spare) := shared.socket_arenas.take() { spare } else {
         arena.Arena.create(bounds, wanted.site)!
     };
@@ -1326,7 +1326,7 @@ pub const Hub.adopt := fn(
         };
     };
     if let .some(watcher) := shared.watcher {
-        let interest: net.Interest = .{ readable = true, writable = true };
+        let interest := net.Interest.{ readable = true, writable = true };
         if let .error(failure) := watcher.watch(stream.socket, shared.key_first + index, interest) {
             context.live.close(socket.object);
             let mut unused := socket.memory;
@@ -1520,7 +1520,7 @@ const Socket.turn := fn(socket: *mut Socket, now: time.Duration) -> ?(websocket.
     if (pending > 0) != socket.is_watched_for_writing and let .some(watcher) := socket.hub.shared.watcher {
         socket.is_watched_for_writing = pending > 0;
         let key := socket.hub.shared.key_first + socket.index;
-        let interest: net.Interest = .{ readable = true, writable = pending > 0 };
+        let interest := net.Interest.{ readable = true, writable = pending > 0 };
         if let .error(failure) := watcher.watch(socket.stream.socket, key, interest) {
             return .some((.abnormal, f"{failure}"));
         }
@@ -1870,7 +1870,7 @@ const Hub.stream_create := fn(hub: Hub, socket: *mut Socket) -> Result(?*mut Str
         return .value(.none);
     };
 
-    let mut drawn: u8[TOKEN_BYTES] = .{};
+    let mut drawn := u8[TOKEN_BYTES].{};
     secrets.entropy_fill(drawn[..])!;
     let options := &shared.options;
     let capacity_bytes := options.replay_bytes_max * 2 + 131072;

@@ -36,7 +36,7 @@ pub const Code := struct {
 };
 
 pub const Code.create := fn(memory: *mut arena.Arena) -> Result(Code, union { entropy_unavailable; out_of_memory; }) {
-    let mut drawn: secrets.Scratch(CODE_BYTES) = .{};
+    let mut drawn := secrets.Scratch(CODE_BYTES).{};
     defer secrets.wipe(drawn.bytes[..]);
     secrets.entropy_fill(drawn.bytes[..])!;
     let encoded := encoding.base32_encode(drawn.bytes[..], memory)!;
@@ -56,7 +56,7 @@ pub const hash_of := fn(typed: String) -> ?Hash {
     if typed.count > TYPED_BYTES_MAX {
         return .none;
     }
-    let mut plain: secrets.Scratch(CODE_CHARACTERS) = .{};
+    let mut plain := secrets.Scratch(CODE_CHARACTERS).{};
     defer secrets.wipe(plain.bytes[..]);
     let mut count: u64 = 0;
     for byte in typed.bytes() {
@@ -85,7 +85,7 @@ pub const Token := struct {
 };
 
 pub const Token.create := fn(memory: *mut arena.Arena) -> Result(Token, union { entropy_unavailable; out_of_memory; }) {
-    let mut drawn: secrets.Scratch(TOKEN_BYTES) = .{};
+    let mut drawn := secrets.Scratch(TOKEN_BYTES).{};
     defer secrets.wipe(drawn.bytes[..]);
     secrets.entropy_fill(drawn.bytes[..])!;
     return Token.{ text = encoding.base64url_encode(drawn.bytes[..], memory)! };

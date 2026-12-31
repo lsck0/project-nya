@@ -147,7 +147,7 @@ pub const Proven.was_verified := fn(proven: *Proven) -> b8 {
 pub const challenge_create := fn(
     memory: *mut arena.Arena,
 ) -> Result(String, union { entropy_unavailable; out_of_memory; }) {
-    let mut drawn: u8[CHALLENGE_BYTES] = .{};
+    let mut drawn := u8[CHALLENGE_BYTES].{};
     secrets.entropy_fill(drawn[..])!;
     return encoding.base64url_encode(drawn[..], memory)!;
 };
@@ -177,7 +177,7 @@ pub const register := fn(
     if rest.count < MODEL_BYTES + 2 {
         return .error(refuse(.malformed));
     }
-    let mut model: u8[MODEL_BYTES] = .{};
+    let mut model := u8[MODEL_BYTES].{};
     for index in 0 .. MODEL_BYTES {
         model[index] = rest[index];
     }
@@ -249,7 +249,7 @@ pub const Model.parse := fn(source: String) -> ?Model {
     if bytes.count != MODEL_CHARACTERS {
         return .none;
     }
-    let mut model: u8[MODEL_BYTES] = .{};
+    let mut model := u8[MODEL_BYTES].{};
     let mut digits: u64 = 0;
     for index in 0 .. bytes.count {
         let byte := bytes[index];
@@ -486,8 +486,8 @@ const signature_holds := fn(
             if credential.key.count != 32 or received.count != 64 {
                 return false;
             }
-            let mut key: signature.PublicKey = .{ bytes = .{} };
-            let mut signed: signature.Signature = .{ bytes = .{} };
+            let mut key := signature.PublicKey.{ bytes = .{} };
+            let mut signed := signature.Signature.{ bytes = .{} };
             put(key.bytes[..], credential.key);
             put(signed.bytes[..], received);
             return key.verify(message, &signed) is .value(_);

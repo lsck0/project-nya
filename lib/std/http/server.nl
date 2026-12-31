@@ -119,7 +119,7 @@ const SILENT_PROXIES_MAX: u64 = 64;
 const BARE_ANSWER: String =
     "HTTP/1.1 503 Service Unavailable\r\nContent-Length: 0\r\nRetry-After: 1\r\nConnection: close\r\n\r\n";
 
-const LOOPBACK_NAMES: Slice(*String) = .{ "localhost", "127.0.0.1", "::1" };
+const LOOPBACK_NAMES := Slice(*String).{ "localhost", "127.0.0.1", "::1" };
 
 const KEY_PUBLIC: u64 = 0;
 const KEY_INTERNAL: u64 = 1;
@@ -218,7 +218,7 @@ const UNNAMED: u64 = 8;
 const RUNNING: u64 = 0;
 const DRAINING: u64 = 1;
 const STOPPED: u64 = 2;
-const SERVER: live.Kind = .{
+const SERVER := live.Kind.{
     name = "http server",
     numbers = .{
         .{ name = "connections", bound = .evicts },
@@ -237,7 +237,7 @@ const SERVER: live.Kind = .{
 const ANSWERED: u64 = 0;
 const RECEIVED_BYTES: u64 = 1;
 const SENT_BYTES: u64 = 2;
-const CONNECTION: live.Kind = .{
+const CONNECTION := live.Kind.{
     name = "http connection",
     numbers = .{
         .{ name = "requests answered" },
@@ -443,7 +443,7 @@ requires options.connections_max > 0 and options.connections_per_client_max > 0 
     let body_shares := share.Shares.create(memory, options.connections_max, site)!;
     let lingers := memory.push_slice(?Linger, options.refusals_max, site)!;
     let events := memory.push_uninitialized(net.Event, EVENTS_PER_TURN, site)!;
-    let mut opening: Opening = .{};
+    let mut opening := Opening.{};
     defer opening.undo(site);
 
     let backlog := options.connections_max + options.refusals_max;
@@ -452,7 +452,7 @@ requires options.connections_max > 0 and options.connections_per_client_max > 0 
     opening.listener = .some(listener);
     let mut address_internal: ?net.Address = .none;
     if let .some(internal) := options.internal {
-        let wanted: net.ListenOptions = .{
+        let wanted := net.ListenOptions.{
             name = "http internal",
             host = .some(internal.host),
             port = internal.port,
@@ -515,7 +515,7 @@ requires options.connections_max > 0 and options.connections_per_client_max > 0 
         lingers,
         events,
     };
-    let made: Server = .{ shared };
+    let made := Server.{ shared };
     opening = .{};
     if let .error(failure) := made.workers_start(site) {
         _ = made.close(site);
@@ -650,7 +650,7 @@ const Shared.event_take := fn(shared: *mut Shared, event: *net.Event) {
     if event.key == KEY_WAKE {
         // Before anything is looked at, so what comes after it wakes again.
         shared.is_woken.store(false, .sequential);
-        let mut unread: u8[8] = .{};
+        let mut unread := u8[8].{};
         while shared.waker.receive(unread[..]) is .value(.some(_)) limit none {}
     } else if event.key == KEY_PUBLIC {
         shared.accept_all(&shared.listener, false);
@@ -1192,7 +1192,7 @@ const Shared.head_take := fn(shared: *mut Shared, connection: *mut Connection) -
         shared.clients.add(holder);
         connection.holder = holder;
     }
-    let mut parts: String[route.PARTS_MAX] = .{};
+    let mut parts := String[route.PARTS_MAX].{};
     if let .entry(entry) := shared.table_of(connection).find(request.method, request.path, &mut parts)
         and let .some(bytes_max) := entry.information.body_bytes_max {
             connection.parser.body_bytes_max_set(bytes_max);
@@ -1230,7 +1230,7 @@ const Shared.body_room := fn(shared: *mut Shared, connection: *mut Connection) {
     if not shared.body_space(connection, connection.received) {
         return;
     }
-    let options: arena.Options = .{ name = "http body", capacity_bytes = bytes_max + 4096 };
+    let options := arena.Options.{ name = "http body", capacity_bytes = bytes_max + 4096 };
     let mut memory := switch arena.Arena.create(options) {
         case .value(made): { made };
         case .error(_): {
@@ -1637,7 +1637,7 @@ const Shared.answer_send := fn(shared: *mut Shared, connection: *mut Connection)
     let .some(exchange) := &mut connection.exchange else {
         return;
     };
-    let options: http.HeadOptions = .{
+    let options := http.HeadOptions.{
         status = connection.status,
         keeps_alive = connection.keeps_alive,
         date = exchange.now,
@@ -1777,7 +1777,7 @@ const Shared.request_upgrade := fn(shared: *mut Shared, connection: *mut Connect
         shared.request_refuse(connection, refusal.status, refusal.reason);
         return;
     }
-    let options: http.HeadOptions = .{
+    let options := http.HeadOptions.{
         status = .switching_protocols,
         keeps_alive = true,
         date = exchange.now,
@@ -2016,7 +2016,7 @@ pub const Server.close := fn(
     running: Server,
     site: meta.Location = meta.caller(),
 ) -> list.Fixed(StillRunning, WORKERS_MAX) {
-    let mut left: list.Fixed(StillRunning, WORKERS_MAX) = .{};
+    let mut left := list.Fixed(StillRunning, WORKERS_MAX).{};
     let shared := running.shared;
     if shared.is_closed.exchange(true, .acquire_release) {
         return left;

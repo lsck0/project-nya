@@ -111,7 +111,7 @@ requires is_fitting(width, height) and out.count == u64.(width) * height * 4
     let mut at: u64 = 0;
     for row in 0 .. u64.(height / SIDE) {
         for column in 0 .. u64.(width / SIDE) {
-            let mut texels: u8[TEXELS * 4] = .{};
+            let mut texels := u8[TEXELS * 4].{};
             if format == .bc3 {
                 color_decode(source[at + 8 .. at + 16], false, &mut texels);
                 alpha_decode(source[at .. at + 8], &mut texels);
@@ -167,7 +167,7 @@ const Fit := struct {
 
 const fit := fn(texels: *Colors, first: u16, second: u16) -> Fit {
     let palette := palette_of(first, second, true);
-    let mut found: Fit = .{ indices = .{}, error = 0.0 };
+    let mut found := Fit.{ indices = .{}, error = 0.0 };
     for texel in 0 .. TEXELS {
         let mut nearest: f32 = f32.maximum;
         for entry in 0 .. palette.count {
@@ -184,15 +184,15 @@ const fit := fn(texels: *Colors, first: u16, second: u16) -> Fit {
 };
 
 /// How much of the first end each index takes: the ends, then the thirds between them.
-const FIRST_SHARE: f32[4] = .{ 1.0, 0.0, 2.0 / 3.0, 1.0 / 3.0 };
+const FIRST_SHARE := f32[4].{ 1.0, 0.0, 2.0 / 3.0, 1.0 / 3.0 };
 
 /// The ends that err least for the indices as they are, by least squares. `.none` when the indices pin no line.
 const ends_solve := fn(texels: *Colors, indices: *Indices) -> ?struct { first: f32x3; second: f32x3; } {
     let mut first_first: f32 = 0.0;
     let mut first_second: f32 = 0.0;
     let mut second_second: f32 = 0.0;
-    let mut first_sum: f32x3 = .{ 0, 0, 0 };
-    let mut second_sum: f32x3 = .{ 0, 0, 0 };
+    let mut first_sum := f32x3.{ 0, 0, 0 };
+    let mut second_sum := f32x3.{ 0, 0, 0 };
     for texel in 0 .. TEXELS {
         let a := FIRST_SHARE[indices[texel]];
         let b := 1.0 - a;
@@ -220,7 +220,7 @@ const ends_solve := fn(texels: *Colors, indices: *Indices) -> ?struct { first: f
 /// one, lies across the axis of a block half red and half green, and leads nowhere.
 const axis_of := fn(texels: *Colors, mean: f32x3) -> f32x3 {
     // A symmetric matrix by its columns, and so are its powers.
-    let mut columns: f32x3[3] = .{ .{ 0, 0, 0 }, .{ 0, 0, 0 }, .{ 0, 0, 0 } };
+    let mut columns := f32x3[3].{ .{ 0, 0, 0 }, .{ 0, 0, 0 }, .{ 0, 0, 0 } };
     for texel in 0 .. TEXELS {
         let away := texels[texel] - mean;
         columns[0] += away * away.x;
@@ -234,7 +234,7 @@ const axis_of := fn(texels: *Colors, mean: f32x3) -> f32x3 {
             break;
         }
         let scale := 1.0 / largest;
-        let scaled: f32x3[3] = .{ columns[0] * scale, columns[1] * scale, columns[2] * scale };
+        let scaled := f32x3[3].{ columns[0] * scale, columns[1] * scale, columns[2] * scale };
         for column in 0 .. 3 {
             let by := scaled[column];
             columns[column] = scaled[0] * by.x + scaled[1] * by.y + scaled[2] * by.z;
@@ -247,7 +247,7 @@ const axis_of := fn(texels: *Colors, mean: f32x3) -> f32x3 {
 };
 
 const color_encode := fn(texels: *Colors, out: Slice(*mut u8)) {
-    let mut mean: f32x3 = .{ 0, 0, 0 };
+    let mut mean := f32x3.{ 0, 0, 0 };
     for texel in 0 .. TEXELS {
         mean += texels[texel];
     }
@@ -315,7 +315,7 @@ const word_read := fn(bytes: Slice(*u8)) -> u64 {
 
 /// The eight alphas a block between two reads: eight steps when the first is the larger, else six and the two extremes.
 const alphas_of := fn(first: u8, second: u8) -> u8[8] {
-    let mut palette: u8[8] = .{ first, second, 0, 0, 0, 0, 0, 255 };
+    let mut palette := u8[8].{ first, second, 0, 0, 0, 0, 0, 255 };
     let steps: u32 = if first > second { 7 } else { 5 };
     for step in 1 .. steps {
         palette[step + 1] = convert.truncate(u8, ((steps - step) * first + step * second) / steps);

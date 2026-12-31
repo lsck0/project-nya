@@ -95,7 +95,7 @@ pub const Tiles := struct {
 pub const Tiles.create := fn(view_count: u32) -> Tiles
 requires view_count <= VIEWS_MAX
 {
-    let mut tiles: Tiles = .{ view_count };
+    let mut tiles := Tiles.{ view_count };
     tiles.nodes[0].kind = .pane(.{});
     return tiles;
 };
@@ -346,8 +346,8 @@ pub const Tiles.problem := fn(tiles: *Tiles) -> ?String {
     if u64.(tiles.view_count) > VIEWS_MAX {
         return .some("it has more views than a layout names");
     }
-    let mut seen: b8[NODES_MAX] = .{};
-    let mut open: b8[VIEWS_MAX] = .{};
+    let mut seen := b8[NODES_MAX].{};
+    let mut open := b8[VIEWS_MAX].{};
     if let .some(problem) := tiles.problem_under(u64.(tiles.root), 0, &mut seen, &mut open) {
         return .some(problem);
     }
@@ -512,7 +512,7 @@ const Reader := struct {
 pub const parse := fn(source: String, names: Slice(*String)) -> Result(Tiles, ParseError)
 requires names.count <= VIEWS_MAX
 {
-    let mut reader: Reader = .{
+    let mut reader := Reader.{
         source = source.bytes(),
         names,
         tiles = .{ view_count = convert.exact(u32, names.count) },
@@ -671,7 +671,7 @@ pub const Interface.tiles := fn(
 )
 requires names.count == u64.(tiles.view_count) and (tiles.problem() is .none)
 {
-    let frame: ui.Panel = .{ width = ui.grow(), height = ui.grow(), is_frameless = true };
+    let frame := ui.Panel.{ width = ui.grow(), height = ui.grow(), is_frameless = true };
     if not interface.panel_begin(id, frame, site) {
         return;
     }
@@ -703,7 +703,7 @@ const Census := struct {
 };
 
 const Tiles.census := fn(tiles: *Tiles, names: Slice(*String)) -> Census {
-    let mut census: Census = .{};
+    let mut census := Census.{};
     let mut open_views: u32 = 0;
     for node in &tiles.nodes {
         if let .pane(pane) := node.kind {
@@ -740,7 +740,7 @@ limit depth DEPTH_MAX + 1
         return;
     };
     let mut share := fork.share;
-    let options: ui.Split = .{
+    let options := ui.Split.{
         direction = if fork.way == .row { .row } else { .column },
         pane_minimum = PANE_MINIMUM,
         width = ui.grow(),
@@ -781,7 +781,7 @@ const Interface.tile_pane := fn(
     let view: ?u32 = if before.tabs.count > 0 { .some(u32.(before.tabs[u64.(before.active)])) } else { .none };
     // A hole the scene shows through: no ground, no tabs and no claim on the pointer.
     let is_viewport := if let .some(shown) := view { tiles.is_viewport(shown) } else { false };
-    let frame: ui.Panel = .{
+    let frame := ui.Panel.{
         width = ui.grow(),
         height = ui.grow(),
         gap = .some(0.0),
@@ -804,7 +804,7 @@ const Interface.tile_pane := fn(
         interface.tile_bar(tiles, names, census, index, ask);
         interface.separator();
     }
-    let inner: ui.Panel = .{
+    let inner := ui.Panel.{
         width = ui.grow(),
         height = ui.grow(),
         padding = if is_viewport { .none } else { .some(interface.look().style.padding) },
@@ -840,19 +840,13 @@ const Interface.tile_bar := fn(
     index: u64,
     ask: *mut Ask,
 ) {
-    let bar: ui.Panel = .{
-        direction = .row,
-        width = ui.grow(),
-        align = .center,
-        gap = .some(0.0),
-        is_frameless = true,
-    };
+    let bar := ui.Panel.{ direction = .row, width = ui.grow(), align = .center, gap = .some(0.0), is_frameless = true };
     if not interface.panel_begin("bar", bar) {
         return;
     }
     let pane := *tiles.pane(index);
     let active := u64.(pane.active);
-    let mut cell: Rect = .{};
+    let mut cell := Rect.{};
     for place in 0 .. pane.tabs.count {
         let view := u32.(pane.tabs[place]);
         let name := names[u64.(view)];
@@ -867,7 +861,7 @@ const Interface.tile_bar := fn(
         }
     }
     let thickness := interface.look().focus_bar;
-    let mark: Rect = .{
+    let mark := Rect.{
         x = math.round(cell.x),
         y = math.round(cell.far().y - thickness),
         width = math.round(cell.width),

@@ -880,7 +880,7 @@ requires ValueOf(K): Hashable + Equatable
 
 // Answers kept, R-391.
 
-const MEMO: live.Kind = .{
+const MEMO := live.Kind.{
     name = "memoized function",
     numbers = .{
         .{ name = "entries" },
@@ -1025,7 +1025,7 @@ pub const ParallelOptions := struct {
     context: ?contexts.Context = .none;
 };
 
-const RUN: live.Kind = .{
+const RUN := live.Kind.{
     name = "parallel run",
     numbers = .{ .{ name = "items done" }, .{ name = "pieces" }, .{ name = "workers" } },
 };
@@ -1033,7 +1033,7 @@ const RUN_DONE: u64 = 0;
 const RUN_PIECES: u64 = 1;
 const RUN_WORKERS: u64 = 2;
 
-const WORKER: live.Kind = .{
+const WORKER := live.Kind.{
     name = "parallel worker",
     numbers = .{ .{ name = "items" }, .{ name = "pieces" } },
     links = .{ "of" },
@@ -1079,7 +1079,7 @@ const spread := fn(
 ) -> Result(void, error.Error) {
     let items_done := context.temporary.push_slice(u64, workers_count)!;
     let listed := live.Listed.open(&RUN, options.name, site);
-    let mut begun: Run = .{ items_count, pieces_count, listed, items_done };
+    let mut begun := Run.{ items_count, pieces_count, listed, items_done };
     let run := &mut begun;
     defer run.listed.close(site);
     run.listed.capacity_set(RUN_DONE, items_count);

@@ -63,7 +63,7 @@ const MINUTE: u64 = 1;
 const DAY: u64 = 2;
 const DAY_LENGTH: u64 = 3;
 
-pub const SkyClock.KIND: live.Kind = .{
+pub const SkyClock.KIND := live.Kind.{
     name = "sky clock",
     numbers = .{
         .{ name = "hour" },

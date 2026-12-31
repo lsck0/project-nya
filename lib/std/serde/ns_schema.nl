@@ -285,7 +285,7 @@ const SINCE_ANY: u32 = u32.maximum;
 
 const own_make := fn(T: type) -> Own {
     let bytes := schema_write(T);
-    let mut input: Input = .{ memory = meta.arena(), bytes };
+    let mut input := Input.{ memory = meta.arena(), bytes };
     let .value(entries) := schema_read(&mut input, bytes.count) else {
         // What is left after `Serializable` is the one rule on bytes: input bounds a count, so no part may be free.
         meta.trap(.unreachable, f"{type_words(T)}: {input.error(.stopped)}");
@@ -379,7 +379,7 @@ const entry_read := fn(input: *mut Input, types_count: u16) -> Result(Entry, Sto
         input.position = start;
         return .error(input.stop_syntax("a kind of type", f"{byte}"));
     };
-    let mut entry: Entry = .{ kind, is_secret = (byte & SECRET_BIT) != 0 };
+    let mut entry := Entry.{ kind, is_secret = (byte & SECRET_BIT) != 0 };
     switch kind {
         case .string: {};
         case .scalar: {
@@ -402,10 +402,10 @@ const entry_read := fn(input: *mut Input, types_count: u16) -> Result(Entry, Sto
             }
             let parts_count := input.number_take(u16)!;
             let mut parts := list.DynamicArray(EntryPart).create(input.memory);
-            let mut names: Names = .{};
+            let mut names := Names.{};
             for _ in 0 .. parts_count {
                 let place := input.position;
-                let mut part: EntryPart = .{ name = name_take(input)! };
+                let mut part := EntryPart.{ name = name_take(input)! };
                 if not names.add(part.name, input.scratch())! {
                     input.position = place;
                     return .error(input.stop_syntax("each name once", f"{part.name} again"));
@@ -496,7 +496,7 @@ pub const SCALAR_NAMES: String[_] = scalar_names();
 pub const SCALAR_BYTES: u64[_] = scalar_bytes();
 
 const scalar_names := fn() -> String[SCALARS.count] {
-    let mut names: String[SCALARS.count] = .{};
+    let mut names := String[SCALARS.count].{};
     for (index, S) in SCALARS[..] |> iter.enumerate() {
         names[index] = type_words(*S);
     }
@@ -504,7 +504,7 @@ const scalar_names := fn() -> String[SCALARS.count] {
 };
 
 const scalar_bytes := fn() -> u64[SCALARS.count] {
-    let mut sizes: u64[SCALARS.count] = .{};
+    let mut sizes := u64[SCALARS.count].{};
     for (index, S) in SCALARS[..] |> iter.enumerate() {
         sizes[index] = if *S == b1 { 1 } else { meta.type_info(*S).size };
     }
@@ -689,7 +689,7 @@ pub const comparison_run := fn(
     input: *mut Input,
     out: ?*mut text.Buffer,
 ) -> Result(u32, Stopped) {
-    let mut comparison: Comparison = .{
+    let mut comparison := Comparison.{
         file,
         own,
         version,
@@ -912,7 +912,7 @@ pub const ns_difference := fn(
 ) -> Result(u32, Error)
 requires T: Serializable
 {
-    let mut input: Input = .{ memory = context.temporary, bytes, source };
+    let mut input := Input.{ memory = context.temporary, bytes, source };
     let before := *out;
     return switch difference_write(T, &mut input, out) {
         case .value(count): { .value(count) };

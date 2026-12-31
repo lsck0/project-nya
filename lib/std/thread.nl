@@ -295,7 +295,7 @@ const THREAD_FINISHED: u64 = 9;
 
 const THREAD_WAITS_FOR: u64 = 0;
 
-const THREAD: live.Kind = .{
+const THREAD := live.Kind.{
     name = "thread",
     numbers = .{
         .{ name = "waits" },
@@ -338,7 +338,7 @@ const LOCK_HELD_LONGEST: u64 = 4;
 
 const LOCK_HELD_BY: u64 = 0;
 
-const LOCK: live.Kind = .{
+const LOCK := live.Kind.{
     name = "lock",
     numbers = .{
         .{ name = "waiting" },
@@ -354,7 +354,7 @@ const SEMAPHORE_COUNT: u64 = 0;
 const SEMAPHORE_WAITING: u64 = 1;
 const SEMAPHORE_WAITED: u64 = 2;
 
-const SEMAPHORE: live.Kind = .{
+const SEMAPHORE := live.Kind.{
     name = "semaphore",
     numbers = .{ .{ name = "count" }, .{ name = "waiting" }, .{ name = "waited", unit = .nanoseconds } },
 };
@@ -369,7 +369,7 @@ const CHANNEL_RECEIVE_WAITED: u64 = 6;
 
 const CHANNEL_CLOSED: u64 = 1;
 
-const CHANNEL: live.Kind = .{
+const CHANNEL := live.Kind.{
     name = "channel",
     numbers = .{
         .{ name = "queued" },
@@ -863,7 +863,7 @@ const Record.wait_report := fn(record: *Record, waited: u64, is_standstill: b8 =
     if record.is_reporting {
         return false;
     }
-    let mut stack: error.Stack = .{};
+    let mut stack := error.Stack.{};
     stack.count = stack_read(stack.frames[..]);
     let waits := record.waits_text(context.temporary).or("");
     // The logger may wait for a lock of its own, which writes over what this wait has put down.
@@ -1207,7 +1207,7 @@ pub const Group := struct {
 /// allocated then belongs to the caller's `context.allocator`, R-235. A body that may fail while workers wait on a
 /// channel closes it in a `defer(.error)`, or they wait for good.
 pub const group := fn($body: fn(workers: *mut Group) -> Result(void, error.Error)) -> Result(void, error.Error) {
-    let mut workers: Group = .{};
+    let mut workers := Group.{};
     let result := body(&mut workers);
     @trace("thread.group.join") {
         while let .some(worker) := workers.last limit none {
@@ -1476,7 +1476,7 @@ const Lock.wait := fn(lock: *Lock, record: *Record, site: meta.Location) {
     meta.check(lock.word.load(.relaxed) != DESTROYED, .memory, "a lock was used after its destroy");
     lock.list();
     let since := record.wait_begin(.lock, lock.listed(), site);
-    let mut entry: Waiting = .{ record, site, since };
+    let mut entry := Waiting.{ record, site, since };
     lock.enter_queue(&mut entry);
 
     let is_simulated := book().is_simulated;
@@ -1996,7 +1996,7 @@ const Semaphore.take_waiting := fn(semaphore: Semaphore, timeout: ?u64, site: me
     let record := current();
     let listed := state.listed;
     let since := record.wait_begin(.semaphore, listed, site, timeout is .none);
-    let mut patience: Patience = .{ record, since };
+    let mut patience := Patience.{ record, since };
     state.word.add(ONE_WAITING, .sequential);
     listed.add(SEMAPHORE_WAITING);
     let mut is_taken := false;
@@ -2100,7 +2100,7 @@ pub const turn_wait := fn(word: *atomic.Atomic(u32), seen: u32, report_after: u6
         _ = record.wait_end(since);
         record.show(outer);
     }
-    let mut patience: Patience = .{ record, since };
+    let mut patience := Patience.{ record, since };
     let mut is_reported := false;
     while word.load(.acquire) == seen limit none {
         let mut left := patience.look();
@@ -2336,7 +2336,7 @@ const change_wait := fn(
 ) -> u64 {
     let record := current();
     let since := record.wait_begin(wait, target, site);
-    let mut patience: Patience = .{ record, since };
+    let mut patience := Patience.{ record, since };
     @trace("thread.channel.wait") {
         while changed.load(.acquire) == seen limit none {
             context.threads.wait(changed, seen, patience.look());

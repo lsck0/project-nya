@@ -226,7 +226,7 @@ limit depth CALLS_MAX
         let mut container := reader.list_open(true, type_words(T))!;
         unroll for (index, part) in PARTS |> iter.enumerate() {
             element_expect(reader, &mut container, PARTS.count, index)!;
-            let step: Step = .{ above = input.path, index = .some(index), offset = reader.value_offset() };
+            let step := Step.{ above = input.path, index = .some(index), offset = reader.value_offset() };
             if let .some(value) := child_read(part.type, reader, .some(&step), part_secrecy(part))! {
                 meta.field_set(&mut out, part, value);
             } else {
@@ -243,7 +243,7 @@ limit depth CALLS_MAX
         let mut container := reader.list_open(false, type_words(T))!;
         for index in 0 .. COUNT {
             element_expect(reader, &mut container, COUNT, index)!;
-            let step: Step = .{ above = input.path, index = .some(index), offset = reader.value_offset() };
+            let step := Step.{ above = input.path, index = .some(index), offset = reader.value_offset() };
             if let .some(value) := child_read(E, reader, .some(&step), secrecy_of(E))! {
                 out[index] = value;
             } else {
@@ -292,7 +292,7 @@ const flags_read := fn(T: type, reader: *mut $R) -> Result(?T, Stopped)
 limit depth CALLS_MAX
 {
     let input := &mut reader.input;
-    let mut values: T = .{};
+    let mut values := T.{};
     let mut container := reader.list_open(false, type_words(T))!;
     while reader.element_next(&mut container)! limit none {
         let mark := input.mark();
@@ -322,7 +322,7 @@ limit depth CALLS_MAX
     let mut index: u64 = 0;
     while reader.element_next(&mut container)! limit none {
         let mark := input.mark();
-        let step: Step = .{ above = input.path, index = .some(index), offset = reader.value_offset() };
+        let step := Step.{ above = input.path, index = .some(index), offset = reader.value_offset() };
         switch child_read(E, reader, .some(&step), secrecy_of(E)) {
             case .value(.some(item)): {
                 _ = items.push(item)!;
@@ -363,7 +363,7 @@ pub const list_make := fn(T: type, items: list.DynamicArray($E), input: *mut Inp
     } else if meta.generic(T) == list.DynamicArray {
         return .value(items);
     } else {
-        let mut made: T = .{};
+        let mut made := T.{};
         if made.append(items.items) is .error(_) {
             let expected := f"at most {meta.argument_values(T)[0]} elements";
             return .error(input.stop_value(expected, f"{items.items.count}"));
@@ -412,8 +412,8 @@ limit depth CALLS_MAX
     const PARTS := meta.fields(parts_of(T));
     let mut parts := meta.unwritten(parts_of(T));
     let mut is_whole := true;
-    let mut filled: b8[FIELDS.count] = .{};
-    let mut unknown: Names = .{};
+    let mut filled := b8[FIELDS.count].{};
+    let mut unknown := Names.{};
     let mut hint: u64 = 0;
     let mut container := reader.record_open(type_words(T))!;
     while let .some(member) := reader.member_next(&mut container)! limit none {
@@ -426,7 +426,7 @@ limit depth CALLS_MAX
         }
         filled[index] = true;
         hint = index + 1;
-        let step: Step = .{ above, name = member.name, offset = reader.value_offset() };
+        let step := Step.{ above, name = member.name, offset = reader.value_offset() };
         unroll for (field_index, field) in FIELDS |> iter.enumerate() {
             if index == field_index {
                 const SECRECY := part_secrecy(field);
@@ -516,7 +516,7 @@ const unknown_read := fn(T: type, reader: *mut $R, member: Found, is_new: b8) ->
             input.refuse(failure)!;
         }
     }
-    let step: Step = .{
+    let step := Step.{
         above = input.path,
         name = if input.is_spilled { REDACTED } else { member.name },
         offset = member.offset,
@@ -572,7 +572,7 @@ limit depth CALLS_MAX
             if variant.type == void {
                 return .value(.some(meta.variant_make(U, variant, .{})));
             } else {
-                let step: Step = .{ above = input.path, name = variant.name, offset = reader.value_offset() };
+                let step := Step.{ above = input.path, name = variant.name, offset = reader.value_offset() };
                 let held := child_read(variant.type, reader, .some(&step), part_secrecy(variant))!;
                 reader.payload_close()!;
                 let .some(payload) := held else {
@@ -601,8 +601,8 @@ limit depth CALLS_MAX
             let mark := input.mark();
             // As `failure_member` has it.
             let name := if input.is_spilled { REDACTED } else { member.name };
-            let named: Step = .{ above, name, offset = member.offset };
-            let step: Step = .{ above, name, offset = reader.value_offset() };
+            let named := Step.{ above, name, offset = member.offset };
+            let step := Step.{ above, name, offset = reader.value_offset() };
             let stopped := switch key_step_read(K, input, member.name, &named) {
                 case .value(key): {
                     switch child_read(V, reader, .some(&step), secrecy_of(V)) {
@@ -867,7 +867,7 @@ limit depth CALLS_MAX
     } else if SHAPE == .structure {
         let mut container := writer.record_open()!;
         unroll for field in meta.fields(T) {
-            let step: Step = .{ above, name = field.name };
+            let step := Step.{ above, name = field.name };
             writer.member_begin(&mut container, field.name)!;
             let held: stored(field.type) = meta.field_get(*value, field);
             child_write(writer, &held, .some(&step), part_secrecy(field))!;
@@ -876,7 +876,7 @@ limit depth CALLS_MAX
     } else if SHAPE == .tuple {
         let mut container := writer.list_open(.tuple)!;
         unroll for (index, part) in meta.fields(T) |> iter.enumerate() {
-            let step: Step = .{ above, index = .some(index) };
+            let step := Step.{ above, index = .some(index) };
             writer.element_begin(&mut container)!;
             let held: stored(part.type) = meta.field_get(*value, part);
             child_write(writer, &held, .some(&step), part_secrecy(part))!;
@@ -886,7 +886,7 @@ limit depth CALLS_MAX
         const E := stored(element_of(T));
         let mut container := writer.list_open(list_style(E))!;
         for index in 0 .. array_count(T) {
-            let step: Step = .{ above, index = .some(index) };
+            let step := Step.{ above, index = .some(index) };
             writer.element_begin(&mut container)!;
             if E == element_of(T) {
                 // Written where it stands. Only a `b1` is widened, which no pointer reaches.
@@ -901,7 +901,7 @@ limit depth CALLS_MAX
         const E := element_of(T);
         let mut container := writer.list_open(list_style(E))!;
         for (index, held) in list_items(value) |> iter.enumerate() {
-            let step: Step = .{ above, index = .some(index) };
+            let step := Step.{ above, index = .some(index) };
             writer.element_begin(&mut container)!;
             child_write(writer, held, .some(&step), secrecy_of(E))!;
         }
@@ -913,7 +913,7 @@ limit depth CALLS_MAX
         let sorted := entries_sorted(value, E, void, input, false)!;
         let sorted_end := context.temporary.scope_begin();
         for (index, entry) in sorted |> iter.enumerate() {
-            let step: Step = .{ above, index = .some(index) };
+            let step := Step.{ above, index = .some(index) };
             writer.element_begin(&mut container)!;
             child_write(writer, entry.1, .some(&step), secrecy_of(E))!;
         }
@@ -928,7 +928,7 @@ limit depth CALLS_MAX
             let sorted := entries_sorted(value, K, V, input, true)!;
             let sorted_end := context.temporary.scope_begin();
             for entry in sorted {
-                let step: Step = .{ above, name = entry.0 };
+                let step := Step.{ above, name = entry.0 };
                 writer.member_begin(&mut container, entry.0)!;
                 child_write(writer, entry.2, .some(&step), secrecy_of(V))!;
             }
@@ -940,7 +940,7 @@ limit depth CALLS_MAX
             let sorted := entries_sorted(value, K, V, input, false)!;
             let sorted_end := context.temporary.scope_begin();
             for (index, entry) in sorted |> iter.enumerate() {
-                let step: Step = .{ above, index = .some(index) };
+                let step := Step.{ above, index = .some(index) };
                 writer.element_begin(&mut container)!;
                 let pair := (*entry.1, *entry.2);
                 child_write(writer, &pair, .some(&step), secrecy_of((K, V)))!;
@@ -953,7 +953,7 @@ limit depth CALLS_MAX
         unroll for variant in meta.variants(T) {
             if variant.type != void {
                 if let .some(payload) := meta.variant_get(value, variant) {
-                    let step: Step = .{ above, name };
+                    let step := Step.{ above, name };
                     writer.variant_open(name)!;
                     child_write(writer, payload, .some(&step), part_secrecy(variant))!;
                     writer.variant_close()!;

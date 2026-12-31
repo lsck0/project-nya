@@ -726,6 +726,8 @@ tests = [
     { test = "tests/frontend/check.rs::r102_literal_without_expected_type_is_an_error_with_a_fix", phase = "P3", passed = true },
     { test = "tests/frontend/check.rs::r102_format_writes_the_placed_literal_and_the_short_field_form", phase = "P3" },
     { test = "tests/frontend/check.rs::r102_literal_given_to_a_generic_is_one_structural_type_never_nominal", phase = "P5" },
+    { test = "tests/frontend/format.rs::r102_format_moves_a_declared_type_before_its_literal_unless_it_cannot_stand_there", phase = "P1a", passed = true },
+    { test = "tests/frontend/format.rs::r102_format_shortens_a_repeated_name_only_where_it_builds", phase = "P1a", passed = true },
     { test = "tests/properties.rs::r102_a_literal_means_the_same_with_its_type_before_it", phase = "P1a", passed = true },
     { test = "tests/frontend/check.rs::r102_a_constant_has_the_type_before_its_literal_without_its_value", phase = "P1a" },
 ]

@@ -626,7 +626,7 @@ const FILE: u64 = 4;
 const LOAD_TIME: u64 = 5;
 const EARLY: u64 = 6;
 
-const ASSET: live.Kind = .{
+const ASSET := live.Kind.{
     name = "asset",
     numbers = .{
         .{ name = "memory", unit = .bytes },
@@ -645,7 +645,7 @@ const STORE_LOADING: u64 = 3;
 const STORE_WAITING: u64 = 4;
 const STORE_EVICTED: u64 = 5;
 
-const STORE: live.Kind = .{
+const STORE := live.Kind.{
     name = "assets",
     numbers = .{
         .{ name = "memory", unit = .bytes, bound = .evicts },
@@ -913,7 +913,7 @@ requires options.settings.from == SETTINGS.from
     if let .some(device) := options.device {
         shared.has_blocks = blocks_supported(device);
     }
-    let mut assets: Assets = .{
+    let mut assets := Assets.{
         memory,
         device = options.device,
         settings,
@@ -1467,7 +1467,7 @@ const Assets.load_now := fn(assets: *mut Assets, index: u32) {
     _ = assets.running.pop();
     let entry := assets.entries[index];
     entry_load(entry, assets.shared);
-    let mut uploads: Uploads = .{ device = assets.device, memory = assets.memory };
+    let mut uploads := Uploads.{ device = assets.device, memory = assets.memory };
     assets.entry_finish(entry, &mut uploads);
     if not uploads.submit() {
         assets.entry_uploads_lost(entry);
@@ -1545,9 +1545,9 @@ const too_large := fn(memory: *mut arena.Arena, size_bytes: u64) -> Failure {
 };
 
 const task_load := fn(entry: *Entry, task: *mut Task, shared: *Shared) -> Result(*mut u8, Failure) {
-    let mut content: Slice(*u8) = .{};
+    let mut content := Slice(*u8).{};
     let mut facts: ?*u8 = .none;
-    let mut others: Slice(*File) = .{};
+    let mut others := Slice(*File).{};
     if entry.place == .embedded {
         let constant := entry_named(entry);
         content = constant.source.bytes;
@@ -1575,7 +1575,7 @@ const task_load := fn(entry: *Entry, task: *mut Task, shared: *Shared) -> Result
         content = file.read_all(whole, &mut task.staging)!;
     }
     task.size_bytes = content.count;
-    let mut loading: Loading = .{
+    let mut loading := Loading.{
         path = entry.path,
         bytes = content,
         is_static = entry.place == .embedded,
@@ -1724,7 +1724,7 @@ const beside_packed := fn(loading: *mut Loading, path: String) -> Result(Slice(*
 /// holds up those behind it, so which assets are ready first depends on nothing but that order.
 const Assets.loads_finish := fn(assets: *mut Assets) -> b8 {
     let mut finished: u64 = 0;
-    let mut uploads: Uploads = .{ device = assets.device, memory = assets.memory };
+    let mut uploads := Uploads.{ device = assets.device, memory = assets.memory };
     for index in assets.running {
         let entry := assets.entries[*index];
         let .some(task) := &entry.task else {
@@ -2052,7 +2052,7 @@ const Assets.is_unused := fn(assets: *Assets, entry: *Entry) -> b8 {
 };
 
 const Assets.totals_read := fn(assets: *Assets) -> Totals {
-    let mut totals: Totals = .{
+    let mut totals := Totals.{
         evicted = assets.totals.evicted,
         generation = assets.totals.generation,
         is_over_budget = assets.totals.is_over_budget,

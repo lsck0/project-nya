@@ -416,7 +416,7 @@ pub const Form.shown := fn(command: *Form, words: Slice(*String)) -> String {
             let at := usage.argument.or(0);
             read_count = if usage.kind == .unknown { at } else { at + 1 };
         }
-        let mut parts: String[] = .{};
+        let mut parts := String[].{};
         push(&mut parts, command.name);
         for index in 0 .. words.count {
             push(&mut parts, if index < read_count { argument_shown(&reading, index) } else { REDACTED });
@@ -426,7 +426,7 @@ pub const Form.shown := fn(command: *Form, words: Slice(*String)) -> String {
 };
 
 const Form.line_start := fn(command: *Form) -> Line {
-    let mut line: Line = .{ program = command.name, path = command.name, is_form = true };
+    let mut line := Line.{ program = command.name, path = command.name, is_form = true };
     push(&mut line.nodes, &command.node);
     return line;
 };
@@ -554,14 +554,14 @@ const Role := enum {
     command;
 };
 
-const HELP: Parameter = .{
+const HELP := Parameter.{
     name = "help",
     aliases = .{ "h" },
     documentation = "Print this help and exit, `-h` in short.",
     kind = .bare,
 };
-const VERSION: Parameter = .{ name = "version", documentation = "Print the version and exit.", kind = .bare };
-const COMPLETIONS: Parameter = .{
+const VERSION := Parameter.{ name = "version", documentation = "Print the version and exit.", kind = .bare };
+const COMPLETIONS := Parameter.{
     name = "completions",
     documentation = "Print a shell's completion script and exit.",
     expected = "bash|zsh|nushell",
@@ -629,7 +629,7 @@ const commands_describe := fn(U: type) -> Slice(*Node) {
     let mut commands := list.DynamicArray(Node).create(meta.arena());
     unroll for variant in meta.variants(U) {
         let tag := meta.tag_find(variant, Command).or(.{});
-        let head: Node = .{
+        let head := Node.{
             name = name_pick(tag.name, variant.name),
             aliases = tag.aliases,
             documentation = meta.documentation(variant),
@@ -1113,7 +1113,7 @@ const reading_make := fn(line: Line, words: Slice(*String)) -> Reading {
 
 const line_start := fn(root: *Node) -> Line {
     let program := name_pick(root.program.name, program_name(context.environment.program));
-    let mut line: Line = .{ program, path = program };
+    let mut line := Line.{ program, path = program };
     push(&mut line.nodes, root);
     return line;
 };
@@ -1237,7 +1237,7 @@ const line_scan := fn(reading: *mut Reading) -> Result(void, union { usage: Usag
                 if parameter.kind == .boolean and *taken[0] != "true" and *taken[0] != "false" {
                     return .error(.usage(value_missing(reading, parameter, at)));
                 }
-                let use: Assignment = .{ parameter, words = taken, argument = .some(index), ignored = flag.ignored };
+                let use := Assignment.{ parameter, words = taken, argument = .some(index), ignored = flag.ignored };
                 index = end;
                 if parameter.name == COMPLETIONS.name and not reading.line.is_form {
                     let shell := use_read(Shell, reading, &use)!;
@@ -1446,7 +1446,7 @@ const alternatives_check := fn(
     node: *Node,
     first: *Parameter,
 ) -> Result(void, union { usage: Usage; }) {
-    let mut members: String[] = .{};
+    let mut members := String[].{};
     let mut used: ?*Parameter = .none;
     for member in node.parameters {
         if member.alternative_of != first.alternative_of {
@@ -1474,7 +1474,7 @@ const alternatives_check := fn(
 
 const command_find := fn(reading: *Reading, at: u64) -> Result(*Node, union { usage: Usage; }) {
     let word: String = *reading.words[at];
-    let mut names: String[] = .{};
+    let mut names := String[].{};
     let mut external: ?*Node = .none;
     for command in reading.line.node().commands {
         if command.external {
@@ -1512,7 +1512,7 @@ const flag_find := fn(reading: *Reading, at: u64, name: String) -> Result(*Param
     if let .some(parameter) := flag_named(&reading.line, name) {
         return .value(parameter);
     }
-    let mut names: String[] = .{};
+    let mut names := String[].{};
     for flag in flags_reached(&reading.line) {
         let parameter: *Parameter = *flag;
         if not parameter.hidden {
@@ -1562,7 +1562,7 @@ const is_named := fn(parameter: *Parameter, name: String) -> b8 {
 };
 
 const flags_reached := fn(line: *Line) -> Slice(**Parameter) {
-    let mut flags: (*Parameter)[] = .{};
+    let mut flags := (*Parameter)[].{};
     for node in line.nodes.items |> iter.reverse() {
         for parameter in node.parameters {
             if parameter.place == .flag {
@@ -1589,7 +1589,7 @@ requires T: Structure and T != Slice(*String)
     // No `T` stands before every field is read, since one that breaks its `requires` would trap.
     const PARTS := convert.Parts(T);
     let mut parts := meta.unwritten(PARTS);
-    let mut written: Value[] = .{};
+    let mut written := Value[].{};
     unroll for (index, field) in meta.fields(T) |> iter.enumerate() {
         const PART := meta.fields(PARTS)[index];
         const INNER := inner_type(field.type);
@@ -1700,7 +1700,7 @@ const value_describe := fn(reading: *Reading, depth: u64, name: String, role: Ro
         };
     }
 
-    let mut value: Value = .{ flag = f"-{name}", written = "", source = .default };
+    let mut value := Value.{ flag = f"-{name}", written = "", source = .default };
     for parameter in reading.line.nodes.items[depth].parameters {
         if role != .flatten and parameter.name == name {
             value.flag = parameter_label(parameter);
@@ -1709,7 +1709,7 @@ const value_describe := fn(reading: *Reading, depth: u64, name: String, role: Ro
         }
     }
     // The next use of each parameter that is part of the field, so that their words come out in the line's order.
-    let mut cursors: u64[] = .{};
+    let mut cursors := u64[].{};
     for used in reading.given.items {
         let is_part := switch role {
             case .flatten: { contains(used.parameter.bundles, name) };
@@ -1720,7 +1720,7 @@ const value_describe := fn(reading: *Reading, depth: u64, name: String, role: Ro
             push(&mut cursors, used.first);
         }
     }
-    let mut words: String[] = .{};
+    let mut words := String[].{};
     loop limit none {
         let .some(use) := use_earliest(reading, &mut cursors) else {
             break;
@@ -1777,7 +1777,7 @@ const field_read := fn(
 ) -> Result(void, union { usage: Usage; })
 requires role == .value
 {
-    let mut elements: E[] = .{};
+    let mut elements := E[].{};
     for use in uses_of(reading, name) {
         let value := use_read(E, reading, use)!;
         if not use.ignored {
@@ -1959,7 +1959,7 @@ requires F: Parseable and F != String and is_plain(F)
 // The line as text, for errors, the log and the crash report.
 
 const command_line_make := fn(reading: *Reading) -> String {
-    let mut parts: String[] = .{};
+    let mut parts := String[].{};
     for use in reading.assignments.items {
         if use.argument is .none {
             let value := if use.parameter.secret { REDACTED } else { word_shown(joined(use.words, " ")) };
@@ -2024,7 +2024,7 @@ const has_control := fn(word: String) -> b8 {
 /// The line up to the argument at fault, which carets underline. What follows was not read yet, so it may hold a
 /// secret and stays out.
 const line_pointed := fn(reading: *Reading, at: u64) -> String {
-    let mut shown: String[] = .{};
+    let mut shown := String[].{};
     push(&mut shown, reading.line.program);
     for index in 0 .. at {
         push(&mut shown, argument_shown(reading, index));
@@ -2135,7 +2135,7 @@ const usage_line := fn(line: *Line) -> String {
         if parameter.alternative_of.count > 0 {
             if parameter.alternative_of != group {
                 group = parameter.alternative_of;
-                let mut members: String[] = .{};
+                let mut members := String[].{};
                 for member in node.parameters {
                     if member.alternative_of == group and not member.hidden {
                         push(&mut members, parameter_text(member));
@@ -2162,7 +2162,7 @@ const usage_line := fn(line: *Line) -> String {
 /// A parameter as a line writes it, `-count <u32>`, `+verbose`, `<path>`.
 const parameter_text := fn(parameter: *Parameter) -> String {
     if parameter.place != .flag {
-        let mut names: String[] = .{};
+        let mut names := String[].{};
         for _ in 0 .. parameter.count {
             push(&mut names, f"<{parameter.name}>");
         }
@@ -2275,7 +2275,7 @@ const documentation_text := fn(documentation: String, length: HelpLength) -> Str
 };
 
 const help_rows := fn(line: *Line, length: HelpLength) -> Slice(*HelpRow) {
-    let mut rows: HelpRow[] = .{};
+    let mut rows := HelpRow[].{};
     let node := line.node();
     for command in node.commands {
         if not command.hidden and not command.external {
@@ -2327,7 +2327,7 @@ const parameter_row := fn(line: *Line, parameter: *Parameter, section: String, l
 
 /// `name`, where there is one, and each alias, behind `sign`.
 const names_all := fn(sign: String, name: String, aliases: Slice(*String)) -> Slice(*String) {
-    let mut names: String[] = .{};
+    let mut names := String[].{};
     if name.count > 0 {
         push(&mut names, f"{sign}{name}");
     }
@@ -2339,7 +2339,7 @@ const names_all := fn(sign: String, name: String, aliases: Slice(*String)) -> Sl
 
 /// Every section once, in the order the rows first name them.
 const sections_find := fn(rows: Slice(*HelpRow)) -> Slice(*String) {
-    let mut sections: String[] = .{};
+    let mut sections := String[].{};
     for row in rows {
         if not contains(sections.items, row.section) {
             push(&mut sections, row.section);
@@ -2397,7 +2397,7 @@ limit depth 64
 };
 
 const line_below := fn(line: *Line, command: *Node) -> Line {
-    let mut below: Line = .{ program = line.program, path = f"{line.path} {command.name}", is_form = line.is_form };
+    let mut below := Line.{ program = line.program, path = f"{line.path} {command.name}", is_form = line.is_form };
     for node in line.nodes.items {
         push(&mut below.nodes, *node);
     }
@@ -2439,7 +2439,7 @@ const CompletionPlace := struct {
 };
 
 /// `NAME` stands for the program's name, made an identifier.
-const WALK_LINES: String[_] = .{
+const WALK_LINES := String[_].{
     "_NAME_walk() {",
     "    local word node='/' flag='' left=0",
     "    for word in \"$@\"; do",
@@ -2460,7 +2460,7 @@ const WALK_LINES: String[_] = .{
     "",
 };
 
-const BASH_LINES: String[_] = .{
+const BASH_LINES := String[_].{
     "_NAME() {",
     "    local -a reply",
     "    local hint pattern count word=\"${COMP_WORDS[COMP_CWORD]}\"",
@@ -2486,7 +2486,7 @@ const BASH_LINES: String[_] = .{
     "",
 };
 
-const ZSH_LINES: String[_] = .{
+const ZSH_LINES := String[_].{
     "_NAME() {",
     "    local -a reply",
     "    local hint pattern count",
@@ -2505,7 +2505,7 @@ const ZSH_LINES: String[_] = .{
     "",
 };
 
-const NUSHELL_LINES: String[_] = .{
+const NUSHELL_LINES := String[_].{
     "    let words = ($context | split row --regex '\\s+')",
     "    mut node = '/'",
     "    mut flag = ''",
@@ -2535,8 +2535,8 @@ const NUSHELL_LINES: String[_] = .{
 };
 
 const completions_text := fn(line: *Line, shell: Shell) -> String {
-    let mut places: CompletionPlace[] = .{};
-    let mut root: Line = .{ program = line.program, path = line.program };
+    let mut places := CompletionPlace[].{};
+    let mut root := Line.{ program = line.program, path = line.program };
     push(&mut root.nodes, *line.nodes.items[0]);
     places_collect(&mut places, &root, "/");
     let mut out := text.Buffer.create(context.temporary);
@@ -2573,7 +2573,7 @@ const completions_text := fn(line: *Line, shell: Shell) -> String {
             append(&mut out, "    }\n");
             template_append(&mut out, NUSHELL_LINES[..], name);
             // nushell matches a command as typed, so the program is declared with and without its directory.
-            let prefixes: String[_] = .{ "", "./" };
+            let prefixes := String[_].{ "", "./" };
             for prefix in prefixes {
                 let command := quoted(f"{prefix}{line.program}", .nushell);
                 append(&mut out, f"export extern {command} [...words: string@{completer}]\n");
@@ -2588,7 +2588,7 @@ const places_collect := fn(places: *mut CompletionPlace[], line: *Line, path: St
 limit depth 64
 {
     let node := line.node();
-    let mut words: String[] = .{};
+    let mut words := String[].{};
     let mut hint: Hint = .nothing;
     for command in node.commands {
         if command.external {
@@ -2613,7 +2613,7 @@ limit depth 64
     for flag in flags_reached(line) {
         let parameter: *Parameter = *flag;
         let has_plus := parameter.kind == .boolean or parameter.kind == .counter or parameter.plus is .some(_);
-        let mut answers: String[] = .{};
+        let mut answers := String[].{};
         if parameter.kind == .boolean {
             push(&mut answers, "true");
             push(&mut answers, "false");
@@ -2662,7 +2662,7 @@ const hint_text := fn(hint: Hint, quoting: Quoting) -> (String, String) {
 };
 
 const words_quoted := fn(words: Slice(*String), quoting: Quoting) -> String {
-    let mut written: String[] = .{};
+    let mut written := String[].{};
     for word in words {
         push(&mut written, quoted(*word, quoting));
     }

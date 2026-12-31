@@ -38,7 +38,7 @@ const CHECKED: u64 = 1;
 const WRONG: u64 = 2;
 const STORED: u64 = 3;
 const BUSY: u64 = 4;
-const KEEPER: live.Kind = .{
+const KEEPER := live.Kind.{
     name = "password keeper",
     numbers = .{
         .{ name = "running", bound = .refuses },

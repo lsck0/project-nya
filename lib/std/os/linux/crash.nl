@@ -277,7 +277,7 @@ const handle := fn(number: s32, handler: Handler) -> Result(void, code.Refused) 
 };
 
 const registers_read := fn(machine: *mut u8) -> crashes.Registers {
-    let mut registers: crashes.Registers = .{};
+    let mut registers := crashes.Registers.{};
     let start := meta.address(machine) + REGISTERS_OFFSET;
     for index in 0 .. REGISTER_NAMES.count {
         registers.values[index] = *raw.typed(u64, raw.at(start + index * 8));
@@ -331,7 +331,7 @@ pub const threads_stop := fn(arrived: *atomic.Atomic(u64)) -> u64 {
     defer linux_file.close(directory);
     // The calling thread may have arrived already.
     let before := arrived.load(.acquire);
-    let mut entries: u8[4096] = .{};
+    let mut entries := u8[4096].{};
     let mut asked: u64 = 0;
     loop limit none {
         let got := directory_read(CALL_DIRECTORY_READ, directory, &mut entries[0], entries.count);
@@ -392,7 +392,7 @@ pub const watchdog_set := fn(seconds: u32) {
         if handle(ALARM, alarm_entry) is .error(_) {
             action_set(ALARM, DEFAULT_ACTION);
         }
-        let mut only: SignalSet = .{};
+        let mut only := SignalSet.{};
         only.words[0] = ALARM_BIT;
         pthread_sigmask(UNBLOCK, &only, .none);
     }

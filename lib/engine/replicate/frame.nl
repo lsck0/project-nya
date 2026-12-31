@@ -314,7 +314,7 @@ const owner_read := fn(row: world.Row(*world.World($E))) -> u32 {
 const team_read := fn(row: world.Row(*world.World($E))) -> s64 {
     unroll for field in meta.fields(E) {
         if meta.tag_find(field, Team) is .some(_) {
-            let mut lane: s64[1] = .{};
+            let mut lane := s64[1].{};
             lanes.write(lane[..], row.at(field), 0.0);
             return lane[0];
         }
@@ -368,7 +368,7 @@ const MASK_SHIFT: u32 = 2;
 pub const write := fn(E: type, out: *mut wire.Writer, from: ?Seen, to: Seen, account: *mut Account) {
     const COLUMNS := columns_of(E);
     const LANES := lanes_of(E);
-    const MASKS: u64[3] = .{ mask_of(E, .other), mask_of(E, .ally), mask_of(E, .owner) };
+    const MASKS := u64[3].{ mask_of(E, .other), mask_of(E, .ally), mask_of(E, .owner) };
     if let .some(old) := from {
         let mut last: u64 = 0;
         // Both frames are in the order of their slots, so one merge finds each old slot's row in the new frame.
@@ -396,7 +396,7 @@ pub const write := fn(E: type, out: *mut wire.Writer, from: ?Seen, to: Seen, acc
             continue;
         };
         let slot := to.frame.slots[row];
-        let mut old_lanes: Slice(*s64) = .{};
+        let mut old_lanes := Slice(*s64).{};
         let mut old_relation: ?Relation = .none;
         if let .some(old) := from {
             while old_row < old.frame.count and old.frame.slots[old_row] < slot limit iterations old.frame.count {
@@ -472,10 +472,10 @@ pub const read := fn(
 ) -> b8 {
     const COLUMNS := columns_of(E);
     const LANES := lanes_of(E);
-    const MASKS: u64[3] = .{ mask_of(E, .other), mask_of(E, .ally), mask_of(E, .owner) };
+    const MASKS := u64[3].{ mask_of(E, .other), mask_of(E, .ally), mask_of(E, .owner) };
     into.count = 0;
     // The slots that left stand first, and are walked again beside the entries.
-    let mut removed: wire.Reader = .{ bytes = reader.bytes, position = reader.position };
+    let mut removed := wire.Reader.{ bytes = reader.bytes, position = reader.position };
     let mut last: u64 = 0;
     loop limit iterations slots_max + 1 {
         let gap := reader.bounded(slots_max - last);
@@ -536,7 +536,7 @@ pub const read := fn(
         into.count += 1;
         into.slots[row] = convert.exact(u32, slot);
         let now := into.lanes[row * LANES .. (row + 1) * LANES];
-        let mut old_lanes: Slice(*s64) = .{};
+        let mut old_lanes := Slice(*s64).{};
         let mut known: u64 = 0;
         if is_new {
             into.generations[row] = convert.truncate(u32, reader.bounded(u64.(u32.maximum)));
@@ -601,7 +601,7 @@ pub const row_apply := fn(
     which: enum u8 { all; blended; other; },
 ) {
     const LANES := lanes_of(E);
-    const MASKS: u64[3] = .{ mask_of(E, .other), mask_of(E, .ally), mask_of(E, .owner) };
+    const MASKS := u64[3].{ mask_of(E, .other), mask_of(E, .ally), mask_of(E, .owner) };
     let mask := MASKS[seen.marks[row] - 1];
     let values := seen.frame.lanes[row * LANES .. (row + 1) * LANES];
     unroll for (index, column) in columns_of(E) |> iter.enumerate() {
@@ -626,7 +626,7 @@ pub const row_blend := fn(
     into: world.Row(*mut world.World($E)),
 ) {
     const LANES := lanes_of(E);
-    const MASKS: u64[3] = .{ mask_of(E, .other), mask_of(E, .ally), mask_of(E, .owner) };
+    const MASKS := u64[3].{ mask_of(E, .other), mask_of(E, .ally), mask_of(E, .owner) };
     let mask := MASKS[from.marks[from_row] - 1] & MASKS[to.marks[to_row] - 1];
     unroll for (index, column) in columns_of(E) |> iter.enumerate() {
         if column.sent.is_blended and (mask & (1 << index)) != 0 {
@@ -646,10 +646,10 @@ pub const row_blend := fn(
 /// step off, since the host sent it rounded.
 pub const row_difference := fn(seen: *Seen, row: u64, entity: *$E) -> ?u64 {
     const LANES := lanes_of(E);
-    const MASKS: u64[3] = .{ mask_of(E, .other), mask_of(E, .ally), mask_of(E, .owner) };
+    const MASKS := u64[3].{ mask_of(E, .other), mask_of(E, .ally), mask_of(E, .owner) };
     let mask := MASKS[seen.marks[row] - 1];
     let values := seen.frame.lanes[row * LANES .. (row + 1) * LANES];
-    let mut mine: s64[LANES] = .{};
+    let mut mine := s64[LANES].{};
     unroll for (index, column) in columns_of(E) |> iter.enumerate() {
         if (mask & (1 << index)) != 0 {
             let range := column.start .. column.start + column.count;

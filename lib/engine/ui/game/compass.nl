@@ -39,7 +39,7 @@ const MARKS_MAX: u64 = MARKERS_MAX + CARDINALS;
 const CELL_SHARE: f32 = 0.16;
 
 /// From the right and on clockwise, as `Pin.octant` counts.
-const ARROWS: String[OCTANTS] = .{ ">", "v>", "v", "<v", "<", "<^", "^", "^>" };
+const ARROWS := String[OCTANTS].{ ">", "v>", "v", "<v", "<", "<^", "^", "^>" };
 
 /// Where the way from the middle of a rectangle to a target leaves it.
 pub const Pin := struct {
@@ -103,7 +103,7 @@ pub const pin := fn(target: f32x2, safe: Rect) -> Pin
 requires safe.width > 0.0 and safe.height > 0.0 and math.is_finite(target)
 {
     let center := safe.center();
-    let half: f32x2 = .{ safe.width * 0.5, safe.height * 0.5 };
+    let half := f32x2.{ safe.width * 0.5, safe.height * 0.5 };
     let offset := target - center;
     let toward: f32x2 = if offset.x == 0.0 and offset.y == 0.0 { .{ 0.0, -1.0 } } else { offset };
 
@@ -113,7 +113,7 @@ requires safe.width > 0.0 and safe.height > 0.0 and math.is_finite(target)
     let crossing := center + toward * math.min(across, down);
 
     // The side that is met is written exactly, so no rounding puts the point beside it.
-    let mut point: f32x2 = .{
+    let mut point := f32x2.{
         math.clamp(crossing.x, safe.x ..= safe.far().x),
         math.clamp(crossing.y, safe.y ..= safe.far().y),
     };
@@ -172,8 +172,8 @@ pub const Interface.compass_indicator := fn(
 
     // As large as it was last pass, so that all of it stands inside. In its first pass it has no size yet.
     let last := interface.panel_last(id, site).or(.{});
-    let half: f32x2 = .{ last.width * 0.5, last.height * 0.5 };
-    let inner: Rect = .{
+    let half := f32x2.{ last.width * 0.5, last.height * 0.5 };
+    let inner := Rect.{
         x = around.x + half.x,
         y = around.y + half.y,
         width = math.max(around.width - last.width, 1.0),
@@ -192,7 +192,7 @@ pub const Interface.compass_indicator := fn(
     let middle := inner.center();
     let is_right := edge.point.x >= middle.x;
     let is_bottom := edge.point.y >= middle.y;
-    let offset: f32x2 = .{
+    let offset := f32x2.{
         if is_right { room.far().x - edge.point.x - half.x } else { edge.point.x - half.x - room.x },
         if is_bottom { room.far().y - edge.point.y - half.y } else { edge.point.y - half.y - room.y },
     };
@@ -205,7 +205,7 @@ pub const Interface.compass_indicator := fn(
     // Side by side at the left and right edge and stacked at the others, the arrow always on the side that faces out.
     let is_across := edge.octant == 0 or edge.octant == 4;
     let is_arrow_first := if is_across { edge.octant == 4 } else { edge.octant > 4 };
-    let panel: ui.Panel = .{
+    let panel := ui.Panel.{
         anchor,
         offset = offset / interface.scale(),
         direction = if is_across { .row } else { .column },
@@ -238,7 +238,7 @@ pub const Interface.compass := fn(
 )
 requires options.width > 0.0 and options.markers.count <= MARKERS_MAX
 {
-    let mut room: Mark[MARKS_MAX] = .{};
+    let mut room := Mark[MARKS_MAX].{};
     let mut count: u64 = 0;
     for index in 0 .. CARDINALS {
         let bearing := convert.round_nearest(f32, index) * math.tau / convert.exact(f32, CARDINALS);
@@ -264,7 +264,7 @@ requires options.width > 0.0 and options.markers.count <= MARKERS_MAX
     }
     slice.sort_by(marks, fn(left, right) left.place < right.place);
 
-    let panel: ui.Panel = .{
+    let panel := ui.Panel.{
         anchor = options.anchor,
         offset = options.offset,
         width = ui.fixed(options.width),
@@ -317,7 +317,7 @@ const cell_show := fn(interface: *mut Interface($State, $presenter), options: *S
         case .marker(index): {
             let marker := &options.markers[index];
             let label := marker.color.or(style.text.normal);
-            let colors: DetailColors = .{ label, distance = style.text_dim };
+            let colors := DetailColors.{ label, distance = style.text_dim };
             details_show(interface, marker.icon, marker.label, marker.distance, colors);
         };
     }

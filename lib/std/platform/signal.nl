@@ -51,7 +51,7 @@ pub const Set := struct {
     resume: b8 = false;
 };
 
-pub const NOTHING: Set = .{ interrupt = false, terminate = false, hangup = false };
+pub const NOTHING := Set.{ interrupt = false, terminate = false, hangup = false };
 
 pub const Set.from_bits := fn(bits: u32) -> Set {
     return .{
@@ -109,7 +109,7 @@ pub const Set.has := fn(signals: Set, signal: Signal) -> b8 {
 };
 
 /// The numbers of a watch, in the order of `Signal`.
-const WATCH: live.Kind = .{
+const WATCH := live.Kind.{
     name = "signal watch",
     numbers = .{
         .{ name = "interrupts" },

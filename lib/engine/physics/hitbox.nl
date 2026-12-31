@@ -90,7 +90,7 @@ pub const check := fn(rig: Slice(*Hitbox), bones: Bones) -> Result(void, RigErro
         return .error(.too_many(rig.count));
     }
     for (place, box) in rig |> iter.enumerate() {
-        let turned: f32x3 = .{ box.rotation.pitch, box.rotation.yaw, box.rotation.roll };
+        let turned := f32x3.{ box.rotation.pitch, box.rotation.yaw, box.rotation.roll };
         let has_size := switch box.shape {
             case .box(size): { math.is_finite(size) and size.x > 0.0 and size.y > 0.0 and size.z > 0.0 };
             case .capsule(capsule): {
@@ -175,7 +175,7 @@ requires options.scale > 0.0 and math.is_finite(options.scale)
         log.warn("a hitbox rig was refused", .{ reason, site });
         return .error(.rig(reason));
     }
-    let mut made: Hitboxes(Layer) = .{ layers = options.layers, meets = options.meets, scale = options.scale };
+    let mut made := Hitboxes(Layer).{ layers = options.layers, meets = options.meets, scale = options.scale };
     defer(.error) made.destroy(world, site);
     for box in rig {
         let shape: spatial.Shape = switch box.shape {
@@ -293,7 +293,7 @@ requires math.is_finite(seconds) and seconds >= 0.0
 // SEEN WHILE IT RUNS
 
 /// What a character's hitboxes are in `context.live`: `context.live.open(&hitbox.Hitboxes.KIND, "hero's limbs")`.
-pub const Hitboxes.KIND: live.Kind = .{
+pub const Hitboxes.KIND := live.Kind.{
     name = "hitboxes",
     numbers = .{ .{ name = "limbs" }, .{ name = "limbs joined" }, .{ name = "scale, thousandths" } },
     states = .{ "not placed yet", "on the pose", "a ragdoll" },
@@ -354,7 +354,7 @@ requires not boxes.is_ragdoll and math.is_finite(options.velocity)
             continue;
         }
         let bone := boxes.bone_place(world, limb);
-        let mut joint: spatial.JointOptions = .{ kind = .weld, anchor = bone.position };
+        let mut joint := spatial.JointOptions.{ kind = .weld, anchor = bone.position };
         if upper.bone != limb.bone {
             switch limb.joint {
                 case .ball(ball): {
@@ -555,17 +555,13 @@ const Place.read := fn(matrix: f32x4x4) -> ?Place {
     if x == f32x3.{} or y == f32x3.{} or z == f32x3.{} {
         return .none;
     }
-    let turn: f32x3x3 = .{ x, y, z };
+    let turn := f32x3x3.{ x, y, z };
     return .some(.{ position = matrix[3].xyz, rotation = math.Quaternion.from_matrix(turn).normalize() });
 };
 
 /// The place a matrix gives, without its scale.
 const Place.of := fn(matrix: f32x4x4) -> Place {
-    let turn: f32x3x3 = .{
-        math.normalize(matrix[0].xyz),
-        math.normalize(matrix[1].xyz),
-        math.normalize(matrix[2].xyz),
-    };
+    let turn := f32x3x3.{ math.normalize(matrix[0].xyz), math.normalize(matrix[1].xyz), math.normalize(matrix[2].xyz) };
     return .{ position = matrix[3].xyz, rotation = math.Quaternion.from_matrix(turn).normalize() };
 };
 

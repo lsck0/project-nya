@@ -437,7 +437,7 @@ const NOT_INDEXED: u64 = 5;
 const STALE: u64 = 6;
 const BYTES: u64 = 7;
 
-const WORLD: live.Kind = .{
+const WORLD := live.Kind.{
     name = "world",
     numbers = .{
         .{ name = "entities" },
@@ -458,7 +458,7 @@ pub const World.create := fn(
     site: meta.Location = meta.caller(),
 ) -> Result(World($E), arena.OutOfMemory) {
     let capacity := options.capacity;
-    let mut world: World(E) = .{
+    let mut world := World(E).{
         state = State(E).create(memory, capacity, options.cell, options.axes, site)!,
         dead = memory.push_uninitialized(handle.Handle(E), u64.(capacity), site)!,
         stayed = memory.push_uninitialized(Stayed(E), u64.(capacity), site)!,
@@ -511,7 +511,7 @@ pub const World.spawn := fn(
     }
     let mut row := entity;
     row.status = entity.status.without(.dying);
-    let mut notes: Core = .{ position_before = place.position, rotation_before = place.rotation };
+    let mut notes := Core.{ position_before = place.position, rotation_before = place.rotation };
     if slot != NONE {
         notes.generation = state.core.column(.generation)[slot];
         state.free_slot = state.core.column(.free_next)[slot];
@@ -826,7 +826,7 @@ pub const World.matches := fn(world: *World($E), slot: u32, query: *Query(E)) ->
     }
     unroll for flag in meta.fields_named(E, "flags", FlagsOf(E)) {
         let raised := fields.column(flag)[slot];
-        let none: FlagsOf(E) = .{};
+        let none := FlagsOf(E).{};
         if (raised & query.all) != query.all or (raised & query.none) != none {
             return false;
         }
@@ -899,7 +899,7 @@ pub const World.first := fn(world: *World($E), query: Query(E) = .{}) -> ?handle
 // PLACES
 
 const transform_in := fn(entity: *$E) -> math.Transform {
-    let mut place: math.Transform = .{ position = entity.position };
+    let mut place := math.Transform.{ position = entity.position };
     unroll for rotation in meta.fields_named(E, "rotation", math.Quaternion) {
         place.rotation = meta.field_get(*entity, rotation);
     }
@@ -917,7 +917,7 @@ const is_placeable := fn(place: math.Transform) -> b8 {
 };
 
 const State.transform := fn(state: *State($E), slot: u32) -> math.Transform {
-    let mut place: math.Transform = .{ position = state.fields.column(.position)[slot] };
+    let mut place := math.Transform.{ position = state.fields.column(.position)[slot] };
     unroll for rotation in meta.fields_named(E, "rotation", math.Quaternion) {
         place.rotation = state.fields.column(rotation)[slot].normalize();
     }
@@ -1127,7 +1127,7 @@ const now_measured := fn() -> time.Duration {
 };
 
 /// What `step` leaves alone.
-const STILL: StatusSet = .{ .paused, .fixed, .driven };
+const STILL := StatusSet.{ .paused, .fixed, .driven };
 
 const State.velocities_step := fn(state: *mut State($E), seconds: f32) {
     let statuses := state.fields.column(.status);
@@ -1218,7 +1218,7 @@ const State.below_place := fn(state: *mut State($E), root: u32) {
     let mut below := state.below(root);
     // Siblings share their parent, whose place is worked out once for all of them.
     let mut parent_slot := NONE;
-    let mut parent_place: math.Transform = .{};
+    let mut parent_place := math.Transform.{};
     while let .some(slot) := below.next() limit none {
         if .driven in state.fields.column(.status)[slot] {
             continue;
@@ -1985,7 +1985,7 @@ pub const World.scene := fn(world: *World($E), memory: *mut arena.Arena) -> Resu
             hanging_total += 1;
         }
     }
-    let numbering: Numbering(E) = .{ state, numbers };
+    let numbering := Numbering(E).{ state, numbers };
     let entities := memory.push_uninitialized(SceneEntity(E), u64.(count))!;
     let hanging := memory.push_uninitialized(SceneHanging, hanging_total)!;
     let moves := memory.push_uninitialized(SceneMove, u64.(state.moves_count))!;
@@ -2035,8 +2035,8 @@ pub const World.scene := fn(world: *World($E), memory: *mut arena.Arena) -> Resu
 
 const State.before := fn(state: *State($E), slot: u32) -> ?SceneBefore {
     let place := state.transform(slot);
-    let now: SceneBefore = .{ position = place.position, rotation = place.rotation };
-    let before: SceneBefore = .{
+    let now := SceneBefore.{ position = place.position, rotation = place.rotation };
+    let before := SceneBefore.{
         position = state.core.column(.position_before)[slot],
         rotation = state.core.column(.rotation_before)[slot],
     };
@@ -2132,7 +2132,7 @@ pub const World.scene_load := fn(
     let scratch := context.temporary;
     let mark := scratch.scope_begin();
     defer scratch.scope_end(mark);
-    let mut numbers: Numbers(E) = .{
+    let mut numbers := Numbers(E).{
         places = map.Map(u32, u32).create(scratch),
         made = scratch.push_slice(?handle.Handle(E), scene.entities.count)!,
     };
@@ -2147,7 +2147,7 @@ pub const World.scene_load := fn(
     let parents := scratch.push_uninitialized(u32, scene.entities.count)!;
     let seen := scratch.push_slice(u32, scene.entities.count)!;
 
-    let mut loaded: SceneLoaded(E) = .{ removed = world.clear(site), numbers_shared };
+    let mut loaded := SceneLoaded(E).{ removed = world.clear(site), numbers_shared };
     for place in 0 .. numbers.made.count {
         let saved := &scene.entities[place];
         let mut row := saved.entity;
@@ -2165,7 +2165,7 @@ pub const World.scene_load := fn(
     }
     world.state.ticks = scene.ticks;
     // Once all stand, so a handle or a parent may name an entity further on.
-    let loading: Loading(E) = .{ numbers = &mut numbers, dropped = &mut loaded.handles_dropped };
+    let loading := Loading(E).{ numbers = &mut numbers, dropped = &mut loaded.handles_dropped };
     for place in 0 .. numbers.made.count {
         let .some(entity) := numbers.made[place] else {
             continue;

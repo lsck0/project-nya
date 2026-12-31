@@ -250,7 +250,7 @@ pub const Worn.verify_with := fn(
 
 const SLOTS_WORN: u64 = 0;
 /// What `context.live` shows of it, see `show`.
-pub const Worn.KIND: live.Kind = .{ name = "worn", numbers = .{ .{ name = "slots worn", bound = .overwrites } } };
+pub const Worn.KIND := live.Kind.{ name = "worn", numbers = .{ .{ name = "slots worn", bound = .overwrites } } };
 
 /// Writes the count into `object` for `context.live`. Whoever holds the equipment opens the object with `Worn.KIND` and
 /// keeps it beside the equipment, never inside it, calls this on its own thread after the last change of a frame and

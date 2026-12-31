@@ -70,7 +70,7 @@ pub const Row := struct {
     is_done: b8;
 };
 
-const STACK: live.Kind = .{
+const STACK := live.Kind.{
     name = "undo stack",
     numbers = .{
         .{ name = "edits", bound = .overwrites },
@@ -130,7 +130,7 @@ pub const Stack.record := fn(
     let position := (stack.first + dropped_for_bytes + done_kept) % stack.capacity;
     // Slots are made as they are first needed, in order, and used again from then on.
     if position == stack.slots.items.count {
-        let empty: Slot = .{
+        let empty := Slot.{
             bytes = u8[].create(stack.spare.allocator),
             row = .{ number = 0, recorded = .{}, site, bytes = 0, is_done = false },
         };

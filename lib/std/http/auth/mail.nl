@@ -92,7 +92,7 @@ const Short.of := fn($CAPACITY: u64, source: String) -> ?Short(CAPACITY) {
     if source.count > CAPACITY {
         return .none;
     }
-    let mut short: Short(CAPACITY) = .{ count = source.count };
+    let mut short := Short(CAPACITY).{ count = source.count };
     storage.copy(short.bytes[0 .. source.count], source.bytes());
     return .some(short);
 };
@@ -114,7 +114,7 @@ const Queued := struct {
     minutes: s64;
 };
 
-const MAILER: live.Kind = .{
+const MAILER := live.Kind.{
     name = "account mailer",
     numbers = .{
         .{ name = "waiting", unit = .count, bound = .refuses },

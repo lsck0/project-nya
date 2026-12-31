@@ -32,7 +32,7 @@ pub const name := fn(into: Slice(*mut u8)) -> u64 {
             if leaf_read(EXTENDED_LEAF_MAX)[0] < BRAND_LEAF_LAST {
                 return text_write("x86_64".bytes(), into);
             }
-            let mut brand: u8[BRAND_BYTES] = .{};
+            let mut brand := u8[BRAND_BYTES].{};
             for leaf in 0 .. BRAND_LEAF_LAST - BRAND_LEAF_FIRST + 1 {
                 let registers := leaf_read(BRAND_LEAF_FIRST + leaf);
                 for index in u64.(0) .. 16 {

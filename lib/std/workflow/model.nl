@@ -25,7 +25,7 @@ pub const ERROR_BYTES_MAX: u64 = 1024;
 pub const FAILURES_KEPT: u64 = 20;
 
 /// For what waits without an end.
-pub const FAR: time.Instant = .{ count = s64.maximum };
+pub const FAR := time.Instant.{ count = s64.maximum };
 
 /// How far a clock may fall back before what it wrote counts as written in the future. Below it a wait or a lease only
 /// lasts as much longer.
@@ -197,7 +197,7 @@ pub const JobId := orm.Id(JobRow);
 
 /// What a job's way from one state to the next may write. Every writer reads the row in its own immediate transaction,
 /// so no other change comes between.
-pub const JOB_MOVED: Slice(*meta.Field(JobRow)) = .{
+pub const JOB_MOVED := Slice(*meta.Field(JobRow)).{
     .state,
     .run_at,
     .waits_for,
@@ -428,7 +428,7 @@ pub const program_name := fn() -> String {
 
 /// Whether the database itself failed, so that no other row fares better. Any other failure is of one row.
 pub const is_database_lost := fn(failure: *error.Error) -> b8 {
-    const LOST: Slice(*String) = .{
+    const LOST := Slice(*String).{
         "not_found",
         "refused",
         "busy",

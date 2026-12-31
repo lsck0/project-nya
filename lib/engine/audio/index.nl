@@ -208,7 +208,7 @@ const Options.refusal := fn(options: *Options) -> ?Reason {
 };
 
 /// Footsteps, hits, anything heard often: `context.audio.play(&STEP, audio.VARIED)`.
-pub const VARIED: Options = .{ gain_variation_db = 2.0, pitch_variation_semitones = 1.0 };
+pub const VARIED := Options.{ gain_variation_db = 2.0, pitch_variation_semitones = 1.0 };
 
 /// A sound that plays. One that has ended, or never began, is ignored by every call that takes it.
 pub const Voice := struct {
@@ -243,7 +243,7 @@ pub const Reason := union {
 };
 
 const malformed_of := fn(words: String) -> Reason {
-    let mut kept: text.Fixed(REASON_BYTES_MAX) = .{};
+    let mut kept := text.Fixed(REASON_BYTES_MAX).{};
     kept.set(words);
     return .malformed(kept);
 };
@@ -315,7 +315,7 @@ pub const Player := struct {
 };
 
 /// What the buses do until a game says otherwise: loud moments duck a little, and nothing clips.
-const BUS_EFFECTS: Effects[mixer.BUSES] = .{
+const BUS_EFFECTS := Effects[mixer.BUSES].{
     .{ compressor = .{ is_enabled = true, threshold_db = -12.0, ratio = 3.0 } },
     .{},
     .{},
@@ -327,7 +327,7 @@ const BUS_EFFECTS: Effects[mixer.BUSES] = .{
 /// Reserved for the state and the mixer, not taken from the machine before it is touched.
 const STATE_BYTES_MAX: u64 = 64 << 20;
 
-const VOICE: live.Kind = .{
+const VOICE := live.Kind.{
     name = "voice",
     numbers = .{
         .{ name = "gain per mille", is_sampled = false },
@@ -344,7 +344,7 @@ const VOICE_DOPPLER: u64 = 3;
 const VOICE_STOPPING: u64 = 1;
 
 /// The mixer and its device, once for the program.
-const AUDIO: live.Kind = .{
+const AUDIO := live.Kind.{
     name = "audio",
     numbers = .{
         .{ name = "voices", bound = .evicts },
@@ -374,7 +374,7 @@ const AUDIO_CALLS_LATE: u64 = 9;
 const AUDIO_HEADLESS: u64 = 1;
 const AUDIO_LOST: u64 = 2;
 
-const SOUND: live.Kind = .{
+const SOUND := live.Kind.{
     name = "sound",
     numbers = .{ .{ name = "bytes", unit = .bytes }, .{ name = "plays" } },
     states = .{ "held", "removed" },
@@ -534,7 +534,7 @@ pub const Audio.start := fn(
         }
         let mixing := mixer.Mixer.create(&mut memory, format.rate_hz, format.channels)!;
         // Whole before it is stored, since it takes along what `prepare` has written into its place.
-        let mut made: State = .{
+        let mut made := State.{
             memory,
             device = output,
             own_sdl = state.own_sdl,
@@ -709,7 +709,7 @@ const State.sound_add_whole := fn(
         site,
     )!;
     defer decoding.destroy();
-    let mut pcm: synth.Pcm = .{};
+    let mut pcm := synth.Pcm.{};
     @trace("audio.decode") {
         let decoded := decode_error(decode.whole(bytes, &mut decoding))!;
         pcm = .{ values = decoded.values, rate_hz = decoded.rate_hz, channels = decoded.channels };
@@ -814,7 +814,7 @@ const State.sound_hold := fn(
     let kept := text.from_utf8(words).or("");
     let object := context.live.open(&SOUND, name, site);
     context.live.set(object, SOUND_BYTES, pcm.values.count * 4 + bytes.count);
-    let held: Held = .{ memory = own, name = kept, pcm, bytes, bytes_rate_hz, object };
+    let held := Held.{ memory = own, name = kept, pcm, bytes, bytes_rate_hz, object };
     return switch state.sounds.insert(held, site) {
         case .value(sound): { .value(sound) };
         case .error(_): {
@@ -1057,7 +1057,7 @@ const Audio.unheard_keep := fn(
     let .some(state) := audio.state else {
         return;
     };
-    let mut kept: text.Fixed(SOUND_NAME_BYTES_MAX) = .{};
+    let mut kept := text.Fixed(SOUND_NAME_BYTES_MAX).{};
     kept.set(name);
     _ = state.unheard.push_overwriting(
         .{
@@ -1159,7 +1159,7 @@ const State.voice_begin := fn(
     slot.control = state.control_of(audience, index);
 
     let is_stream := playable.source.stream is .some(_);
-    let start: mixer.Start = .{
+    let start := mixer.Start.{
         track = index,
         generation,
         bus = options.bus,
@@ -1173,13 +1173,7 @@ const State.voice_begin := fn(
     } else {
         .none
     };
-    let started: Outstanding = .{
-        track = index,
-        generation,
-        sound = playable.sound,
-        stream = playable.stream,
-        samples,
-    };
+    let started := Outstanding.{ track = index, generation, sound = playable.sound, stream = playable.stream, samples };
     if state.mixing.commands.push(.start(start)) is .error(_) or state.outstanding.push(started) is .error(_) {
         meta.trap(.unreachable, "there was room above");
     }
@@ -1673,7 +1667,7 @@ const State.buses_send := fn(state: *mut State, audience: *Audience) {
             continue;
         }
         let bus := Bus.from_value(convert.exact(u8, index)).or(.master);
-        let mut settings: effects.Settings = .{
+        let mut settings := effects.Settings.{
             effects = state.bus_effects[index],
             is_mono = audience.player.is_mono and bus is .master,
         };
@@ -1702,7 +1696,7 @@ const Audience.caption_add := fn(audience: *mut Audience, options: *Options, voi
     if options.caption.count == 0 or not is_wanted {
         return;
     }
-    let mut caption: Caption = .{
+    let mut caption := Caption.{
         text = .{},
         speaker = .{},
         voice,
@@ -1862,8 +1856,8 @@ const State.world_follow := fn(state: *mut State, audience: *Audience, seconds: 
         .{ 0.0, 0.0, 0.0 }
     };
     state.ear_before = .some(ear.position);
-    let moving: propagation.Moving = .{ position = ear.position, velocity };
-    let mut emitters: propagation.Emitter[VOICES_MAX] = .{};
+    let moving := propagation.Moving.{ position = ear.position, velocity };
+    let mut emitters := propagation.Emitter[VOICES_MAX].{};
     for index in 0 .. VOICES_MAX {
         let slot := &mut state.slots[index];
         let .some(position) := state.traced_position(slot) else {
@@ -1915,7 +1909,7 @@ const State.control_of := fn(state: *State, audience: *Audience, index: u32) -> 
 
 const State.control_heard := fn(state: *State, audience: *Audience, index: u32) -> mixer.Control {
     let slot := &state.slots[index];
-    let mut control: mixer.Control = .{
+    let mut control := mixer.Control.{
         gain = slot.gain,
         ratio = slot.pitch,
         lowpass_hz = slot.lowpass_hz,
@@ -1925,7 +1919,7 @@ const State.control_heard := fn(state: *State, audience: *Audience, index: u32) 
     if slot.options.bus is .sound {
         control.ratio *= state.speed;
     }
-    let mut path: propagation.Path = .{};
+    let mut path := propagation.Path.{};
     if state.traced_position(slot) is .some(_) {
         control.ratio *= slot.doppler.ratio;
         if index < VOICES_MAX and state.propagation.is_enabled {
@@ -2128,7 +2122,7 @@ const State.samples_render := fn(state: *mut State, out: Slice(*mut f32)) {
 };
 
 const State.owed_render := fn(state: *mut State) {
-    let mut samples: f32[mixer.BLOCK_FRAMES * mixer.CHANNELS_MAX] = .{};
+    let mut samples := f32[mixer.BLOCK_FRAMES * mixer.CHANNELS_MAX].{};
     let mut frames := convert.truncate(u64, state.frames_owed);
     state.frames_owed -= convert.round_nearest(f64, frames);
     @trace("audio.render") {
@@ -2320,7 +2314,7 @@ pub const BusRow := struct {
 };
 
 pub const Audio.buses := fn(audio: *Audio) -> BusRow[mixer.BUSES] {
-    let mut rows: BusRow[mixer.BUSES] = .{};
+    let mut rows := BusRow[mixer.BUSES].{};
     for index in 0 .. mixer.BUSES {
         let bus := Bus.from_value(convert.exact(u8, index)).or(.master);
         rows[index].bus = bus;
@@ -2370,7 +2364,7 @@ pub const Audio.statistics := fn(audio: *mut Audio) -> Statistics {
     let .some(state) := audio.state else {
         return .{};
     };
-    let mut counted: Statistics = .{
+    let mut counted := Statistics.{
         device = state.device.name,
         rate_hz = state.mixing.rate_hz,
         channels = state.mixing.channels,

@@ -20,7 +20,7 @@ const Band := struct {
 
 /// The swell along the flow, a shorter wave 31 degrees off it, a long roll 68 degrees to the other side and a short
 /// chop 112 degrees round. No two are parallel or square, so crests cross and make no grid.
-const BANDS: Band[4] = .{
+const BANDS := Band[4].{
     .{ turn_cosine = 1.0, turn_sine = 0.0, frequency = 1.0, speed = 1.0, phase = 0.0, weight = 0.55 },
     .{ turn_cosine = 0.8572, turn_sine = 0.5150, frequency = 1.7, speed = 1.3, phase = 1.3, weight = 0.35 },
     .{ turn_cosine = 0.3746, turn_sine = -0.9272, frequency = 0.55, speed = 0.7, phase = 2.1, weight = 0.28 },
@@ -52,7 +52,7 @@ pub const Waves := struct {
 } requires amplitude >= 0.0 and frequency > 0.0 and speed >= 0.0 and choppiness >= 0.0 and choppiness <= 1.0;
 
 const Waves.heading := fn(waves: Waves) -> f32x2 {
-    let level: f32x2 = .{ waves.flow.x, waves.flow.z };
+    let level := f32x2.{ waves.flow.x, waves.flow.z };
     return math.normalize_or(level, .{ 1.0, 0.0 });
 };
 
@@ -83,7 +83,7 @@ pub const Waves.height := fn(waves: Waves, place: f32x2, seconds: f32) -> f32 {
 /// How steeply `height` rises along x and z. The surface's normal is `math.normalize(.{ -slope.x, 1, -slope.y })`.
 pub const Waves.slope := fn(waves: Waves, place: f32x2, seconds: f32) -> f32x2 {
     let heading := waves.heading();
-    let mut slope: f32x2 = .{ 0.0, 0.0 };
+    let mut slope := f32x2.{ 0.0, 0.0 };
     for index in 0 .. BANDS.count {
         let band := BANDS[index];
         let direction := band.direction(heading);
@@ -96,7 +96,7 @@ pub const Waves.slope := fn(waves: Waves, place: f32x2, seconds: f32) -> f32x2 {
 /// the place, `height` at the place itself, as the water's vertices are.
 pub const Waves.pinch := fn(waves: Waves, place: f32x2, seconds: f32) -> f32x2 {
     let heading := waves.heading();
-    let mut pinch: f32x2 = .{ 0.0, 0.0 };
+    let mut pinch := f32x2.{ 0.0, 0.0 };
     for index in 0 .. BANDS.count {
         let band := BANDS[index];
         let direction := band.direction(heading);
@@ -117,8 +117,8 @@ pub const WaveSample := struct {
 pub const Waves.sample := fn(waves: Waves, place: f32x2, seconds: f32) -> WaveSample {
     let heading := waves.heading();
     let mut height: f32 = 0.0;
-    let mut slope: f32x2 = .{ 0.0, 0.0 };
-    let mut pinch: f32x2 = .{ 0.0, 0.0 };
+    let mut slope := f32x2.{ 0.0, 0.0 };
+    let mut pinch := f32x2.{ 0.0, 0.0 };
     for index in 0 .. BANDS.count {
         let band := BANDS[index];
         let direction := band.direction(heading);
@@ -284,7 +284,7 @@ requires math.abs(place.x) < CELL_MAX and math.abs(place.y) < CELL_MAX
     if rank >= math.clamp(alignment, 0.0 ..= 1.0) * GLINT_DENSITY {
         return 0.0;
     }
-    let centre: f32x2 = .{ 0.5 + (side - 0.5) * GLINT_STRAY, 0.5 + (moment - 0.5) * GLINT_STRAY };
+    let centre := f32x2.{ 0.5 + (side - 0.5) * GLINT_STRAY, 0.5 + (moment - 0.5) * GLINT_STRAY };
     let aside := math.length(place - cell - centre);
     let round := 1.0 - math.smoothstep(GLINT_RADIUS - GLINT_RIM .. GLINT_RADIUS, aside);
     let rate := math.lerp(GLINT_RATE_LEAST, GLINT_RATE_MOST, side);

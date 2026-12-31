@@ -256,7 +256,7 @@ pub const Pose := struct {
 };
 
 pub const Skeleton.rest := fn(skeleton: *Skeleton) -> Pose {
-    let mut pose: Pose = .{};
+    let mut pose := Pose.{};
     skeleton.rest_into(&mut pose);
     return pose;
 };
@@ -293,7 +293,7 @@ const Clip.moment := fn(clip: *Clip, seconds: f32) -> Moment {
 
 /// `clip` at `seconds`, or the rest pose without one, so a character whose animation is missing still stands.
 pub const Skeleton.sample := fn(skeleton: *Skeleton, clip: ?*Clip, seconds: f32) -> Pose {
-    let mut pose: Pose = .{};
+    let mut pose := Pose.{};
     skeleton.sample_into(clip, seconds, &mut pose);
     return pose;
 };
@@ -347,7 +347,7 @@ pub const transform_blend := fn(from: math.Transform, onto: math.Transform, shar
 
 /// `share` of the way to `onto`, over the bones both have.
 pub const Pose.blend := fn(from: *Pose, onto: *Pose, share: f32) -> Pose {
-    let mut mixed: Pose = .{ bone_count = math.min(from.bone_count, onto.bone_count) };
+    let mut mixed := Pose.{ bone_count = math.min(from.bone_count, onto.bone_count) };
     for index in 0 .. mixed.bone_count {
         mixed.local[index] = transform_blend(from.local[index], onto.local[index], share);
     }
@@ -450,7 +450,7 @@ pub const Skeleton.pose_print := fn(
     pose: *Pose,
     out: *mut io.Writer,
 ) -> Result(void, error.Error) {
-    let mut depths: u32[BONES_MAX] = .{};
+    let mut depths := u32[BONES_MAX].{};
     for (index, bone) in skeleton.bones |> iter.enumerate() {
         depths[index] = if let .some(parent) := bone.parent { depths[parent] + 1 } else { 0 };
         for _ in 0 .. depths[index] {
@@ -548,7 +548,7 @@ pub const clock_between := fn(before: f32, now: f32, length: f32, is_looping: b8
 
 /// The pose to draw at `app.Frame.alpha`; 1 is that of the last update.
 pub const Animator.pose := fn(animator: *Animator, skeleton: *Skeleton, alpha: f32 = 1.0) -> Pose {
-    let mut pose: Pose = .{};
+    let mut pose := Pose.{};
     animator.pose_into(skeleton, alpha, &mut pose);
     return pose;
 };

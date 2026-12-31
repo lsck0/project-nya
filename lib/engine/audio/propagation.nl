@@ -73,7 +73,7 @@ const DOPPLER_SMOOTHING_MS: f32 = 60.0;
 const DOPPLER_STEP: f32 = 0.001;
 
 /// Six axes and eight corners.
-const DIRECTIONS_SPACE: f32x3[DIRECTIONS_MAX] = .{
+const DIRECTIONS_SPACE := f32x3[DIRECTIONS_MAX].{
     .{ 1.0, 0.0, 0.0 },
     .{ -1.0, 0.0, 0.0 },
     .{ 0.0, 1.0, 0.0 },
@@ -91,7 +91,7 @@ const DIRECTIONS_SPACE: f32x3[DIRECTIONS_MAX] = .{
 };
 
 /// Four axes and four diagonals.
-const DIRECTIONS_PLANE: f32x3[_] = .{
+const DIRECTIONS_PLANE := f32x3[_].{
     .{ 1.0, 0.0, 0.0 },
     .{ -1.0, 0.0, 0.0 },
     .{ 0.0, 1.0, 0.0 },
@@ -254,7 +254,7 @@ pub const Tracer := struct {
 };
 
 /// How a tracer is listed in `context.live`.
-pub const TRACER: live.Kind = .{
+pub const TRACER := live.Kind.{
     name = "sound rays",
     numbers = .{
         .{ name = "rays in the last update", bound = .refuses },
@@ -287,7 +287,7 @@ pub const Tracer.show := fn(tracer: *Tracer, settings: *Propagation, object: liv
 };
 
 const everywhere_open := fn() -> f32[DIRECTIONS_MAX] {
-    let mut fractions: f32[DIRECTIONS_MAX] = .{};
+    let mut fractions := f32[DIRECTIONS_MAX].{};
     for fraction in fractions[..] {
         *fraction = 1.0;
     }
@@ -343,7 +343,7 @@ pub const Tracer.step := fn(
         tracer.ray_add(&mut count, .{ origin = ear.position, reach = direction * settings.environment_range });
     }
 
-    let mut traces: Trace[VOICES_MAX] = .{};
+    let mut traces := Trace[VOICES_MAX].{};
     let trace_count := tracer.voices_choose(settings, ear, emitters, &mut count, &mut traces);
     caster.cast(tracer.rays[0 .. count], tracer.fractions[0 .. count]);
 
@@ -405,7 +405,7 @@ const Tracer.voices_choose := fn(
     let budget := settings.rays() - echoes;
     let mut committed := *count;
     let mut chosen: u32 = 0;
-    let mut is_chosen: b8[VOICES_MAX] = .{};
+    let mut is_chosen := b8[VOICES_MAX].{};
     // A one shot is over before its turn would come, so untraced voices go first.
     for pass in 0 .. 2 {
         let is_turn := pass == 1;
@@ -476,7 +476,7 @@ const Tracer.trace_build := fn(
     };
     let length := math.max(distance - radius, 0.0);
     let end := ear.position + direction * length;
-    let mut trace: Trace = .{ voice, first = *count, radius, end, length };
+    let mut trace := Trace.{ voice, first = *count, radius, end, length };
 
     // The middle first. Its way back below tells how thick what it hit is.
     tracer.ray_add(count, .{ origin = ear.position, reach = end - ear.position });
@@ -710,7 +710,7 @@ const Tracer.room_echo := fn(
     count: *mut u32,
 ) {
     let directions := settings.space.directions();
-    let mut nearest: u64[effects.TAPS] = .{};
+    let mut nearest := u64[effects.TAPS].{};
     let mut found: u64 = 0;
     for index in 0 .. directions.count {
         if tracer.open[index] >= 1.0 {
@@ -818,7 +818,7 @@ pub const Doppler.follow := fn(
     }
     let mut goal: f32 = 1.0;
     if let .some(from) := before {
-        let moving: Moving = .{ position, velocity = (position - from) / seconds };
+        let moving := Moving.{ position, velocity = (position - from) / seconds };
         let ratio := doppler_ratio(*ear, moving, settings.speed_of_sound, settings.doppler);
         // Positions far enough apart are an infinite speed, and the ease would keep what comes of it.
         goal = if math.is_finite(ratio) { ratio } else { 1.0 };

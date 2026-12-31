@@ -20,7 +20,7 @@ const storage := scope "std/memory";
 /// Neither side of an image may be longer, as no device takes a larger texture.
 pub const SIDE_MAX: u32 = 16384;
 
-const SIGNATURE: u8[8] = .{ 0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A };
+const SIGNATURE := u8[8].{ 0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A };
 
 pub const Image := struct {
     width: u32;
@@ -144,8 +144,8 @@ pub const decode := fn(bytes: Slice(*u8), memory: *mut arena.Arena) -> Result(Im
     if form.is_interlaced {
         return .error(.malformed("the PNG is interlaced; save it without"));
     }
-    let mut palette: Slice(*u8) = .{};
-    let mut transparency: Slice(*u8) = .{};
+    let mut palette := Slice(*u8).{};
+    let mut transparency := Slice(*u8).{};
     // The chunks' data in one run. The file's own length bounds it.
     let packed := memory.push_uninitialized(u8, bytes.count)!;
     let mut packed_count: u64 = 0;
@@ -280,7 +280,7 @@ const row_expand := fn(
         return;
     }
     for x in 0 .. u64.(form.width) {
-        let mut samples: u32[4] = .{};
+        let mut samples := u32[4].{};
         for channel in 0 .. channels {
             let place := x * channels + channel;
             samples[channel] = if depth == 16 {
@@ -292,7 +292,7 @@ const row_expand := fn(
                 (u32.(row[place * depth / 8]) >> (8 - depth - place * depth % 8)) & largest
             };
         }
-        let mut pixel: u8[4] = .{ 0, 0, 0, 255 };
+        let mut pixel := u8[4].{ 0, 0, 0, 255 };
         switch form.color {
             case .palette: {
                 let entry := u64.(samples[0]);
@@ -424,13 +424,13 @@ const Bits.symbol := fn(bits: *mut Bits, code: *Code) -> Result(u64, Error) {
 /// Fails on lengths that no code has, more codes of a length than there is room for. One that leaves room is let
 /// through, since a lone distance is written that way, and a use of a missing code fails when it is read.
 const Code.create := fn(lengths: Slice(*u8)) -> Result(Code, Error) {
-    let mut code: Code = .{};
+    let mut code := Code.{};
     for length in lengths {
         code.counts[*length] += 1;
     }
     code.counts[0] = 0;
     let mut room: u32 = 1;
-    let mut starts: u16[CODE_BITS_MAX + 1] = .{};
+    let mut starts := u16[CODE_BITS_MAX + 1].{};
     for length in 1 ..= CODE_BITS_MAX {
         room *= 2;
         if room < code.counts[length] {
@@ -454,7 +454,7 @@ const Code.create := fn(lengths: Slice(*u8)) -> Result(Code, Error) {
 
 /// The first code of each length, as canonical codes count up, then every short code into `fast`.
 const Code.fast_fill := fn(code: *mut Code, lengths: Slice(*u8)) {
-    let mut next: u32[CODE_BITS_MAX + 1] = .{};
+    let mut next := u32[CODE_BITS_MAX + 1].{};
     let mut first: u32 = 0;
     for length in 1 ..= CODE_BITS_MAX {
         first = (first + u32.(code.counts[length - 1])) << 1;
@@ -491,7 +491,7 @@ const bits_reverse := fn(value: u32, count: u32) -> u32 {
     return reversed;
 };
 
-const LENGTH_BASE: u16[29] = .{
+const LENGTH_BASE := u16[29].{
     3,
     4,
     5,
@@ -522,8 +522,8 @@ const LENGTH_BASE: u16[29] = .{
     227,
     258,
 };
-const LENGTH_EXTRA: u8[29] = .{ 0, 0, 0, 0, 0, 0, 0, 0, 1, 1, 1, 1, 2, 2, 2, 2, 3, 3, 3, 3, 4, 4, 4, 4, 5, 5, 5, 5, 0 };
-const DISTANCE_BASE: u16[30] = .{
+const LENGTH_EXTRA := u8[29].{ 0, 0, 0, 0, 0, 0, 0, 0, 1, 1, 1, 1, 2, 2, 2, 2, 3, 3, 3, 3, 4, 4, 4, 4, 5, 5, 5, 5, 0 };
+const DISTANCE_BASE := u16[30].{
     1,
     2,
     3,
@@ -555,7 +555,7 @@ const DISTANCE_BASE: u16[30] = .{
     16385,
     24577,
 };
-const DISTANCE_EXTRA: u8[30] = .{
+const DISTANCE_EXTRA := u8[30].{
     0,
     0,
     0,
@@ -587,7 +587,7 @@ const DISTANCE_EXTRA: u8[30] = .{
     13,
     13,
 };
-const LENGTH_ORDER: u8[19] = .{ 16, 17, 18, 0, 8, 7, 9, 6, 10, 5, 11, 4, 12, 3, 13, 2, 14, 1, 15 };
+const LENGTH_ORDER := u8[19].{ 16, 17, 18, 0, 8, 7, 9, 6, 10, 5, 11, 4, 12, 3, 13, 2, 14, 1, 15 };
 
 const Codes := struct {
     literals: Code;
@@ -597,12 +597,12 @@ const Codes := struct {
 const FIXED: Codes = codes_fixed();
 
 const codes_fixed := fn() -> Codes {
-    let mut literals: u8[SYMBOLS_MAX] = .{};
+    let mut literals := u8[SYMBOLS_MAX].{};
     storage.fill(literals[0 .. 144], 8);
     storage.fill(literals[144 .. 256], 9);
     storage.fill(literals[256 .. 280], 7);
     storage.fill(literals[280 .. 288], 8);
-    let mut distances: u8[30] = .{};
+    let mut distances := u8[30].{};
     storage.fill(distances[..], 5);
     let .value(literal_code) := Code.create(literals[..]) else {
         unreachable("the fixed code is a code");
@@ -620,7 +620,7 @@ const codes_read := fn(bits: *mut Bits) -> Result(Codes, Error) {
     if literal_count > 286 or distance_count > 30 {
         return .error(.malformed(WRONG));
     }
-    let mut lengths: u8[320] = .{};
+    let mut lengths := u8[320].{};
     for index in 0 .. length_count {
         lengths[LENGTH_ORDER[index]] = convert.truncate(u8, bits.take(3)!);
     }
@@ -668,7 +668,7 @@ pub const inflate := fn(source: Slice(*u8), target: Slice(*mut u8)) -> Result(u6
         {
             return .error(.malformed(WRONG));
         }
-    let mut bits: Bits = .{ bytes = source[2 .. source.count - 4] };
+    let mut bits := Bits.{ bytes = source[2 .. source.count - 4] };
     let mut count: u64 = 0;
     let mut is_last := false;
     while not is_last limit none {

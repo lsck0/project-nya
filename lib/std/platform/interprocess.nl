@@ -119,7 +119,7 @@ pub const Name.parse := fn(value: String) -> Result(Name, NameError) {
     if value == "." or value == ".." {
         return .error(.directory);
     }
-    let mut name: Name = .{ count = value.count };
+    let mut name := Name.{ count = value.count };
     storage.copy(name.bytes[..value.count], bytes);
     return name;
 };
@@ -139,7 +139,7 @@ pub const Endpoint.from := fn(value: String) -> ?Endpoint {
     if value.count == 0 or value.count > ENDPOINT_BYTES_MAX or text.contains(value, "\0") {
         return .none;
     }
-    let mut endpoint: Endpoint = .{ count = value.count };
+    let mut endpoint := Endpoint.{ count = value.count };
     storage.copy(endpoint.bytes[..value.count], value.bytes());
     return .some(endpoint);
 };
@@ -202,7 +202,7 @@ const LISTENER_ACCEPTED: u64 = 1;
 const LISTENER_REFUSED_FULL: u64 = 2;
 const LISTENER_REFUSED_STRANGER: u64 = 3;
 
-const LISTENER: live.Kind = .{
+const LISTENER := live.Kind.{
     name = "local listener",
     numbers = .{
         .{ name = "connected" },
@@ -219,7 +219,7 @@ const CONNECTION_PROCESS: u64 = 3;
 
 const CONNECTION_ACCEPTED_BY: u64 = 0;
 
-const CONNECTION: live.Kind = .{
+const CONNECTION := live.Kind.{
     name = "local connection",
     numbers = .{
         .{ name = "queued", unit = .bytes },
@@ -847,7 +847,7 @@ pub const frame_header := fn(count: u64) -> ?u8[FRAME_HEADER_BYTES] {
     if count == 0 or count > FRAME_BYTES_MAX {
         return .none;
     }
-    let mut header: u8[FRAME_HEADER_BYTES] = .{};
+    let mut header := u8[FRAME_HEADER_BYTES].{};
     for index in 0 .. FRAME_HEADER_BYTES {
         header[index] = convert.truncate(u8, count >> (8 * index));
     }

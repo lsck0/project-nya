@@ -106,7 +106,7 @@ const unsupported_help := fn(T: type) -> String {
 };
 
 /// The integers, the floats and the rest, in this order.
-pub const SCALARS: type[_] = .{ u8, u16, u32, u64, u128, s8, s16, s32, s64, s128, f16, f32, f64, b8, b1, char };
+pub const SCALARS := type[_].{ u8, u16, u32, u64, u128, s8, s16, s32, s64, s128, f16, f32, f64, b8, b1, char };
 
 pub const INTEGERS: u64 = 10;
 pub const NUMBERS: u64 = 13;
@@ -561,7 +561,7 @@ pub const is_keyed := fn(T: type) -> b8 {
 const keyed_fields := fn(T: type) -> type {
     let mut fields := list.DynamicArray(meta.FieldInfo).create(meta.arena());
     for name in enum_names(meta.argument_types(T)[0]) {
-        let tag: KeyField = .{ of = meta.type_info(T).name };
+        let tag := KeyField.{ of = meta.type_info(T).name };
         _ = kept(fields.push(meta.field_tagged(meta.field_make(*name, meta.argument_types(T)[1]), meta.any(&tag))));
     }
     return meta.struct_make(fields.items);

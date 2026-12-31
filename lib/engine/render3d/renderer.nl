@@ -161,7 +161,7 @@ const shaders_of := fn(step: *Step) -> *gpu.Shaders {
 };
 
 const pipeline_options := fn(recipe: *Recipe) -> gpu.PipelineOptions {
-    let mut options: gpu.PipelineOptions = .{ name = "render3d", blend = .none };
+    let mut options := gpu.PipelineOptions.{ name = "render3d", blend = .none };
     // A sheet, a leaf or a cut out picture, is seen from both sides. So is a volume's box, but only once.
     let is_sheet := recipe.finish == .cutout or recipe.source == .plants or recipe.source == .blades;
     if not is_sheet and recipe.source != .water and recipe.source != .sky {
@@ -274,7 +274,7 @@ const INDEX := sdl.SDL_GPU_BUFFERUSAGE_INDEX;
 const STORAGE := sdl.SDL_GPU_BUFFERUSAGE_GRAPHICS_STORAGE_READ;
 
 const Streams.create := fn(device: *mut gpu.Device) -> Result(Streams, gpu.Error) {
-    let mut streams: Streams = .{};
+    let mut streams := Streams.{};
     defer(.error) streams.release(device);
     for stream in streams.all() {
         stream.reserve(device, STREAM_LEAST)!;
@@ -390,7 +390,7 @@ const NUMBER_SHADOW_MAPS: u64 = 12;
 const NUMBER_VOLUMES: u64 = 13;
 const NUMBER_POOLS: u64 = 14;
 const NUMBER_PLANTS: u64 = 15;
-const RENDERER: live.Kind = .{
+const RENDERER := live.Kind.{
     name = "3d renderer",
     numbers = .{
         .{ name = "draws" },
@@ -521,9 +521,9 @@ const empty := fn(
     );
 };
 
-const UNIT_ROUND: shape.Round = .{ from = .{ 0, -0.5, 0 }, to = .{ 0, 0.5, 0 }, radius_from = 1.0, radius_to = 1.0 };
+const UNIT_ROUND := shape.Round.{ from = .{ 0, -0.5, 0 }, to = .{ 0, 0.5, 0 }, radius_from = 1.0, radius_to = 1.0 };
 /// As many facets as a sphere, whose halves close it.
-const UNIT_TUBE: shape.Round = .{
+const UNIT_TUBE := shape.Round.{
     from = .{ 0, -0.5, 0 },
     to = .{ 0, 0.5, 0 },
     radius_from = 1.0,
@@ -595,7 +595,7 @@ requires vertices.count > 0 and vertices.count % 3 == 0
     let count := convert.exact(u32, vertices.count);
     let buffer := device.buffer_from(name, vertices, VERTEX, site)!;
     defer(.error) device.buffer_release(buffer);
-    let mesh: Mesh = .{
+    let mesh := Mesh.{
         name,
         kind = if V == SkinnedVertex { Kind.skinned } else { Kind.solid },
         vertices = buffer,
@@ -639,7 +639,7 @@ requires model.buffer is .some(_)
     for index in 0 .. model.parts.count {
         parts[index] = MeshPart.loaded(model, &model.parts[index]);
     }
-    let mesh: Mesh = .{
+    let mesh := Mesh.{
         name = model.name,
         kind = if model.skeleton is .some(_) { Kind.skinned } else { Kind.solid },
         vertices,
@@ -725,7 +725,7 @@ pub const Renderer.scene := fn(
         given.shadows.anchor = .none;
         has_lost_anchor = true;
     }
-    let mut cascades: list.Fixed(Cascade, CASCADES_MAX) = .{};
+    let mut cascades := list.Fixed(Cascade, CASCADES_MAX).{};
     let shadows := &given.shadows;
     if shadows.strength > 0.0 and options.size.y > 0.0 {
         let aspect := options.size.x / options.size.y;
@@ -885,7 +885,7 @@ pub const Renderer.end := fn(renderer: *mut Renderer, frame: *mut gpu.Frame, sce
         );
     }
     for thing in &scene.lost {
-        let kept: ToldLost = .{ name = gpu.Label.of(thing.name), site = thing.site };
+        let kept := ToldLost.{ name = gpu.Label.of(thing.name), site = thing.site };
         if not told.has_lost(&kept) and told.lost.push(kept) is .value(_) {
             log.warn(
                 "a 3d scene does without what it was given: its place, its size or its lens is no usable number",
@@ -997,7 +997,7 @@ const volume_send := fn(
             halves[index][lane] = convert.saturate(f16, color[lane]);
         }
     }
-    let whole: gpu.Region = .{ width = volume.cells.x, height = volume.cells.y, depth = volume.cells.z, cycles = true };
+    let whole := gpu.Region.{ width = volume.cells.x, height = volume.cells.y, depth = volume.cells.z, cycles = true };
     copy.texture(texture, whole, gpu.bytes_of(halves))!;
     return .value;
 };
@@ -1039,7 +1039,7 @@ const Renderer.mirror_draw := fn(
     let .some(shown) := &scene.sky else {
         return .value;
     };
-    let size: u32x2 = .{
+    let size := u32x2.{
         math.clamp(convert.truncate(u32, scene.view.size.x) / 2, 1 ..= MIRROR_SIZE_MAX),
         math.clamp(convert.truncate(u32, scene.view.size.y) / 2, 1 ..= MIRROR_SIZE_MAX),
     };
@@ -1057,13 +1057,13 @@ const Renderer.mirror_draw := fn(
     defer frame.section_set(before);
     frame.target_set(.some(mirror), .some(.{ 0, 0, 0, 1 }));
     let uniform := sky.Uniform.create(shown, &scene.view, &mut renderer.meteors).mirrored();
-    let recipe: Recipe = .{ source = .sky, finish = .own };
-    let step: Step = .{ recipe, look = 0, vertices = .{ first = 0, count = 3 }, site = scene.site };
+    let recipe := Recipe.{ source = .sky, finish = .own };
+    let step := Step.{ recipe, look = 0, vertices = .{ first = 0, count = 3 }, site = scene.site };
     let .some(pipeline) := renderer.pipeline_for(&step)! else {
         renderer.statistics.draws_refused += 1;
         return .value;
     };
-    let given: gpu.Uniform[1] = .{ gpu.uniform_of(SKY, .fragment, 0, &uniform) };
+    let given := gpu.Uniform[1].{ gpu.uniform_of(SKY, .fragment, 0, &uniform) };
     let outcome := frame.draw(.{ pipeline, vertices = .some(renderer.corners), uniforms = given[..], count = 3 });
     renderer.count(outcome, 3, 1);
     renderer.has_mirror = outcome.is_drawn();
@@ -1132,8 +1132,8 @@ const Renderer.behind_copy := fn(renderer: *mut Renderer, frame: *mut gpu.Frame,
         return .none;
     }
     let color := device.texture(pictures[0]);
-    let formats: sdl.SDL_GPUTextureFormat[2] = .{ color.format, device.texture(pictures[1]).format };
-    let size: u32x2 = .{ color.width, color.height };
+    let formats := sdl.SDL_GPUTextureFormat[2].{ color.format, device.texture(pictures[1]).format };
+    let size := u32x2.{ color.width, color.height };
     let purpose := device.purpose_set(PURPOSE);
     defer device.purpose_set(purpose);
     let fitted := renderer.behind.fit(device, frame.number, "scene behind", size, .{ formats = formats[..] });
@@ -1142,7 +1142,7 @@ const Renderer.behind_copy := fn(renderer: *mut Renderer, frame: *mut gpu.Frame,
     };
     let before := frame.section_set(gpu.Label.of("scene behind"));
     frame.target_set(.some(behind));
-    let bound: gpu.Binding[2] = .{ .{ texture = pictures[0] }, .{ texture = pictures[1] } };
+    let bound := gpu.Binding[2].{ .{ texture = pictures[0] }, .{ texture = pictures[1] } };
     let outcome := frame.draw(
         .{ pipeline = renderer.copy_pipeline, vertices = .some(renderer.corners), textures = bound[..], count = 3 },
     );
@@ -1176,7 +1176,7 @@ pub const Renderer.pass_draw := fn(
             frame.target_set(.some(maps), if renderer.has_shade { .none } else { .some(.{ 1, 1, 1, 1 }) });
             renderer.has_shade = true;
             let side := convert.exact(s32, prepared.scene.around.shadows.map_size);
-            let viewport: gpu.Rect = .{ x = convert.exact(s32, cascade) * side, y = 0, width = side, height = side };
+            let viewport := gpu.Rect.{ x = convert.exact(s32, cascade) * side, y = 0, width = side, height = side };
             let view_projection := prepared.scene.cascades[cascade].view_projection;
             for step in &pass.steps {
                 renderer.step_draw(frame, prepared, step, view_projection, .some(viewport), .none)!;
@@ -1284,19 +1284,19 @@ const Renderer.step_draw := fn(
         return .value;
     };
     let is_sheet := recipe.finish == .cutout or recipe.source == .plants;
-    let projection: surfaces.Projection = .{
+    let projection := surfaces.Projection.{
         view_projection,
         bias = if recipe.is_shadow and is_sheet { surfaces.SHEET_BIAS } else { 0.0 },
     };
-    let clock: Clock = .{ seconds = if let .some(air) := &scene.air { air.wind.clock } else { 0.0 } };
+    let clock := Clock.{ seconds = if let .some(air) := &scene.air { air.wind.clock } else { 0.0 } };
     let texel := 1.0 / scene.view.size;
 
-    let mut draw: gpu.Draw = .{ pipeline, count = step.vertices.count, first = step.vertices.first, viewport };
-    let mut vertex_uniforms: list.Fixed(gpu.Uniform, 4) = .{};
-    let mut fragment_uniforms: list.Fixed(gpu.Uniform, 4) = .{};
-    let mut vertex_storage: list.Fixed(gpu.Buffer, 8) = .{};
-    let mut storage: list.Fixed(gpu.Buffer, 8) = .{};
-    let mut textures: list.Fixed(gpu.Binding, 8) = .{};
+    let mut draw := gpu.Draw.{ pipeline, count = step.vertices.count, first = step.vertices.first, viewport };
+    let mut vertex_uniforms := list.Fixed(gpu.Uniform, 4).{};
+    let mut fragment_uniforms := list.Fixed(gpu.Uniform, 4).{};
+    let mut vertex_storage := list.Fixed(gpu.Buffer, 8).{};
+    let mut storage := list.Fixed(gpu.Buffer, 8).{};
+    let mut textures := list.Fixed(gpu.Binding, 8).{};
 
     // The vertex stage.
     if recipe.source != .sky {
@@ -1306,7 +1306,7 @@ const Renderer.step_draw := fn(
     let mut march := meta.zero(volumes.March);
     let mut look := meta.zero(waters.Look);
     let mut shown := meta.zero(sky.Uniform);
-    let mut glass: surfaces.Glass = .{ texel, refraction = 0.0, blur = 0.0 };
+    let mut glass := surfaces.Glass.{ texel, refraction = 0.0, blur = 0.0 };
     switch recipe.source {
         case .triangles: {
             draw.vertices = .some(streams.vertices.bound());
@@ -1351,14 +1351,14 @@ const Renderer.step_draw := fn(
     // The fragment stage. A surface's shader is one of many, a program's among them, so what it declares says what it is
     // given.
     let declared := &shaders_of(&drawn).fragment;
-    let shadow_map: gpu.Binding = .{
+    let shadow_map := gpu.Binding.{
         texture = if let .some(maps) := renderer.maps.target() and renderer.has_shade {
             maps.colors[0]
         } else {
             renderer.white
         },
     };
-    let picture: gpu.Binding = .{ texture = step.texture.or(renderer.white) };
+    let picture := gpu.Binding.{ texture = step.texture.or(renderer.white) };
     if recipe.is_shadow {
         if declared.samplers > 0 {
             put(&mut textures, picture);
@@ -1428,7 +1428,7 @@ const put := fn(slots: *mut list.Fixed($T, $capacity), item: T) {
     }
 };
 
-const MIRROR_DEFAULT: f32x3 = .{ 0.55, 0.68, 0.82 };
+const MIRROR_DEFAULT := f32x3.{ 0.55, 0.68, 0.82 };
 
 /// A capture's colour, or its normals and distances, and white where there is none.
 const captured := fn(renderer: *Renderer, capture: ?*gpu.Target, slot: u32) -> gpu.Binding {

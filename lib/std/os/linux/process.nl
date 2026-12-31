@@ -229,7 +229,7 @@ pub const signals_prepare := fn() {
 
 /// The end to read and the end to write, neither passed on to a child unless `spawn` is given it.
 pub const pipe := fn() -> Result((s32, s32), code.Refused) {
-    let mut ends: s32[2] = .{};
+    let mut ends := s32[2].{};
     code.done(c_pipe(&mut ends[0], CLOSE_ON_EXECUTE))!;
     return (ends[0], ends[1]);
 };
@@ -255,7 +255,7 @@ pub const Ready := struct {
 /// without end. A signal ends the wait early, with nothing ready.
 pub const pipes_wait := fn(writer: ?s32, readers: (?s32)[3], timeout_milliseconds: s32) -> Result(Ready, code.Refused) {
     // The system skips an entry whose descriptor is negative.
-    let mut entries: PollEntry[4] = .{
+    let mut entries := PollEntry[4].{
         .{ descriptor = writer.or(-1), wanted = POLL_WRITABLE },
         .{ descriptor = readers[0].or(-1), wanted = POLL_READABLE },
         .{ descriptor = readers[1].or(-1), wanted = POLL_READABLE },
@@ -320,7 +320,7 @@ pub const Start := struct {
 
 /// The id of the started process. It fails also when the program at `path` cannot run.
 pub const spawn := fn(start: Start) -> Result(u32, code.Refused) {
-    let mut actions: SpawnState = .{};
+    let mut actions := SpawnState.{};
     answered(posix_spawn_file_actions_init(&mut actions))!;
     defer posix_spawn_file_actions_destroy(&mut actions);
     for index in 0 .. start.streams.count {
@@ -332,16 +332,16 @@ pub const spawn := fn(start: Start) -> Result(u32, code.Refused) {
         answered(posix_spawn_file_actions_addchdir_np(&mut actions, directory))!;
     }
 
-    let mut attributes: SpawnState = .{};
+    let mut attributes := SpawnState.{};
     answered(posix_spawnattr_init(&mut attributes))!;
     defer posix_spawnattr_destroy(&mut attributes);
     // This process ignores the signal, and a child would inherit that, so `yes | head` would complain instead of ending.
-    let mut signals: SignalSet = .{};
+    let mut signals := SignalSet.{};
     signals.words[0] = SIGNAL_SET_BROKEN_PIPE;
     answered(posix_spawnattr_setsigdefault(&mut attributes, &signals))!;
     // The watch of `std/platform/signal` blocks the signals it reads, and a child that inherits that could not be ended
     // with Ctrl-C or asked to end.
-    let blocked: SignalSet = .{};
+    let blocked := SignalSet.{};
     answered(posix_spawnattr_setsigmask(&mut attributes, &blocked))!;
     let mut flags := SPAWN_SET_DEFAULT_SIGNALS + SPAWN_SET_BLOCKED_SIGNALS;
     if start.is_group {
@@ -393,7 +393,7 @@ pub const has_ended := fn(child: u32, timeout_nanoseconds: u64) -> Result(b8, co
 
 /// One look, without waiting: whether the child has ended. A signal that cut the look short counts as no.
 const child_looked := fn(child: u32) -> Result(b8, code.Refused) {
-    let mut information: SignalInformation = .{};
+    let mut information := SignalInformation.{};
     if waitid(WAIT_ONE_PROCESS, child, &mut information, WAIT_EXITED | WAIT_KEEP | WAIT_NOW) != 0 {
         let number := code.last();
         if number != code.INTERRUPTED {
@@ -417,7 +417,7 @@ const has_ended_awaited := fn(
         // Rounded up, so that the wait is never over before the time is.
         let remaining := timeout_nanoseconds - waited;
         let milliseconds := (remaining + NANOSECONDS_PER_MILLISECOND - 1) / NANOSECONDS_PER_MILLISECOND;
-        let mut entry: PollEntry = .{ descriptor, wanted = POLL_READABLE };
+        let mut entry := PollEntry.{ descriptor, wanted = POLL_READABLE };
         if poll(&mut entry, 1, convert.saturate(s32, milliseconds)) < 0 {
             let number := code.last();
             if number != code.INTERRUPTED {
@@ -457,7 +457,7 @@ pub const End := struct {
 /// Waits for the end of child `child` and forgets it, so its id may name another process from here on.
 pub const reap := fn(child: u32) -> Result(End, code.Refused) {
     let mut answer: s32 = 0;
-    let mut cost: ResourceUsage = .{};
+    let mut cost := ResourceUsage.{};
     while wait4(convert.exact(s32, child), &mut answer, 0, &mut cost) < 0 limit none {
         let number := code.last();
         if number != code.INTERRUPTED {
@@ -480,7 +480,7 @@ const time_nanoseconds := fn(parts: s64[2]) -> u64 {
 
 /// The most memory any child waited for until now held at once.
 pub const children_resident_bytes_max := fn() -> Result(u64, code.Refused) {
-    let mut cost: ResourceUsage = .{};
+    let mut cost := ResourceUsage.{};
     code.done(getrusage(USAGE_CHILDREN, &mut cost))!;
     return convert.exact(u64, cost.resident_kibibytes_max) * KIBIBYTE;
 };
@@ -579,7 +579,7 @@ requires leaf.count <= PROC_LEAF_BYTES_MAX
 
 /// The whole of one file of `/proc/<process>`, cut to `into`, and `NO_PROCESS` when the process is gone.
 const proc_read := fn(process: u32, leaf: String, into: Slice(*mut u8)) -> Result(u64, code.Refused) {
-    let mut room: u8[PROC_PATH_BYTES_MAX] = .{};
+    let mut room := u8[PROC_PATH_BYTES_MAX].{};
     let opened := switch file.open(proc_path(process, leaf, &mut room), file.READ, 0) {
         case .value(descriptor): { descriptor };
         case .error(.refused(number)): {

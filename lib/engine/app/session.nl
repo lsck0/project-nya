@@ -151,7 +151,7 @@ pub const record_begin := fn(path: String) -> Result(void, Error) {
     defer(.error) out.close();
     let mut buffer := text.Buffer.create(memory);
     buffer.write(MAGIC)!;
-    let header: Header = .{
+    let header := Header.{
         build_id = crash.build_id(memory)!,
         app_id = context.app.app_id,
         is_whole = not app.is_running(),
@@ -399,7 +399,7 @@ pub const state_keep := fn(state: *mut $S) {
         held().is_state_told = true;
         left_out_tell(S, true, "");
     }
-    let mut digests: u64[parts_count(S, true)] = .{};
+    let mut digests := u64[parts_count(S, true)].{};
     parts_write(state, true, digests[..]);
     let tick := app.frame().tick;
     keep(.state(.{ tick, digests = digests[..] }));
@@ -514,7 +514,7 @@ const entries_read := fn(path: String, bytes: Slice(*u8), memory: *mut arena.Are
     }
     entries.reserve(lines_count)!;
     let mut has_states := false;
-    let mut lasted: time.Duration = .{};
+    let mut lasted := time.Duration.{};
     let mut rest := bytes;
     while let .some(line) := line_take(&mut rest) limit none {
         // The magic line and the header stand above.

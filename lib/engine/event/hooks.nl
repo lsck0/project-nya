@@ -75,7 +75,7 @@ const HOOKS_STARTED: u64 = 0;
 const HOOKS_SKIPPED: u64 = 1;
 const HOOKS_FAILED: u64 = 2;
 const HOOKS_RUNNING: u64 = 3;
-const HOOKS: live.Kind = .{
+const HOOKS := live.Kind.{
     name = "user hooks",
     numbers = .{
         .{ name = "started" },
@@ -253,7 +253,7 @@ const hook_start := fn(index: u64) {
     }
     row.is_due = false;
     row.last = .some(now);
-    let variables: environment.Variable[_] = .{
+    let variables := environment.Variable[_].{
         .{ name = "NYA_HOOK_EVENT", value = f"{row.hook.on}" },
         .{ name = "NYA_HOOK_APP", value = context.app.app_id },
     };
@@ -266,7 +266,7 @@ const hook_start := fn(index: u64) {
             return;
         };
     };
-    let taken: Running = .{ process = started, hook = row.id, program = row.hook.run[0], started = now };
+    let taken := Running.{ process = started, hook = row.id, program = row.hook.run[0], started = now };
     if state.running.push(taken) is .error(_) {
         started.abandon();
         hook_failed(.some(row));

@@ -118,7 +118,7 @@ pub const nc_parse := fn(
 ) -> Result(T, Error)
 requires T: Serializable
 {
-    let input: Input = .{
+    let input := Input.{
         memory,
         bytes,
         source = options.source,
@@ -127,7 +127,7 @@ requires T: Serializable
         is_hidden = secrecy_of(T) != .open,
         findings = options.findings,
     };
-    let mut reader: NcReader(root_type(T)) = .{
+    let mut reader := NcReader(root_type(T)).{
         input,
         steps_max = options.steps_max,
         bytes_max = options.bytes_max,
@@ -228,7 +228,7 @@ pub const NcReader.begin := fn(reader: *mut NcReader($Root), _: type) -> Result(
         let failure := reader.input.failure_at(0, f"a file below {NOTHING} bytes", "a larger one");
         return .error(reader.input.stop(.limit_exceeded(failure)));
     }
-    let mut parser: NcParser = .{
+    let mut parser := NcParser.{
         input = &mut reader.input,
         expressions = list.DynamicArray(Expression).create(reader.input.scratch()),
         declarations = list.DynamicArray(Declaration).create(reader.input.scratch()),
@@ -504,7 +504,7 @@ limit depth CALLS_MAX
         return .error(reader.stop_type(declaration.stated_offset, type_words(T), declaration.stated));
     }
     let mark := reader.declaration_begin(index)!;
-    let step: Step = .{ name = declaration.name, offset = reader.value_offset() };
+    let step := Step.{ name = declaration.name, offset = reader.value_offset() };
     let is_field := shape_of(Root) == .structure;
     let read := child_read(T, reader, if is_field { .some(&step) } else { .none }, secrecy);
     reader.declaration_end(index, mark, read is .value(.some(_)));
@@ -567,7 +567,7 @@ limit depth CALLS_MAX
     reader.input.frame_begin()!;
     defer reader.input.frame_end();
     let mark := reader.declaration_begin(index)!;
-    let step: Step = .{ name = declaration.name, offset = reader.value_offset() };
+    let step := Step.{ name = declaration.name, offset = reader.value_offset() };
     _ = reader.input.step_begin(.some(&step), .open, "");
     let read := reader.let_value(declaration);
     if let .error(stopped) := read {
@@ -603,7 +603,7 @@ limit depth CALLS_MAX
         let findings := reader.input.findings;
         reader.input.findings = .none;
         reader.input.current = declaration.value;
-        let step: Step = .{ name = declaration.name, offset = reader.value_offset() };
+        let step := Step.{ name = declaration.name, offset = reader.value_offset() };
         _ = reader.input.step_begin(.some(&step), .open, "");
         let read := reader.let_value(declaration);
         reader.input.findings = findings;
@@ -1039,7 +1039,7 @@ limit depth CALLS_MAX
                         return .value(.{ held = .record(member.value) });
                     }
                     let mark := reader.reference_begin(member.offset)!;
-                    let step: Step = .{ name = member.name, offset = reader.expressions[member.value].start };
+                    let step := Step.{ name = member.name, offset = reader.expressions[member.value].start };
                     _ = reader.input.step_begin(.some(&step), .open, "");
                     let read := reader.member_evaluate(member.value);
                     if let .error(stopped) := read {
@@ -1878,7 +1878,7 @@ pub const NcReader.member_next := fn(
     let member := container.members[container.count - 1];
     let is_shown := not reader.input.is_quiet and not reader.input.is_helper and reader.input.secret is .none;
     if let .some(sites) := reader.sites and is_shown {
-        let step: Step = .{ above = reader.input.path, name = member.name };
+        let step := Step.{ above = reader.input.path, name = member.name };
         let place := reader.input.cursor_at(member.offset);
         let path := path_text(.some(&step), reader.input.memory);
         reader.charge(member.offset, 0, path.count)!;

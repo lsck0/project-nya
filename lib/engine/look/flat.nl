@@ -30,7 +30,7 @@ pub const Seen := struct {
 pub const view_box := fn(view: *mut window.Window) -> Seen {
     let size := render2d.size(view);
     let first := render2d.to_world(view, .{ 0, 0 });
-    let mut seen: Seen = .{ low = first, high = first };
+    let mut seen := Seen.{ low = first, high = first };
     for pixel in f32x2[3].{ .{ size.x, 0 }, size, .{ 0, size.y } } {
         let corner := render2d.to_world(view, pixel);
         seen.low = math.min(seen.low, corner);
@@ -219,7 +219,7 @@ const tile_layer_draw_in := fn(
     site: meta.Location,
 ) {
     let given := &map.layers[layer];
-    let frame: f32x2 = .{ convert.round_nearest(f32, sheet.frame.x), convert.round_nearest(f32, sheet.frame.y) };
+    let frame := f32x2.{ convert.round_nearest(f32, sheet.frame.x), convert.round_nearest(f32, sheet.frame.y) };
     let overhang := switch map.orientation {
         case .straight: { math.max(frame - map.tile, f32x2.{ 0, 0 }) };
         case .diagonal: { f32x2.{ 0, 0 } };
@@ -269,7 +269,7 @@ const tile_draw := fn(
     let .some(source) := sheet.area(frame) else {
         return;
     };
-    let options: render2d.PictureOptions = .{
+    let options := render2d.PictureOptions.{
         source = .some(source),
         tint = WHITE.faded(math.clamp(layer.opacity, 0.0 ..= 1.0)),
     };
@@ -277,7 +277,7 @@ const tile_draw := fn(
     switch map.orientation {
         // At its own size from the cell's corner, so a tree may stand out of its cell.
         case .straight: {
-            let area: render2d.Rect = .{
+            let area := render2d.Rect.{
                 x = corners[0].x,
                 y = corners[0].y,
                 width = source.width,

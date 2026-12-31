@@ -215,11 +215,11 @@ const TAPS_BEFORE: u64 = TAPS / 2 - 1;
 const KERNEL: f32[(PHASES + 1) * TAPS] = kernel_make();
 
 const kernel_make := fn() -> f32[(PHASES + 1) * TAPS] {
-    let mut kernel: f32[(PHASES + 1) * TAPS] = .{};
+    let mut kernel := f32[(PHASES + 1) * TAPS].{};
     for phase in 0 .. PHASES + 1 {
         let fraction := convert.exact(f64, phase) / convert.exact(f64, PHASES);
         let mut sum: f64 = 0.0;
-        let mut taps: f64[TAPS] = .{};
+        let mut taps := f64[TAPS].{};
         for tap in 0 .. TAPS {
             let distance := convert.exact(f64, tap) - convert.exact(f64, TAPS / 2 - 1) - fraction;
             taps[tap] = sinc(distance) * window(distance / convert.exact(f64, TAPS / 2));
@@ -730,7 +730,7 @@ const Mixer.track_place := fn(mixer: *mut Mixer, track: *mut Track) -> Slice(*mu
         return out;
     }
     let goal := track.matrix_goal;
-    let mut steps: Matrix = .{};
+    let mut steps := Matrix.{};
     for index in 0 .. goal.count {
         steps[index] = (goal[index] - track.matrix[index]) / convert.exact(f32, BLOCK_FRAMES);
     }
@@ -769,7 +769,7 @@ const Mixer.track_draw := fn(mixer: *mut Mixer, track: *mut Track) -> b8 {
         track.frames_gather(TAPS_BEFORE, BLOCK_FRAMES, mixer.drawn[..]);
     } else {
         track.frames_gather(0, count, mixer.reach[..]);
-        let mut weights: f32[TAPS] = .{};
+        let mut weights := f32[TAPS].{};
         let mut at := track.fraction;
         for frame in 0 .. BLOCK_FRAMES {
             let first := at >> 32;

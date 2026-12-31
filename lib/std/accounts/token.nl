@@ -316,7 +316,7 @@ const decoded := fn(
 
 /// The one header a token under `source` has. Its `kid` names the secret and says nothing about it.
 const header_of := fn(source: secrets.Sensitive, memory: *mut arena.Arena) -> Result(String, arena.OutOfMemory) {
-    let mut key: secrets.Scratch(hash.BLAKE2B_KEY_BYTES_MAX) = .{};
+    let mut key := secrets.Scratch(hash.BLAKE2B_KEY_BYTES_MAX).{};
     defer secrets.wipe(key.bytes[..]);
     let count := hash.blake2b_key(source, &mut key);
     let id := hash.blake2b_code(KEY_ID_BYTES, key.bytes[0 .. count], KEY_ID_DOMAIN.bytes());
@@ -351,7 +351,7 @@ const bits_of := fn(scopes: proof.Scopes) -> u64 {
 
 /// A bit that names no scope of this build is left out, so a token never holds more than it says.
 const scopes_of := fn(bits: u64) -> proof.Scopes {
-    let mut scopes: proof.Scopes = .{};
+    let mut scopes := proof.Scopes.{};
     for known in meta.values(proof.Scope) {
         if ((bits >> convert.exact(u64, meta.enum_value(*known))) & 1) == 1 {
             scopes = scopes.with(*known);

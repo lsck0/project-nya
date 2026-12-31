@@ -110,7 +110,7 @@ pub const Measure := struct {
 /// Over the first channel.
 pub const Pcm.measure := fn(pcm: *Pcm) -> Measure {
     let frames := pcm.frames();
-    let mut measured: Measure = .{
+    let mut measured := Measure.{
         seconds = pcm.seconds(),
         peak = 0.0,
         rms = 0.0,
@@ -257,11 +257,11 @@ pub const Scale.semitones := fn(scale: Scale) -> Slice(*f32) {
     };
 };
 
-const MAJOR: f32[_] = .{ 0, 2, 4, 5, 7, 9, 11 };
-const MINOR: f32[_] = .{ 0, 2, 3, 5, 7, 8, 10 };
-const PENTATONIC: f32[_] = .{ 0, 2, 4, 7, 9 };
-const HIJAZ: f32[_] = .{ 0, 1, 4, 5, 7, 8, 10 };
-const DORIAN: f32[_] = .{ 0, 2, 3, 5, 7, 9, 10 };
+const MAJOR := f32[_].{ 0, 2, 4, 5, 7, 9, 11 };
+const MINOR := f32[_].{ 0, 2, 3, 5, 7, 8, 10 };
+const PENTATONIC := f32[_].{ 0, 2, 4, 7, 9 };
+const HIJAZ := f32[_].{ 0, 1, 4, 5, 7, 8, 10 };
+const DORIAN := f32[_].{ 0, 2, 3, 5, 7, 9, 10 };
 
 /// Semitones above the root of `degree`, which counts on into the octaves above.
 pub const Scale.degree := fn(scale: Scale, degree: u32) -> f32 {
@@ -736,7 +736,7 @@ pub const Drag := enum u8 {
 pub const Sound.dragged := fn(sound: *Sound, drag: Drag) -> Bed {
     let tone_hz := math.max(sound.tone_hz.lowest(), DRAG_TONE_MIN_HZ);
     // Long enough not to be heard turning over.
-    let mut bed: Bed = .{ length_s = 2.0, crossfade_s = 0.4, peak = sound.peak, tone_hz };
+    let mut bed := Bed.{ length_s = 2.0, crossfade_s = 0.4, peak = sound.peak, tone_hz };
     switch drag {
         // The grit of it: the whole band the patch's noise sweeps, barely swelling.
         case .scrape: {
@@ -881,7 +881,7 @@ const Motif := struct {
 
 /// Every step draws its leap, and its chance except in the rest of an answer.
 const motif_create := fn(music: *Music, generator: *mut random.Generator, is_answer: b8) -> Motif {
-    let mut motif: Motif = .{};
+    let mut motif := Motif.{};
     let beat_steps := music.steps_per_bar / BEATS_PER_BAR;
     let highest := convert.exact(s32, music.melody_degrees);
     let reach := convert.round_nearest(f32, music.leap_degrees);
@@ -939,7 +939,7 @@ const bar_render := fn(
     if bar % music.bars_per_chord == 0 and drone.gain > 0.0 {
         let chord := music.progression_semitones[bar / music.bars_per_chord % CHORDS];
         let hz := music.root_hz * drone.ratio * semitones_ratio(chord);
-        let tone: Tone = .{
+        let tone := Tone.{
             hz,
             from_hz = hz,
             gain = drone.gain,
@@ -963,7 +963,7 @@ const bar_render := fn(
         let stroke := Stroke.parse(drums.pattern.bytes()[step]).or(.rest);
         drum_add(rate_hz, music, generator, samples, onset, stroke);
         if step % beat_steps == beat_steps / 2 and drums.shaker_gain > 0.0 {
-            let hit: NoiseHit = .{
+            let hit := NoiseHit.{
                 gain = drums.shaker_gain * accent(music, generator),
                 decay_s = drums.shaker_decay_s,
                 highpass_hz = drums.shaker_highpass_hz,
@@ -988,14 +988,14 @@ const drum_add := fn(
 ) {
     let drums := &music.drums;
     let loudness := accent(music, generator);
-    let tek: NoiseHit = .{
+    let tek := NoiseHit.{
         gain = drums.tek_gain * loudness,
         decay_s = drums.tek_decay_s,
         highpass_hz = drums.tek_highpass_hz,
     };
     switch stroke {
         case .doum: {
-            let tone: Tone = .{
+            let tone := Tone.{
                 hz = drums.doum_hz.to,
                 from_hz = drums.doum_hz.from,
                 glide_s = drums.doum_glide_s,
@@ -1113,8 +1113,8 @@ requires onset < samples.count and pluck.harmonics >= 1 and pluck.harmonics <= P
 {
     let rate := convert.round_nearest(f32, rate_hz);
     let length := math.min(frames_in(rate_hz, pluck.attack_s + TAIL_DECAYS * pluck.decay_s), samples.count);
-    let mut amplitudes: f32[PLUCK_HARMONICS_MAX] = .{};
-    let mut keeps: f32[PLUCK_HARMONICS_MAX] = .{};
+    let mut amplitudes := f32[PLUCK_HARMONICS_MAX].{};
+    let mut keeps := f32[PLUCK_HARMONICS_MAX].{};
     let mut total: f32 = 0.0;
     for harmonic in 0 .. pluck.harmonics {
         let order := convert.round_nearest(f32, harmonic + 1);
@@ -1180,7 +1180,7 @@ requires onset < samples.count and pluck.harmonics >= 1 and pluck.harmonics <= P
         samples[place] += note.gain * attack(seconds, pluck.attack_s) * sum / total;
         place = wrap_next(place, samples.count);
     }
-    let pick: NoiseHit = .{
+    let pick := NoiseHit.{
         gain = note.gain * pluck.pick_gain,
         decay_s = pluck.pick_decay_s,
         highpass_hz = pluck.pick_highpass_hz,

@@ -250,7 +250,7 @@ const entry_add := fn(
     position: u64,
     call: fn(position: u64, step: route.Step, exchange: *mut http.Exchange) -> ?http.Status,
 ) {
-    let statuses: Slice(*http.Status) = .{ .ok, .partial_content, .not_modified, .range_not_satisfiable };
+    let statuses := Slice(*http.Status).{ .ok, .partial_content, .not_modified, .range_not_satisfiable };
     let information := route.information_of(path, statuses, documentation);
     if entries.push(.{ information, router = name, position, call }) is .error(_) {
         meta.trap(.out_of_memory, "no memory to lay out a bundle");
@@ -268,7 +268,7 @@ const fingerprint_of := fn(files: Slice(*Served)) -> u64 {
 // Run time.
 
 const serve := fn(served: *Served, is_immutable: b8, page_policy: String, exchange: *mut http.Exchange) -> http.Status {
-    let mut available: list.Fixed(http.Encoding, 3) = .{};
+    let mut available := list.Fixed(http.Encoding, 3).{};
     _ = available.push(.identity);
     if served.gzip.count > 0 {
         _ = available.push(.gzip);

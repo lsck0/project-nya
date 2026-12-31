@@ -28,7 +28,7 @@ pub const Difference := struct {
     reason: String;
 };
 
-pub const DIFFERENCES: Difference[39] = .{
+pub const DIFFERENCES := Difference[39].{
     .{
         name = "upload_form",
         presenter = .both,

@@ -363,7 +363,7 @@ limit depth CALLS_MAX
         let mut parts := meta.unwritten(Parts);
         if is_equal {
             unroll for (index, field) in meta.fields(T) |> iter.enumerate() {
-                let step: Step = .{ above, name = field.name, offset = input.position };
+                let step := Step.{ above, name = field.name, offset = input.position };
                 let value := binary_child_read(field.type, reader, .some(&step), part_secrecy(field), true, 0)!;
                 meta.field_set(&mut parts, PARTS[index], value);
             }
@@ -389,7 +389,7 @@ limit depth CALLS_MAX
             input.values += array_count(T);
         } else {
             for index in 0 .. array_count(T) {
-                let step: Step = .{ above, index = .some(index), offset = input.position };
+                let step := Step.{ above, index = .some(index), offset = input.position };
                 items[index] = binary_child_read(E, reader, .some(&step), secrecy_of(E), is_equal, entry.element)!;
             }
         }
@@ -438,7 +438,7 @@ limit depth CALLS_MAX
     if IS_PACKED and is_whole {
         let bytes := input.take(count * SIZE, f"{count} elements of {SIZE} bytes")!;
         let room := input.memory.push_uninitialized(E, count)!;
-        let room_bytes: Slice(*mut u8) = .{ start = meta.cast(*mut u8, room.start), count = count * SIZE };
+        let room_bytes := Slice(*mut u8).{ start = meta.cast(*mut u8, room.start), count = count * SIZE };
         copy(room_bytes, bytes);
         input.values += count;
         items.items = room;
@@ -448,7 +448,7 @@ limit depth CALLS_MAX
         let fitting := (input.bytes.count - input.position) / math.max(SIZE, 1) + 1;
         items.reserve(math.min(count, fitting))!;
         for index in 0 .. count {
-            let step: Step = .{ above = input.path, index = .some(index), offset = input.position };
+            let step := Step.{ above = input.path, index = .some(index), offset = input.position };
             let rewind := input.rewind_mark();
             switch binary_child_read(E, reader, .some(&step), secrecy_of(E), is_equal, number) {
                 case .value(item): {
@@ -480,10 +480,10 @@ limit depth CALLS_MAX
     const NAMES := field_names(T);
     let input := &mut reader.input;
     let above := input.path;
-    let mut filled: b8[FIELDS.count] = .{};
+    let mut filled := b8[FIELDS.count].{};
     let mut hint: u64 = 0;
     for part in entry.parts {
-        let step: Step = .{ above, name = part.name, offset = input.position };
+        let step := Step.{ above, name = part.name, offset = input.position };
         let .some(index) := name_find(NAMES, part.name, hint) else {
             // No type of the reader says what may be shown of it, so nothing is.
             let before := input.step_begin(.some(&step), .secret, "the value of a removed field");
@@ -562,7 +562,7 @@ const binary_flags_read := fn(T: type, reader: *mut BinaryReader, $is_equal: b8,
     const E := element_of(T);
     const NAMES := enum_names(E);
     let input := &mut reader.input;
-    let mut values: T = .{};
+    let mut values := T.{};
     if is_equal {
         let bits := bits_take(input, meta.type_info(T).size)!;
         if NAMES.count < 128 and bits >> NAMES.count != 0 {
@@ -613,7 +613,7 @@ limit depth CALLS_MAX
     }
     unroll for variant in meta.variants(U) {
         if variant.name == name {
-            let step: Step = .{ above, name = variant.name, offset = input.position };
+            let step := Step.{ above, name = variant.name, offset = input.position };
             let made := if variant.type == void {
                 meta.variant_make(U, variant, .{})
             } else {
@@ -810,7 +810,7 @@ limit depth CALLS_MAX
     } else if SHAPE == .structure or SHAPE == .tuple {
         input.enter()!;
         unroll for field in meta.fields(T) {
-            let step: Step = .{ above, name = field.name };
+            let step := Step.{ above, name = field.name };
             let held: stored(field.type) = meta.field_get(*value, field);
             binary_child_write(writer, &held, .some(&step), part_secrecy(field))!;
         }
@@ -823,7 +823,7 @@ limit depth CALLS_MAX
             input.values += array_count(T);
         } else {
             for index in 0 .. array_count(T) {
-                let step: Step = .{ above, index = .some(index) };
+                let step := Step.{ above, index = .some(index) };
                 if stored(element_of(T)) == element_of(T) {
                     binary_child_write(writer, &(*value)[index], .some(&step), secrecy_of(element_of(T)))!;
                 } else {
@@ -846,7 +846,7 @@ limit depth CALLS_MAX
         input.enter()!;
         writer.count_write(entries.count)!;
         for (index, entry) in entries |> iter.enumerate() {
-            let step: Step = .{ above, index = .some(index) };
+            let step := Step.{ above, index = .some(index) };
             if IS_SET {
                 binary_child_write(writer, entry.1, .some(&step), secrecy_of(K))!;
             } else {
@@ -861,7 +861,7 @@ limit depth CALLS_MAX
         unroll for variant in meta.variants(T) {
             if variant.type != void {
                 if let .some(payload) := meta.variant_get(value, variant) {
-                    let step: Step = .{ above, name = variant.name };
+                    let step := Step.{ above, name = variant.name };
                     binary_child_write(writer, payload, .some(&step), part_secrecy(variant))!;
                 }
             }
@@ -879,14 +879,14 @@ limit depth CALLS_MAX
         // The memory of a packed list is its encoding, but for the NaNs, which go as the canonical one.
         if not has_float(E) or not (items |> iter.any(fn(item) holds_nan(item))) {
             let size := items.count * meta.type_info(E).size;
-            let bytes: Slice(*u8) = .{ start = meta.cast(*u8, items.start), count = size };
+            let bytes := Slice(*u8).{ start = meta.cast(*u8, items.start), count = size };
             writer.out.append(bytes)!;
             writer.input.values += items.count;
             return .{};
         }
     }
     for (index, item) in items |> iter.enumerate() {
-        let step: Step = .{ above, index = .some(index) };
+        let step := Step.{ above, index = .some(index) };
         binary_child_write(writer, item, .some(&step), secrecy_of(E))!;
     }
 };

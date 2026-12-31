@@ -53,7 +53,7 @@ const NUMBER_WIDGETS: u64 = 0;
 const NUMBER_FINDINGS: u64 = 1;
 const NUMBER_RUNS: u64 = 2;
 
-const AUDIT: live.Kind = .{
+const AUDIT := live.Kind.{
     name = "ui audit",
     numbers = .{ .{ name = "widgets" }, .{ name = "findings" }, .{ name = "runs" } },
 };
@@ -342,7 +342,7 @@ const Audit.keep := fn(audit: *mut Audit, widget: *present.WidgetDraw, natural: 
         return;
     }
     let look := &audit.looks[audit.depth];
-    let mut fact: Fact = .{
+    let mut fact := Fact.{
         plane = audit.plane,
         seen = if widget.is_unclipped { widget.bounds } else { widget.bounds.intersection(widget.clip) },
         natural,

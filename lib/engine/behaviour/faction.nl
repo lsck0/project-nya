@@ -149,7 +149,7 @@ pub const Reputation.save := fn(reputation: *Reputation($Faction)) -> Saved(Fact
     return table_save(&reputation.standing);
 };
 
-pub const Reputation.KIND: live.Kind = .{
+pub const Reputation.KIND := live.Kind.{
     name = "behaviour reputation",
     numbers = .{ .{ name = "hostile" }, .{ name = "neutral" }, .{ name = "friendly" }, .{ name = "changes" } },
 };
@@ -163,7 +163,7 @@ pub const Reputation.show := fn(reputation: *Reputation($Faction), object: live.
 
 /// A new game's.
 pub const Factions.reputation := fn(factions: *Factions($Faction)) -> Reputation(Faction) {
-    let mut reputation: Reputation(Faction) = .{};
+    let mut reputation := Reputation(Faction).{};
     for (faction, value) in reputation.standing.walk() {
         *value = factions.relation(faction, factions.player);
     }
@@ -172,7 +172,7 @@ pub const Factions.reputation := fn(factions: *Factions($Faction)) -> Reputation
 };
 
 const Factions.attitudes_count := fn(factions: *Factions($Faction), reputation: *mut Reputation(Faction)) {
-    let mut counts: u32[3] = .{ 0, 0, 0 };
+    let mut counts := u32[3].{ 0, 0, 0 };
     for (_, value) in reputation.standing.walk() {
         let number := switch factions.attitude(*value) {
             case .hostile: { HOSTILE };
@@ -227,7 +227,7 @@ pub const Factions.standing_change := fn(
     let before := *value;
     let after := math.clamp(math.add_saturate(before, delta), factions.standing_low ..= factions.standing_high);
     *value = after;
-    let change: StandingChange = .{
+    let change := StandingChange.{
         before,
         after,
         attitude_before = factions.attitude(before),

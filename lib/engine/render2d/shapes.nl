@@ -54,7 +54,7 @@ pub const rectangle := fn(
     };
     let outer := radius + half;
     let zoom := canvas.zoom();
-    let mut edge: Edge = .{
+    let mut edge := Edge.{
         area,
         radius,
         segments = if outer > 0.0 { convert.saturate(u32, math.clamp(outer * zoom * 0.5, 2.0 ..= 16.0)) } else { 0 },
@@ -71,7 +71,7 @@ pub const rectangle := fn(
     let has_middle := not is_ring;
     let has_ring := is_ring or half > 0.0;
     // The middle is a fan about its first corner, which a convex shape allows.
-    let need: canvases.Need = .{
+    let need := canvases.Need.{
         vertices = if has_ring { count * 2 } else { count },
         indices = (if has_middle { (count - 2) * 3 } else { 0 }) + (if has_ring { count * 6 } else { 0 }),
     };
@@ -153,9 +153,9 @@ const Edge.write := fn(edge: *Edge, room: *Room, first: u32, inset: f32, opacity
     let area := &edge.area;
     let reach := math.max(edge.radius, inset);
     let radius := math.max(edge.radius - inset, 0.0);
-    let middle: f32x2 = .{ area.x + area.width * 0.5, area.y + area.height * 0.5 };
-    let half: f32x2 = .{ area.width * 0.5 - reach, area.height * 0.5 - reach };
-    let sides: f32x2[4] = .{ .{ -1.0, -1.0 }, .{ 1.0, -1.0 }, .{ 1.0, 1.0 }, .{ -1.0, 1.0 } };
+    let middle := f32x2.{ area.x + area.width * 0.5, area.y + area.height * 0.5 };
+    let half := f32x2.{ area.width * 0.5 - reach, area.height * 0.5 - reach };
+    let sides := f32x2[4].{ .{ -1.0, -1.0 }, .{ 1.0, -1.0 }, .{ 1.0, 1.0 }, .{ -1.0, 1.0 } };
     // One color all over where the rim does not run from one to another.
     let is_flat := edge.top.x == edge.bottom.x and edge.top.y == edge.bottom.y and edge.top.z == edge.bottom.z
         and edge.top.w == edge.bottom.w;
@@ -174,7 +174,7 @@ const Edge.write := fn(edge: *Edge, room: *Room, first: u32, inset: f32, opacity
                 let color := math.lerp(edge.top, edge.bottom, height);
                 color_pack(.{ color.x, color.y, color.z, color.w * opacity })
             };
-            let turned: f32x2 = .{
+            let turned := f32x2.{
                 offset.x * edge.rotation.x - offset.y * edge.rotation.y,
                 offset.x * edge.rotation.y + offset.y * edge.rotation.x,
             };
@@ -205,7 +205,7 @@ const ring_write := fn(room: *Room, at: u32, inner: u32, outer: u32, count: u32)
     let mut written := at;
     for step in 0 .. count {
         let next := (step + 1) % count;
-        let corners: u32[6] = .{ inner + step, outer + step, outer + next, inner + step, outer + next, inner + next };
+        let corners := u32[6].{ inner + step, outer + step, outer + next, inner + step, outer + next, inner + next };
         for place in u32.(0) .. 6 {
             room.indices[written + place] = corners[place];
         }
@@ -284,8 +284,8 @@ const circle_segments := fn(pixels: f32) -> u32 {
 /// does not add up.
 const circle_write := fn(room: *Room, first: u32, center: f32x2, radius: f32, count: u32, color: u32) {
     let step_angle := math.tau / convert.round_nearest(f32, count);
-    let turn: f32x2 = .{ math.cos(step_angle), math.sin(step_angle) };
-    let mut unit: f32x2 = .{ 1.0, 0.0 };
+    let turn := f32x2.{ math.cos(step_angle), math.sin(step_angle) };
+    let mut unit := f32x2.{ 1.0, 0.0 };
     for step in 0 .. count {
         if step % 16 == 0 {
             let angle := math.tau * convert.round_nearest(f32, step) / convert.round_nearest(f32, count);
@@ -347,7 +347,7 @@ pub const ring := fn(
         return;
     }
     let count := if segments > 0 { wanted } else { circle_segments(radius_outer * canvas.zoom()) };
-    let need: canvases.Need = .{ vertices = times(count, 2), indices = times(count, 6) };
+    let need := canvases.Need.{ vertices = times(count, 2), indices = times(count, 6) };
     let .some(room) := canvas.room("ring", &need, site) else {
         return;
     };
@@ -372,7 +372,7 @@ pub const line := fn(
         written.write(thickness);
         written.write(color);
     }
-    let points: f32x2[2] = .{ from, to };
+    let points := f32x2[2].{ from, to };
     lines_draw(view, "line", points[0 .. 2], thickness, color, site);
 };
 
@@ -425,7 +425,7 @@ const lines_draw := fn(
         canvas.drop(what, .invisible, site);
         return;
     }
-    let need: canvases.Need = .{ vertices = times(count, 4), indices = times(count, 6) };
+    let need := canvases.Need.{ vertices = times(count, 4), indices = times(count, 6) };
     let .some(room) := canvas.room(what, &need, site) else {
         return;
     };
@@ -518,8 +518,8 @@ const ring_record := fn(center: f32x2, radius_inner: f32, radius_outer: f32, col
     for step in 0 .. count {
         let from := math.tau * convert.round_nearest(f32, step) / convert.round_nearest(f32, count);
         let to := math.tau * convert.round_nearest(f32, step + 1) / convert.round_nearest(f32, count);
-        let start: f32x2 = .{ math.cos(from), math.sin(from) };
-        let end: f32x2 = .{ math.cos(to), math.sin(to) };
+        let start := f32x2.{ math.cos(from), math.sin(from) };
+        let end := f32x2.{ math.cos(to), math.sin(to) };
         let low := center + start * radius_inner;
         let far := center + end * radius_outer;
         triangle_record(.{ low, center + start * radius_outer, far }, color);

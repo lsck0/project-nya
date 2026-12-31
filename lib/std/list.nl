@@ -72,7 +72,7 @@ pub const DynamicArray := struct(T: type) {
 };
 
 pub const DynamicArray.create := fn(memory: *mut arena.Arena, site: meta.Location = meta.caller()) -> DynamicArray($T) {
-    let mut list: DynamicArray(T) = .{ allocator = memory };
+    let mut list := DynamicArray(T).{ allocator = memory };
     growth_create(&mut list.measured, site);
     return list;
 };
@@ -87,7 +87,7 @@ pub const DynamicArray.reserve := fn(
         @trace("std.list.grow") {
             let memory := if let .some(held) := list.allocator { held } else { context.allocator };
             let count := list.items.count;
-            let old_run: Slice(*mut T) = .{ start = list.items.start, count = list.capacity };
+            let old_run := Slice(*mut T).{ start = list.items.start, count = list.capacity };
             let .value(room) := memory.grow(old_run, count, capacity, site) else {
                 growth_refuse(&mut list.measured, count, capacity, site);
                 return .error(.out_of_memory);

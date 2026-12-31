@@ -234,7 +234,7 @@ const Run.failed := fn(
     world.happened(.failure, fn[kind, name, said](memory) arena.print(memory, f"{kind} {name}: {said}"));
     world.quietly(
         fn[run, kind, name, said, trap]() {
-            let mut kept: Failure = .{
+            let mut kept := Failure.{
                 kind,
                 name = worlds.kept(name.copy(run.memory)),
                 message = said,
@@ -366,7 +366,7 @@ const model_run := fn(
         return result;
     };
 
-    let mut shortest: Steps = .{
+    let mut shortest := Steps.{
         start = first.start,
         steps = result.steps,
         healed_after = first.healed_after,
@@ -591,8 +591,8 @@ const attempt_run := fn(
     defer simulated.destroy();
     let state := worlds.kept(room.state.push(S));
 
-    let mut attempt: Attempt = .{ start = values_of(source.taken.items[begun..], memory), steps = .create(memory) };
-    let mut current: Run = .{ seed, source, platform = &mut simulated, failures = .create(memory), memory };
+    let mut attempt := Attempt.{ start = values_of(source.taken.items[begun..], memory), steps = .create(memory) };
+    let mut current := Run.{ seed, source, platform = &mut simulated, failures = .create(memory), memory };
     current.seen = worlds.kept(memory.push_uninitialized(u32, simulated.hosts.count));
     let (step_count, healed_after) := plan.extent();
     attempt.healed_after = healed_after;
@@ -1154,7 +1154,7 @@ const Shrinker.is_kept := fn(
         return false;
     }
     shrinker.runs += 1;
-    let candidate: Steps = .{ start, steps, healed_after, platform = shrinker.best.platform };
+    let candidate := Steps.{ start, steps, healed_after, platform = shrinker.best.platform };
     // The reruns say nothing: their lines would bury those of the run that failed.
     let attempt := silently(
         fn[shrinker, candidate]() attempt_run(
@@ -1192,14 +1192,14 @@ const Shrinker.is_kept := fn(
 
 /// Runs `body` with a logger that keeps nothing, its threads too.
 const silently := fn($body: fn() -> $R) -> R {
-    let mut levels: log.Levels = .{ level = .error };
-    let mut quiet: log.Logger = .{
+    let mut levels := log.Levels.{ level = .error };
+    let mut quiet := log.Logger.{
         write = fn(_, _) {},
         flush = fn(_) {},
         levels = &mut levels,
         state = context.logger.state,
     };
-    let mut defaults: contexts.Defaults = .{ logger = &mut quiet, profiler = context.defaults.profiler };
+    let mut defaults := contexts.Defaults.{ logger = &mut quiet, profiler = context.defaults.profiler };
     with context.logger = &mut quiet {
         with context.defaults = &mut defaults {
             return body();
@@ -1323,7 +1323,7 @@ const machine_write := fn(
     lines: *mut text.Buffer,
     machine: *platform.PlatformOptions,
 ) -> Result(void, arena.OutOfMemory) {
-    let plain: platform.PlatformOptions = .{ seed = machine.seed };
+    let plain := platform.PlatformOptions.{ seed = machine.seed };
     lines.write("            platform = .{\n")!;
     fields_write(lines, machine, &plain, "                ")!;
     lines.write("            },\n")!;

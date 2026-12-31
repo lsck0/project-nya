@@ -86,7 +86,7 @@ pub const lights_apply := fn(
     let place := canvas.view_now();
     let zoom := canvas.zoom();
     let count := math.min(lights.count, LIGHTS_MAX);
-    let mut uniform: LightsUniform = .{
+    let mut uniform := LightsUniform.{
         ambient = .{ ambient.x, ambient.y, ambient.z, convert.round_nearest(f32, count) },
     };
     for index in 0 .. count {
@@ -182,10 +182,10 @@ requires reach >= 0.0 and reach <= 0.5
         view,
         fn[view, size, edge, full, clear, site]() {
             shapes.gradient(view, .{ width = size.x, height = edge }, .{ full, full, clear, clear }, site);
-            let low: Rect = .{ y = size.y - edge, width = size.x, height = edge };
+            let low := Rect.{ y = size.y - edge, width = size.x, height = edge };
             shapes.gradient(view, low, .{ clear, clear, full, full }, site);
             shapes.gradient(view, .{ width = edge, height = size.y }, .{ full, clear, clear, full }, site);
-            let right: Rect = .{ x = size.x - edge, width = edge, height = size.y };
+            let right := Rect.{ x = size.x - edge, width = edge, height = size.y };
             shapes.gradient(view, right, .{ clear, full, full, clear }, site);
         },
     );
@@ -204,7 +204,7 @@ pub const flash := fn(view: *mut window.Window, color: Color, intensity: f32, si
     without_camera(
         view,
         fn[view, size, color, coverage, site]() {
-            let area: Rect = .{ width = size.x, height = size.y };
+            let area := Rect.{ width = size.x, height = size.y };
             shapes.rectangle(view, area, .{ color = with_alpha(color, coverage) }, site);
         },
     );
@@ -244,7 +244,7 @@ const blur_fragment := fn(
     @gpu.sampler(0) picture: gpu.Texture2D(f32x4),
     @gpu.uniform(0) blur: *BlurUniform,
 ) -> gpu.Shaded {
-    let weights: f32[9] = .{
+    let weights := f32[9].{
         0.0162162162,
         0.0540540541,
         0.1216216216,
@@ -256,7 +256,7 @@ const blur_fragment := fn(
         0.0162162162,
     };
     let parts := blur.parts;
-    let mut sum: f32x4 = .{ 0.0, 0.0, 0.0, 0.0 };
+    let mut sum := f32x4.{ 0.0, 0.0, 0.0, 0.0 };
     for tap in 0 .. 9 {
         for part in 0 .. BLUR_PARTS_MAX {
             let part_number := convert.round_nearest(f32, part);
@@ -310,12 +310,12 @@ pub const backdrop_blur := fn(view: *mut window.Window, area: Rect, radius: f32,
     state.camera = .none;
     state.blend = .alpha;
     let before := canvas.state_set(state);
-    let texture: gpu.Binding = .{ texture = blurred, sampler = .some(.{}) };
-    let need: canvases.Need = .{ texture = .some(texture), vertices = 4, indices = 6 };
+    let texture := gpu.Binding.{ texture = blurred, sampler = .some(.{}) };
+    let need := canvases.Need.{ texture = .some(texture), vertices = 4, indices = 6 };
     if let .some(room) := canvas.room("backdrop_blur", &need, site) {
         let white := shader.color_pack(.{ 1.0, 1.0, 1.0, 1.0 });
-        let low: f32x2 = .{ area.x / size.x, area.y / size.y };
-        let high: f32x2 = .{ (area.x + area.width) / size.x, (area.y + area.height) / size.y };
+        let low := f32x2.{ area.x / size.x, area.y / size.y };
+        let high := f32x2.{ (area.x + area.width) / size.x, (area.y + area.height) / size.y };
         room.quad(0, area.corners(), low, high, white, shader.kind_pack(.picture, room.slot));
         canvas.room_close(&room);
     }
@@ -369,7 +369,7 @@ const backdrop_make := fn(
     let format := entry.format;
     let whole := cameras.size_in_pixels(.{ entry.width, entry.height });
     // Half the size: it is soft in any case, and a quarter of the pixels is a quarter of the work.
-    let half: u32x2 = .{ math.max(entry.width / 2, 1), math.max(entry.height / 2, 1) };
+    let half := u32x2.{ math.max(entry.width / 2, 1), math.max(entry.height / 2, 1) };
     // The device logs what it refuses.
     let .value(across) := canvases.target_ensure(
         device,
@@ -391,25 +391,25 @@ const backdrop_make := fn(
         _ = frame.section_set(section);
         canvas.target_resume();
     }
-    let sources: gpu.Texture[2] = .{ sharp, across };
-    let targets: gpu.Texture[2] = .{ across, down };
+    let sources := gpu.Texture[2].{ sharp, across };
+    let targets := gpu.Texture[2].{ across, down };
     // The two passes make a wide bell out of a narrow one, whose taps stand this far apart.
     let step := radius / math.sqrt(2.0);
     // The second pass reads the first's picture this far above and below each pixel of the area.
     let reach := math.ceil(step * BLUR_REACH) + BACKDROP_MARGIN;
-    let areas: Rect[2] = .{
+    let areas := Rect[2].{
         backdrop_grown(area, BACKDROP_MARGIN, reach + BACKDROP_MARGIN),
         backdrop_grown(area, BACKDROP_MARGIN, BACKDROP_MARGIN),
     };
     // The second pass reads the first's half-size picture.
-    let parts: f32[2] = .{ blur_parts(step), blur_parts(step / 2.0) };
+    let parts := f32[2].{ blur_parts(step), blur_parts(step / 2.0) };
     for pass in 0 .. 2 {
-        let uniform: BlurUniform = .{
+        let uniform := BlurUniform.{
             step = if pass == 0 { .{ step / whole.x, 0.0 } } else { .{ 0.0, step / whole.y } },
             parts = parts[pass],
         };
         let given := gpu.uniform_of(BLUR, .fragment, 0, &uniform);
-        let source: gpu.Binding = .{ texture = sources[pass], sampler = .some(.{}) };
+        let source := gpu.Binding.{ texture = sources[pass], sampler = .some(.{}) };
         frame.target_set(.some(&gpu.target_of(targets[pass])), .some(.{ 0.0, 0.0, 0.0, 0.0 }));
         let scissor := backdrop_pixels(areas[pass]);
         let .value(outcome) := frame.fullscreen_within(

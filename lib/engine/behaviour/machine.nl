@@ -292,7 +292,7 @@ const IN_STATE: u64 = 0;
 const Place.STATE_NAMES: String[meta.values(State).count + 1] = state_names(State);
 
 /// What `context.live` shows of one agent's place, for an agent somebody watches: its state by name and the time in it.
-pub const Place.KIND: live.Kind = .{
+pub const Place.KIND := live.Kind.{
     name = "behaviour machine",
     numbers = .{ .{ name = "in this state", unit = .nanoseconds } },
     states = Place(State).STATE_NAMES[..],
@@ -334,7 +334,7 @@ const Place.TABLE_NUMBERS: live.Number[STATE_FIRST + states_shown(State)] = tabl
 
 /// What `context.live` shows of a whole table of places: how many agents stand in which state. One object for all of
 /// them, since a crowd has thousands and the registry holds `live.OBJECTS_MAX` of everything a program has open.
-pub const Place.TABLE_KIND: live.Kind = .{ name = "behaviour machines", numbers = Place(State).TABLE_NUMBERS[..] };
+pub const Place.TABLE_KIND := live.Kind.{ name = "behaviour machines", numbers = Place(State).TABLE_NUMBERS[..] };
 
 const table_numbers := fn(State: type) -> live.Number[STATE_FIRST + states_shown(State)] {
     let mut numbers := meta.default(live.Number[STATE_FIRST + states_shown(State)]);

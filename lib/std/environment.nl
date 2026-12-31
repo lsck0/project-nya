@@ -105,7 +105,7 @@ pub const Environment.secret := fn(
     let mut opened := file.File.open(path, .{}, site)!;
     defer opened.close();
     // One byte more than fits, so a secret that is too long differs from one that just fits.
-    let mut bytes: u8[SECRET_BYTES_MAX + 1] = .{};
+    let mut bytes := u8[SECRET_BYTES_MAX + 1].{};
     let mut count: u64 = 0;
     while count < bytes.count limit iterations bytes.count {
         let taken := opened.read(bytes[count..])!;

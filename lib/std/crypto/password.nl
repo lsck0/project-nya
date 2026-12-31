@@ -40,7 +40,7 @@ const BLOCK_WORDS: u64 = BLOCK_BYTES / 8;
 
 /// The second choice of RFC 9106 section 4, which every machine this runs on has room for: 64 MiB, 3 passes, 4 lanes.
 /// Monocypher computes the lanes one after another, so they raise nothing but the answer's compatibility.
-pub const COST: Cost = .{ memory_kibibytes = 65536, passes = 3, lanes = 4 };
+pub const COST := Cost.{ memory_kibibytes = 65536, passes = 3, lanes = 4 };
 
 pub const SALT_BYTES: u64 = 16;
 pub const HASH_BYTES: u64 = 32;
@@ -95,10 +95,10 @@ pub const Pepper.set := fn(pepper: *mut Pepper, source: secrets.Sensitive, site:
     if source.bytes.count < PEPPER_SOURCE_BYTES_MIN {
         meta.trap(.bounds, f"a pepper is made of {PEPPER_SOURCE_BYTES_MIN} bytes at least, not {source.bytes.count}");
     }
-    let mut key: secrets.Scratch(hash.BLAKE2B_KEY_BYTES_MAX) = .{};
+    let mut key := secrets.Scratch(hash.BLAKE2B_KEY_BYTES_MAX).{};
     defer secrets.wipe(key.bytes[..]);
     let count := hash.blake2b_key(source, &mut key);
-    let mut derived: secrets.Scratch(PEPPER_BYTES) = .{};
+    let mut derived := secrets.Scratch(PEPPER_BYTES).{};
     defer secrets.wipe(derived.bytes[..]);
     hash.blake2b_fill(derived.bytes[..], key.bytes[0 .. count], PEPPER_DOMAIN.bytes());
     let id := hash.blake2b_code(PEPPER_ID_BYTES, key.bytes[0 .. count], PEPPER_ID_DOMAIN.bytes());
@@ -150,9 +150,9 @@ pub const store := fn(
     memory: *mut arena.Arena,
     hashing: ?*Hashing = .none,
 ) -> Result(Stored, StoreError) {
-    let mut salt: u8[SALT_BYTES] = .{};
+    let mut salt := u8[SALT_BYTES].{};
     secrets.entropy_fill(salt[..])!;
-    let mut computed: secrets.Scratch(HASH_BYTES) = .{};
+    let mut computed := secrets.Scratch(HASH_BYTES).{};
     defer secrets.wipe(computed.bytes[..]);
     stretch_apart(password, salt[..], pepper, COST, computed.bytes[..], hashing)!;
     let id_text := base64_unpadded(memory, pepper.id[..])!;
@@ -185,7 +185,7 @@ requires peppers.count > 0
     let mark := memory.scope_begin();
     defer memory.scope_end(mark);
     let current := &peppers[0];
-    let no_salt: u8[SALT_BYTES] = .{};
+    let no_salt := u8[SALT_BYTES].{};
     let mut row := Row.{ cost = COST, pepper_id = .{}, salt = no_salt[..], hash = .{} };
     let mut pepper := current;
     let mut failure: ?VerifyError = .none;
@@ -210,7 +210,7 @@ requires peppers.count > 0
         }
     }
 
-    let mut computed: secrets.Scratch(HASH_BYTES) = .{};
+    let mut computed := secrets.Scratch(HASH_BYTES).{};
     defer secrets.wipe(computed.bytes[..]);
     stretch_apart(password, row.salt, pepper, row.cost, computed.bytes[..], hashing)!;
     if let .some(why) := failure {
@@ -453,8 +453,8 @@ const row_read := fn(stored: String, memory: *mut arena.Arena) -> Result(Row, un
 
 /// `m=65536,t=3,p=4`, the names in that order.
 const cost_read := fn(written: String) -> ?Cost {
-    let mut values: u32[3] = .{ 0, 0, 0 };
-    let names: String[3] = .{ "m=", "t=", "p=" };
+    let mut values := u32[3].{ 0, 0, 0 };
+    let names := String[3].{ "m=", "t=", "p=" };
     let mut fields := text.split(written, ',');
     for index in u64.(0) .. 3 {
         let digits := text.strip_prefix(fields.next()?, names[index])?;

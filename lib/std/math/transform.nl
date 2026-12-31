@@ -48,7 +48,7 @@ pub const Euler := struct {
 
 /// Roll first, then pitch, then yaw: yaw turns about the world's up wherever the look goes, as a camera on a neck does.
 pub const Quaternion.from_euler := fn(angles: Euler) -> Quaternion {
-    let half: f32x3 = .{ angles.pitch * 0.5, angles.yaw * 0.5, angles.roll * 0.5 };
+    let half := f32x3.{ angles.pitch * 0.5, angles.yaw * 0.5, angles.roll * 0.5 };
     let sine := math.sin(half);
     let cosine := math.cos(half);
     // The product yaw * pitch * roll written out, since most of its terms are zero.
@@ -147,7 +147,7 @@ requires is_rotation(matrix)
     let x := matrix[0];
     let y := matrix[1];
     let z := matrix[2];
-    let mut lanes: f32x4 = .{ 0, 0, 0, 0 };
+    let mut lanes := f32x4.{ 0, 0, 0, 0 };
     if x.x + y.y + z.z > 0.0 {
         lanes = .{ y.z - z.y, z.x - x.z, x.y - y.x, 1.0 + x.x + y.y + z.z };
     } else if x.x > y.y and x.x > z.z {
@@ -279,7 +279,7 @@ pub const Quaternion.format := fn(
     out: *mut io.Writer,
     options: text.Options,
 ) -> Result(void, error.Error) {
-    let lanes: f32[4] = .{ rotation.lanes };
+    let lanes := f32[4].{ rotation.lanes };
     for (index, lane) in lanes[..] |> iter.enumerate() {
         out.write(if index == 0 { "(" } else { ", " })!;
         lane.format(out, options)!;

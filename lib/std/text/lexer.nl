@@ -159,7 +159,7 @@ pub const Tokens.next := fn(walk: *mut Tokens) -> ?Token {
     }
 
     let scan := token_scan(source, walk.offset, walk.options);
-    let token: Token = .{
+    let token := Token.{
         kind = scan.kind,
         text = source[scan.start .. scan.end],
         offset = scan.start,

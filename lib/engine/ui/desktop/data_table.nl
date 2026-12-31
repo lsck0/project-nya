@@ -38,7 +38,7 @@ pub const FILTER_BYTES_MAX: u64 = 63;
 
 pub const PAGE_ROWS: u64 = 10;
 
-const TABLE: live.Kind = .{
+const TABLE := live.Kind.{
     name = "data table",
     numbers = .{
         .{ name = "rows" },
@@ -370,7 +370,7 @@ requires table.headers.count > 0 and table.widths.count == table.headers.count a
     }
     defer interface.panel_end();
 
-    let field: ui.TextInput = .{ placeholder = table.filter_hint, bytes_max = FILTER_BYTES_MAX };
+    let field := ui.TextInput.{ placeholder = table.filter_hint, bytes_max = FILTER_BYTES_MAX };
     if interface.text_input("filter", &mut state.filter, field) {
         state.page = 0;
         state.is_ordered = false;

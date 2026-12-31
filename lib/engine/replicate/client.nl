@@ -101,7 +101,7 @@ const LATE: u64 = 4;
 const REFUSED: u64 = 5;
 const DELAY: u64 = 6;
 
-const CLIENT: live.Kind = .{
+const CLIENT := live.Kind.{
     name = "replicate client",
     numbers = .{
         .{ name = "snapshots" },
@@ -298,13 +298,13 @@ const Client.end := fn(
 };
 
 const Client.hello_send := fn(client: *mut Client($E, $Input, $Event, $C), peer: transport.Peer) {
-    let hello: message.Hello = .{
+    let hello := message.Hello.{
         schema = message.schema_of(E, Input, Event),
         name = client.options.name,
         tick = client.tick,
         contents = client.options.contents,
     };
-    let mut out: wire.Writer = .{ bytes = client.out };
+    let mut out := wire.Writer.{ bytes = client.out };
     out.byte(meta.enum_value(message.Kind.hello));
     out.unsigned(u64.(message.VERSION));
     _ = plain.plain_write(&mut out, &hello);
@@ -323,7 +323,7 @@ const Client.message_take := fn(
     arrived: transport.Message,
     $move: fn(kept: *mut world.World(E), entity: handle.Handle(E), input: *Input, seconds: f32),
 ) {
-    let mut reader: wire.Reader = .{ bytes = arrived.bytes };
+    let mut reader := wire.Reader.{ bytes = arrived.bytes };
     let kind := message.Kind.from_value(reader.byte());
     let is_known := switch kind {
         case .some(.snapshot): {
@@ -648,13 +648,13 @@ pub const Client.play := fn(
         client.trail.capture(kept, client.tick, slice.of_one(&entity));
     }
     let count := math.min(client.commands.count, message.RUN_MAX);
-    let mut run: list.Fixed(message.Command(Input), message.RUN_MAX) = .{};
+    let mut run := list.Fixed(message.Command(Input), message.RUN_MAX).{};
     for index in client.commands.count - count .. client.commands.count {
         _ = run.push(client.commands[index].command);
     }
     let newest := if let .some(seen) := client.seen_newest() { seen.frame.tick } else { 0 };
     let behind := math.max(convert.round_nearest(f64, newest) - client.view.or(0.0), 0.0);
-    let mut out: wire.Writer = .{ bytes = client.out };
+    let mut out := wire.Writer.{ bytes = client.out };
     if message.commands_write(&mut out, .{ snapshot = newest, behind }, run.view()) is .error(_) {
         log.error("an input with a number that is not finite is not sent", .{ tick = client.tick });
     } else if let .some(bytes) := out.written() {
@@ -678,7 +678,7 @@ pub const Client.say := fn(
     if client.state != .playing {
         return .error(.offline);
     }
-    let mut out: wire.Writer = .{ bytes = client.out };
+    let mut out := wire.Writer.{ bytes = client.out };
     out.byte(meta.enum_value(message.Kind.said));
     if plain.plain_write(&mut out, &event) is .error(_) {
         return .error(.not_finite);

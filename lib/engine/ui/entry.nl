@@ -38,8 +38,8 @@ const DRAG_SHARE: f64 = 0.01;
 const DRAG_STEP_SHARE: f64 = 0.1;
 
 const DAYS_A_WEEK: u64 = 7;
-const WEEKDAYS: String[DAYS_A_WEEK] = .{ "Mo", "Tu", "We", "Th", "Fr", "Sa", "Su" };
-const DATE_FIRST: time.Date = .{ year = 1970, month = 1, day = 1 };
+const WEEKDAYS := String[DAYS_A_WEEK].{ "Mo", "Tu", "We", "Th", "Fr", "Sa", "Su" };
+const DATE_FIRST := time.Date.{ year = 1970, month = 1, day = 1 };
 const DATE_NONE := "No date";
 
 // Numbers.
@@ -183,7 +183,7 @@ const Interface.number_place := fn(
     }
 
     let shown := edit.decimals_text(*value, options.decimals);
-    let mut words: text.Fixed(NUMBER_BYTES_MAX) = .{};
+    let mut words := text.Fixed(NUMBER_BYTES_MAX).{};
     if was_typing {
         words = interface.number.typed.words;
     } else {
@@ -243,7 +243,7 @@ pub const Interface.secret_input := fn(
     let state := &mut interface.state;
     let id := state.id_unique(interface.id(label, site), label, site);
     let was_typing := state.editor.owner == id and interface.number.typed.id == id;
-    let mut words: text.Fixed(NUMBER_BYTES_MAX) = .{};
+    let mut words := text.Fixed(NUMBER_BYTES_MAX).{};
     if was_typing {
         words = interface.number.typed.words;
     }
@@ -392,7 +392,7 @@ pub const Interface.combobox := fn(
     let choices := &mut interface.number.choices;
     choices_find(choices, id, options, query.view());
     let count := choices.count;
-    let mut labels: String[COMBOBOX_ROWS] = .{};
+    let mut labels := String[COMBOBOX_ROWS].{};
     // One that names no row, for a choice the list does not show.
     let mut picked := COMBOBOX_ROWS;
     for row in 0 .. count {
@@ -573,7 +573,7 @@ const Interface.calendar_month := fn(
     let mut picked: ?time.Date = .none;
     if interface.panel_begin("days", .{ direction = .grid, columns = DAYS_A_WEEK, is_frameless = true }) {
         let month := interface.date.month;
-        let first: time.Date = .{ year = month.year, month = month.month, day = 1 };
+        let first := time.Date.{ year = month.year, month = month.month, day = 1 };
         let start := u64.(meta.enum_value(week_start));
         for column in 0 .. DAYS_A_WEEK {
             interface.label(WEEKDAYS[(start + column) % DAYS_A_WEEK], interface.look().style.text_dim);
@@ -582,7 +582,7 @@ const Interface.calendar_month := fn(
             interface.label("");
         }
         for day in 1 ..= time.days_in_month(month.year, month.month) {
-            let date: time.Date = .{ year = month.year, month = month.month, day };
+            let date := time.Date.{ year = month.year, month = month.month, day };
             if interface.selectable(f"{day}", date == *value, true) {
                 picked = .some(date);
             }

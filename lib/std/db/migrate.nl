@@ -144,7 +144,7 @@ const orphans_find := fn(connection: connections.Connection, site: meta.Location
         if count > ORPHANS_LOGGED {
             continue;
         }
-        let orphan: Orphaned = .{
+        let orphan := Orphaned.{
             table = name_read(row, 0)!,
             rowid = if let .integer(rowid) := row.value(1) { .some(rowid) } else { .none },
             parent = name_read(row, 2)!,

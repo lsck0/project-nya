@@ -31,7 +31,7 @@ const HELD: u64 = 4;
 /// Only in the builds that measure, so it comes last and the others cut it off.
 const INSERTED: u64 = 5;
 
-const POOL_NUMBERS: live.Number[6] = .{
+const POOL_NUMBERS := live.Number[6].{
     .{ name = "values", measured_only = true },
     .{ name = "slots" },
     .{ name = "retired slots" },
@@ -40,7 +40,7 @@ const POOL_NUMBERS: live.Number[6] = .{
     .{ name = "inserted" },
 };
 const POOL_NUMBERS_COUNT: u64 = if live.IS_MEASURING { 6 } else { 5 };
-const POOL: live.Kind = .{ name = "pool", numbers = POOL_NUMBERS[0 .. POOL_NUMBERS_COUNT] };
+const POOL := live.Kind.{ name = "pool", numbers = POOL_NUMBERS[0 .. POOL_NUMBERS_COUNT] };
 
 @niche(0)
 pub const Handle := struct(T: type) {
@@ -128,7 +128,7 @@ pub const SlotUse := enum {
 };
 
 pub const Pool.create := fn(options: PoolOptions, site: meta.Location = meta.caller()) -> Pool($T) {
-    let mut pool: Pool(T) = .{ first_generation = options.first_generation, is_listed = options.is_listed };
+    let mut pool := Pool(T).{ first_generation = options.first_generation, is_listed = options.is_listed };
     pool.slots.allocator = options.memory;
     list.growth_create(&mut pool.slots.measured, site);
     if pool.is_listed {
@@ -169,7 +169,7 @@ pub const Pool.destroy := fn(pool: *mut Pool($T), site: meta.Location = meta.cal
     pool.listed.close(site);
     let is_spent := pool.is_spent or pool.generation_highest == u32.maximum;
     let unused := if is_spent { u32.maximum } else { pool.generation_highest + 1 };
-    let emptied: Pool(T) = .{
+    let emptied := Pool(T).{
         slots = .{ allocator = pool.slots.allocator },
         first_generation = math.max(pool.first_generation, unused),
         generation_highest = pool.generation_highest,
@@ -463,7 +463,7 @@ pub const Walk.next := fn(walk: *mut Walk($T)) -> ?(Handle(T), *mut T) {
         if entry.live {
             entry.walks += 1;
             pool.walks_count += 1;
-            let handle: Handle(T) = .{ generation = entry.generation, slot };
+            let handle := Handle(T).{ generation = entry.generation, slot };
             walk.on = .some(handle);
             return .some((handle, &mut entry.value));
         }

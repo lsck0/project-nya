@@ -86,7 +86,7 @@ pub const step_at := fn(now: time.Instant) -> u64 {
 /// Writes the code of one step into `code`, which the caller wipes. `key` may have any length, for RFC 6238's
 /// own test vectors; an account's comes from `Shared`.
 pub const code_at := fn(key: secrets.Sensitive, step: u64, code: *mut Code) {
-    let mut message: u8[8] = .{};
+    let mut message := u8[8].{};
     for index in u64.(0) .. 8 {
         message[index] = convert.truncate(u8, step >> (56 - 8 * index));
     }
@@ -135,7 +135,7 @@ pub const verify := fn(
     let mut accepted: ?u64 = .none;
     let mut is_used := false;
     for step in first ..= current + steps_around {
-        let mut code: Code = .{};
+        let mut code := Code.{};
         defer secrets.wipe(code.digits[..]);
         code_at(shared.secret.view(), step, &mut code);
         if secrets.equal(code.digits[..], typed) {

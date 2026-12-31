@@ -223,7 +223,7 @@ pub const unlisten := fn(_: *mut platform.Table, place: *interprocess.Endpoint, 
 
 /// The program at the other end, which the kernel noted as it connected or began to listen.
 const peer_of := fn(socket: s32) -> ?Credentials {
-    let mut peer: Credentials = .{};
+    let mut peer := Credentials.{};
     let mut bytes: u32 = 12;
     let answer := getsockopt(socket, LEVEL_SOCKET, PEER_CREDENTIALS, &mut peer, &mut bytes);
     return if answer == 0 { .some(peer) } else { .none };
@@ -307,7 +307,7 @@ pub const receive := fn(_: *mut platform.Table, connection: interprocess.Handle,
 };
 
 pub const receive_wait := fn(_: *mut platform.Table, connection: interprocess.Handle, timeout_milliseconds: s32) {
-    let mut entry: PollEntry = .{ descriptor = descriptor_of(connection), wanted = POLL_READABLE };
+    let mut entry := PollEntry.{ descriptor = descriptor_of(connection), wanted = POLL_READABLE };
     // Bytes, a hang-up and an error all end the wait; a signal ends it early. The next `receive` tells which.
     _ = poll(&mut entry, 1, timeout_milliseconds);
 };

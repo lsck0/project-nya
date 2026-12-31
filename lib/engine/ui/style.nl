@@ -391,7 +391,7 @@ pub const Theme.faint := fn(theme: *Theme, minimum: f32) -> ?Faint {
     let style := &theme.style;
     let track := style.track.over(style.panel);
     let selection := style.selection.over(track);
-    let grounds: Ground[3] = .{
+    let grounds := Ground[3].{
         .{ name = "panel", color = style.panel },
         .{ name = "track", color = track },
         .{ name = "selection", color = selection },
@@ -422,7 +422,7 @@ const buttons_note := fn(found: *mut ?Faint, style: *Style, variant: String, min
         // One that is disabled may fade, as WCAG has it.
         if state.name != "disabled" {
             let body := meta.field_get(style.button, state).over(style.panel);
-            let ground: Ground = .{ name = "button", color = body };
+            let ground := Ground.{ name = "button", color = body };
             faint_note(found, "text", meta.field_get(style.text, state), &ground, minimum, variant);
         }
     }

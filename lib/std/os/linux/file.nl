@@ -232,7 +232,7 @@ const path_write := fn(room: *mut PathRoom, path: String) -> Result(*u8, code.Re
         return .error(.refused(code.INVALID));
     }
     let start := meta.storage_start(room);
-    let target: Slice(*mut u8) = .{ start, count = path.count };
+    let target := Slice(*mut u8).{ start, count = path.count };
     memory.copy(target, path.bytes());
     *meta.element(start, path.count) = 0;
     return start;
@@ -420,7 +420,7 @@ pub const user_effective := fn() -> u32 {
 };
 
 const status_at := fn(directory: s32, path: *u8, flags: u32, user: ?u32) -> Result(Status, code.Refused) {
-    let mut record: StatusRecord = .{};
+    let mut record := StatusRecord.{};
     code.done(statx(directory, path, convert.exact(s32, flags), STATUS_WANTED, &mut record))!;
     let effective := if let .some(known) := user { known } else { user_effective() };
     return .{
@@ -456,7 +456,7 @@ pub const file_owner_set := fn(file: s32, user: u32, group: u32) -> Result(void,
 pub const modified_set := fn(path: String, seconds: s64, nanoseconds: u32) -> Result(void, code.Refused) {
     let mut room := meta.unwritten(PathRoom);
     let start := path_write(&mut room, path)!;
-    let times: Moment[2] = .{ .{ nanoseconds = TIME_OMIT }, .{ seconds, nanoseconds } };
+    let times := Moment[2].{ .{ nanoseconds = TIME_OMIT }, .{ seconds, nanoseconds } };
     return code.done(utimensat(WORKING_DIRECTORY, start, &times[0], 0));
 };
 
@@ -595,7 +595,7 @@ pub const Listing.next_record := fn(listing: *mut Listing) -> Result(?ListedName
             return .error(.refused(code.INPUT_OUTPUT));
         }
         let start := &record.name[0];
-        let name: Slice(*u8) = .{ start, count = terminated_count(start, record.length - RECORD_NAME) };
+        let name := Slice(*u8).{ start, count = terminated_count(start, record.length - RECORD_NAME) };
         if not is_self_or_parent(name) {
             return .value(.some(.{ name, kind = record.kind }));
         }

@@ -49,7 +49,7 @@ pub const picture := fn(
     options: PictureOptions = .{},
     site: meta.Location = meta.caller(),
 ) {
-    let mut source: Rect = .{};
+    let mut source := Rect.{};
     if let .some(part) := options.source {
         source = part;
     }
@@ -65,7 +65,7 @@ pub const picture := fn(
     }
     let mut corners := area.corners();
     if options.rotation != 0.0 {
-        let pivot: f32x2 = .{ area.x + area.width * options.origin.x, area.y + area.height * options.origin.y };
+        let pivot := f32x2.{ area.x + area.width * options.origin.x, area.y + area.height * options.origin.y };
         let cosine := math.cos(options.rotation);
         let sine := math.sin(options.rotation);
         for corner in 0 .. 4 {
@@ -90,7 +90,7 @@ pub const picture := fn(
     } else {
         texture_size(texture).or(.{ 0.0, 0.0 })
     };
-    let area: Rect = .{ x = position.x, y = position.y, width = size.x, height = size.y };
+    let area := Rect.{ x = position.x, y = position.y, width = size.x, height = size.y };
     picture(view, texture, area, options, site);
 };
 
@@ -102,7 +102,7 @@ pub const picture_quad := fn(
     options: PictureOptions = .{},
     site: meta.Location = meta.caller(),
 ) {
-    let mut source: Rect = .{};
+    let mut source := Rect.{};
     if let .some(part) := options.source {
         source = part;
     }
@@ -167,7 +167,7 @@ const texture_ready := fn(
 
 /// Why it failed is in the log once, by whoever loaded it.
 const missing_draw := fn(view: *mut window.Window, area: Rect, site: meta.Location) {
-    let place: Rect = .{
+    let place := Rect.{
         x = area.x,
         y = area.y,
         width = if area.width > 0.0 { area.width } else { MISSING_SIDE },
@@ -197,7 +197,7 @@ const corners_draw := fn(
     }
     let low := math.min(math.min(corners[0], corners[1]), math.min(corners[2], corners[3]));
     let high := math.max(math.max(corners[0], corners[1]), math.max(corners[2], corners[3]));
-    let covered: Rect = .{ x = low.x, y = low.y, width = high.x - low.x, height = high.y - low.y };
+    let covered := Rect.{ x = low.x, y = low.y, width = high.x - low.x, height = high.y - low.y };
     if not texture_ready(canvas, what, texture, covered, site) {
         return;
     }
@@ -206,8 +206,8 @@ const corners_draw := fn(
         return;
     }
     let size := texture_size(texture).or(.{ 1.0, 1.0 });
-    let mut uv_low: f32x2 = .{ 0.0, 0.0 };
-    let mut uv_high: f32x2 = .{ 1.0, 1.0 };
+    let mut uv_low := f32x2.{ 0.0, 0.0 };
+    let mut uv_high := f32x2.{ 1.0, 1.0 };
     if let .some(part) := &options.source {
         uv_low = .{ part.x / size.x, part.y / size.y };
         uv_high = .{ (part.x + part.width) / size.x, (part.y + part.height) / size.y };
@@ -222,7 +222,7 @@ const corners_draw := fn(
         uv_low.y = uv_high.y;
         uv_high.y = top;
     }
-    let need: canvases.Need = .{
+    let need := canvases.Need.{
         texture = .some(binding_of(texture, options.sampler)),
         shader = Shader.address(&options.shader),
         vertices = 4,
@@ -238,7 +238,7 @@ const corners_draw := fn(
 
 /// With the sampler it will be drawn with written out, so that two ways to say the same share a place in a batch.
 const binding_of := fn(texture: gpu.Texture, sampler: ?gpu.SamplerOptions) -> gpu.Binding {
-    let mut options: gpu.SamplerOptions = .{};
+    let mut options := gpu.SamplerOptions.{};
     if let .some(device) := context.gpu.device {
         options = device.texture(texture).sampler;
     }
@@ -328,7 +328,7 @@ const image_draw := fn(canvas: *mut Canvas, loaded: *asset.Texture, options: *Im
     let area := options.area.or(.{ width = whole.x, height = whole.y });
     let size := cameras.size_in_pixels(loaded.size);
     let (place, source) := fit_place(area, size, options.fit);
-    let drawn: PictureOptions = .{
+    let drawn := PictureOptions.{
         source = .some(source),
         tint = options.tint,
         shader = options.shader,
@@ -339,7 +339,7 @@ const image_draw := fn(canvas: *mut Canvas, loaded: *asset.Texture, options: *Im
 
 /// Where a picture of `size` goes in `area`, and which part of it.
 pub const fit_place := fn(area: Rect, size: f32x2, fit: Fit) -> (Rect, Rect) {
-    let whole: Rect = .{ width = size.x, height = size.y };
+    let whole := Rect.{ width = size.x, height = size.y };
     if not (size.x > 0.0 and size.y > 0.0) {
         return .{ area, whole };
     }
@@ -354,8 +354,8 @@ pub const fit_place := fn(area: Rect, size: f32x2, fit: Fit) -> (Rect, Rect) {
             if not (scale > 0.0) {
                 return .{ area, whole };
             }
-            let seen: f32x2 = .{ area.width / scale, area.height / scale };
-            let cut: Rect = .{
+            let seen := f32x2.{ area.width / scale, area.height / scale };
+            let cut := Rect.{
                 x = (size.x - seen.x) * 0.5,
                 y = (size.y - seen.y) * 0.5,
                 width = seen.x,
@@ -366,7 +366,7 @@ pub const fit_place := fn(area: Rect, size: f32x2, fit: Fit) -> (Rect, Rect) {
         case .none: { 1.0 };
     };
     let drawn := size * scale;
-    let place: Rect = .{
+    let place := Rect.{
         x = area.x + (area.width - drawn.x) * 0.5,
         y = area.y + (area.height - drawn.y) * 0.5,
         width = drawn.x,
@@ -422,7 +422,7 @@ pub const CutOptions := struct {
 
 /// Cuts one side into its start, its middles and its end.
 pub const pieces_of := fn(cut: CutOptions) -> Pieces {
-    let mut pieces: Pieces = .{};
+    let mut pieces := Pieces.{};
     // Written so that what is no number is refused as well.
     let is_whole := math.is_finite(cut.source_size) and math.is_finite(cut.size);
     if not (is_whole and cut.source_size > 0.0 and cut.size > 0.0) {
@@ -533,7 +533,7 @@ pub const nine_slice := fn(
         canvas.drop("nine_slice", .invisible, site);
         return;
     }
-    let need: canvases.Need = .{
+    let need := canvases.Need.{
         texture = .some(binding_of(texture, .none)),
         vertices = count * 4,
         indices = count * 6,
@@ -549,9 +549,9 @@ pub const nine_slice := fn(
             if options.is_hollow and row.is_middle and column.is_middle {
                 continue;
             }
-            let place: Rect = .{ x = column.place, y = row.place, width = column.size, height = row.size };
-            let uv_low: f32x2 = .{ column.source / size.x, row.source / size.y };
-            let uv_size: f32x2 = .{ column.source_size / size.x, row.source_size / size.y };
+            let place := Rect.{ x = column.place, y = row.place, width = column.size, height = row.size };
+            let uv_low := f32x2.{ column.source / size.x, row.source / size.y };
+            let uv_size := f32x2.{ column.source_size / size.x, row.source_size / size.y };
             room.quad(quad, place.corners(), uv_low, uv_low + uv_size, color, kind);
             quad += 1;
         }
@@ -647,13 +647,13 @@ pub const sprite := fn(
     site: meta.Location = meta.caller(),
 ) {
     let size := figure.size();
-    let area: Rect = .{
+    let area := Rect.{
         x = position.x - size.x * figure.origin.x,
         y = position.y - size.y * figure.origin.y,
         width = size.x,
         height = size.y,
     };
-    let options: PictureOptions = .{
+    let options := PictureOptions.{
         source = figure.source,
         tint = figure.tint,
         rotation = figure.rotation,
@@ -697,7 +697,7 @@ const turned_record := fn(texture: gpu.Texture, source: *Rect, area: *Rect, opti
     let .some(written) := canvases.recording() else {
         return;
     };
-    let origin: f32x2 = .{ options.origin.x * area.width, options.origin.y * area.height };
+    let origin := f32x2.{ options.origin.x * area.width, options.origin.y * area.height };
     written.call("texture_ex");
     written.write(texture_name(texture));
     written.write(*source);

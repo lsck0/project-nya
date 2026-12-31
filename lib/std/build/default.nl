@@ -106,7 +106,7 @@ const watch_read := fn(builder: *mut build.Builder) {
 
 const test_read := fn(builder: *mut build.Builder) {
     let mut mode: ?build.Mode = .none;
-    let mut options: build.Test = .{};
+    let mut options := build.Test.{};
     for word in command_line.parse(builder, TestWords).words {
         switch *word {
             case .debug: { mode = mode_set_once(mode, .debug); };

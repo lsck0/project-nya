@@ -51,10 +51,10 @@ const BESIDE_MIN := 1e-4;
 /// The square of a chord too short to mirror by.
 const CHORD_SQUARE_MIN := 1e-12;
 
-const UP: f32x3 = .{ 0.0, 1.0, 0.0 };
+const UP := f32x3.{ 0.0, 1.0, 0.0 };
 
 /// Gauss-Legendre with five points on -1 to 1, exact for polynomials up to the ninth degree.
-const GAUSS_POINTS: struct { place: f32; weight: f32; }[5] = .{
+const GAUSS_POINTS := struct { place: f32; weight: f32; }[5].{
     .{ place = 0.0, weight = 0.5688888888888889 },
     .{ place = -0.5384693101056831, weight = 0.4786286704993665 },
     .{ place = 0.5384693101056831, weight = 0.4786286704993665 },
@@ -109,7 +109,7 @@ pub const Spline.create := fn(path: Path($V)) -> Result(Spline(V), PathError) {
     let count := path.knots.count;
     let is_bezier := path.kind == .cubic_bezier;
     let knots_per_segment: u64 = if is_bezier { 3 } else { 1 };
-    let mut spline: Spline(V) = .{
+    let mut spline := Spline(V).{
         is_closed = path.is_closed,
         segment_count = (if path.is_closed { count } else { count - 1 }) / knots_per_segment,
     };
@@ -440,7 +440,7 @@ pub const Frame := struct {
 /// near to `up` as it can be, y for an `up` of zero. Where the curve starts along `up` it is the axis that the curve is
 /// furthest from, x before z where two are as far.
 pub const Rail.create := fn(spline: Spline(f32x3), up: f32x3 = UP) -> Rail {
-    let mut rail: Rail = .{ spline };
+    let mut rail := Rail.{ spline };
     let samples := spline.sample_count();
     let mut tangents: f32x3[SAMPLES_MAX] = meta.unwritten(f32x3[SAMPLES_MAX]);
     let mut position := spline.position(0.0);
@@ -495,7 +495,7 @@ const across := fn(direction: f32x3, tangent: f32x3) -> f32x3 {
             furthest = axis;
         }
     }
-    let mut other: f32x3 = .{ 0.0, 0.0, 0.0 };
+    let mut other := f32x3.{ 0.0, 0.0, 0.0 };
     other[furthest] = 1.0;
     return math.normalize(other - tangent * tangent[furthest]);
 };

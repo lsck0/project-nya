@@ -292,6 +292,66 @@ fn r004_format_takes_no_style_options() {
 }
 
 #[test]
+fn r102_format_moves_a_declared_type_before_its_literal_unless_it_cannot_stand_there() {
+    let rewritten = [
+        ("let a: Pair = .{ x = 1 };", "let a := Pair.{ x = 1 };"),
+        ("let mut a: std.List(u32) = .{};", "let mut a := std.List(u32).{};"),
+        ("const a: u32[2] = .{ 1, 2 };", "const a := u32[2].{ 1, 2 };"),
+        ("let a: ?Pair = ?Pair.{ x = 1 };", "let a: ?Pair = ?Pair.{ x = 1 };"),
+        ("let a: Pair = .{ inner = .{ b = b } };", "let a := Pair.{ inner = .{ b } };"),
+        ("let a: (?Pair)[2] = .{};", "let a := (?Pair)[2].{};"),
+        ("let a: (u32, u32)[1] = .{ (1, 2) };", "let a := (u32, u32)[1].{ (1, 2) };"),
+        ("let a: (*Pair)[] = .{};", "let a := (*Pair)[].{};"),
+        ("let a: (Pair) = .{ x = 1 };", "let a := (Pair).{ x = 1 };"),
+        ("let a: struct { x: u32; }[1] = .{ .{ x = 1 } };", "let a := struct { x: u32; }[1].{ .{ x = 1 } };"),
+    ];
+    let kept = [
+        "let a: ?Pair = .{ x = 1 };",
+        "let a: *Pair = .{ x = 1 };",
+        "let a: ?Pair[2] = .{};",
+        "let a: Pair = Other.{ x = 1 };",
+        "let a: Pair = .{ x = 1 }.turned();",
+        "let a: Pair = // why\n        .{ x = 1 };",
+        "let a: Pair = make();",
+    ];
+    literals_format_assert(&[&rewritten[..], &kept.map(|written| (written, written))].concat());
+}
+
+#[test]
+fn r102_format_shortens_a_repeated_name_only_where_it_builds() {
+    literals_format_assert(&[
+        ("go(.{ x = x, y = z });", "go(.{ x, y = z });"),
+        ("go(.{ known = known });", "go(.{ known = known });"),
+        ("let a := Pair.{ known = known };", "let a := Pair.{ known };"),
+        (
+            "let a := Pair.{\n        x = // why\n        x,\n    };",
+            "let a := Pair.{\n        x = // why\n            x,\n    };",
+        ),
+        ("if a is .some(.{ known = known }) { go(); }", "if a is .some(.{ known = known }) { go(); }"),
+        ("switch a { case .{ known = known, .. }: go(); };", "switch a { case .{ known = known, .. }: go(); };"),
+    ]);
+}
+
+/// Formats each statement, beside a constant `known`, to the second of its pair, which then stays.
+fn literals_format_assert(cases: &[(&str, &str)]) {
+    let source_of =
+        |statement: &str| format!("scope main;\n\nconst known := 1;\n\nconst f := fn() {{\n    {statement}\n}};\n");
+    let mut wrong = Vec::new();
+    for (written, expected) in cases {
+        let formatted = format(source_of(written).as_bytes(), FileId(0), "main").map_err(|refusal| refusal.to_string());
+        let formatted = formatted.map(|text| String::from_utf8_lossy(&text).into_owned());
+        if formatted.as_ref() != Ok(&source_of(expected)) {
+            wrong.push(format!("{written} gives {formatted:?}"));
+        }
+        let again = format(source_of(expected).as_bytes(), FileId(0), "main");
+        if again.as_deref().ok() != Some(source_of(expected).as_bytes()) {
+            wrong.push(format!("{expected} does not stay"));
+        }
+    }
+    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+}
+
+#[test]
 fn r262_format_writes_hex_digits_uppercase_and_prefixes_and_exponents_lowercase() {
     let platform = platform_with_std(Seed(0));
     let source = "scope main;\n\nconst mask: u32 = 0Xff_ab;\nconst mixed: u32 = 0xaBcD;\nconst twelve: u8 = 0X1.8P3;\n\

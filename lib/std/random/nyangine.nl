@@ -16,10 +16,10 @@ const WORD_BYTES: u64 = 8;
 const MIX_ROUNDS: u64 = 16;
 
 /// Odd, so the lanes' counters repeat together only after 2^64 blocks.
-const COUNTER_STEPS: u64[4] = .{ 7, 5, 3, 1 };
+const COUNTER_STEPS := u64[4].{ 7, 5, 3, 1 };
 
 /// The hexadecimal digits of the golden ratio.
-const PHI: u64[16] = .{
+const PHI := u64[16].{
     0x9E3779B97F4A7C15,
     0xF39CC0605CEDC834,
     0x1082276BF3A27251,
@@ -52,7 +52,7 @@ pub const Nyangine := struct {
 } requires cursor <= WORDS * WORD_BYTES;
 
 pub const Nyangine.create := fn(seed: u64[4]) -> Nyangine {
-    let mut generator: Nyangine = .{
+    let mut generator := Nyangine.{
         seed,
         // Half of the state never meets the seed, so no seed gives a state without diffusion.
         state = .{
@@ -81,7 +81,7 @@ pub const seed_parse := fn(digits: String) -> Result(u64[4], text.Unexpected) {
     if bytes.count > SEED_DIGITS_MAX {
         return .error(.{ offset = SEED_DIGITS_MAX, expected = "at most 64 digits" });
     }
-    let mut seed: u64[4] = .{ 0, 0, 0, 0 };
+    let mut seed := u64[4].{ 0, 0, 0, 0 };
     for index in 0 .. bytes.count {
         let digit := bytes[index];
         let value := if '0' <= digit and digit <= '9' {
@@ -120,13 +120,13 @@ const Nyangine.refill := fn(generator: *mut Nyangine) {
         }
         let before := generator.state;
         for lane in u64.(0) .. 4 {
-            let shifted: u64[4] = .{
+            let shifted := u64[4].{
                 before[0][lane] >> 1,
                 before[1][lane] >> 3,
                 before[2][lane] >> 1,
                 before[3][lane] >> 3,
             };
-            let turned: u64[4] = .{
+            let turned := u64[4].{
                 rotated_by_5(before[0], lane),
                 rotated_by_3(before[1], lane),
                 rotated_by_5(before[2], lane),

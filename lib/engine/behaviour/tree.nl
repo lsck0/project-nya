@@ -225,7 +225,7 @@ pub const Tree.parse := fn(
         }
 
         let kind := kind_read(leaves, line)!;
-        let mut node: Node = .{ kind, end = 0, depth = convert.exact(u32, level), offset = line.offset };
+        let mut node := Node.{ kind, end = 0, depth = convert.exact(u32, level), offset = line.offset };
         switch kind {
             case .sequence, .repeat(_): {
                 node.slot = counts_count;
@@ -277,7 +277,7 @@ const line_read := fn(row: String, offset: u64) -> Result(?Line, TreeFault) {
     return .value(.some(.{ word, number, spaces, offset = offset + spaces }));
 };
 
-const KINDS: String[_] = .{
+const KINDS := String[_].{
     "sequence",
     "selector",
     "parallel",
@@ -473,7 +473,7 @@ const VISITS: u64 = 1;
 const WAITING: u64 = 2;
 const ACTIVE: u64 = 3;
 const RESTARTED: u64 = 4;
-const CROWD: live.Kind = .{
+const CROWD := live.Kind.{
     name = "behaviour crowd",
     numbers = .{
         .{ name = "agents ticked" },
@@ -530,7 +530,7 @@ pub const Crowd.create := fn(
     options: CrowdOptions,
     site: meta.Location = meta.caller(),
 ) -> Result(Crowd(A), arena.OutOfMemory) {
-    let crowd: Crowd(A) = .{
+    let crowd := Crowd(A).{
         tree,
         minds = memory.push_slice(Mind, options.agents_max)!,
         counts = memory.push_slice(u32, u64.(options.agents_max) * u64.(tree.counts_count))!,
@@ -628,7 +628,7 @@ const Columns := struct {
 };
 
 const Crowd.columns_for := fn(crowd: *Crowd($A), tree: *Tree(A)) -> Result(Columns, arena.OutOfMemory) {
-    let mut columns: Columns = .{ counts = crowd.counts, marks = crowd.marks };
+    let mut columns := Columns.{ counts = crowd.counts, marks = crowd.marks };
     let counts_needed := crowd.minds.count * u64.(tree.counts_count);
     if counts_needed > columns.counts.count {
         columns.counts = crowd.memory.push_slice(u32, counts_needed)!;
@@ -680,7 +680,7 @@ requires agents.count <= crowd.minds.count
 {
     if tree.shape == crowd.shape {
         crowd.tree = tree;
-        let change: CrowdChange = .{ fit = .same_shape, agents_kept = crowd.active_count };
+        let change := CrowdChange.{ fit = .same_shape, agents_kept = crowd.active_count };
         log.info("a behaviour tree was replaced by one of its shape", .{ agents_kept = crowd.active_count });
         return .value(change);
     }
@@ -822,7 +822,7 @@ pub const Crowd.tick := fn(crowd: *mut Crowd($A), agents: Slice(*mut A), options
 requires agents.count <= crowd.minds.count
 {
     @trace("behaviour.crowd.tick") {
-        let mut report: CrowdReport = .{};
+        let mut report := CrowdReport.{};
         if crowd.shape != crowd.tree.shape {
             let active := crowd.active_count;
             report.change = switch crowd.reload() {
@@ -1443,7 +1443,7 @@ pub const Crowd.restore := fn(crowd: *mut Crowd($A), saved: *CrowdSaved) -> Resu
     crowd.shape = crowd.tree.shape;
     crowd.columns_set(columns, crowd.tree);
     crowd.empty(if fit == .broken_save { 0.0 } else { saved.clock }, saved.cursor);
-    let mut change: CrowdChange = .{ fit, restored };
+    let mut change := CrowdChange.{ fit, restored };
     for position in 0 .. saved.agents.count {
         let index := saved.agents[position];
         if index >= crowd.minds.count {

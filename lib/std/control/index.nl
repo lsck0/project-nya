@@ -101,7 +101,7 @@ pub const Reply := struct {
     is_last: b8 = true;
 };
 
-const SERVER: live.Kind = .{
+const SERVER := live.Kind.{
     name = "control server",
     numbers = .{ .{ name = "peers" }, .{ name = "pending" }, .{ name = "requests" }, .{ name = "refused" } },
 };
@@ -201,13 +201,13 @@ pub const Server.open := fn(
         };
         made += 1;
     }
-    let mut token: crypto.Secret(TOKEN_BYTES) = .{};
+    let mut token := crypto.Secret(TOKEN_BYTES).{};
     // The server has a copy of its own by then.
     defer crypto.wipe(token.bytes[..]);
     token.draw("control token", site)!;
     defer(.error) token.destroy();
     // As many as `peers` has, by which a full table is told, and none is ended for being idle but by `place_free`.
-    let listening: interprocess.ListenerOptions = .{
+    let listening := interprocess.ListenerOptions.{
         connections_max = interprocess.CONNECTIONS_MAX,
         idle_max = .none,
         memory = held,
@@ -242,7 +242,7 @@ pub const Server.open := fn(
 /// Without a branch or a table that a digit decides, and whoever takes it wipes it.
 const token_characters := fn(token: *crypto.Secret(TOKEN_BYTES)) -> u8[TOKEN_CHARACTERS] {
     let bytes := token.view().bytes;
-    let mut characters: u8[TOKEN_CHARACTERS] = .{};
+    let mut characters := u8[TOKEN_CHARACTERS].{};
     for index in 0 .. TOKEN_CHARACTERS {
         let digit := (bytes[index / 2] >> (4 * (1 - index % 2))) & 0xF;
         // 9 - digit wraps for a letter alone, and then has its highest bit. 39 lies between `9` + 1 and `a`.
@@ -522,7 +522,7 @@ const message_take := fn(server: *mut Server, peer: *mut Peer, bytes: Slice(*u8)
         case .hint: {
             switch console.hint(server.shell, &caller, request.line, context.temporary) {
                 case .value(hint): {
-                    let shown: HintReply = .{
+                    let shown := HintReply.{
                         candidates = hint.candidates.items.view(),
                         start = hint.start,
                         usage = hint.usage,
@@ -631,7 +631,7 @@ const pending_take := fn(server: *mut Server, peer: *mut Peer, id: u64) -> ?u64 
     };
     let .some(index) := place else {
         context.live.add(server.object, REFUSED);
-        let refusal: Reply = .{ id, status = "refused", text = f"{PENDING_PER_PEER} requests wait already" };
+        let refusal := Reply.{ id, status = "refused", text = f"{PENDING_PER_PEER} requests wait already" };
         switch reply_send(server, peer, &refusal) {
             case .sent, .gone: {};
             case .no_room: { peer_cut(server, peer, "it asks and does not read"); };
@@ -685,8 +685,8 @@ const pending_send := fn(server: *mut Server, index: u64) {
     if peer.sending != PENDING_MAX and peer.sending != index {
         return;
     }
-    let mut reply: Reply = .{ id = pending.id };
-    let mut attachments: Slice(*console.Attachment) = .{};
+    let mut reply := Reply.{ id = pending.id };
+    let mut attachments := Slice(*console.Attachment).{};
     let mut words := pending.text;
     let mut data := pending.data;
     let mut status := pending.status;
@@ -883,7 +883,7 @@ pub const Answer.is_done := fn(answer: *Answer) -> b8 {
     return answer.status == "done";
 };
 
-const CLIENT: live.Kind = .{ name = "control client", numbers = .{ .{ name = "requests" } } };
+const CLIENT := live.Kind.{ name = "control client", numbers = .{ .{ name = "requests" } } };
 
 /// It is kept with what it was opened with, whose texts must live as long, so that `reconnect` opens it again.
 pub const Client := struct {
@@ -907,7 +907,7 @@ pub const Client.connect := fn(
 ) -> Result(Client, ClientError) {
     // The memory first, since nothing closes the connection of a client that is not made.
     let gathered := options.memory.push_slice(u8, GATHERED_BYTES)!;
-    let mut client: Client = .{
+    let mut client := Client.{
         options,
         connection = connection_open(&options, site)!,
         gathered,
@@ -951,7 +951,7 @@ const connection_open := fn(options: *ClientOptions, site: meta.Location) -> Res
 const Client.greet := fn(client: *mut Client) -> Result(void, ClientError) {
     let options := &client.options;
     let path := token_path_find(options.name, options.directory, context.temporary).or_error(.no_token)!;
-    let mut token: u8[TOKEN_CHARACTERS] = .{};
+    let mut token := u8[TOKEN_CHARACTERS].{};
     defer crypto.wipe(token[..]);
     if token_read(path, token[..]).or_error(.no_token)! != TOKEN_CHARACTERS {
         return .error(.no_token);

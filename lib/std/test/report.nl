@@ -609,7 +609,7 @@ pub const leaks_find := fn(findings: *mut Findings, before: *Before, seed: u64) 
         let kind := if let .some(known) := twice.kind { known.name } else { "object" };
         let message := f"double release of {kind} {twice.name()}";
         if let .some(first) := twice.first {
-            let places: meta.Location[2] = .{ first, twice.second };
+            let places := meta.Location[2].{ first, twice.second };
             findings.add_at(.double_release, message, places[..], seed)!;
         } else {
             findings.add_at(.double_release, message, slice.of_one(&twice.second), seed)!;

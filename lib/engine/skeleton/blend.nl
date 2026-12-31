@@ -178,7 +178,7 @@ pub const Blend.evaluate := fn(blend: *mut Blend, skeleton: *Skeleton) {
 
 /// The clips with a weight, `alpha` of the way through the last update.
 const Blend.mix := fn(blend: *Blend, alpha: f32) -> Mix {
-    let mut mix: Mix = .{};
+    let mut mix := Mix.{};
     for index in 0 .. blend.nodes.count {
         let weight := math.lerp(blend.weights_before[index], blend.weights[index], alpha);
         if let .clip(clip) := blend.nodes.items[index].kind and weight > 0.0 {
@@ -213,12 +213,12 @@ const Blend.walk := fn(blend: *mut Blend, node: Node, weight: f32) {
     blend.weights[index] += weight;
     let data := &blend.nodes.items[index];
     let children := data.children.view();
-    let mut weights: f32[CHILDREN_MAX] = .{};
+    let mut weights := f32[CHILDREN_MAX].{};
     switch data.kind {
         case .clip(_): { return; };
         case .line(parameter): { line_weights(children, blend.parameter(parameter), &mut weights); };
         case .plane(parameters): {
-            let at: f32x2 = .{ blend.parameter(parameters.x), blend.parameter(parameters.y) };
+            let at := f32x2.{ blend.parameter(parameters.x), blend.parameter(parameters.y) };
             gradient_band(children, at, &mut weights);
         };
     }
@@ -318,8 +318,8 @@ pub const Blend.pose := fn(blend: *Blend, skeleton: *Skeleton, alpha: f32 = 1.0)
     let phase := clock_between(blend.phase_before, blend.phase, 1.0, blend.is_looping, alpha);
     // One blend after another, each by its part of what stands so far. The first clip is the start, since the share of
     // the first is all of it, and the rest pose under it would be written over whole.
-    let mut mixed: Pose = .{};
-    let mut sampled: Pose = .{};
+    let mut mixed := Pose.{};
+    let mut sampled := Pose.{};
     let mut running: f32 = 0.0;
     @trace("skeleton.blend") {
         for share in mix.view() {

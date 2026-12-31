@@ -43,7 +43,7 @@ pub const hint := fn(
     let count := words.items.count;
     let prefix := if words.is_open and count > 0 { words.items[count - 1] } else { "" };
     let start := if words.is_open and count > 0 { words.starts[count - 1] } else { source.count };
-    let mut found: Hint = .{ candidates = .{ prefix, console, caller }, start };
+    let mut found := Hint.{ candidates = .{ prefix, console, caller }, start };
     if count == 0 or (count == 1 and words.is_open) {
         for command in commands.INFORMATION {
             if not command.hidden and console.allows(caller, .command(command)) {

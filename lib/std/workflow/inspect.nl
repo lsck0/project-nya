@@ -376,7 +376,7 @@ const entry_of := fn(found: *mut Statistics[], name: String) -> Result(*mut Stat
 /// How often at most a worker brings what is shown up to the table, after something in it changed.
 pub const BOARD_EVERY: time.Duration = time.seconds(1);
 
-const JOB: live.Kind = .{
+const JOB := live.Kind.{
     name = "job",
     numbers = .{
         .{ name = "attempts" },
@@ -418,7 +418,7 @@ const board_state := fn(state: State, waits_for: model.Waits, hindrance: queues.
     };
 };
 
-const KIND: live.Kind = .{
+const KIND := live.Kind.{
     name = "job kind",
     numbers = .{
         .{ name = "pending" },
@@ -501,7 +501,7 @@ const BoardRow := struct {
 /// priority. Each state is read from the index up to the room left, so a million that wait cost no more than those shown.
 const board_rows := fn(store: *Store, count_max: u32) -> Result(Slice(*mut BoardRow), error.Error) {
     let mut rows := list.DynamicArray(BoardRow).create(context.temporary);
-    let order: State[5] = .{ .running, .undoing, .changed, .dead, .pending };
+    let order := State[5].{ .running, .undoing, .changed, .dead, .pending };
     for state in order {
         let room := u64.(count_max) - rows.items.count;
         // The columns shown are read alone, and the rows whole only where one of them cannot be read.
@@ -681,7 +681,7 @@ const Board.kinds_refresh := fn(board: *mut Board, store: *Store) -> Result(void
             continue;
         }
         let object := board.kind_object(kind.name)!;
-        let numbers: u64[14] = .{
+        let numbers := u64[14].{
             statistics.pending,
             statistics.running,
             statistics.changed,

@@ -94,8 +94,8 @@ pub const byte_of := fn(word: u32, index: u32) -> u32 {
 };
 
 const skinned := fn(vertex: *SkinnedCopyVertex, first_bone: u32, bones: Slice(*f32x4x4)) -> Skinned {
-    let mut position: f32x3 = .{ 0, 0, 0 };
-    let mut normal: f32x3 = .{ 0, 0, 0 };
+    let mut position := f32x3.{ 0, 0, 0 };
+    let mut normal := f32x3.{ 0, 0, 0 };
     for index in u32.(0) .. 4 {
         let weight := convert.exact(f32, byte_of(vertex.weights, index)) / 255.0;
         if weight > 0.0 {
@@ -206,7 +206,7 @@ pub const lit := fn(
 ) -> Surface {
     let normal := math.normalize(point.normal);
     let sunlight := shadow(shading, shadow_map, point.world, normal);
-    let dry: Base = .{ color = color.xyz, normal, gloss = shading.highlight };
+    let dry := Base.{ color = color.xyz, normal, gloss = shading.highlight };
     let base := weathered(shading, ground, dry, point.world);
     let light := shade(shading, cells, lamps, base, point.world, sunlight);
     return surface(shading, light, color.w, normal, point.world);
@@ -244,7 +244,7 @@ pub const cutout_fragment := fn(
     if texel.w < CUTOUT_ALPHA {
         gpu.discard();
     }
-    let color: f32x4 = .{ point.color.xyz * unmultiplied(texel), point.color.w };
+    let color := f32x4.{ point.color.xyz * unmultiplied(texel), point.color.w };
     return lit(&point, color, shading, cells, lamps, ground, shadow_map);
 };
 
@@ -266,7 +266,7 @@ pub const decal_fragment := fn(
     if cover <= 0.0 {
         gpu.discard();
     }
-    let color: f32x4 = .{ point.color.xyz * unmultiplied(texel), point.color.w * cover };
+    let color := f32x4.{ point.color.xyz * unmultiplied(texel), point.color.w * cover };
     return lit(&point, color, shading, cells, lamps, ground, shadow_map);
 };
 
@@ -282,7 +282,7 @@ pub const Glass := struct {
 const GLASS_OFFSET: f32 = 0.06;
 const GLASS_BLUR: f32 = 0.02;
 
-const BLUR_TAPS: f32x2[13] = .{
+const BLUR_TAPS := f32x2[13].{
     .{ 0, 0 },
     .{ 1, 0 },
     .{ -1, 0 },
@@ -305,7 +305,7 @@ const seen_through := fn(glass: *Glass, scene: gpu.Texture2D(f32x4), at: f32x2, 
     if radius <= 0.0 {
         return scene.sample(middle).xyz;
     }
-    let mut sum: f32x3 = .{ 0, 0, 0 };
+    let mut sum := f32x3.{ 0, 0, 0 };
     for tap in 0 .. 13 {
         sum += scene.sample(math.clamp(middle + BLUR_TAPS[tap] * radius, inside)).xyz;
     }
@@ -327,7 +327,7 @@ pub const glass_fragment := fn(
     let behind := seen_through(glass, scene, point.position.xy * glass.texel, normal);
     let tinted := math.lerp(behind, behind * point.color.xyz, point.color.w);
     let sunlight := shadow(shading, shadow_map, point.world, normal);
-    let base: Base = .{ color = point.color.xyz, normal, gloss = shading.highlight };
+    let base := Base.{ color = point.color.xyz, normal, gloss = shading.highlight };
     let light := shade(shading, cells, lamps, base, point.world, sunlight);
     let added := math.max(light - point.color.xyz * shading.ambient, f32x3.{ 0, 0, 0 });
     return surface(shading, tinted + added, 1.0, normal, point.world);

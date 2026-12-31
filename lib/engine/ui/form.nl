@@ -74,8 +74,8 @@ const FLOAT_DECIMALS: u64 = 2;
 
 const ANGLE_LIMIT: f64 = 360.0;
 const ANGLE_STEP: f64 = 15.0;
-const ANGLES: String[3] = .{ "yaw", "pitch", "roll" };
-const LANES: String[4] = .{ "x", "y", "z", "w" };
+const ANGLES := String[3].{ "yaw", "pitch", "roll" };
+const LANES := String[4].{ "x", "y", "z", "w" };
 
 /// A tag on a field, for what its name and its type do not say.
 pub const Field := struct {
@@ -278,7 +278,7 @@ limit depth DEPTH_MAX + 1
                     interface.field_error(f"{label} is not shown: it lies more than {DEPTH_MAX} structs deep");
                 }
             } else {
-                let row: Row = .{ label, field = &FIELD, rules = &RULES, is_masked = is_row_masked };
+                let row := Row.{ label, field = &FIELD, rules = &RULES, is_masked = is_row_masked };
                 has_changed = interface.field_place(held, &row) or has_changed;
                 let help := if FIELD.help != "" { FIELD.help } else { field.documentation };
                 if help != "" {
@@ -345,7 +345,7 @@ const Interface.field_place := fn(interface: *mut Interface($State, $presenter),
         *value = math.Quaternion.from_euler(angles).normalize();
         return true;
     } else if T == f32x3 and row.field.look == .angles {
-        let mut angles: transform.Euler = .{ pitch = value.x, yaw = value.y, roll = value.z };
+        let mut angles := transform.Euler.{ pitch = value.x, yaw = value.y, roll = value.z };
         if not interface.angles_row(&mut angles, row.label) {
             return false;
         }
@@ -403,7 +403,7 @@ const Interface.number_row := fn(interface: *mut Interface($State, $presenter), 
         return interface.number_input(row.label, value, options);
     }
     let mut shown := convert.round_nearest(f32, *value);
-    let slider: ui.Slider = .{
+    let slider := ui.Slider.{
         minimum = convert.round_nearest(f32, options.minimum),
         maximum = convert.round_nearest(f32, options.maximum),
         step = convert.round_nearest(f32, options.step),
@@ -422,7 +422,7 @@ const Interface.text_row := fn(interface: *mut Interface($State, $presenter), va
     // Four bytes to a character at most, so a full field may still be too long, which the message under it says.
     let length_max := row.rules.length_max.or(math.max(row.rules.length_min.or(0) * 2, LENGTH_MAX));
     let bytes_max := math.min(length_max, edit.UNDO_BYTES_MAX / 4) * 4;
-    let options: ui.TextInput = .{ placeholder = row.field.placeholder, is_masked = row.is_masked, bytes_max };
+    let options := ui.TextInput.{ placeholder = row.field.placeholder, is_masked = row.is_masked, bytes_max };
     return interface.text_input(row.label, value, options);
 };
 
@@ -432,7 +432,7 @@ const Interface.angles_row := fn(
     label: String,
 ) -> b8 {
     interface.label(present.label_shown(label), interface.look().style.text_dim);
-    let options: entry.NumberInput = .{
+    let options := entry.NumberInput.{
         minimum = -ANGLE_LIMIT,
         maximum = ANGLE_LIMIT,
         step = ANGLE_STEP,

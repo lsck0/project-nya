@@ -116,7 +116,7 @@ pub const Reader.map := fn(reader: *mut Reader) -> Result(u64, Malformed) {
 /// Steps over one value with everything in it.
 pub const Reader.skip := fn(reader: *mut Reader) -> Result(void, Malformed) {
     // Values still to come at each depth. A loop, so hostile nesting meets a bound and not the end of the stack.
-    let mut left: u64[DEPTH_MAX] = .{};
+    let mut left := u64[DEPTH_MAX].{};
     left[0] = 1;
     let mut depth: u64 = 0;
     loop {

@@ -76,7 +76,7 @@ const PAGE_TILE_MIN: f32 = 16.0;
 const HUE_DEGREES: f32 = 360.0;
 const HUE_BANDS: u64 = 6;
 
-pub const PRESENTER: present.Presenter(Painter) = .{
+pub const PRESENTER := present.Presenter(Painter).{
     name = "shapes",
     has_visual_order = true,
     can_mirror = true,
@@ -139,7 +139,7 @@ const widget_draw := fn(painter: *mut Painter, widget: *present.WidgetDraw) {
             let body := painter.body(bounds);
             let color := painter.state_color(&style.text);
             let ring := math.round(painter.row_height(widget.role) * 0.22);
-            let center: f32x2 = .{ body.x + look.padding + ring, body.y + math.round(body.height * 0.5) };
+            let center := f32x2.{ body.x + look.padding + ring, body.y + math.round(body.height * 0.5) };
             painter.circle(center, ring, color);
             painter.circle(center, math.max(ring - painter.stroke(2.0), 0.0), style.track);
             if choice.is_on {
@@ -172,7 +172,7 @@ const widget_draw := fn(painter: *mut Painter, widget: *present.WidgetDraw) {
             let body := painter.body(bounds);
             let color := painter.state_color(&style.text);
             let side := math.round(look.line_height(widget.role) * 0.4);
-            let chevron: Rect = .{
+            let chevron := Rect.{
                 x = body.x + look.padding,
                 y = math.round(body.y + (body.height - side) * 0.5),
                 width = side,
@@ -290,7 +290,7 @@ const page_draw := fn(painter: *mut Painter, bounds: Rect) {
     if not (columns >= 1.0 and rows >= 1.0) {
         return;
     }
-    let covered: Rect = .{ x = bounds.x, y = bounds.y, width = columns * tile, height = rows * height };
+    let covered := Rect.{ x = bounds.x, y = bounds.y, width = columns * tile, height = rows * height };
     painter.picture_repeat(picture, covered, .{ columns, rows }, look.style.page_tint.or(WHITE));
 };
 
@@ -393,7 +393,7 @@ const label_draw := fn(painter: *mut Painter, widget: *present.WidgetDraw, label
         return;
     }
 
-    let mut at: f32x2 = .{ bounds.x, bounds.y };
+    let mut at := f32x2.{ bounds.x, bounds.y };
     if font.size != painter.font(widget.role).size {
         at.y = math.round(bounds.y + (painter.look().line_height(widget.role) - font.line_height()) * 0.5);
     }
@@ -488,10 +488,10 @@ const toggle_draw := fn(painter: *mut Painter, widget: *present.WidgetDraw, choi
     let ground := if choice.is_on and not widget.state.is_disabled { style.accent } else { style.track };
 
     if choice.is_box {
-        let square: Rect = .{ x = body.x + look.padding, y, width = height, height };
+        let square := Rect.{ x = body.x + look.padding, y, width = height, height };
         painter.track(square, math.round(height * 0.2), ground);
         if choice.is_on {
-            let mut tick: f32x2[3] = .{
+            let mut tick := f32x2[3].{
                 .{ square.x + height * 0.22, y + height * 0.52 },
                 .{ square.x + height * 0.42, y + height * 0.72 },
                 .{ square.x + height * 0.78, y + height * 0.30 },
@@ -504,11 +504,11 @@ const toggle_draw := fn(painter: *mut Painter, widget: *present.WidgetDraw, choi
     }
 
     let width := math.round(height * 1.8);
-    let pill: Rect = .{ x = body.far().x - look.padding - width, y, width, height };
+    let pill := Rect.{ x = body.far().x - look.padding - width, y, width, height };
     let half := height * 0.5;
     painter.track(pill, half, ground);
     let radius := math.max(half - math.max(look.outline, painter.pixels(2.0)), 0.0);
-    let center: f32x2 = .{ if choice.is_on { pill.far().x - half } else { pill.x + half }, y + half };
+    let center := f32x2.{ if choice.is_on { pill.far().x - half } else { pill.x + half }, y + half };
     painter.knob(center, radius, 0.0, color);
     // The letters after every shape, so the painter of a whole menu can share one draw call.
     painter.label_line(widget, body, body.x + look.padding, color);
@@ -585,12 +585,12 @@ const menu_item_draw := fn(painter: *mut Painter, widget: *present.WidgetDraw, i
 
     let color := painter.state_color(&style.text);
     if item.is_checked {
-        let center: f32x2 = .{ body.x + look.padding + mark * 0.5, middle };
+        let center := f32x2.{ body.x + look.padding + mark * 0.5, middle };
         painter.circle(center, math.round(mark * 0.25), color);
     }
     // Every item leaves the check its slot, so the labels of a menu begin in one column.
     let left := body.x + look.padding + mark + look.padding;
-    let words: Rect = .{ x = left, y = body.y, width = math.max(right - left, 0.0), height = body.height };
+    let words := Rect.{ x = left, y = body.y, width = math.max(right - left, 0.0), height = body.height };
     painter.line(widget.role, widget.label, words, .start, color);
     if item.is_submenu {
         let arrow := math.round(mark * 0.3);
@@ -619,7 +619,7 @@ const field_underline := fn(
     let to := advance(painter, role, shown, range.end);
     // In text from the right the end lies left of the start.
     let bottom := at.y + painter.look().line_height(role);
-    let line: Rect = .{ x = at.x + math.min(from, to), y = bottom - height, width = math.abs(to - from), height };
+    let line := Rect.{ x = at.x + math.min(from, to), y = bottom - height, width = math.abs(to - from), height };
     painter.fill(line, color);
 };
 
@@ -644,7 +644,7 @@ const field_draw := fn(painter: *mut Painter, widget: *present.WidgetDraw, field
         }
     }
     if field.is_editing {
-        let under: Rect = .{ x = laid.x, y = laid.far().y - bar, width = laid.width, height = bar };
+        let under := Rect.{ x = laid.x, y = laid.far().y - bar, width = laid.width, height = bar };
         painter.fill(under, style.accent);
     }
 
@@ -655,7 +655,7 @@ const field_draw := fn(painter: *mut Painter, widget: *present.WidgetDraw, field
     painter.mirror = 0.0;
 
     // Cut inside the margin, where the layout scrolled the line to, and not half a letter into the border.
-    let inner: Rect = .{
+    let inner := Rect.{
         x = box.x + margin,
         y = box.y,
         width = math.max(box.width - margin * 2.0, 0.0),
@@ -709,7 +709,7 @@ const picker_draw := fn(painter: *mut Painter, widget: *present.WidgetDraw, pick
     let look := painter.look();
     let style := &look.style;
     let body := painter.body(widget.bounds);
-    let sink: f32x2 = .{ body.x - widget.bounds.x, body.y - widget.bounds.y };
+    let sink := f32x2.{ body.x - widget.bounds.x, body.y - widget.bounds.y };
     let plane := picker.plane.moved(sink);
     let hue := picker.hue.moved(sink);
     let alpha := picker.alpha.moved(sink);
@@ -743,7 +743,7 @@ const picker_draw := fn(painter: *mut Painter, widget: *present.WidgetDraw, pick
     // A ring on the plane and a notch across each bar.
     let unit := painter.stroke(2.0);
     let mark := style.text.normal;
-    let center: f32x2 = .{
+    let center := f32x2.{
         math.round(plane.x + plane.width * hsv.saturation),
         math.round(plane.y + plane.height * (1.0 - hsv.value)),
     };
@@ -752,12 +752,7 @@ const picker_draw := fn(painter: *mut Painter, widget: *present.WidgetDraw, pick
     let down := math.round(hue.y + hue.height * hsv.hue / HUE_DEGREES);
     painter.fill(.{ x = hue.x - unit, y = down - unit, width = hue.width + unit * 2.0, height = unit * 2.0 }, mark);
     let across := math.round(alpha.x + alpha.width * hsv.alpha);
-    let notch: Rect = .{
-        x = across - unit,
-        y = alpha.y - unit,
-        width = unit * 2.0,
-        height = alpha.height + unit * 2.0,
-    };
+    let notch := Rect.{ x = across - unit, y = alpha.y - unit, width = unit * 2.0, height = alpha.height + unit * 2.0 };
     painter.fill(notch, mark);
 
     field_draw(painter, widget, &picker.field, sink);
@@ -768,7 +763,7 @@ const picker_draw := fn(painter: *mut Painter, widget: *present.WidgetDraw, pick
 };
 
 const hue_color := fn(hue: f32) -> Color {
-    let shade: Hsv = .{ hue, saturation = 1.0, value = 1.0 };
+    let shade := Hsv.{ hue, saturation = 1.0, value = 1.0 };
     return Color.from_hsv(shade);
 };
 
@@ -809,7 +804,7 @@ const qr_draw := fn(painter: *mut Painter, code: *qr.Code, bounds: Rect) {
                 continue;
             }
             if column > start {
-                let run: Rect = .{
+                let run := Rect.{
                     x = left + convert.round_nearest(f32, start) * module,
                     y = top + convert.round_nearest(f32, row) * module,
                     width = convert.round_nearest(f32, column - start) * module,
@@ -845,7 +840,7 @@ const radial_draw := fn(painter: *mut Painter, widget: *present.WidgetDraw, whee
         let is_lit := wheel.lit.or(count) == index;
         let spot := radial.spot(center, wheel.radius, index, count);
         let width := math.ceil(math.max(font.width(words), height));
-        let chip: Rect = .{
+        let chip := Rect.{
             x = spot.x - math.round(width * 0.5 + look.padding),
             y = spot.y - math.round(height * 0.5),
             width = width + look.padding * 2.0,
@@ -881,7 +876,7 @@ const meter_draw := fn(painter: *mut Painter, widget: *present.WidgetDraw, meter
     let height := math.max(math.round(meter.bar.height * 0.5), 2.0);
     let y := math.round(meter.bar.y + (meter.bar.height - height) * 0.5);
     let radius := height * 0.5;
-    let mut bar: Rect = .{ x = meter.bar.x, y, width = meter.bar.width, height };
+    let mut bar := Rect.{ x = meter.bar.x, y, width = meter.bar.width, height };
     painter.fill(bar, style.line, radius);
     let filled := math.round(meter.bar.width * math.clamp(meter.share, 0.0 ..= 1.0));
     if filled < 1.0 {
@@ -1068,7 +1063,7 @@ const chart_bars := fn(painter: *mut Painter, frame: *chart.Frame, index: u64, p
         }
         let at := point_at(frame, plot, points, point);
         let end := math.round(at.y);
-        let bar: Rect = .{
+        let bar := Rect.{
             x = math.round(at.x + offset),
             y = math.min(end, floor),
             width,
@@ -1081,7 +1076,7 @@ const chart_bars := fn(painter: *mut Painter, frame: *chart.Frame, index: u64, p
 /// A line through the points in their order, or a dot at each: for a scatter, and for a line that has only one.
 const chart_points := fn(painter: *mut Painter, frame: *chart.Frame, series: *chart.Series, plot: Rect, color: Color) {
     let points := series.recent();
-    let mut places: f32x2[chart.POINTS_MAX] = .{};
+    let mut places := f32x2[chart.POINTS_MAX].{};
     let mut count: u64 = 0;
     for index in 0 .. points.values.count {
         if not math.is_finite(points.x(index)) {

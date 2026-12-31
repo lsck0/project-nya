@@ -434,7 +434,7 @@ const replayed := fn(T: type, $field: meta.Field(T)) -> field.type {
                 // Whether it was kept is not known, and the keyring of a replay is not changed.
                 return .value(.{});
             }
-            let mut reader: Reader = .{
+            let mut reader := Reader.{
                 bytes = entry.written,
                 start = entry.offset,
                 log = link.log,
@@ -598,7 +598,7 @@ const Log.operation_index := fn(history: *mut Log, name: String) -> (u32, b8) {
 const Log.keep := fn(history: *mut Log, name: String, asked: u64, result: *$R, arguments: *$A) {
     history.acquire();
     history.scratch.clear();
-    let mut writer: Writer = .{ out = history.scratch, log = history };
+    let mut writer := Writer.{ out = history.scratch, log = history };
     writer.value(result);
     unroll for field in meta.fields(A) {
         writer.written(meta.field_get(*arguments, field), result);
@@ -625,7 +625,7 @@ const Log.add := fn(history: *mut Log, name: String, asked: u64) {
 /// The log is locked, and `written` stands in its scratch.
 const Log.push := fn(history: *mut Log, name: String, asked: u64, written: Slice(*u8)) {
     let (operation, is_new) := history.operation_index(name);
-    let mut entry: Entry = .{ operation, thread = context.thread.index, arguments = asked, written };
+    let mut entry := Entry.{ operation, thread = context.thread.index, arguments = asked, written };
     if history.out is .none {
         // A file that failed leaves nothing to keep more for.
         if history.path is .none {
@@ -634,7 +634,7 @@ const Log.push := fn(history: *mut Log, name: String, asked: u64, written: Slice
         }
         return;
     }
-    let mut writer: Writer = .{ out = history.buffer, log = history };
+    let mut writer := Writer.{ out = history.buffer, log = history };
     writer.integer(entry.operation);
     writer.integer(entry.thread);
     writer.integer(entry.arguments);
@@ -648,8 +648,8 @@ const Log.push := fn(history: *mut Log, name: String, asked: u64, written: Slice
 
 /// Writes one part, so that a damaged one is known before anything in it is read. The first holds the header alone.
 const part_write := fn(out: *mut file.File, bytes: Slice(*u8)) -> Result(void, file.Error) {
-    let mut head: u8[PART_HEAD_BYTES] = .{};
-    let mut writer: varint.Writer = .{ bytes = head[..] };
+    let mut head := u8[PART_HEAD_BYTES].{};
+    let mut writer := varint.Writer.{ bytes = head[..] };
     writer.fixed(bytes.count);
     writer.fixed(~bytes.count);
     writer.fixed(hash.xxh3(bytes));
@@ -666,7 +666,7 @@ const part_read := fn(bytes: Slice(*u8), from: u64) -> Result(Slice(*u8), Broken
         return .error(.cut(from));
     }
     let start := from + PART_HEAD_BYTES;
-    let mut head: varint.Reader = .{ bytes = bytes[from .. start] };
+    let mut head := varint.Reader.{ bytes = bytes[from .. start] };
     let count := head.fixed(u64);
     if head.fixed(u64) != ~count {
         // Of the head some may have been written, but nothing after it.
@@ -876,7 +876,7 @@ const Writer := struct {
 
 const Writer.word := fn(writer: *mut Writer, word: u64) {
     // The bytes of the number are made on the stack and go out with one append, which checks the size once.
-    let mut encoded: u8[varint.VARINT_BYTES_MAX] = .{};
+    let mut encoded := u8[varint.VARINT_BYTES_MAX].{};
     let mut count: u64 = 0;
     let mut rest := word;
     while rest > SEVEN_BITS limit iterations varint.VARINT_BYTES_MAX {
@@ -1377,7 +1377,7 @@ pub const record_start := fn(path: String) -> Result(void, RecordError) {
     let mut out := file_create(path).map_error(fn(failure) RecordError.unwritable(failure))!;
     defer(.error) out.close();
     out.write(MAGIC.bytes()).map_error(fn(failure) RecordError.unwritable(failure))!;
-    let header: Header = .{
+    let header := Header.{
         build_id = crash.build_id(history.memory).or_error(.out_of_memory)!,
         arguments = context.environment.arguments,
         random = context.random.state(),
@@ -1386,7 +1386,7 @@ pub const record_start := fn(path: String) -> Result(void, RecordError) {
         now = context.clock.now(),
     };
     log.warn("everything the program reads is written into a recording, passwords and keys too", .{ path });
-    let mut writer: Writer = .{ out = history.buffer, log = history };
+    let mut writer := Writer.{ out = history.buffer, log = history };
     writer.value(&header);
     part_write(&mut out, writer.out.items).map_error(fn(failure) RecordError.unwritable(failure))!;
     writer.out.clear();
@@ -1436,7 +1436,7 @@ pub const replay_start := fn(path: String) -> Result(void, ReplayError) {
     }
     let header := part_read(bytes, MAGIC.count).map_error(replay_error)!;
     let mut from := MAGIC.count + PART_HEAD_BYTES;
-    let mut reader: Reader = .{ bytes = header, start = from, log = recording, memory = recording.memory };
+    let mut reader := Reader.{ bytes = header, start = from, log = recording, memory = recording.memory };
     let recorded_by := reader.value(String).map_error(replay_error)!;
     let running := crash.build_id(recording.memory).or_error(.out_of_memory)!;
     // Before anything else is read, since only this build is known to have written it in this form.

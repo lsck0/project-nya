@@ -56,7 +56,7 @@ const Contents := struct(Input: type) {
 const TICKS: u64 = 0;
 const RUNS: u64 = 1;
 
-const RECORDING: live.Kind = .{ name = "rewind recording", numbers = .{ .{ name = "ticks" }, .{ name = "runs" } } };
+const RECORDING := live.Kind.{ name = "rewind recording", numbers = .{ .{ name = "ticks" }, .{ name = "runs" } } };
 
 pub const RecordingError := union {
     file: file.Error;
@@ -231,7 +231,7 @@ pub const Recording.save := fn(
     let environment := &context.environment;
     let mut out := list.DynamicArray(u8).create(context.temporary);
     out.reserve(recording.save_bytes_estimate(reason)).or_error(.out_of_memory)!;
-    let contents: Contents(Input) = .{
+    let contents := Contents(Input).{
         build = build_name()!,
         program = environment.executable,
         arguments = environment.arguments,
@@ -319,7 +319,7 @@ pub const Loaded.replay := fn(
     is_through: b8 = false,
 ) -> Replayed {
     let contents := &loaded.contents;
-    let mut found: Replayed = .{ ticks = 0, checked = 0, diverged = .none };
+    let mut found := Replayed.{ ticks = 0, checked = 0, diverged = .none };
     let mut tick := contents.first;
     @trace("rewind.replay") {
         for run in contents.runs {

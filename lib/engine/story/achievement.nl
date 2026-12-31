@@ -104,13 +104,13 @@ const UNLOCKED: u64 = 0;
 const UNDER_WAY: u64 = 1;
 const UNTOUCHED: u64 = 2;
 
-pub const Record.KIND: live.Kind = .{
+pub const Record.KIND := live.Kind.{
     name = "story achievements",
     numbers = .{ .{ name = "unlocked" }, .{ name = "under way" }, .{ name = "untouched" } },
 };
 
 pub const Record.show := fn(record: *Record($Id), object: live.Object) {
-    let mut counts: u64[3] = .{ 0, 0, 0 };
+    let mut counts := u64[3].{ 0, 0, 0 };
     for (_, earned) in record.all.walk() {
         let number := if earned.unlocked is .some(_) {
             UNLOCKED
@@ -143,7 +143,7 @@ pub const Achievements.tick := fn(
     store: ?*Store,
 ) -> list.Fixed(Id, meta.values(Id).count) {
     @trace("story.achievement.tick") {
-        let mut unlocked: list.Fixed(Id, meta.values(Id).count) = .{};
+        let mut unlocked := list.Fixed(Id, meta.values(Id).count).{};
         for one in achievements.all {
             let earned := record[one.id];
             if earned.unlocked is .some(_) {
@@ -224,7 +224,7 @@ pub const Achievements.restore := fn(
     memory: *mut arena.Arena,
     saved: *Saved(Id, Earned),
 ) -> Result(struct { record: Record(Id); restored: Restored; }, arena.OutOfMemory) {
-    let mut record: Record(Id) = .{};
+    let mut record := Record(Id).{};
     let mut restoring := Restoring.create(memory);
     restoring.table("achievement", &mut record.all, saved)!;
     for one in achievements.all {

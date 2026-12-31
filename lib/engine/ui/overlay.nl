@@ -127,7 +127,7 @@ pub const Interface.popover_begin := fn(
     }
     let gap := interface.pixels(GAP);
     let width := math.max(trigger.width, width_minimum);
-    let under: Rect = .{ x = trigger.x, y = trigger.far().y + gap, width };
+    let under := Rect.{ x = trigger.x, y = trigger.far().y + gap, width };
     if not interface.float_begin(id, .{}, under, site, trigger.y - gap) {
         return false;
     }
@@ -234,7 +234,7 @@ pub const Interface.sheet := fn(
     let is_upright := options.side == .left or options.side == .right;
     let width := if is_upright { options.size } else { state.safe.width / state.scale };
     let height := if is_upright { state.safe.height / state.scale } else { options.size };
-    let panel: ui.Panel = .{ anchor, width = ui.fixed(width), height = ui.fixed(height), title = options.title };
+    let panel := ui.Panel.{ anchor, width = ui.fixed(width), height = ui.fixed(height), title = options.title };
     if interface.modal_begin(id, panel, options.is_closed_outside, is_open, site) {
         children(interface);
         interface.panel_end();
@@ -268,7 +268,7 @@ pub const Interface.alert_dialog := fn(
     // Of a set width: words that wrap in a panel that fits them would each wait for the other, and the buttons would
     // not stand where the last pass drew them.
     let width := math.min(ALERT_WIDTH, interface.state.safe.width / interface.scale());
-    let panel: ui.Panel = .{ anchor = .center, width = ui.fixed(width), title = question.title };
+    let panel := ui.Panel.{ anchor = .center, width = ui.fixed(width), title = question.title };
     if not interface.modal_begin(id, panel, false, is_open, site) {
         return false;
     }
@@ -329,7 +329,7 @@ pub const Interface.hover_card := fn(
     }
     let gap := interface.pixels(GAP);
     let width := interface.pixels(HOVER_CARD_WIDTH);
-    let under: Rect = .{ x = trigger.x, y = trigger.far().y + gap, width };
+    let under := Rect.{ x = trigger.x, y = trigger.far().y + gap, width };
     if interface.float_begin(id, .{ overflow = .wrap }, under, site, trigger.y - gap) {
         children(interface);
         interface.panel_end();

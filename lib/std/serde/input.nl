@@ -306,7 +306,7 @@ pub const Input.restore := fn(input: *mut Input, mark: Mark) {
 /// Every walk takes a step into a field, an element, a payload or the root with it, and leaves it by `step_end`
 /// whatever happened, so that no path outlives the frames it stands in. `words` is what the type is called.
 pub const Input.step_begin := fn(input: *mut Input, step: ?*Step, secrecy: Secrecy, words: String) -> Place {
-    let before: Place = .{ path = input.path, secret = input.secret, is_hidden = input.is_hidden };
+    let before := Place.{ path = input.path, secret = input.secret, is_hidden = input.is_hidden };
     let mut offset := input.start;
     if let .some(taken) := step {
         input.path = step;
@@ -371,7 +371,7 @@ pub const Input.cursor_at := fn(input: *mut Input, offset: u64) -> Cursor {
 
 const cursors_make := fn(bytes: Slice(*u8), scratch: *mut arena.Arena) -> Result(Slice(*Cursor), arena.OutOfMemory) {
     let room := scratch.push_uninitialized(Cursor, bytes.count / CURSOR_STEP + 1)!;
-    let mut place: Cursor = .{};
+    let mut place := Cursor.{};
     for index in 0 .. room.count {
         place.advance(bytes, index * CURSOR_STEP);
         room[index] = place;
@@ -400,7 +400,7 @@ pub const Input.failure_at := fn(input: *mut Input, offset: u64, expected: Strin
 pub const Input.failure_named := fn(input: *mut Input, name: String, offset: u64, expected: String, found: String)
     -> Failure
     {
-        let step: Step = .{ above = input.path, name, offset };
+        let step := Step.{ above = input.path, name, offset };
         let before := input.path;
         input.path = .some(&step);
         defer input.path = before;
@@ -705,7 +705,7 @@ const INTEGER_BYTES_MAX: u64 = 40;
 
 /// The decimal digits of an integer, written to `out` from a room on the stack, so that no text is made for them.
 pub const integer_write := fn(out: *mut text.Buffer, value: $N) -> Result(void, arena.OutOfMemory) {
-    let mut room: u8[INTEGER_BYTES_MAX] = .{};
+    let mut room := u8[INTEGER_BYTES_MAX].{};
     let mut digits := io.Writer.over(room[..]);
     _ = text.message_write(&mut digits, f"{value}");
     return out.write(digits.written());
@@ -858,7 +858,7 @@ const quoted_bound := fn(bytes: Slice(*u8), start: u64, escapes: Escapes) -> u64
 /// The text from after the opening quote to the closing one, which it takes: a view of the document where it holds no
 /// escape, else decoded into one run of the scratch arena that `quoted_bound` sizes.
 pub const Input.quoted_read := fn(input: *mut Input, escapes: Escapes) -> Result(String, Stopped) {
-    let mut room: Slice(*mut u8) = .{};
+    let mut room := Slice(*mut u8).{};
     let mut written: u64 = 0;
     let mut is_built := false;
     let mut start := input.position;

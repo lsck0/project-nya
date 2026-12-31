@@ -33,13 +33,13 @@ const window := scope "engine/window";
 const .{ Canvas } := canvases;
 const .{ BLACK, Color, WHITE } := scope "std/color";
 
-const CLEAR: f32x4 = .{ 0.0, 0.0, 0.0, 0.0 };
+const CLEAR := f32x4.{ 0.0, 0.0, 0.0, 0.0 };
 
 /// The weights of the luma that edges and glows are found by.
-const LUMA: f32x3 = .{ 0.299, 0.587, 0.114 };
+const LUMA := f32x3.{ 0.299, 0.587, 0.114 };
 
 /// Between pictures of this module: linear, and the edge goes on past the edge.
-const SAMPLER: gpu.SamplerOptions = .{};
+const SAMPLER := gpu.SamplerOptions.{};
 
 // What a program sets.
 
@@ -257,7 +257,7 @@ const Chain.target_make := fn(
         }
     }
     let picture := canvases.target_ensure(device, &mut chain.picture, "scene", size, format)!;
-    let mut target: gpu.Target = .{};
+    let mut target := gpu.Target.{};
     if shape.samples > 1 {
         if chain.drawn is .none {
             chain.drawn = .some(
@@ -423,7 +423,7 @@ const Walk.pass_draw := fn(
         walk.canvas.drop(name, .shader_refused, walk.site);
         return false;
     };
-    let mut textures: list.Fixed(gpu.Binding, STEP_TEXTURES) = .{};
+    let mut textures := list.Fixed(gpu.Binding, STEP_TEXTURES).{};
     _ = textures.push(.{ texture = walk.source, sampler = .some(SAMPLER) });
     for binding in extra {
         if textures.push(*binding) is .error(_) {
@@ -485,7 +485,7 @@ pub const passes_run := fn(
     passes: Slice(*Pass),
     site: meta.Location = meta.caller(),
 ) -> Passed {
-    let mut passed: Passed = .{ picture };
+    let mut passed := Passed.{ picture };
     let .some(canvas) := canvases.canvas_of(view) else {
         return passed;
     };
@@ -493,7 +493,7 @@ pub const passes_run := fn(
         return passed;
     };
     canvas.flush(.target);
-    let mut walk: Walk = .{ canvas, frame, site, source = picture, destination = between, steps = &mut passed.steps };
+    let mut walk := Walk.{ canvas, frame, site, source = picture, destination = between, steps = &mut passed.steps };
     walk.passes(passes);
     passed.picture = walk.source;
     canvas.target_resume();
@@ -528,7 +528,7 @@ pub const post_end := fn(view: *mut window.Window, passes: Slice(*Pass) = .{}, s
         let before := device.purpose_set(gpu.Label.of("post"));
         switch canvases.target_ensure(device, &mut chain.between, "scene between", chain.size, format) {
             case .value(between): {
-                let mut walk: Walk = .{
+                let mut walk := Walk.{
                     canvas,
                     frame,
                     site,
@@ -552,7 +552,7 @@ pub const post_end := fn(view: *mut window.Window, passes: Slice(*Pass) = .{}, s
                 }
             }
         } else if let .some(pipeline) := canvases.pipeline_of(device, &COPY, .alpha) {
-            let source: gpu.Binding = .{ texture = last, sampler = .some(SAMPLER) };
+            let source := gpu.Binding.{ texture = last, sampler = .some(SAMPLER) };
             if let .error(failure) := frame.fullscreen(pipeline, slice.of_one(&source), .{}, site) {
                 log.error("a scene is not shown", .{ failure = f"{failure}" });
             }
@@ -579,7 +579,7 @@ const effects_run := fn(walk: *mut Walk, chain: *mut Chain, passes: Slice(*Pass)
     let mut half: ?gpu.Texture = .none;
     if has_tilt or has_bloom {
         // Rounded up, so that an odd size still covers its last row.
-        let wanted: u32x2 = .{ (chain.size.x + 1) / 2, (chain.size.y + 1) / 2 };
+        let wanted := u32x2.{ (chain.size.x + 1) / 2, (chain.size.y + 1) / 2 };
         switch canvases.target_ensure(device, &mut chain.half, "scene half", wanted, format) {
             case .value(made): { half = .some(made); };
             case .error(failure): { log.error("no glow and no tilt shift", .{ failure = f"{failure}" }); };
@@ -589,7 +589,7 @@ const effects_run := fn(walk: *mut Walk, chain: *mut Chain, passes: Slice(*Pass)
     }
 
     if let .some(tilt) := &options.tilt_shift and let .some(soft) := half and has_tilt {
-        let uniform: TiltUniform = .{
+        let uniform := TiltUniform.{
             texel = .{ 1.0 / size.x, 1.0 / size.y },
             radius = math.clamp(tilt.radius, 0.0 ..= 24.0),
             center = gpu.saturate(tilt.center),
@@ -599,12 +599,12 @@ const effects_run := fn(walk: *mut Walk, chain: *mut Chain, passes: Slice(*Pass)
         };
         let given := gpu.uniform_of(TILT_BLUR, .fragment, 0, &uniform);
         _ = walk.step("tilt shift blur", &TILT_BLUR, .{}, slice.of_one(&given), .beside(soft));
-        let blurred: gpu.Binding = .{ texture = soft, sampler = .some(SAMPLER) };
+        let blurred := gpu.Binding.{ texture = soft, sampler = .some(SAMPLER) };
         _ = walk.step("tilt shift", &TILT, slice.of_one(&blurred), slice.of_one(&given));
     }
     if let .some(shimmer) := &options.heat_shimmer and shimmer.strength > 0.0 and not comfort.reduced_motion {
         let scale := math.clamp(shimmer.scale, 1.0 ..= 128.0);
-        let uniform: ShimmerUniform = .{
+        let uniform := ShimmerUniform.{
             strength = math.clamp(shimmer.strength, 0.0 ..= 0.05),
             scale,
             rise = shimmer_rise(shimmer.speed, scale),
@@ -622,7 +622,7 @@ const effects_run := fn(walk: *mut Walk, chain: *mut Chain, passes: Slice(*Pass)
         chain.is_adapted = false;
     }
     if let .some(antialias) := &options.antialias and switches.edge_smoothing {
-        let uniform: AntialiasUniform = .{
+        let uniform := AntialiasUniform.{
             texel = .{ 1.0 / size.x, 1.0 / size.y },
             subpixel = gpu.saturate(antialias.subpixel),
             threshold = gpu.saturate(antialias.threshold),
@@ -639,7 +639,7 @@ const effects_run := fn(walk: *mut Walk, chain: *mut Chain, passes: Slice(*Pass)
         }
         // Followed without the wish too, so that turning it on in the middle of a glow does not drop it to nothing.
         chain.bloom_shown = intensity;
-        let uniform: BloomUniform = .{
+        let uniform := BloomUniform.{
             spread = .{ spread / size.x, spread / size.y },
             threshold = math.clamp(bloom.threshold, 0.0 ..= 4.0),
             intensity,
@@ -647,7 +647,7 @@ const effects_run := fn(walk: *mut Walk, chain: *mut Chain, passes: Slice(*Pass)
         let gathered := gpu.uniform_of(BLOOM_GATHER, .fragment, 0, &uniform);
         _ = walk.step("bloom gather", &BLOOM_GATHER, .{}, slice.of_one(&gathered), .beside(glow));
         let added := gpu.uniform_of(BLOOM, .fragment, 0, &uniform);
-        let light: gpu.Binding = .{ texture = glow, sampler = .some(SAMPLER) };
+        let light := gpu.Binding.{ texture = glow, sampler = .some(SAMPLER) };
         _ = walk.step("bloom", &BLOOM, slice.of_one(&light), slice.of_one(&added));
     } else {
         chain.bloom_shown = 0.0;
@@ -737,10 +737,10 @@ const Finish.draw := fn(
         canvas.drop(FINISH_PASS, .shader_refused, site);
         return false;
     };
-    let picture: gpu.Binding = .{ texture = last, sampler = .some(SAMPLER) };
+    let picture := gpu.Binding.{ texture = last, sampler = .some(SAMPLER) };
     // A texture the shader leaves unread where there is no grade.
-    let table: gpu.Binding = .{ texture = finish.table.or(last), sampler = .some(SAMPLER) };
-    let textures: gpu.Binding[2] = .{ picture, table };
+    let table := gpu.Binding.{ texture = finish.table.or(last), sampler = .some(SAMPLER) };
+    let textures := gpu.Binding[2].{ picture, table };
     let given := gpu.uniform_of(FINISH, .fragment, 0, &finish.uniform);
     let section := frame.section_set(gpu.Label.of(FINISH_PASS));
     let drawn := frame.fullscreen(pipeline, textures[..], slice.of_one(&given), site);
@@ -772,7 +772,7 @@ const adaptation_run := fn(walk: *mut Walk, chain: *mut Chain, options: *EyeAdap
     };
     let exposure_min := gpu.saturate(options.exposure_min);
     let running := convert.round_nearest(f32, math.fmod(context.render2d.clock.running, 1000.0));
-    let uniform: AdaptationUniform = .{
+    let uniform := AdaptationUniform.{
         key = math.clamp(options.key, 0.001 ..= 1.0),
         exposure_min,
         exposure_max = math.clamp(math.max(options.exposure_max, exposure_min), 0.0 ..= 8.0),
@@ -785,13 +785,13 @@ const adaptation_run := fn(walk: *mut Walk, chain: *mut Chain, options: *EyeAdap
         jitter = .{ math.fmod(running * 61.8034, 1.0), math.fmod(running * 38.1966, 1.0) },
     };
     let given := gpu.uniform_of(ADAPTATION_MEASURE, .fragment, 0, &uniform);
-    let old: gpu.Binding = .{ texture = used_to, sampler = .some(SAMPLER) };
+    let old := gpu.Binding.{ texture = used_to, sampler = .some(SAMPLER) };
     let step := "eye adaptation measure";
     if not walk.step(step, &ADAPTATION_MEASURE, slice.of_one(&old), slice.of_one(&given), .beside(measured)) {
         // The last measurement stands, and the next frame measures again.
         return;
     }
-    let new: gpu.Binding = .{ texture = measured, sampler = .some(SAMPLER) };
+    let new := gpu.Binding.{ texture = measured, sampler = .some(SAMPLER) };
     _ = walk.step("eye adaptation", &ADAPTATION, slice.of_one(&new), slice.of_one(&given));
     chain.adapted_latest = latest;
     chain.is_adapted = true;
@@ -841,7 +841,7 @@ const tilt_amount := fn(tilt: *TiltUniform, height: f32) -> f32 {
 };
 
 /// Where a blur looks, of its reach: a hexagon's corners at half and at full reach, and the middles of its sides.
-pub const HEXAGON: f32x2[18] = .{
+pub const HEXAGON := f32x2[18].{
     .{ 0.5, 0.0 },
     .{ 0.25, 0.433 },
     .{ -0.25, 0.433 },
@@ -925,7 +925,7 @@ const shimmer_corner := fn(cell: f32x2, period: f32) -> f32 {
 };
 
 const shimmer_noise := fn(place: f32x2, period: f32) -> f32 {
-    let cell: f32x2 = .{ math.floor(place.x), math.floor(place.y) };
+    let cell := f32x2.{ math.floor(place.x), math.floor(place.y) };
     let within := place - cell;
     let share := within * within * (f32x2.{ 3.0, 3.0 } - within * 2.0);
     let top := math.lerp(shimmer_corner(cell, period), shimmer_corner(cell + f32x2.{ 1.0, 0.0 }, period), share.x);
@@ -953,7 +953,7 @@ pub const shimmer_rise := fn(speed: f32, scale: f32) -> f32 {
 
 /// Which way hot air pulls a place of the picture, for a strength of 1: mostly sideways, as rising air bends light.
 pub const shimmer_pull := fn(uv: f32x2, aspect: f32, scale: f32, rise: f32) -> f32x2 {
-    let place: f32x2 = .{ uv.x * aspect * 0.5 * scale, uv.y * scale + rise };
+    let place := f32x2.{ uv.x * aspect * 0.5 * scale, uv.y * scale + rise };
     let across := shimmer_ripple(place, .{ 0.0, 0.0 });
     let down := shimmer_ripple(place, .{ 37.0, 0.0 }) * 0.35;
     return .{ across / aspect, down };
@@ -998,7 +998,7 @@ const adaptation_measure_fragment := fn(
     let mut weight: f32 = 0.0;
     for row in 0 .. 8 {
         for column in 0 .. 8 {
-            let cell: f32x2 = .{ convert.round_nearest(f32, column), convert.round_nearest(f32, row) };
+            let cell := f32x2.{ convert.round_nearest(f32, column), convert.round_nearest(f32, row) };
             let place := (cell + adaptation.jitter) / 8.0;
             let color := picture.sample_level(place, 0.0);
             let bright := gpu.brightness(gpu.unmultiplied(color));
@@ -1109,7 +1109,7 @@ const antialias_fragment := fn(
     let edge := uv + across * 0.5;
     let edge_luma := (middle + opposite) * 0.5;
     let end_contrast := gradient * 0.25;
-    let steps: f32[EDGE_STEPS] = .{ 1.0, 1.5, 2.0, 2.0, 2.0, 2.0, 2.0, 2.0, 4.0, 8.0 };
+    let steps := f32[EDGE_STEPS].{ 1.0, 1.5, 2.0, 2.0, 2.0, 2.0, 2.0, 2.0, 4.0, 8.0 };
     let mut forward := edge;
     let mut backward := edge;
     let mut forward_delta: f32 = 0.0;
@@ -1160,10 +1160,10 @@ const bloom_gather_fragment := fn(
     @gpu.sampler(0) picture: gpu.Texture2D(f32x4),
     @gpu.uniform(0) bloom: *BloomUniform,
 ) -> gpu.Shaded {
-    let mut glow: f32x4 = .{ 0.0, 0.0, 0.0, 0.0 };
+    let mut glow := f32x4.{ 0.0, 0.0, 0.0, 0.0 };
     for row in 0 .. 4 {
         for column in 0 .. 4 {
-            let cell: f32x2 = .{ convert.round_nearest(f32, column), convert.round_nearest(f32, row) };
+            let cell := f32x2.{ convert.round_nearest(f32, column), convert.round_nearest(f32, row) };
             let offset := (cell - f32x2.{ 1.5, 1.5 }) * bloom.spread;
             let color := picture.sample_level(input.uv + offset, 0.0);
             glow += color * gpu.smoothstep(bloom.threshold, bloom.threshold + 0.25, luma(color));
@@ -1244,7 +1244,7 @@ const lines_apply := fn(scene: f32x4, uv: f32x2, finish: *FinishUniform) -> f32x
     let pixel := finish.lines_density * finish.pixel / (math.tau * radius);
     let shown: f32 = if is_there { finish.lines_color.w } else { 0.0 };
     let coverage := gpu.saturate((half_width - aside) / pixel) * shown;
-    let line: f32x4 = .{ finish.lines_color.x, finish.lines_color.y, finish.lines_color.z, 1.0 };
+    let line := f32x4.{ finish.lines_color.x, finish.lines_color.y, finish.lines_color.z, 1.0 };
     return scene * (1.0 - coverage) + line * coverage;
 };
 
@@ -1256,7 +1256,7 @@ const vignette_apply := fn(scene: f32x4, uv: f32x2, finish: *FinishUniform) -> f
         math.length(offset),
     );
     let share := edge * finish.vignette_amount * finish.vignette_color.w;
-    let color: f32x4 = .{ finish.vignette_color.x, finish.vignette_color.y, finish.vignette_color.z, 1.0 };
+    let color := f32x4.{ finish.vignette_color.x, finish.vignette_color.y, finish.vignette_color.z, 1.0 };
     return scene * (1.0 - share) + color * share;
 };
 
@@ -1271,7 +1271,7 @@ const finish_fragment := fn(
 ) -> gpu.Shaded {
     let has_crt := finish.has_crt > 0.5;
     let mut uv := input.uv;
-    let mut apart: f32x2 = .{ 0.0, 0.0 };
+    let mut apart := f32x2.{ 0.0, 0.0 };
     if has_crt {
         // Bent outward, each side by how far along the other it is.
         let mut from := (input.uv - f32x2.{ 0.5, 0.5 }) * 2.0;
@@ -1285,9 +1285,9 @@ const finish_fragment := fn(
         }
         apart = (uv - f32x2.{ 0.5, 0.5 }) * (finish.crt_aberration * 0.01);
     }
-    let places: f32x2[3] = .{ uv, uv + apart, uv - apart };
+    let places := f32x2[3].{ uv, uv + apart, uv - apart };
     let reads := if has_crt { 3 } else { 1 };
-    let mut colors: f32x4[3] = .{};
+    let mut colors := f32x4[3].{};
     for index in 0 .. 3 {
         if index >= reads {
             break;
@@ -1295,7 +1295,7 @@ const finish_fragment := fn(
         let mut at := places[index];
         if finish.blocks.x > 0.5 {
             let place := at * finish.blocks;
-            let middle: f32x2 = .{ math.floor(place.x) + 0.5, math.floor(place.y) + 0.5 };
+            let middle := f32x2.{ math.floor(place.x) + 0.5, math.floor(place.y) + 0.5 };
             at = middle / finish.blocks;
         }
         let mut color := picture.sample_level(at, 0.0);
@@ -1311,7 +1311,7 @@ const finish_fragment := fn(
             let entry := shown * (finish.grade_side - 1.0);
             // Blue lies between two slices, which are mixed by hand.
             let slab := math.min(math.floor(entry.z), finish.grade_side - 2.0);
-            let near: f32x2 = .{
+            let near := f32x2.{
                 (slab * finish.grade_side + entry.x + 0.5) / (finish.grade_side * finish.grade_side),
                 (entry.y + 0.5) / finish.grade_side,
             };

@@ -401,7 +401,7 @@ requires T: Integer
 const Source.float_draw := fn(source: *mut Source, T: type) -> T
 requires T: Float
 {
-    const SPECIAL: T[_] = .{ 0.0, -0.0, 1.0, -1.0, 0.5, T.infinity, -T.infinity, T.nan, T.maximum, T.minimum_positive };
+    const SPECIAL := T[_].{ 0.0, -0.0, 1.0, -1.0, 0.5, T.infinity, -T.infinity, T.nan, T.maximum, T.minimum_positive };
     switch source.draw_bits(2) {
         case 0: {
             return convert.round_nearest(T, source.signed_from(s64, source.draw_bits(12)));
@@ -420,7 +420,7 @@ requires T: Float
 
 const Source.character_draw := fn(source: *mut Source) -> char {
     // Two draws in four are printable ASCII; the rest are controls, quotes and what needs more than one byte.
-    const SPECIAL: char[_] = .{
+    const SPECIAL := char[_].{
         '\0',
         '\n',
         '\r',
@@ -452,7 +452,7 @@ const Source.character_draw := fn(source: *mut Source) -> char {
     }
 };
 
-const CONTINUES_PERCENT: Slice(*u32) = .{ 50, 80, 97 };
+const CONTINUES_PERCENT := Slice(*u32).{ 50, 80, 97 };
 
 /// Each element after a bit that says there is one, so that a shrinker drops an element by dropping its choices.
 const Source.count_draw := fn(source: *mut Source) -> u64 {
@@ -513,7 +513,7 @@ pub const Source.bounded := fn(source: *mut Source, T: type, bounds: Bounds(T)) 
 };
 
 const Source.base_draw := fn(source: *mut Source, T: type, Base: type) -> ?Base {
-    let mut bounds: Bounds(Base) = .{};
+    let mut bounds := Bounds(Base).{};
     unroll for entry in meta.clause(T) {
         if meta.kind(Base) is .integer and entry.operator != .none {
             if entry.left.names.count == 1 and entry.left.names[0] == "value" and entry.right.names.count == 0 {
@@ -533,7 +533,7 @@ pub const bounds_of := fn(
     $field: meta.FieldInfo,
     partial: *$P,
 ) -> Bounds(field.type) {
-    let mut bounds: Bounds(field.type) = .{};
+    let mut bounds := Bounds(field.type).{};
     unroll for entry in clause {
         if meta.kind(field.type) is .integer and entry.operator != .none {
             if meta.is_name(entry.left, field.name) {

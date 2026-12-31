@@ -9,7 +9,7 @@ scope height;
 
 const .{ math } := scope "std";
 
-const UP: f32x3 = .{ 0.0, 1.0, 0.0 };
+const UP := f32x3.{ 0.0, 1.0, 0.0 };
 
 /// The unit normal at `ground`, its x and z, from the heights `probe` to either side on both axes.
 pub const normal := fn($height: fn(x: f32, z: f32) -> f32, ground: f32x2, probe: f32) -> f32x3 {

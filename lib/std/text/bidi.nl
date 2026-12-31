@@ -214,7 +214,7 @@ pub const levels_of := fn(characters: Slice(*u32), direction: Direction) -> Leve
 requires characters.count <= CHARACTERS_MAX
 {
     let count := characters.count;
-    let mut line: Line = .{ characters };
+    let mut line := Line.{ characters };
     for index in 0 .. count {
         line.initial[index] = class_of(characters[index]);
         line.classes[index] = line.initial[index];
@@ -228,7 +228,7 @@ requires characters.count <= CHARACTERS_MAX
     line.explicit_resolve();
     line.sequences_resolve();
 
-    let mut levels: Levels = .{ count, paragraph = line.paragraph };
+    let mut levels := Levels.{ count, paragraph = line.paragraph };
     for index in 0 .. count {
         if line.initial[index].is_removed() {
             line.resolved[index] = if index > 0 { line.resolved[index - 1] } else { line.paragraph };
@@ -264,7 +264,7 @@ const Line.paragraph_level := fn(line: *Line, range: Range(u64)) -> u8 {
 };
 
 const Line.isolates_match := fn(line: *mut Line) {
-    let mut open: list.Fixed(u16, CHARACTERS_MAX) = .{};
+    let mut open := list.Fixed(u16, CHARACTERS_MAX).{};
     for index in 0 .. line.characters.count {
         line.partners[index] = .none;
     }
@@ -302,7 +302,7 @@ const level_next := fn(level: u8, is_leftward: b8) -> u8 {
 /// Rules X1 to X8.
 const Line.explicit_resolve := fn(line: *mut Line) {
     // The paragraph's own, and an isolate over the deepest embedding.
-    let mut stack: list.Fixed(Status, u64.(DEPTH_MAX) + 2) = .{};
+    let mut stack := list.Fixed(Status, u64.(DEPTH_MAX) + 2).{};
     push(&mut stack, .{ level = line.paragraph });
     let mut isolates_over: u64 = 0;
     let mut embeddings_over: u64 = 0;
@@ -415,7 +415,7 @@ const Line.sequences_resolve := fn(line: *mut Line) {
         if line.initial[start] == .pop_isolate and line.partners[start] is .some(_) {
             continue;
         }
-        let mut sequence: list.Fixed(u16, CHARACTERS_MAX) = .{};
+        let mut sequence := list.Fixed(u16, CHARACTERS_MAX).{};
         let mut run := first;
         loop limit iterations CHARACTERS_MAX {
             for index in u64.(starts[run]) ..= u64.(lasts[run]) {
@@ -591,8 +591,8 @@ const Pair := struct {
 
 /// Rule N0: a pair of brackets takes the direction of what it holds, or else of what is before it.
 const Line.brackets_resolve := fn(line: *Line, sequence: Slice(*u16), edge: Class, classes: Slice(*mut Class)) {
-    let mut open: list.Fixed(Opener, BRACKET_DEPTH_MAX) = .{};
-    let mut pairs: list.Fixed(Pair, CHARACTERS_MAX / 2) = .{};
+    let mut open := list.Fixed(Opener, BRACKET_DEPTH_MAX).{};
+    let mut pairs := list.Fixed(Pair, CHARACTERS_MAX / 2).{};
     for at in 0 .. sequence.count {
         if classes[at] != .other_neutral {
             continue;
@@ -741,17 +741,17 @@ pub const is_paragraph_leftward := fn(value: String, direction: Direction = .aut
     if direction != .automatic or not has_right_to_left(value) {
         return direction == .right_to_left;
     }
-    let mut read: Text = .{};
+    let mut read := Text.{};
     characters_read(value, &mut read);
     return levels_of(read.characters[..read.count], direction).paragraph == 1;
 };
 
 /// The runs of one line from left to right, so laying them out is a walk that puts each after the one before.
 pub const runs_of := fn(value: String, direction: Direction = .automatic) -> Runs {
-    let mut read: Text = .{};
+    let mut read := Text.{};
     characters_read(value, &mut read);
     let resolved := levels_of(read.characters[..read.count], direction);
-    let mut runs: Runs = .{};
+    let mut runs := Runs.{};
     let mut end: u64 = 0;
     for index in 0 .. read.count {
         let level := resolved.levels[index];
@@ -823,7 +823,7 @@ const Edge.caret := fn(edge: *Edge) -> ?Caret {
 /// end of one offset's run and the start of another's. It takes the offset that has no other place, so a caret stepping
 /// along meets each once and moves by one character at a time.
 pub const carets_of := fn(value: String, runs: *Runs) -> Carets {
-    let mut edges: Edge[RUNS_MAX + 1] = .{};
+    let mut edges := Edge[RUNS_MAX + 1].{};
     for (index, run) in runs.view() |> iter.enumerate() {
         let left := if run.is_leftward() { run.end() } else { run.offset };
         let right := if run.is_leftward() { run.offset } else { run.end() };
@@ -846,7 +846,7 @@ pub const carets_of := fn(value: String, runs: *Runs) -> Carets {
             if not (edges[index].chosen is .open) {
                 continue;
             }
-            let mut free: list.Fixed(u64, 2) = .{};
+            let mut free := list.Fixed(u64, 2).{};
             for candidate in 0 .. edges[index].candidates.count {
                 if not is_taken(edges[..count], edges[index].candidates[candidate].offset) {
                     push(&mut free, candidate);

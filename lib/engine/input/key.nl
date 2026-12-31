@@ -173,7 +173,7 @@ pub const KEYS_MAX: u64 = 512;
 const PLACE_BIT: u32 = 1 << 30;
 
 /// The characters of the US layout that are no letter and no digit, each with its key.
-const CHARACTERS: (char, Key)[17] = .{
+const CHARACTERS := (char, Key)[17].{
     ('\r', .enter),
     ('\x1b', .escape),
     ('\x08', .backspace),
@@ -243,7 +243,7 @@ pub const Key.name := fn(key: Key) -> String {
 const NAME_SLOTS: u16[KEYS_MAX] = name_slots_make();
 
 const name_slots_make := fn() -> u16[KEYS_MAX] {
-    let mut slots: u16[KEYS_MAX] = .{};
+    let mut slots := u16[KEYS_MAX].{};
     let named := meta.values(Key);
     for index in 0 .. named.count {
         slots[convert.exact(u64, meta.enum_value(named[index]))] = convert.exact(u16, index + 1);

@@ -248,7 +248,7 @@ pub const Scene.create := fn(
     site: meta.Location = meta.caller(),
 ) -> Scene {
     let view := options.camera.view(options.size);
-    let mut scene: Scene = .{
+    let mut scene := Scene.{
         memory,
         view,
         around = .{
@@ -427,7 +427,7 @@ const Scene.frustum_add := fn(scene: *mut Scene, frustum: Frustum) {
 
 /// Where a sphere would be drawn, without drawing it.
 pub const Scene.sight := fn(scene: *Scene, sphere: Sphere, casts: b8 = true) -> Sight {
-    let mut seen: Passes = .{};
+    let mut seen := Passes.{};
     let mut outside: ?Plane = .none;
     let passes := if casts { scene.frustums.count } else { 1 };
     for pass in 0 .. passes {
@@ -595,7 +595,7 @@ pub const Scene.triangles := fn(
         scene.vertices.truncate(first);
         return;
     }
-    let run: Run = .{
+    let run := Run.{
         first = convert.truncate(u32, first),
         count = convert.truncate(u32, scene.vertices.items.count - first),
     };
@@ -606,7 +606,7 @@ pub const Scene.triangles := fn(
 };
 
 const sphere_of := fn(corners: Slice(*f32x3)) -> Sphere {
-    let mut center: f32x3 = .{ 0, 0, 0 };
+    let mut center := f32x3.{ 0, 0, 0 };
     for corner in corners {
         center += *corner;
     }
@@ -628,7 +628,7 @@ pub const Scene.triangle := fn(
     site: meta.Location = meta.caller(),
 ) {
     scene.record("3d_triangle", (a, b, c, paint.color), &paint.look);
-    let corners: f32x3[3] = .{ a, b, c };
+    let corners := f32x3[3].{ a, b, c };
     let color := paint.color;
     scene.triangles(
         sphere_of(corners[..]),
@@ -650,7 +650,7 @@ pub const Scene.quad := fn(
     site: meta.Location = meta.caller(),
 ) {
     scene.record("3d_quad", (a, b, c, d, paint.color), &paint.look);
-    let corners: f32x3[4] = .{ a, b, c, d };
+    let corners := f32x3[4].{ a, b, c, d };
     let color := paint.color;
     scene.triangles(
         sphere_of(corners[..]),
@@ -672,8 +672,8 @@ pub const Scene.plane := fn(
     site: meta.Location = meta.caller(),
 ) {
     scene.record("3d_plane", (center, size, paint.color), &paint.look);
-    let across: f32x3 = .{ size.x * 0.5, 0, 0 };
-    let along: f32x3 = .{ 0, 0, size.y * 0.5 };
+    let across := f32x3.{ size.x * 0.5, 0, 0 };
+    let along := f32x3.{ 0, 0, size.y * 0.5 };
     let color := paint.color;
     scene.triangles(
         .{ center, radius = math.length(size) * 0.5 },
@@ -862,7 +862,7 @@ pub const Scene.decal := fn(
     look: Look = .{ casts = false },
     site: meta.Location = meta.caller(),
 ) {
-    let sphere: Sphere = .{ center = decal.center, radius = math.length(decal.size) * 0.5 };
+    let sphere := Sphere.{ center = decal.center, radius = math.length(decal.size) * 0.5 };
     if not math.is_finite(sphere.radius) or not math.is_finite(decal.rotation) {
         scene.lose(1, "decal", site);
         return;
@@ -875,7 +875,7 @@ pub const Scene.decal := fn(
         scene.vertices.truncate(first);
         return;
     }
-    let run: Run = .{
+    let run := Run.{
         first = convert.truncate(u32, first),
         count = convert.truncate(u32, scene.vertices.items.count - first),
     };
@@ -926,7 +926,7 @@ const Scene.copy_add := fn(
     let first := convert.truncate(u32, scene.copies.items.count);
     if scene.keep(scene.copies.push(.{ model = placed.to_matrix(), tint = paint.color })) {
         let clear := lets_through(paint.color, &paint.look);
-        let run: Run = .{ first, count = 1 };
+        let run := Run.{ first, count = 1 };
         scene.item_add(.copies(.{ mesh, run }), &paint.look, clear, sphere, seen, site);
     }
 };
@@ -1020,13 +1020,13 @@ pub const Scene.cube_outline := fn(
     site: meta.Location = meta.caller(),
 ) {
     scene.record("3d_cube_outline", (center, size, rotation.lanes, thickness, paint.color), &paint.look);
-    let placed: math.Transform = .{ position = center, rotation, scale = size };
+    let placed := math.Transform.{ position = center, rotation, scale = size };
     if not scene.has_place(&placed, "cube outline", site) {
         return;
     }
     for axis in 0 .. 3 {
         for corner in u64.(0) .. 4 {
-            let mut from: f32x3 = .{ -0.5, -0.5, -0.5 };
+            let mut from := f32x3.{ -0.5, -0.5, -0.5 };
             from[(axis + 1) % 3] = if (corner & 1) == 0 { -0.5 } else { 0.5 };
             from[(axis + 2) % 3] = if (corner & 2) == 0 { -0.5 } else { 0.5 };
             let mut to := from;
@@ -1074,7 +1074,7 @@ const Scene.stretched_add := fn(
         return;
     }
     let rotation := math.Quaternion.between(.{ 0, 1, 0 }, axis / length);
-    let placed: math.Transform = .{ position = (from + to) * 0.5, rotation, scale = .{ width, length, width } };
+    let placed := math.Transform.{ position = (from + to) * 0.5, rotation, scale = .{ width, length, width } };
     scene.copy_add(mesh, placed, paint, site);
 };
 
@@ -1319,7 +1319,7 @@ requires scene.mesh_pool.get(mesh).kind == .solid
     }
     let bounds := &entry.bounds;
     let mut sphere := bounds.sphere(&placed);
-    let mut wind: f32x3 = .{ 0, 0, 0 };
+    let mut wind := f32x3.{ 0, 0, 0 };
     if let .some(air) := &scene.air {
         sphere.radius += sway.reach(air.wind);
     }
@@ -1335,7 +1335,7 @@ requires scene.mesh_pool.get(mesh).kind == .solid
     let first := convert.truncate(u32, scene.plants.items.count);
     if scene.keep(scene.plants.push(plant)) {
         let clear := lets_through(paint.color, &paint.look);
-        let run: Run = .{ first, count = 1 };
+        let run := Run.{ first, count = 1 };
         scene.item_add(.plants(.{ mesh, run }), &paint.look, clear, sphere, seen, site);
     }
 };
@@ -1390,7 +1390,7 @@ pub const Scene.grass_patch := fn(
     let .some(planted) := scene.blades_plant(patch.mesh, sphere, patch.low, patch.high, &sway, &paint, site) else {
         return;
     };
-    let run: Run = .{ first = 0, count = patch.count };
+    let run := Run.{ first = 0, count = patch.count };
     let body: Body = .blades(.{ mesh = patch.mesh, run, patch = planted.patch, kept = .some(patch.buffer) });
     scene.item_add(body, &paint.look, false, planted.sphere, planted.seen, site);
 };
@@ -1476,7 +1476,7 @@ requires scene.mesh_pool.get(mesh).kind == .solid
 
 /// Coloured air. `volume.colors` has to live until the scene is drawn.
 pub const Scene.volume := fn(scene: *mut Scene, volume: Volume, site: meta.Location = meta.caller()) {
-    let sphere: Sphere = .{ center = volume.origin + volume.size * 0.5, radius = math.length(volume.size) * 0.5 };
+    let sphere := Sphere.{ center = volume.origin + volume.size * 0.5, radius = math.length(volume.size) * 0.5 };
     let .some(seen) := scene.see(sphere, false, "volume", site) else {
         return;
     };
@@ -1534,7 +1534,7 @@ const Scene.record_begin := fn(scene: *mut Scene) {
         };
     }
     let sun := &scene.around.sun;
-    let zero: f32x3 = .{ 0, 0, 0 };
+    let zero := f32x3.{ 0, 0, 0 };
     let sky := sun.sky.or(zero);
     let bounce := sun.ground.or(zero);
     scene.call(
@@ -1615,7 +1615,7 @@ const state_hash := fn(fields: f32[$count]) -> u64 {
     const KEY: (u64, u64) = (0x6E79616E67696E65, 0x73696D756C617465);
     let mut folded: u64 = 0;
     for value in &fields {
-        let pair: u64[2] = .{ folded, hash.wyhash(meta.bytes(value)) };
+        let pair := u64[2].{ folded, hash.wyhash(meta.bytes(value)) };
         folded = hash.siphash(meta.bytes(&pair), KEY);
     }
     return folded;

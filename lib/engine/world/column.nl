@@ -28,7 +28,7 @@ pub const Table.create := fn(
 ) -> Result(Table($T), arena.OutOfMemory)
 requires value.is_plain(T) and capacity > 0
 {
-    let mut table: Table(T) = .{ lists = .{}, capacity };
+    let mut table := Table(T).{ lists = .{}, capacity };
     unroll for field in meta.fields(T) {
         const LIST := list_of(T, field);
         let mut list := LIST.type.create(memory, site);

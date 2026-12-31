@@ -1521,7 +1521,8 @@ pub struct SyntaxTree {
     pub extra: Vec<u32>,
     pub diagnostics: Vec<Diagnostic>,
     /// The items `pattern_names_check` judges, in the order they end: every `field = name`, `field as name` and
-    /// `name @ pattern` of a pattern, and every `field as name` and `name @ pattern` of a literal.
+    /// `name @ pattern` of a pattern, and every `field as name` and `name @ pattern` of a literal. An `Unresolved` one is
+    /// an `x = x`, which `nya format` shortens where it cannot match a constant, and nothing judges it.
     pub named_items: Vec<NamedItem>,
 }
 
@@ -1640,7 +1641,7 @@ impl SyntaxTree {
     }
 
     /// The field and the name of a `field = name` item, `None` for any other node.
-    fn field_named(&self, node: NodeIndex, source: &[u8]) -> Option<FieldName> {
+    pub(crate) fn field_named(&self, node: NodeIndex, source: &[u8]) -> Option<FieldName> {
         if self.kind(node) != NodeKind::Chain || self.slot_word(node, 3).is_some() {
             return None;
         }
@@ -3307,7 +3308,7 @@ impl<'source> Parser<'source> {
 
     /// Ends the open places since `from` where no pattern reaches out: a function, a block, a type's members and the
     /// file. What is a literal still is one, and `pattern_names_check` has nothing to say about its `field = value`,
-    /// nor about what only resolution reads.
+    /// nor about what only resolution reads, of which `x = x` stays for `nya format`.
     fn named_items_filter(&mut self, from: usize) {
         if self.tree.named_items.len() == from {
             return;
@@ -3318,7 +3319,10 @@ impl<'source> Parser<'source> {
         for index in from..tree.named_items.len() {
             let item = tree.named_items[index];
             let is_dropped = match item.place {
-                ItemPlace::Unresolved => true,
+                ItemPlace::Unresolved => !tree.field_named(item.node, self.source).is_some_and(|item| {
+                    let text = |node: NodeIndex| tree.tokens.text(tree.main_token(node), self.source);
+                    text(item.field) == text(item.name)
+                }),
                 ItemPlace::Literal => tree.kinds[item.node.0 as usize] == NodeKind::Chain,
                 ItemPlace::Value | ItemPlace::Pattern | ItemPlace::Tested | ItemPlace::Constant => false,
             };
@@ -5732,15 +5736,16 @@ pub fn pattern_names_check(tree: &SyntaxTree, source: &[u8], file: FileId) -> Ve
     let constants =
         if tree.named_items.iter().any(matches_name) { constants_find(tree, source) } else { BTreeMap::new() };
     let check = NamedItemCheck { tree, source, file, constants: &constants };
-    tree.named_items.iter().filter_map(|&item| check.item_check(item)).collect()
+    let judged = tree.named_items.iter().filter(|item| item.place != ItemPlace::Unresolved);
+    judged.filter_map(|&item| check.item_check(item)).collect()
 }
 
 /// The names of a file known at compile time, each with every place that gives it.
-type Constants<'source> = BTreeMap<&'source [u8], Vec<Constant>>;
+pub(crate) type Constants<'source> = BTreeMap<&'source [u8], Vec<Constant>>;
 
 /// What gives a name its constant and the bytes that see it.
 #[derive(Clone)]
-struct Constant {
+pub(crate) struct Constant {
     seen: Range<u32>,
     kind: ConstantKind,
 }
@@ -5755,9 +5760,9 @@ enum ConstantKind {
 }
 
 /// The two nodes of `field = name` and `field as name`.
-struct FieldName {
-    field: NodeIndex,
-    name: NodeIndex,
+pub(crate) struct FieldName {
+    pub field: NodeIndex,
+    pub name: NodeIndex,
 }
 
 /// What is wrong with an item that gives a field a name.
@@ -5973,7 +5978,7 @@ pub fn names_bound<'source>(
 
 /// Every name a `const` of the file, its scope line's parameters, a compile time parameter or an `unroll for` gives,
 /// with the scope that sees it.
-fn constants_find<'source>(tree: &'source SyntaxTree, source: &'source [u8]) -> Constants<'source> {
+pub(crate) fn constants_find<'source>(tree: &'source SyntaxTree, source: &'source [u8]) -> Constants<'source> {
     let root = SyntaxTree::ROOT;
     let mut constants = Constants::new();
     let mut open = vec![ConstantVisit { node: root, scope: root, holder: root }];

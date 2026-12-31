@@ -39,7 +39,7 @@ const OPEN: u64 = 1;
 const WEIGHTED: u64 = 2;
 const REVISION: u64 = 3;
 const KEPT: u64 = 4;
-const GRID: live.Kind = .{
+const GRID := live.Kind.{
     name = "nav grid",
     numbers = .{
         .{ name = "cells" },
@@ -84,7 +84,7 @@ requires size.width > 0 and size.height > 0 and size.width <= 65534 and size.hei
     let rows := size.height + 2;
     let row_words := (stride + 63) / 64;
     let column_words := (rows + 63) / 64;
-    let mut grid: Grid = .{
+    let mut grid := Grid.{
         width = size.width,
         height = size.height,
         stride,
@@ -217,7 +217,7 @@ pub const Grid.read := fn(grid: *mut Grid, $is_solid: fn(cell: Cell) -> b8) {
     @trace("nav.grid.read") {
         for y in 0 .. grid.height {
             for x in 0 .. grid.width {
-                let cell: Cell = .{ x = convert.exact(s32, x), y = convert.exact(s32, y) };
+                let cell := Cell.{ x = convert.exact(s32, x), y = convert.exact(s32, y) };
                 grid.cost_put(cell, if is_solid(cell) { BLOCKED } else { COST_DEFAULT });
             }
         }
@@ -392,11 +392,11 @@ const count_if := fn(holds: b8) -> u32 {
 const BACK: u32 = u32.maximum;
 
 /// The straight ones first, so a search without diagonals takes the first half.
-const STEPS_X: u32[8] = .{ 1, BACK, 0, 0, 1, 1, BACK, BACK };
-const STEPS_Y: u32[8] = .{ 0, 0, 1, BACK, 1, BACK, 1, BACK };
+const STEPS_X := u32[8].{ 1, BACK, 0, 0, 1, 1, BACK, BACK };
+const STEPS_Y := u32[8].{ 0, 0, 1, BACK, 1, BACK, 1, BACK };
 
 /// The two straight steps beside each diagonal one, by their places in `STEPS_X`.
-const DIAGONAL_SIDES: u32[2][4] = .{ .{ 0, 2 }, .{ 0, 3 }, .{ 1, 2 }, .{ 1, 3 } };
+const DIAGONAL_SIDES := u32[2][4].{ .{ 0, 2 }, .{ 0, 3 }, .{ 1, 2 }, .{ 1, 3 } };
 
 const Around := struct {
     positions: u32[8];
@@ -404,7 +404,7 @@ const Around := struct {
 };
 
 const Grid.around := fn(grid: *Grid, position: u32) -> Around {
-    let mut around: Around = .{ positions = .{}, costs = .{} };
+    let mut around := Around.{ positions = .{}, costs = .{} };
     for step in 0 .. 8 {
         let next := position +% STEPS_X[step] +% STEPS_Y[step] *% grid.stride;
         around.positions[step] = next;
@@ -531,7 +531,7 @@ const EXPANDED: u64 = 1;
 const PARTIAL: u64 = 2;
 const REFUSED: u64 = 3;
 const OPEN_CELLS: u64 = 4;
-const SEARCH: live.Kind = .{
+const SEARCH := live.Kind.{
     name = "nav search",
     numbers = .{
         .{ name = "searches" },
@@ -582,7 +582,7 @@ pub const Search.create := fn(
     site: meta.Location = meta.caller(),
 ) -> Result(Search, arena.OutOfMemory) {
     let ring := ring_size(grid.width, grid.height);
-    let search: Search = .{
+    let search := Search.{
         grid,
         nodes = memory.push_slice(Node, grid.costs.count)!,
         buckets = memory.push_slice(u32, ring)!,
@@ -678,7 +678,7 @@ const Search.path_find := fn(
     }
 
     if not reached.is_found and not options.partial {
-        let closest: Closest = .{ cell = grid.cell(reached.end), expanded = reached.expanded };
+        let closest := Closest.{ cell = grid.cell(reached.end), expanded = reached.expanded };
         return .error(if reached.is_out_of_budget { .out_of_budget(closest) } else { .no_way(closest) });
     }
     return .value(
@@ -712,7 +712,7 @@ const Search.explore := fn(
     let start_spot := grid.spot(start);
     search.begin(start, estimate_between(&start_spot, &goal, options.diagonal));
 
-    let mut reached: Reached = .{ end = start };
+    let mut reached := Reached.{ end = start };
     while let .some(position) := search.open_pop() limit none {
         if position == goal.position {
             reached.end = goal.position;
@@ -772,7 +772,7 @@ const Search.neighbours_open := fn(search: *mut Search, position: u32, goal: *Sp
     let steps: u32 = if options.diagonal { 8 } else { 4 };
     for step in 0 .. steps {
         if around.is_open(step, options.cuts_corners) {
-            let next: Spot = .{
+            let next := Spot.{
                 position = around.positions[step],
                 column = from.column +% STEPS_X[step],
                 row = from.row +% STEPS_Y[step],
@@ -905,7 +905,7 @@ const Search.jumps_open := fn(search: *mut Search, position: u32, start: u32, go
     let grid := search.grid;
     let node := search.nodes[position];
     let here := grid.spot(position);
-    let mut runs: Runs = .{};
+    let mut runs := Runs.{};
     if position == start {
         for step in 0 .. 8 {
             runs.add(STEPS_X[step], STEPS_Y[step]);
@@ -954,7 +954,7 @@ const Runs.follow := fn(runs: *mut Runs, grid: *Grid, here: *Spot, from: *Spot) 
         }
         return;
     }
-    let sides: u32[2] = .{ BACK, 1 };
+    let sides := u32[2].{ BACK, 1 };
     for side in sides {
         if x != 0 and grid.is_wall(position, 0, side) {
             runs.add(x, side);
@@ -1010,7 +1010,7 @@ const Grid.jump_straight := fn(grid: *Grid, from: *Spot, x: u32, y: u32, goal: *
     let goal_column := goal.column;
     let goal_row := goal.row;
     if x != 0 {
-        let line: Line = .{
+        let line := Line.{
             open = line_of(grid.open_rows, grid.row_words, row),
             before = line_of(grid.open_rows, grid.row_words, row - 1),
             after = line_of(grid.open_rows, grid.row_words, row + 1),
@@ -1019,7 +1019,7 @@ const Grid.jump_straight := fn(grid: *Grid, from: *Spot, x: u32, y: u32, goal: *
         let found := if x == 1 { line.next(column)? } else { line.previous(column)? };
         return .some(row * grid.stride + found);
     }
-    let line: Line = .{
+    let line := Line.{
         open = line_of(grid.open_columns, grid.column_words, column),
         before = line_of(grid.open_columns, grid.column_words, column - 1),
         after = line_of(grid.open_columns, grid.column_words, column + 1),
@@ -1099,7 +1099,7 @@ const turns_down := fn(side: Slice(*u64), word: u32) -> u64 {
 const BUILDS: u64 = 0;
 const SETTLED: u64 = 1;
 const FLOW_REVISION: u64 = 2;
-const FLOW: live.Kind = .{
+const FLOW := live.Kind.{
     name = "nav flow",
     numbers = .{ .{ name = "builds" }, .{ name = "reached cells" }, .{ name = "grid revision" } },
     links = .{ "grid" },
@@ -1132,7 +1132,7 @@ pub const Flow.create := fn(
     site: meta.Location = meta.caller(),
 ) -> Result(Flow, arena.OutOfMemory) {
     let cells := grid.costs.count;
-    let flow: Flow = .{
+    let flow := Flow.{
         grid,
         distances = memory.push_uninitialized(u64, cells)!,
         bucket_next = memory.push_uninitialized(u32, cells)!,

@@ -55,7 +55,7 @@ const FLUSHES: u64 = 4;
 const VERTICES: u64 = 5;
 const REFUSED: u64 = 6;
 
-const CANVAS: live.Kind = .{
+const CANVAS := live.Kind.{
     name = "canvas",
     numbers = .{
         .{ name = "calls" },
@@ -586,11 +586,11 @@ pub const Room.quad := fn(
     kind: u32,
 ) {
     let first := index * 4;
-    let uvs: f32x2[4] = .{ uv_low, .{ uv_high.x, uv_low.y }, uv_high, .{ uv_low.x, uv_high.y } };
+    let uvs := f32x2[4].{ uv_low, .{ uv_high.x, uv_low.y }, uv_high, .{ uv_low.x, uv_high.y } };
     for corner in u32.(0) .. 4 {
         room.vertices[first + corner] = .{ position = corners[corner], uv = uvs[corner], color, kind };
     }
-    let order: u32[6] = .{ 0, 1, 2, 0, 2, 3 };
+    let order := u32[6].{ 0, 1, 2, 0, 2, 3 };
     for place in u32.(0) .. 6 {
         room.indices[index * 6 + place] = first + order[place];
     }
@@ -879,7 +879,7 @@ const Canvas.split_of := fn(canvas: *Canvas, need: *Need, space: u32) -> ?Split 
 };
 
 const Canvas.batch_start := fn(canvas: *mut Canvas, need: *Need, space: u32, split: Split, site: meta.Location) {
-    let batch: Batch = .{
+    let batch := Batch.{
         layer = canvas.state.layer,
         first = canvas.index_count,
         shader = canvas.shader_keep(need.shader),
@@ -897,7 +897,7 @@ const Canvas.batch_start := fn(canvas: *mut Canvas, need: *Need, space: u32, spl
     if live.IS_MEASURING and canvas.records.items.count >= RECORDS_PER_FRAME_MAX {
         canvas.records_unlisted += 1;
     } else if live.IS_MEASURING {
-        let record: BatchRecord = .{
+        let record := BatchRecord.{
             site,
             split,
             layer = canvas.state.layer,
@@ -917,7 +917,7 @@ const Canvas.batch_start := fn(canvas: *mut Canvas, need: *Need, space: u32, spl
 pub const Canvas.room_close := fn(canvas: *mut Canvas, room: *Room) {
     let batch := &mut canvas.batches[canvas.batches.count - 1];
     let view := &canvas.spaces[batch.space];
-    let mut bounds: Bounds = .{};
+    let mut bounds := Bounds.{};
     for index in 0 .. room.vertices.count {
         let place := view.to_screen(room.vertices[index].position);
         bounds.low = math.min(bounds.low, place);
@@ -1081,7 +1081,7 @@ pub const Canvas.flush := fn(canvas: *mut Canvas, reason: Flush) {
 /// The batches in `order` as draws, with the indices of each draw laid out in a run of the upload: the indices as the
 /// calls wrote them, where the draws stand as the batches did, else `canvas.ordered`.
 const Canvas.batches_draw := fn(canvas: *mut Canvas, frame: *mut gpu.Frame) -> Result(void, gpu.Error) {
-    let mut order: list.Fixed(u16, BATCHES_MAX) = .{};
+    let mut order := list.Fixed(u16, BATCHES_MAX).{};
     canvas.order_make(&mut order);
     let draws := canvas.draws;
     let draw_count := canvas.draws_join(&order, draws);
@@ -1235,7 +1235,7 @@ const Canvas.batch_draw := fn(canvas: *mut Canvas, frame: *mut gpu.Frame, batch:
     }
     // A shader of the program's own may paint without reading the picture it is given.
     textures.truncate(math.min(textures.count, wanted));
-    let mut uniforms: list.Fixed(gpu.Uniform, 1) = .{};
+    let mut uniforms := list.Fixed(gpu.Uniform, 1).{};
     if let .some(own) := batch.shader and own.value_count > 0 {
         _ = uniforms.push(own.uniform());
     }

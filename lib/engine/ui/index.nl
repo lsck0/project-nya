@@ -113,7 +113,7 @@ pub const TOAST_BYTES_MAX: u64 = 96;
 
 const TOAST_SHOW_SECONDS: f64 = 3.0;
 const TOAST_FADE_SECONDS: f64 = 0.4;
-const SPINNER_FRAMES: String[4] = .{ "|", "/", "-", "\\" };
+const SPINNER_FRAMES := String[4].{ "|", "/", "-", "\\" };
 const SPINNER_RATE: f64 = 10.0;
 const DIALOG_Z: s32 = 1000;
 const STRIPE_ALPHA: f32 = 0.12;
@@ -138,7 +138,7 @@ const SEPARATOR_HEIGHT: f32 = 8.0;
 const QR_MODULE: f32 = 4.0;
 const UPLOAD_PICKER_WIDTH: f32 = 240.0;
 const GRIP: f32 = 12.0;
-const WINDOW_MINIMUM: f32x2 = .{ 96.0, 64.0 };
+const WINDOW_MINIMUM := f32x2.{ 96.0, 64.0 };
 const SPLIT_DIVIDER: f32 = 8.0;
 const SPLIT_LINE: f32 = 1.0;
 const SPLIT_PANE_MINIMUM: f32 = 48.0;
@@ -151,7 +151,7 @@ const NUMBER_WIDGETS: u64 = 0;
 const NUMBER_PANELS: u64 = 1;
 const NUMBER_PASSES: u64 = 2;
 
-const INTERFACE: live.Kind = .{
+const INTERFACE := live.Kind.{
     name = "interface",
     numbers = .{ .{ name = "widgets that take input" }, .{ name = "panels", bound = .evicts }, .{ name = "passes" } },
 };
@@ -343,7 +343,7 @@ pub const Interface.style_push := fn(interface: *mut Interface($State, $presente
     if interface.state.is_first_report(id_named(STYLE_DEPTH_MAX, name)) {
         log.warn("the theme has no such variant", .{ name });
     }
-    let none: Slice(*StyleChange) = .{};
+    let none := Slice(*StyleChange).{};
     interface.style_push(none);
 };
 
@@ -1155,12 +1155,12 @@ pub const Interface.panel_beside := fn(
     let last := interface.panel_bounds(name).or(.{});
     let area := if state.pass is .some(_) { state.undocked } else { state.dock_space };
     let gap := beside.gap * state.scale;
-    let size: f32x2 = .{ last.width, last.height };
-    let near: f32x2 = .{ area.x, area.y };
-    let far: f32x2 = .{ area.far().x - size.x, area.far().y - size.y };
+    let size := f32x2.{ last.width, last.height };
+    let near := f32x2.{ area.x, area.y };
+    let far := f32x2.{ area.far().x - size.x, area.far().y - size.y };
     let top := math.max(near.y, beside.top_reserved_share * state.given.size.y);
     let above := beside.point.y - gap - size.y;
-    let mut corner: f32x2 = .{ beside.point.x - size.x * 0.5, if above >= top { above } else { beside.point.y + gap } };
+    let mut corner := f32x2.{ beside.point.x - size.x * 0.5, if above >= top { above } else { beside.point.y + gap } };
     if beside.is_clamped {
         corner.x = math.clamp(corner.x, near.x ..= math.max(far.x, near.x));
         corner.y = math.clamp(corner.y, top ..= math.max(far.y, top));
@@ -1225,7 +1225,7 @@ pub const ToastKept := struct {
 
 pub const Interface.session := fn(interface: *Interface($State, $presenter)) -> Session {
     let state := &interface.state;
-    let mut session: Session = .{
+    let mut session := Session.{
         focus = state.focus,
         open = state.open,
         opener = interface.opener_innermost(),
@@ -1341,7 +1341,7 @@ requires interface.state.pass is .none
         if words == "" or not math.is_finite(kept.age_seconds) {
             continue;
         }
-        let mut toast: Toast = .{ born_seconds = state.given.now_seconds - f64.(math.max(kept.age_seconds, 0.0)) };
+        let mut toast := Toast.{ born_seconds = state.given.now_seconds - f64.(math.max(kept.age_seconds, 0.0)) };
         toast.words.set(words);
         core.push(&mut interface.toasts, toast);
     }
@@ -1365,8 +1365,8 @@ requires interface.state.pass is .none
 };
 
 const calendar_month_read := fn(day: s64) -> ?time.Date {
-    let earliest: time.Date = .{ year = 0 };
-    let latest: time.Date = .{ year = time.YEAR_MAX, month = 12, day = 31 };
+    let earliest := time.Date.{ year = 0 };
+    let latest := time.Date.{ year = time.YEAR_MAX, month = 12, day = 31 };
     return if day >= earliest.days() and day <= latest.days() { .some(time.Date.from_days(day)) } else { .none };
 };
 
@@ -1418,7 +1418,7 @@ const Interface.container_begin := fn(
 ) -> b8 {
     let state := &mut interface.state;
     let is_top := float is .none and state.containers.count == 1;
-    let mut opening: core.Opening = .{ options, float };
+    let mut opening := core.Opening.{ options, float };
     let zoom := math.max(math.round(options.scale * core.ZOOM_STEPS), 1.0) / core.ZOOM_STEPS;
     let is_zoomed := is_top and options.dock == .none and zoom != 1.0 and state.look_depth < STYLE_DEPTH_MAX;
     let parent_clip := if float is .some(_) { state.containers[0].clip } else { state.top().clip };
@@ -1438,7 +1438,7 @@ const Interface.container_begin := fn(
     interface.record(if id != "" { id } else { options.title }, .panel);
     if not options.is_frameless and interface.is_drawn(state.top().bounds) {
         let container := state.top();
-        let mut frame: WidgetDraw = .{
+        let mut frame := WidgetDraw.{
             content = .panel(
                 .{
                     options = &options,
@@ -1479,7 +1479,7 @@ pub const Interface.panel_end := fn(interface: *mut Interface($State, $presenter
                 continue;
             }
             let bar := state.bar(closed, axis);
-            let mut thumb: WidgetDraw = .{
+            let mut thumb := WidgetDraw.{
                 content = .scrollbar(.{ strip = bar.strip, axis = if axis == 0 { .across } else { .down } }),
                 bounds = bar.thumb,
                 state = .{ is_held = bar.is_held, focus = if bar.is_held { 1.0 } else { 0.0 } },
@@ -1651,7 +1651,7 @@ pub const Interface.section := fn(
         );
     }
     // In by the padding, so the fold reads as holding what is under it.
-    let body: Panel = .{ padding = .some(look.style.padding), is_frameless = true };
+    let body := Panel.{ padding = .some(look.style.padding), is_frameless = true };
     if *is_open and interface.panel_begin(label, body, site) {
         children(interface);
         interface.panel_end();
@@ -1806,12 +1806,12 @@ const Interface.window_chrome := fn(
     let bar_y := bounds.y + container.before.y;
     let mut right := bounds.far().x - container.after.x;
     // Placed from the right and declared from the left, so tab walks the bar the way it reads.
-    let close: Rect = .{ x = right - side, y = bar_y, width = side, height = side };
+    let close := Rect.{ x = right - side, y = bar_y, width = side, height = side };
     right -= if options.can_close { side } else { 0.0 };
-    let collapse: Rect = .{ x = right - side, y = bar_y, width = side, height = side };
+    let collapse := Rect.{ x = right - side, y = bar_y, width = side, height = side };
 
     if options.menu.count > 0 {
-        let button: Rect = .{ x = bounds.x + container.before.x, y = bar_y, width = side, height = side };
+        let button := Rect.{ x = bounds.x + container.before.x, y = bar_y, width = side, height = side };
         let key := id_named(container.scope_key, "menu");
         let was_open := state.open == key;
         if interface.chrome_button("menu", button, .menu, site) {
@@ -1840,7 +1840,7 @@ const Interface.window_chrome := fn(
     }
     if options.can_resize and not window_state.is_collapsed {
         let length := interface.pixels(GRIP);
-        let grip: Rect = .{ x = bounds.far().x - length, y = bounds.far().y - length, width = length, height = length };
+        let grip := Rect.{ x = bounds.far().x - length, y = bounds.far().y - length, width = length, height = length };
         interface.window_resize(window_state, index, bounds, grip);
         if interface.is_drawn(grip) {
             interface.draw(.{ content = .grip(.{ mark = .grip }), bounds = grip });
@@ -1900,7 +1900,7 @@ const Interface.window_resize := fn(
     // The anchor moves the panel by its share of the change, which is taken back, so the corner stays under the
     // pointer.
     let anchor := u64.(meta.enum_value(state.top().options.anchor));
-    let share: f32x2 = .{ convert.round_nearest(f32, anchor % 3) * 0.5, convert.round_nearest(f32, anchor / 3) * 0.5 };
+    let share := f32x2.{ convert.round_nearest(f32, anchor % 3) * 0.5, convert.round_nearest(f32, anchor / 3) * 0.5 };
     state.panels[index].drag = state.panels[index].drag + (window_state.size - before) * state.scale * share;
 };
 
@@ -1949,7 +1949,7 @@ pub const Interface.split := fn(
 )
 requires (options.direction == .row or options.direction == .column)
 {
-    let outer: Panel = .{
+    let outer := Panel.{
         direction = options.direction,
         width = options.width,
         height = options.height,
@@ -2166,7 +2166,7 @@ const Interface.list_panel_begin := fn(
     rows: *List,
     site: meta.Location,
 ) -> b8 {
-    let panel: Panel = .{
+    let panel := Panel.{
         height = rows.height,
         children = if rows.row_tops.count > 0 { .{} } else { fixed(interface.state.row_height(rows)) },
         gap = .some(0.0),
@@ -2285,7 +2285,7 @@ pub const Interface.key_hints := fn(
     site: meta.Location = meta.caller(),
 ) {
     // A flow, so a long line breaks between two hints and not inside one.
-    let row: Panel = .{
+    let row := Panel.{
         direction = .flow,
         align = .center,
         role = .small,
@@ -2319,7 +2319,7 @@ requires size >= 0.0 and icon.source.width >= 0.0 and icon.source.height >= 0.0
     let side := if size > 0.0 { interface.pixels(size) } else { interface.look().line_height(interface.role()) };
     let bounds := interface.place(.{ side, side }, false);
     if interface.is_drawn(bounds) {
-        let state: WidgetState = .{ is_disabled = interface.is_disabled() };
+        let state := WidgetState.{ is_disabled = interface.is_disabled() };
         interface.draw(.{ content = .icon(&icon), bounds, state });
     }
 };
@@ -2344,7 +2344,7 @@ requires code.size > 0 and module > 0.0
 
 const Interface.chip := fn(interface: *mut Interface($State, $presenter), words: String, ink: Color, fill: ?Color) {
     let padding := math.round(interface.look().style.padding * 0.5);
-    let panel: Panel = .{ width = fit(), role = .small, align = .center, padding = .some(padding), fill };
+    let panel := Panel.{ width = fit(), role = .small, align = .center, padding = .some(padding), fill };
     if interface.panel_begin("", panel) {
         interface.label(words, ink);
         interface.panel_end();
@@ -2374,7 +2374,7 @@ pub const Interface.progress := fn(interface: *mut Interface($State, $presenter)
     let done := math.clamp(share, 0.0 ..= 1.0);
     interface.draw(.{ content = .stripe, bounds, color = style.track });
     if done > 0.0 {
-        let filled: Rect = .{
+        let filled := Rect.{
             x = bounds.x,
             y = bounds.y,
             width = math.round(bounds.width * done),
@@ -2413,7 +2413,7 @@ pub const Interface.separator := fn(interface: *mut Interface($State, $presenter
         return;
     }
     let thickness := math.max(interface.pixels(1.0), 1.0);
-    let line: Rect = .{
+    let line := Rect.{
         x = row.x,
         y = math.round(row.y + (row.height - thickness) * 0.5),
         width = row.width,
@@ -2448,11 +2448,11 @@ pub const Interface.tooltip := fn(
         return;
     }
     let from_x := if is_hovered { point.or(.{ trigger.x, 0.0 }).x } else { trigger.x };
-    let panel: Panel = .{ role = .small };
+    let panel := Panel.{ role = .small };
     let insets := interface.state.insets(&panel);
     let width := math.ceil(interface.text_width(.small, words)) + insets.before.x + insets.after.x;
     let gap := interface.pixels(SEPARATOR_HEIGHT);
-    let under: Rect = .{ x = from_x, y = trigger.far().y + gap, width };
+    let under := Rect.{ x = from_x, y = trigger.far().y + gap, width };
     if interface.float_begin(id, panel, under, site, trigger.y - gap) {
         interface.label(words);
         interface.panel_end();
@@ -2464,7 +2464,7 @@ pub const Interface.toast := fn(interface: *mut Interface($State, $presenter), w
     if interface.toasts.count == TOASTS_MAX {
         _ = interface.toasts.remove(0);
     }
-    let mut toast: Toast = .{ born_seconds = interface.state.given.now_seconds };
+    let mut toast := Toast.{ born_seconds = interface.state.given.now_seconds };
     toast.words.set(words);
     core.push(&mut interface.toasts, toast);
 };
@@ -2484,7 +2484,7 @@ pub const Interface.toasts := fn(interface: *mut Interface($State, $presenter), 
     }
     let width := interface.pixels(TOAST_WIDTH);
     let area := interface.undocked();
-    let corner: Rect = .{ x = area.far().x - width, y = area.y, width };
+    let corner := Rect.{ x = area.far().x - width, y = area.y, width };
     if not interface.float_begin(
         "toasts",
         .{ width = fixed(TOAST_WIDTH), is_frameless = true, is_announced = true },
@@ -2592,7 +2592,7 @@ pub const Interface.selectable := fn(
     site: meta.Location = meta.caller(),
 ) -> b8 {
     let chrome := interface.selectable_chrome(is_tab);
-    let choice: present.ChoiceDraw = .{ is_on, is_tab };
+    let choice := present.ChoiceDraw.{ is_on, is_tab };
     let bounds := interface.row_place(label, chrome);
     let widget := interface.widget(label, bounds, false, site);
     interface.choice_draw(.selectable(choice), &widget, bounds, label, chrome);
@@ -2724,7 +2724,7 @@ pub const Interface.slider := fn(
     // Past the words, in by the knob, so that it reaches both ends. Without words it is the whole row, to seek with.
     let label_room := if words > 0.0 { math.max(bounds.width * 0.5, words + padding * 2.0) } else { padding };
     let track_x := math.round(bounds.x + label_room + radius);
-    let track: Rect = .{
+    let track := Rect.{
         x = track_x,
         y = bounds.y,
         width = math.max(bounds.far().x - padding - radius - track_x, 1.0),
@@ -2801,7 +2801,7 @@ pub const Interface.color_picker := fn(
     let field := interface.pixels(PICKER_FIELD);
     let bar := interface.pixels(PICKER_BAR);
     let chrome := padding * 3.0 + height * 4.0;
-    let wanted: f32x2 = .{
+    let wanted := f32x2.{
         math.ceil(interface.text_width(role, label)) + chrome,
         height + field + bar + gap * 2.0 + padding,
     };
@@ -2811,27 +2811,22 @@ pub const Interface.color_picker := fn(
 
     let inset := math.round(padding * 0.5);
     let side := height - inset * 2.0;
-    let swatch: Rect = .{
+    let swatch := Rect.{
         x = math.round(bounds.x + math.max(bounds.width * 0.4, words + padding * 2.0)),
         y = bounds.y + inset,
         width = side,
         height = side,
     };
     let hex_x := swatch.far().x + gap;
-    let hex: Rect = .{
-        x = hex_x,
-        y = swatch.y,
-        width = math.max(bounds.far().x - padding - hex_x, 1.0),
-        height = side,
-    };
-    let plane: Rect = .{
+    let hex := Rect.{ x = hex_x, y = swatch.y, width = math.max(bounds.far().x - padding - hex_x, 1.0), height = side };
+    let plane := Rect.{
         x = bounds.x + padding,
         y = bounds.y + height + gap,
         width = math.max(bounds.width - padding * 2.0 - gap - bar, 1.0),
         height = field,
     };
-    let hue: Rect = .{ x = plane.far().x + gap, y = plane.y, width = bar, height = field };
-    let alpha: Rect = .{
+    let hue := Rect.{ x = plane.far().x + gap, y = plane.y, width = bar, height = field };
+    let alpha := Rect.{
         x = plane.x,
         y = plane.far().y + gap,
         width = math.max(bounds.width - padding * 2.0, 1.0),
@@ -2900,7 +2895,7 @@ pub const Interface.color_picker := fn(
     let is_confirmed := widget.is_focused and state.is_confirming;
     let is_asked := state.tabbed_take(widget.id) or is_confirmed or is_clicked;
     let is_starting := interface.is_input() and not is_editing and is_asked;
-    let mut shown: text.Fixed(HEX_BYTES_MAX) = .{};
+    let mut shown := text.Fixed(HEX_BYTES_MAX).{};
     if is_editing {
         shown = interface.hex;
     } else {
@@ -2919,7 +2914,7 @@ pub const Interface.color_picker := fn(
     }
 
     if interface.is_drawn(bounds) {
-        let picker: present.PickerDraw = .{ plane, hue, alpha, swatch, hsv, value = *value, field = typed.drawn };
+        let picker := present.PickerDraw.{ plane, hue, alpha, swatch, hsv, value = *value, field = typed.drawn };
         interface.draw(.{ content = .color_picker(picker), bounds, state = widget, label = caption });
     }
     return *value != before;
@@ -2977,7 +2972,7 @@ pub const Interface.choice_list := fn(
 ) -> b8 {
     let trigger := options.trigger;
     let width := interface.choices_width(labels, interface.selectable_chrome(false));
-    let under: Rect = .{ x = trigger.x, y = trigger.far().y, width = math.max(width, options.width_minimum) };
+    let under := Rect.{ x = trigger.x, y = trigger.far().y, width = math.max(width, options.width_minimum) };
     // In a frame, unlike the row, since what hangs over other widgets has to hide them to be read.
     if not interface.float_begin(id, .{}, under, site, trigger.y) {
         return false;
@@ -2997,7 +2992,7 @@ pub const Interface.choice_list := fn(
     };
     let row := state.item_height();
     let height := math.min(row * convert.round_nearest(f32, labels.count), math.max(state.safe.height * 0.9, row));
-    let rows: List = .{
+    let rows := List.{
         count = labels.count,
         row_height = row / state.scale,
         height = fixed(height / state.scale),
@@ -3221,7 +3216,7 @@ pub const Interface.action_list := fn(
     let state := &mut interface.state;
     state.is_open_seen = true;
     let at := options.at;
-    let under: Rect = .{
+    let under := Rect.{
         x = at.x,
         y = at.far().y,
         width = interface.choices_width(labels, interface.look().padding * 2.0),
@@ -3278,12 +3273,12 @@ requires labels.count > 0
     let count := convert.round_nearest(f32, labels.count);
     let gaps := interface.look().spacing * (count - 1.0);
     let is_wrapping := (widest + interface.selectable_chrome(true)) * count + gaps > room;
-    let row: Panel = .{ direction = if is_wrapping { .flow } else { .row }, align = .center, is_frameless = true };
+    let row := Panel.{ direction = if is_wrapping { .flow } else { .row }, align = .center, is_frameless = true };
     if not interface.panel_begin(id, row, site) {
         return false;
     }
     let mut has_changed: b8 = false;
-    let mut cell: Rect = .{};
+    let mut cell := Rect.{};
     for index in 0 .. labels.count {
         if not is_wrapping {
             interface.size_next(grow());
@@ -3297,7 +3292,7 @@ requires labels.count > 0
         }
     }
     let bar := interface.look().focus_bar;
-    let mark: Rect = .{
+    let mark := Rect.{
         x = math.round(cell.x),
         y = math.round(cell.far().y - bar),
         width = math.round(cell.width),
@@ -3493,7 +3488,7 @@ pub const Interface.dialog_begin := fn(
 ) -> b8 {
     let state := &interface.state;
     let is_sheet := options.sheet_below > 0.0 and state.given.size.x < interface.pixels(options.sheet_below);
-    let panel: Panel = .{
+    let panel := Panel.{
         anchor = if is_sheet { .bottom } else { .center },
         width = if is_sheet { fixed(state.safe.width / state.scale) } else { fit() },
         title = options.title,
@@ -3635,11 +3630,11 @@ pub const Interface.text_input_place := fn(
     let bounds := interface.place(.{ width, caption + height }, true);
 
     let shown := interface.text_cut(role, label, bounds.width - chrome);
-    let row: Rect = .{ x = bounds.x, y = bounds.y + caption, width = bounds.width, height };
+    let row := Rect.{ x = bounds.x, y = bounds.y + caption, width = bounds.width, height };
     let beside := math.max(row.width * 0.4, math.ceil(interface.text_width(role, shown)) + padding * 2.0);
     let box_x := if is_whole { row.x + inset } else { math.round(row.x + beside) };
     let box_end := row.far().x - (if is_whole { inset } else { padding });
-    let box: Rect = .{
+    let box := Rect.{
         x = box_x,
         y = row.y + inset,
         width = math.max(box_end - box_x, 1.0),
@@ -3799,7 +3794,7 @@ pub const Interface.field := fn(
 
     let editor := &mut state.editor;
     let mut line := interface.line(target.view(), is_masked);
-    let mut drawn: present.FieldDraw = .{
+    let mut drawn := present.FieldDraw.{
         bounds = box,
         content = line.words,
         bytes_max = target.bytes_max,
@@ -3872,7 +3867,7 @@ requires http.path_is_local(options.action.path()) and http.path_is_local(option
     let chrome := interface.look().padding * 2.0;
     let bounds := interface.row_place(label, chrome + interface.pixels(UPLOAD_PICKER_WIDTH));
     let widget := interface.widget(label, bounds, false, site);
-    let upload: present.UploadDraw = .{
+    let upload := present.UploadDraw.{
         action = options.action,
         return_to = options.return_to,
         accept = options.accept,

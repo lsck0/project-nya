@@ -157,7 +157,7 @@ requires
         log.warn("a token's value is too long", .{ label, bytes = count, bytes_max = TOKEN_PLAINTEXT_BYTES_MAX });
         return .error(.too_long);
     }
-    let mut blob: u8[KEY_ID_BYTES + OVERHEAD_BYTES + TOKEN_PLAINTEXT_BYTES_MAX] = .{};
+    let mut blob := u8[KEY_ID_BYTES + OVERHEAD_BYTES + TOKEN_PLAINTEXT_BYTES_MAX].{};
     storage.copy(blob[..KEY_ID_BYTES], seal_secrets.newest_id[..]);
     // The key lives for this call alone, so it is not listed in `context.live`, whose lock every thread shares.
     let mut key := secrets.Scratch(aead.KEY_BYTES).{};
@@ -235,10 +235,10 @@ requires now >= time.EPOCH
 /// Four public bytes that name a secret and say nothing about it.
 const key_id := fn(source: secrets.Sensitive) -> u8[KEY_ID_BYTES] {
     // All 64 bytes, though four are used: BLAKE2b's length goes into its result.
-    let mut code: secrets.Scratch(hash.BLAKE2B_BYTES_MAX) = .{};
+    let mut code := secrets.Scratch(hash.BLAKE2B_BYTES_MAX).{};
     defer secrets.wipe(code.bytes[..]);
     derive(source, KEY_ID_DOMAIN.bytes(), code.bytes[..]);
-    let mut id: u8[KEY_ID_BYTES] = .{};
+    let mut id := u8[KEY_ID_BYTES].{};
     storage.copy(id[..], code.bytes[..KEY_ID_BYTES]);
     return id;
 };
@@ -246,7 +246,7 @@ const key_id := fn(source: secrets.Sensitive) -> u8[KEY_ID_BYTES] {
 /// One key for each label: BLAKE2b of the domain, a zero byte and the label under the secret.
 const token_key := fn(source: secrets.Sensitive, label: String, key: *mut secrets.Scratch(aead.KEY_BYTES)) {
     let domain := SEAL_DOMAIN.bytes();
-    let mut message: u8[SEAL_DOMAIN.count + 1 + LABEL_BYTES_MAX] = .{};
+    let mut message := u8[SEAL_DOMAIN.count + 1 + LABEL_BYTES_MAX].{};
     storage.copy(message[..domain.count], domain);
     let label_count := math.min(label.count, LABEL_BYTES_MAX);
     storage.copy(message[domain.count + 1 .. domain.count + 1 + label_count], label.bytes()[..label_count]);
@@ -254,7 +254,7 @@ const token_key := fn(source: secrets.Sensitive, label: String, key: *mut secret
 };
 
 const derive := fn(source: secrets.Sensitive, message: Slice(*u8), into: Slice(*mut u8)) {
-    let mut key: secrets.Scratch(hash.BLAKE2B_KEY_BYTES_MAX) = .{};
+    let mut key := secrets.Scratch(hash.BLAKE2B_KEY_BYTES_MAX).{};
     defer secrets.wipe(key.bytes[..]);
     let count := hash.blake2b_key(source, &mut key);
     hash.blake2b_fill(into, key.bytes[0 .. count], message);
@@ -299,11 +299,11 @@ const box_open := fn(key: secrets.Sensitive, associated: String, box: Slice(*mut
         return refused(associated, "it is no box of this version");
     }
     let end := box.count - aead.TAG_BYTES;
-    let mut nonce: aead.Nonce = .{};
+    let mut nonce := aead.Nonce.{};
     for index in 0 .. aead.NONCE_BYTES {
         nonce.bytes[index] = box[1 + index];
     }
-    let mut tag: aead.Tag = .{};
+    let mut tag := aead.Tag.{};
     for index in 0 .. aead.TAG_BYTES {
         tag.bytes[index] = box[end + index];
     }

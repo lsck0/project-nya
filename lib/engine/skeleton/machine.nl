@@ -158,12 +158,12 @@ const is_length := fn(value: f32) -> b8 {
 
 /// The error says which entry of the file is wrong and how. The table keeps the names of `data`.
 pub const MachineTable.create := fn(data: *MachineData) -> Result(MachineTable, String) {
-    let mut table: MachineTable = .{ stamp = hash.of(*data) };
+    let mut table := MachineTable.{ stamp = hash.of(*data) };
     for (index, parameter) in data.parameters |> iter.enumerate() {
         if parameter.name.count == 0 or table.parameter(name_id(parameter.name)) is .some {
             return .error(f"parameters[{index}] has no name of its own: {parameter.name:?}");
         }
-        let entry: Parameter = .{ name = parameter.name, id = name_id(parameter.name), kind = parameter.kind };
+        let entry := Parameter.{ name = parameter.name, id = name_id(parameter.name), kind = parameter.kind };
         if table.parameters.push(entry) is .error {
             return .error(f"more than {PARAMETERS_MAX} parameters");
         }
@@ -178,7 +178,7 @@ pub const MachineTable.create := fn(data: *MachineData) -> Result(MachineTable, 
         if state.clip.count == 0 or not is_length(state.speed) {
             return .error(f"state {state.name} needs a clip and a speed from 0 up");
         }
-        let entry: State = .{
+        let entry := State.{
             name = state.name,
             id = name_id(state.name),
             clip_name = state.clip,
@@ -217,7 +217,7 @@ const MachineTable.transition_read := fn(
     if not is_length(data.fade) or not is_length(data.exit) {
         return .error(f"transitions[{index}] needs a fade and an exit from 0 up");
     }
-    let mut found: Transition = .{ from, to, fade = data.fade, change = data.change, exit = data.exit };
+    let mut found := Transition.{ from, to, fade = data.fade, change = data.change, exit = data.exit };
     for condition in data.when {
         let .some(parameter) := table.parameter(name_id(condition.parameter)) else {
             return .error(f"transitions[{index}] tests parameter {condition.parameter}, which is none");
@@ -477,7 +477,7 @@ const Machine.enter := fn(
 };
 
 /// What `Machine.show` writes to.
-pub const Machine.KIND: live.Kind = .{
+pub const Machine.KIND := live.Kind.{
     name = "skeleton machine",
     numbers = .{ .{ name = "time in state", unit = .nanoseconds }, .{ name = "transitions" } },
     // Empty before the first update.
@@ -489,7 +489,7 @@ pub const Machine.KIND: live.Kind = .{
 pub const Machine.show := fn(machine: *Machine, object: live.Object) {
     let state: ?u64 = if let .some(id) := machine.state { .some(u64.(id)) } else { .none };
     shown.name_show(object, 0, state);
-    let numbers: u64[2] = .{ shown.nanoseconds(f64.(machine.seconds)), u64.(machine.transitions_taken) };
+    let numbers := u64[2].{ shown.nanoseconds(f64.(machine.seconds)), u64.(machine.transitions_taken) };
     context.live.set_all(object, numbers[..]);
 };
 

@@ -46,12 +46,12 @@ pub const Grid := struct {
 const ROOT_3 := 1.7320508075688772935274463415058723669428;
 
 /// The six cells around a hexagon, counter-clockwise from the right where y points down.
-const HEX_STEPS: Cell[6] = .{ .{ 1, 0 }, .{ 1, -1 }, .{ 0, -1 }, .{ -1, 0 }, .{ -1, 1 }, .{ 0, 1 } };
+const HEX_STEPS := Cell[6].{ .{ 1, 0 }, .{ 1, -1 }, .{ 0, -1 }, .{ -1, 0 }, .{ -1, 1 }, .{ 0, 1 } };
 
 /// The corners of a hexagon of side 1 around its centre, counter-clockwise from the right where y points down: the
 /// cosine and sine of the angles, which `Grid.corners` would otherwise ask the maths library for at each call.
 /// A pointy one starts at -30 degrees.
-const HEX_POINTY_CORNERS: f32x2[6] = .{
+const HEX_POINTY_CORNERS := f32x2[6].{
     .{ 0.8660254037844386, -0.5 },
     .{ 0.8660254037844386, 0.5 },
     .{ 0.0, 1.0 },
@@ -61,7 +61,7 @@ const HEX_POINTY_CORNERS: f32x2[6] = .{
 };
 
 /// A flat one starts at 0 degrees.
-const HEX_FLAT_CORNERS: f32x2[6] = .{
+const HEX_FLAT_CORNERS := f32x2[6].{
     .{ 1.0, 0.0 },
     .{ 0.5, 0.8660254037844386 },
     .{ -0.5, 0.8660254037844386 },
@@ -71,7 +71,7 @@ const HEX_FLAT_CORNERS: f32x2[6] = .{
 };
 
 /// The four that share an edge with a square, then the four at its corners.
-const SQUARE_STEPS: Cell[8] = .{
+const SQUARE_STEPS := Cell[8].{
     .{ 1, 0 },
     .{ 0, -1 },
     .{ -1, 0 },
@@ -132,7 +132,7 @@ pub const Grid.cell_at := fn(grid: Grid, point: f32x2) -> Cell {
             let column := local.x * 2.0;
             // Held at the ends of `s32` only once it is known which of the two it is.
             let strip := convert.saturate(s64, math.floor(column));
-            let corner: Cell = .{ convert.saturate(s32, strip), whole(math.floor(row)) };
+            let corner := Cell.{ convert.saturate(s32, strip), whole(math.floor(row)) };
             let right := column - math.floor(column);
             let down := row - math.floor(row);
             let is_in_right := if is_up(corner) { right + down > 1.0 } else { right > down };
@@ -144,7 +144,7 @@ pub const Grid.cell_at := fn(grid: Grid, point: f32x2) -> Cell {
 
 /// The centre of a square or a hexagon, a triangle's centroid.
 pub const Grid.center := fn(grid: Grid, cell: Cell) -> f32x2 {
-    let place: f32x2 = .{ real(cell.x), real(cell.y) };
+    let place := f32x2.{ real(cell.x), real(cell.y) };
     let local: f32x2 = switch grid.kind {
         case .square, .square_diagonal: { place + 0.5 };
         case .hex_pointy: { .{ ROOT_3 * (place.x + place.y * 0.5), 1.5 * place.y } };
@@ -159,7 +159,7 @@ pub const Grid.center := fn(grid: Grid, cell: Cell) -> f32x2 {
 
 /// Going around the cell: 4, 6 or 3 of them.
 pub const Grid.corners := fn(grid: Grid, cell: Cell) -> list.Fixed(f32x2, 6) {
-    let mut corners: list.Fixed(f32x2, 6) = .{};
+    let mut corners := list.Fixed(f32x2, 6).{};
     let center := grid.center(cell);
     switch grid.kind {
         case .square, .square_diagonal: {
@@ -182,8 +182,8 @@ pub const Grid.corners := fn(grid: Grid, cell: Cell) -> list.Fixed(f32x2, 6) {
             corners.count = 3;
             // From the corner of the box around it, whose width is the side.
             let near := grid.origin + f32x2.{ real(cell.x) * 0.5, real(cell.y) * (ROOT_3 * 0.5) } * grid.size;
-            let width: f32x2 = .{ grid.size, 0.0 };
-            let height: f32x2 = .{ 0.0, grid.size * (ROOT_3 * 0.5) };
+            let width := f32x2.{ grid.size, 0.0 };
+            let height := f32x2.{ 0.0, grid.size * (ROOT_3 * 0.5) };
             if is_up(cell) {
                 corners[0] = near + width * 0.5;
                 corners[1] = near + width + height;
@@ -201,16 +201,16 @@ pub const Grid.corners := fn(grid: Grid, cell: Cell) -> list.Fixed(f32x2, 6) {
 /// The cells one step away: 4, 8, 6 or 3 of them, and fewer at the ends of `s32`.
 pub const Grid.neighbours := fn(grid: Grid, cell: Cell) -> list.Fixed(Cell, 8) {
     // A triangle that points up has its flat edge, and so its third neighbour, below.
-    let triangle_steps: Cell[3] = .{ .{ 1, 0 }, .{ 0, if is_up(cell) { 1 } else { -1 } }, .{ -1, 0 } };
+    let triangle_steps := Cell[3].{ .{ 1, 0 }, .{ 0, if is_up(cell) { 1 } else { -1 } }, .{ -1, 0 } };
     let steps: Slice(*Cell) = switch grid.kind {
         case .square: { SQUARE_STEPS[..4] };
         case .square_diagonal: { SQUARE_STEPS[..] };
         case .hex_pointy, .hex_flat: { HEX_STEPS[..] };
         case .triangle: { triangle_steps[..] };
     };
-    let mut cells: list.Fixed(Cell, 8) = .{};
+    let mut cells := list.Fixed(Cell, 8).{};
     for step in steps {
-        let next: s64x2 = .{ s64.(cell.x) + step.x, s64.(cell.y) + step.y };
+        let next := s64x2.{ s64.(cell.x) + step.x, s64.(cell.y) + step.y };
         if let .some(column) := convert.checked(s32, next.x) and let .some(row) := convert.checked(s32, next.y) {
             cells[cells.count] = .{ column, row };
             cells.count += 1;
@@ -403,11 +403,11 @@ pub const Area.Item := Cell;
 /// only every second step can change the row.
 const area_create := fn(grid: Grid, center: Cell, nearest: u32, furthest: u32) -> Area {
     let rows := if grid.kind == .triangle { math.div_ceil(s64.(furthest), 2) } else { s64.(furthest) };
-    let low: s64x2 = .{
+    let low := s64x2.{
         math.max(s64.(center.x) - furthest, s64.(s32.minimum)),
         math.max(s64.(center.y) - rows, s64.(s32.minimum)),
     };
-    let high: s64x2 = .{
+    let high := s64x2.{
         math.min(s64.(center.x) + furthest, s64.(s32.maximum)),
         math.min(s64.(center.y) + rows, s64.(s32.maximum)),
     };
@@ -417,7 +417,7 @@ const area_create := fn(grid: Grid, center: Cell, nearest: u32, furthest: u32) -
 pub const Area.next := fn(area: *mut Area) -> ?Cell {
     while area.row <= area.high.y limit none {
         while area.column <= area.high.x limit none {
-            let cell: Cell = .{ convert.exact(s32, area.column), convert.exact(s32, area.row) };
+            let cell := Cell.{ convert.exact(s32, area.column), convert.exact(s32, area.row) };
             let distance := area.grid.distance(area.center, cell);
             // The next in the row is a neighbour, so as many as the distance is off by can be passed over. That finds
             // the ends of a row in a few looks, however long it is.

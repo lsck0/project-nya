@@ -238,7 +238,7 @@ const describe_made := fn(M: type) -> Table {
             key = columns.items.count;
             is_key_given = is_own_id(M, field.type);
         }
-        let mut column: Column = .{
+        let mut column := Column.{
             name = field.name,
             class = class_of(INNER).or(.blob),
             type_name = type_name(field.type),
@@ -702,7 +702,7 @@ const names_problem := fn(M: type, columns: Slice(*String)) -> ?Problem {
     return .none;
 };
 
-const ROW_NAMES: Slice(*String) = .{ "rowid", "oid", "_rowid_" };
+const ROW_NAMES := Slice(*String).{ "rowid", "oid", "_rowid_" };
 
 const group_problem := fn(columns: Slice(*String), group: String) -> ?String {
     if not is_name_among(columns, group) {

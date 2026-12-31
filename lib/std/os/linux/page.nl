@@ -103,7 +103,7 @@ pub const release := fn(bytes: Slice(*mut u8)) {
 /// Of `page_count` pages from the address `first` on.
 pub const resident_bytes := fn(first: u64, page_count: u64) -> Result(u64, code.Refused) {
     let page_bytes := size();
-    let mut resident: u8[RESIDENCE_BATCH] = .{};
+    let mut resident := u8[RESIDENCE_BATCH].{};
     let mut total: u64 = 0;
     let mut asked: u64 = 0;
     while asked < page_count limit none {

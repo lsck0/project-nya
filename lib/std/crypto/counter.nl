@@ -42,7 +42,7 @@ pub const Counter.create := fn(id: Slice(*u8)) -> Result(Counter, CreateError) {
         log.error("this target has no memory beside its arenas, so nothing here counts what must happen once");
         return .error(.unsupported);
     }
-    let mut kept: u8[ID_BYTES] = .{};
+    let mut kept := u8[ID_BYTES].{};
     for index in 0 .. ID_BYTES {
         kept[index] = id[index];
     }

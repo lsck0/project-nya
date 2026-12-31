@@ -131,7 +131,7 @@ const invalid := fn(flag: String, why: String) -> LaunchError {
 };
 
 pub const resolve := fn(flags: *Flags, known: Known = .{}) -> Result(Launch, LaunchError) {
-    let mut launch: Launch = .{ network = flags.network, seed = flags.seed, listen = flags.listen };
+    let mut launch := Launch.{ network = flags.network, seed = flags.seed, listen = flags.listen };
     if flags.network != INTERNET and not (known.networks |> iter.any(fn[flags](network) *network == flags.network)) {
         return .error(invalid("network", "the program knows no such network"));
     }
@@ -186,7 +186,7 @@ pub const resolve := fn(flags: *Flags, known: Known = .{}) -> Result(Launch, Lau
 };
 
 const allowed_read := fn(flags: *Flags) -> Result(identity.Allowlist, LaunchError) {
-    let mut allowed: identity.Allowlist = .{};
+    let mut allowed := identity.Allowlist.{};
     if flags.allow_key.count + flags.allow_account.count == 0 {
         return .value(allowed);
     }
@@ -319,7 +319,7 @@ pub const invitation_read := fn(source: String, known: Known = .{}) -> ?Target {
         return .none;
     }
     // From the right, since an IPv6 address has colons of its own.
-    let mut target: Target = .{ network, address = "" };
+    let mut target := Target.{ network, address = "" };
     let (before, last) := cut_last(rest, ':')?;
     let mut place := rest;
     if last.count == identity.KEY_DIGITS {

@@ -29,7 +29,7 @@ const text := scope "std/text";
 const FUNCTION_LINES_MAX: u32 = 100;
 
 /// Verbs that undo each other, which stand side by side in their file.
-const INVERSES: (String, String)[_] = .{
+const INVERSES := (String, String)[_].{
     ("create", "destroy"),
     ("open", "close"),
     ("acquire", "release"),
@@ -584,7 +584,7 @@ const name_shapes := fn(checked: *meta.Program) -> Slice(*meta.Diagnostic) {
             }
             let renamed := name_shaped(name, shape);
             let message := f"`{name}` names {words_of(shape)}, whose case is `{renamed}`";
-            let mut options: meta.DiagnosticOptions = .{};
+            let mut options := meta.DiagnosticOptions.{};
             if is_free(*declared, name, renamed, shape) {
                 options.edits = renames(*declared, f"{path[..start]}{renamed}", renamed);
             }
@@ -1029,7 +1029,7 @@ const NamedEntry := struct {
 
 const FunctionsNamed.create := fn(checked: *meta.Program) -> FunctionsNamed {
     let memory := meta.arena();
-    let mut named: FunctionsNamed = .{
+    let mut named := FunctionsNamed.{
         chains = map.Map(u64, Chain).create(.{ memory = .some(memory), hashing = .fast }),
         entries = .create(memory),
     };
@@ -1142,7 +1142,7 @@ const operands_repeated := fn(checked: *meta.Program) -> Slice(*meta.Diagnostic)
                     push(&mut notes, .{ span = call.name_span, text = f"`{call.name}` uses it" });
                     break;
                 }
-                let options: meta.DiagnosticOptions = .{ notes = notes.items };
+                let options := meta.DiagnosticOptions.{ notes = notes.items };
                 findings.warn(function.module.path, function.name, later.span, message, options);
                 break;
             }
@@ -1190,7 +1190,7 @@ const implicit_costs := fn(checked: *meta.Program) -> Slice(*meta.Diagnostic) {
     return findings.finish();
 };
 
-const LOOPS: String[_] = .{ "for", "while", "loop" };
+const LOOPS := String[_].{ "for", "while", "loop" };
 
 /// R-095: a signed sum that overflows traps on the processor and wraps in a shader.
 @check
@@ -1233,7 +1233,7 @@ const shader_overflows := fn(checked: *meta.Program) -> Slice(*meta.Diagnostic) 
                 meta.Edit.of(.{ span = written.sign_span, text = f"{sign}%" })
             };
             let message := f"this `{sign}` wraps in a shader and traps elsewhere; `{sign}%` wraps in both";
-            let options: meta.DiagnosticOptions = .{ edits = alone(edit) };
+            let options := meta.DiagnosticOptions.{ edits = alone(edit) };
             findings.warn(function.module.path, function.name, written.sign_span, message, options);
         }
     }
@@ -1245,7 +1245,7 @@ const is_signed := fn(T: type) -> b8 {
     return SIGNED |> iter.any(fn(N) *N == Lane);
 };
 
-const SIGNED: type[_] = .{ s8, s16, s32, s64, s128 };
+const SIGNED := type[_].{ s8, s16, s32, s64, s128 };
 
 const is_known := fn(operand: *meta.Written) -> b8 {
     return if let .some(expression) := operand.expression { expression.is_constant } else { false };
@@ -1332,7 +1332,7 @@ const arrays_spelled := fn(checked: *meta.Program) -> Slice(*meta.Diagnostic) {
     return findings.finish();
 };
 
-const WORDED: String[_] = .{ "fn", "struct", "union", "enum" };
+const WORDED := String[_].{ "fn", "struct", "union", "enum" };
 
 /// The type before a suffix, in parentheses where the suffix would bind to its end alone.
 const part_spelled := fn(held: *meta.Written) -> String {
@@ -1588,7 +1588,7 @@ const layer_of := fn(order: Slice(*String), place: String) -> ?u64 {
 
 /// What these do is no effect of the module that calls them: they watch the program, and `std/atomic` crosses
 /// `context.threads` only where a simulated schedule asks for it.
-const INSTRUMENTS: String[_] = .{ "std/log", "std/trace", "std/profile", "std/crash", "std/allocation", "std/atomic" };
+const INSTRUMENTS := String[_].{ "std/log", "std/trace", "std/profile", "std/crash", "std/allocation", "std/atomic" };
 
 /// R-130 and R-132, errors: a module reaches the platform modules, the effect tables and the C libraries that its grant
 /// in `build.nl` names. One without a grant, or with an empty one, is pure and uses only what is pure too.
@@ -1738,7 +1738,7 @@ const noted := fn(grant: ?*build.Grant) -> meta.DiagnosticOptions {
     let .some(given) := grant else {
         return .{};
     };
-    let note: meta.Note = .{ span = given.names_span, text = f"the grant of `{given.module}`" };
+    let note := meta.Note.{ span = given.names_span, text = f"the grant of `{given.module}`" };
     return .{ notes = alone(note) };
 };
 
@@ -1833,7 +1833,7 @@ const ImportWalk := struct {
 
 const ImportWalk.create := fn() -> ImportWalk {
     let memory := meta.arena();
-    let options: map.MapOptions = .{ memory = .some(memory), hashing = .fast };
+    let options := map.MapOptions.{ memory = .some(memory), hashing = .fast };
     return .{
         effectful = map.Map(String, b8).create(options),
         met = map.Map(String, u32).create(options),

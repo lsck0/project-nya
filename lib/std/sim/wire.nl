@@ -592,7 +592,7 @@ const Wires.address_take := fn(
     let machine := context.simulated.host;
     if port == 0 {
         for _ in 0 .. u32.(u16.maximum - PORT_EPHEMERAL_FIRST) {
-            let address: net.Address = .{ host = chosen, port = wires.port_next };
+            let address := net.Address.{ host = chosen, port = wires.port_next };
             wires.port_next = if wires.port_next == u16.maximum { PORT_EPHEMERAL_FIRST } else { wires.port_next + 1 };
             if wires.bound_find(kind, machine, address) is .none {
                 return address;
@@ -603,7 +603,7 @@ const Wires.address_take := fn(
     if port < PORT_FREE_FIRST and wires.options.is_unprivileged {
         return .error(.denied);
     }
-    let address: net.Address = .{ host = chosen, port };
+    let address := net.Address.{ host = chosen, port };
     return if wires.bound_find(kind, machine, address) is .some(_) { .error(.in_use) } else { .value(address) };
 };
 
@@ -645,7 +645,7 @@ const Wires.stream := fn(wires: *mut Wires, to: *mut Socket, from: net.Address, 
         let whole := SEGMENT_BYTES * jitter.range(1 ..= SEGMENTS_JOINED_MAX);
         // Seldom a cut anywhere, as after a lost segment or for a small window.
         let part := if jitter.below(u32.(8)) == 0 { jitter.range(1 ..= left) } else { math.min(left, whole) };
-        let packet: Packet = .{ kind = .data, from, bytes = bytes[start .. start + part], arrives = .none };
+        let packet := Packet.{ kind = .data, from, bytes = bytes[start .. start + part], arrives = .none };
         wires.deliver(to, packet, delay);
         start += part;
     }
@@ -1021,7 +1021,7 @@ const Wires.send := fn(
         let machine := wires.machine_of(there.host, sender.machine);
         let down := math.subtract_saturate(wires.world.up_at(machine), wires.world.time.elapsed);
         let way := wires.arrival_draw() - wires.world.time.elapsed;
-        let answer: Packet = .{ kind = .reset, from = there, arrives = .none, is_answer = true };
+        let answer := Packet.{ kind = .reset, from = there, arrives = .none, is_answer = true };
         wires.deliver(sender, answer, down + way + delay);
     }
     return .value(.some(count));
@@ -1090,7 +1090,7 @@ const Wires.send_to := fn(
     wires.partition_strike(fault, sender.address.host, to.host);
     sender.sent_bytes += bytes.count;
     let own_host := wires.machines[sender.machine].address.or(to.host);
-    let from: net.Address = .{
+    let from := net.Address.{
         host = if not is_any(sender.address.host) {
             sender.address.host
         } else if is_loopback(to.host) {
@@ -1121,7 +1121,7 @@ const Wires.send_to := fn(
         case .some(.reordered): { latency_most + wires.world.delay_draw() };
         case _: { 0 };
     };
-    let packet: Packet = .{ kind = .data, from, bytes = kept, arrives = .none };
+    let packet := Packet.{ kind = .data, from, bytes = kept, arrives = .none };
     wires.deliver(receiver, packet, delay);
     if fault == .some(.duplicated) {
         wires.deliver(receiver, packet, delay);

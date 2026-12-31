@@ -32,17 +32,17 @@ const SLOTS: u64 = 0;
 const HELD: u64 = 1;
 const DROPPED: u64 = 2;
 
-const RING_NUMBERS: live.Number[3] = .{
+const RING_NUMBERS := live.Number[3].{
     .{ name = "slots" },
     .{ name = "values", bound = .overwrites },
     .{ name = "dropped" },
 };
 const RING_NUMBERS_COUNT: u64 = if live.IS_MEASURING { 3 } else { 1 };
-const RING: live.Kind = .{ name = "ring", numbers = RING_NUMBERS[0 .. RING_NUMBERS_COUNT] };
+const RING := live.Kind.{ name = "ring", numbers = RING_NUMBERS[0 .. RING_NUMBERS_COUNT] };
 
-const QUEUE_NUMBERS: live.Number[2] = .{ .{ name = "slots" }, .{ name = "values" } };
+const QUEUE_NUMBERS := live.Number[2].{ .{ name = "slots" }, .{ name = "values" } };
 const QUEUE_NUMBERS_COUNT: u64 = if live.IS_MEASURING { 2 } else { 1 };
-const QUEUE: live.Kind = .{ name = "queue", numbers = QUEUE_NUMBERS[0 .. QUEUE_NUMBERS_COUNT] };
+const QUEUE := live.Kind.{ name = "queue", numbers = QUEUE_NUMBERS[0 .. QUEUE_NUMBERS_COUNT] };
 
 const ENTRIES: u64 = 0;
 const EVICTIONS: u64 = 1;
@@ -53,8 +53,8 @@ const MISSES: u64 = 5;
 const STALE: u64 = 6;
 
 const CACHE_NUMBERS_COUNT: u64 = if live.IS_MEASURING { 7 } else { 4 };
-const CACHE_EVICTS: live.Kind = .{ name = "cache", numbers = cache_numbers(.evicts)[0 .. CACHE_NUMBERS_COUNT] };
-const CACHE_REFUSES: live.Kind = .{ name = "cache", numbers = cache_numbers(.refuses)[0 .. CACHE_NUMBERS_COUNT] };
+const CACHE_EVICTS := live.Kind.{ name = "cache", numbers = cache_numbers(.evicts)[0 .. CACHE_NUMBERS_COUNT] };
+const CACHE_REFUSES := live.Kind.{ name = "cache", numbers = cache_numbers(.refuses)[0 .. CACHE_NUMBERS_COUNT] };
 
 const cache_numbers := fn(bound: live.Bound) -> live.Number[7] {
     return .{
@@ -209,7 +209,7 @@ pub const Queue := struct(T: type) {
 };
 
 pub const Queue.create := fn(memory: *mut arena.Arena, site: meta.Location = meta.caller()) -> Queue($T) {
-    let mut queue: Queue(T) = .{ allocator = memory };
+    let mut queue := Queue(T).{ allocator = memory };
     list.growth_create(&mut queue.measured, site);
     return queue;
 };
@@ -612,7 +612,7 @@ pub const Cache.create := fn(
     site: meta.Location = meta.caller(),
 ) -> Result(Cache($K, $V), arena.OutOfMemory) {
     let memory := if let .some(given) := options.memory { given } else { context.allocator };
-    let mut cache: Cache(K, V) = .{
+    let mut cache := Cache(K, V).{
         capacity = options.capacity,
         eviction = options.eviction,
         places = .create(.{ memory = .some(memory), hashing = options.hashing }, site),

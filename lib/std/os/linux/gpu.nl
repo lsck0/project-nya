@@ -24,8 +24,8 @@ const KIBIBYTE: u64 = 1024;
 
 /// The names amdgpu and i915 give one thing, the first of a list winning over the later ones. xe counts its engines in
 /// cycles, which is no time, so its clients are not followed.
-const MEMORY_KEYS: String[_] = .{ "drm-memory-vram:", "drm-resident-vram:", "drm-resident-local0:" };
-const ENGINE_KEYS: String[_] = .{ "drm-engine-gfx:", "drm-engine-render:" };
+const MEMORY_KEYS := String[_].{ "drm-memory-vram:", "drm-resident-vram:", "drm-resident-local0:" };
+const ENGINE_KEYS := String[_].{ "drm-engine-gfx:", "drm-engine-render:" };
 
 pub const Client := struct {
     file: s32 = -1;
@@ -91,7 +91,7 @@ const Monitor.is_search_due := fn(monitor: *Monitor) -> b8 {
 
 /// `.none` when a kept file ended or tells of another client now.
 const Monitor.sum := fn(monitor: *Monitor) -> ?Usage {
-    let mut sum: Usage = .{ generation = monitor.generation };
+    let mut sum := Usage.{ generation = monitor.generation };
     for index in 0 .. monitor.client_count {
         let client := monitor.clients[index];
         let .some((id, usage)) := client_read(client.file) else {

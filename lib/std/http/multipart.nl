@@ -145,7 +145,7 @@ pub const Multipart.next := fn(parts: *mut Multipart) -> Result(?Part, Multipart
     if parts.parts == PARTS_MAX {
         return .error(.too_many_parts);
     }
-    let mut part: Part = .{ name = "" };
+    let mut part := Part.{ name = "" };
     let body_start := parts.head_read(&mut part)!;
     // The line break before the next delimiter belongs to it, and an empty body's is the head's own last one.
     let .some(delimiter) := parts.delimiter_find(body_start) else {

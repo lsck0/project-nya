@@ -91,7 +91,7 @@ const processor_name := fn(into: Slice(*mut u8)) -> u64 {
 };
 
 const property_read := fn(name: String, into: Slice(*mut u8)) -> u64 {
-    let mut value: u8[PROPERTY_BYTES_MAX] = .{};
+    let mut value := u8[PROPERTY_BYTES_MAX].{};
     property_get(name.start, &mut value[0]);
     return processor.text_write(until_zero(value[..]), into);
 };
@@ -111,7 +111,7 @@ const distribution_name := fn(into: Slice(*mut u8)) -> u64 {
         return count + processor.text_write(")".bytes(), into[count..]);
     }
     let mut room := meta.unwritten(meta.storage(u8, FILE_BYTES_MAX));
-    let bytes: Slice(*mut u8) = .{ meta.storage_start(&mut room), count = FILE_BYTES_MAX };
+    let bytes := Slice(*mut u8).{ meta.storage_start(&mut room), count = FILE_BYTES_MAX };
     let read := bytes[..file_read("/etc/os-release", bytes)];
     if let .some(position) := process.field_find(read, "PRETTY_NAME=") {
         // The format asks for quotes and not every file has them.
@@ -129,7 +129,7 @@ const distribution_name := fn(into: Slice(*mut u8)) -> u64 {
 
 /// The release and not the version, which is the banner of the build and its date.
 const kernel_name := fn(into: Slice(*mut u8)) -> ?u64 {
-    let mut names: KernelNames = .{};
+    let mut names := KernelNames.{};
     if uname(&mut names) != 0 {
         return .none;
     }
@@ -157,7 +157,7 @@ const memory_bytes := fn() -> ?u64 {
 const graphics_memory_bytes := fn() -> ?u64 {
     let mut largest: u64 = 0;
     for card in 0 .. CARDS_MAX {
-        let mut bytes: u8[32] = .{};
+        let mut bytes := u8[32].{};
         let count := file_read(f"/sys/class/drm/card{card}/device/mem_info_vram_total", bytes[..]);
         if let .some((size, _)) := process.number_read(bytes[..count], 0) {
             largest = math.max(largest, size);
@@ -167,7 +167,7 @@ const graphics_memory_bytes := fn() -> ?u64 {
 };
 
 const processor_idle_count := fn() -> ?u64 {
-    let mut mask: u64[AFFINITY_WORDS] = .{};
+    let mut mask := u64[AFFINITY_WORDS].{};
     if sched_getaffinity(0, AFFINITY_WORDS * 8, &mut mask[0]) < 0 {
         return .none;
     }
@@ -178,7 +178,7 @@ const processor_idle_count := fn() -> ?u64 {
     if allowed == 0 {
         return .none;
     }
-    let mut bytes: u8[128] = .{};
+    let mut bytes := u8[128].{};
     let count := file_read("/proc/loadavg", bytes[..]);
     let load := load_parse(bytes[..count])?;
     return platform.idle_count(allowed, process.processor_count(), load);

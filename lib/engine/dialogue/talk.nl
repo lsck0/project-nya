@@ -182,7 +182,7 @@ pub const Dialogue.checked := fn(dialogue: Dialogue($T, $Speaker)) -> Result(Dia
 
     let mut led_to: b8[NODES_MAX] = meta.zero(b8[NODES_MAX]);
     // Each node is put here once, when something first leads to it.
-    let mut open: list.Fixed(u64, NODES_MAX) = .{};
+    let mut open := list.Fixed(u64, NODES_MAX).{};
     led_to[start] = true;
     let begun := open.push(start);
     assert begun is .value(_);
@@ -376,7 +376,7 @@ pub const Talk := struct {
 };
 
 /// What `context.live` shows of it, see `Dialogue.show`.
-pub const Talk.KIND: live.Kind = .{
+pub const Talk.KIND := live.Kind.{
     name = "dialogue talk",
     numbers = .{
         .{ name = "lines and choices" },
@@ -422,7 +422,7 @@ pub const TalkError.format := fn(
 /// Starts a conversation, on the first node that waits.
 pub const Dialogue.begin := fn(dialogue: *Dialogue($T, $Speaker), tale: *mut T) -> Talk {
     @trace("dialogue.begin") {
-        let mut talk: Talk = .{};
+        let mut talk := Talk.{};
         dialogue.stand(&mut talk, tale, dialogue.run(tale, dialogue.start, 0));
         return talk;
     }
@@ -759,7 +759,7 @@ pub const Dialogue.explore := fn(
 ) -> Result(TalkExplored(T), arena.OutOfMemory)
 requires T: Hashable + Equatable
 {
-    let mut start: Stand(T) = .{ node = 0, tale };
+    let mut start := Stand(T).{ node = 0, tale };
     start.node = dialogue.enter(&mut start.tale);
     let walk := walks.explore(
         memory,
@@ -923,7 +923,7 @@ pub const Dialogue.moves := fn(
 
 /// Does one of `moves` on a node, and returns the one it leads to.
 pub const Dialogue.take := fn(dialogue: *Dialogue($T, $Speaker), node: u32, tale: *mut T, move: *TalkMove) -> u32 {
-    let at: TalkPlace = .{ dialogue = dialogue.name, node = dialogue.nodes[node].id };
+    let at := TalkPlace.{ dialogue = dialogue.name, node = dialogue.nodes[node].id };
     let taken := switch *move {
         case .next: { dialogue.line_take(&at, tale, u64.(node)) };
         case .pick(option): { dialogue.option_take(&at, tale, option, u64.(node)) };

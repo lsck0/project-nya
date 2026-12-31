@@ -127,7 +127,7 @@ pub const HintProgress := struct(Id: type) {
     times_shown: u32 = 0;
 };
 
-pub const HintProgress.KIND: live.Kind = .{
+pub const HintProgress.KIND := live.Kind.{
     name = "story hints",
     numbers = .{
         .{ name = "waiting" },
@@ -141,7 +141,7 @@ pub const HintProgress.KIND: live.Kind = .{
 };
 
 pub const HintProgress.show := fn(progress: *HintProgress($Id), object: live.Object) {
-    let mut counts: u64[4] = .{ 0, 0, 0, 0 };
+    let mut counts := u64[4].{ 0, 0, 0, 0 };
     let mut is_showing := false;
     for (_, state) in progress.states.walk() {
         switch *state {
@@ -176,7 +176,7 @@ pub const Hints.restore := fn(
     memory: *mut arena.Arena,
     saved: *HintsSaved(Id),
 ) -> Result(struct { progress: HintProgress(Id); restored: Restored; }, arena.OutOfMemory) {
-    let mut progress: HintProgress(Id) = .{ is_off = saved.is_off };
+    let mut progress := HintProgress(Id).{ is_off = saved.is_off };
     let mut restoring := Restoring.create(memory);
     restoring.table("hint", &mut progress.states, &saved.states)!;
     return .value(.{ progress, restored = restoring.finish("hints") });
@@ -349,7 +349,7 @@ pub const Hints.reasons := fn(
     } else {
         .next_tick
     };
-    let mut done: Slice(*condition.Line(S.Check)) = .{};
+    let mut done := Slice(*condition.Line(S.Check)).{};
     if let .some(wanted) := &one.done {
         done = explain(memory, wanted, subject)!;
     }

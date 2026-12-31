@@ -17,7 +17,7 @@ pub const Unavailable := union {
 };
 
 const HELD: u64 = 0;
-const SECRET: live.Kind = .{ name = "secret", numbers = .{ .{ name = "held", unit = .bytes } } };
+const SECRET := live.Kind.{ name = "secret", numbers = .{ .{ name = "held", unit = .bytes } } };
 
 /// Secret bytes someone else holds: a password, a plaintext, a key read from a file. A slice converts by itself, so the
 /// only effect is that no trace, crash report or log shows it from here on. What the caller's own slice shows is the
@@ -202,8 +202,8 @@ pub const equal := fn(left: Sensitive, right: Sensitive) -> b8 {
         offset += 16;
     }
     // The rest stands in two blocks filled with zeroes, so it is compared by the same function.
-    let mut left_rest: Scratch(16) = .{};
-    let mut right_rest: Scratch(16) = .{};
+    let mut left_rest := Scratch(16).{};
+    let mut right_rest := Scratch(16).{};
     defer wipe(left_rest.bytes[..]);
     defer wipe(right_rest.bytes[..]);
     for index in offset .. count {

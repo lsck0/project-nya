@@ -42,10 +42,10 @@ const NYANGINE_TRIES_MAX: u64 = 65536;
 /// ln(tau) / 2.
 const HALF_LN_TAU: f64 = 0.91893853320467274178032973640561763986139747363778;
 
-const CHACHA_CONSTANTS: u32[4] = .{ 0x61707865, 0x3320646E, 0x79622D32, 0x6B206574 };
+const CHACHA_CONSTANTS := u32[4].{ 0x61707865, 0x3320646E, 0x79622D32, 0x6B206574 };
 
 const DRAWS: u64 = 0;
-const RANDOM: live.Kind = .{ name = "random", numbers = .{ .{ name = "draws" } } };
+const RANDOM := live.Kind.{ name = "random", numbers = .{ .{ name = "draws" } } };
 
 /// ChaCha8Rand's position: the blocks of a key are drawn in order, and every fourth one hands on a new key.
 pub const ChaCha8 := struct {
@@ -83,7 +83,7 @@ pub const Seed := struct {
 
 /// `1234`, or `0x` and 1 to 64 hexadecimal digits, the last word first, so a seed of one word reads as its number.
 pub const Seed.parse := fn(written: String) -> Result(Seed, text.Unexpected) {
-    let mut seed: Seed = .{ words = .{ 0, 0, 0, 0 } };
+    let mut seed := Seed.{ words = .{ 0, 0, 0, 0 } };
     let .some(digits) := text.strip_prefix(written, "0x") else {
         return switch u64.parse(written) {
             case .value(word): { .value(.{ words = .{ word, 0, 0, 0 } }) };
@@ -141,7 +141,7 @@ pub const create := fn(options: struct { seed_words: u64[KEY_WORDS]; name: Strin
 pub const create_from_entropy := fn(
     options: struct { name: String = "random"; } = .{},
 ) -> Result(Generator, entropy.Error) {
-    let mut seed_words: u64[KEY_WORDS] = .{ 0, 0, 0, 0 };
+    let mut seed_words := u64[KEY_WORDS].{ 0, 0, 0, 0 };
     context.entropy.fill(meta.bytes_mut(&mut seed_words))!;
     return .value(create(.{ seed_words, name = options.name }));
 };
@@ -158,7 +158,7 @@ pub const Generator.child := fn(generator: *Generator, key: $K, name: ?String = 
 requires K: Hashable
 {
     let words := chacha8_block(generator.seed, 0, .some(hash.of(key)));
-    let seed_words: u64[KEY_WORDS] = .{ words[8], words[9], words[10], words[11] };
+    let seed_words := u64[KEY_WORDS].{ words[8], words[9], words[10], words[11] };
     let named := name.or(generator.name);
     return switch generator.source {
         case .chacha8(_): { create(.{ seed_words, name = named }) };

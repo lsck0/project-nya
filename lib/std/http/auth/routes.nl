@@ -51,7 +51,7 @@ pub const ROUTER := http.router("accounts", ROUTES);
 /// Knows a caller by the session cookie, and a program by the access token in its `Authorization` header. A session's
 /// token in that header is refused: a browser's cookie has no business there. What websockets a session opens end with
 /// it, `std/http/auth/session_sockets`.
-pub const VERIFIER: auth.Verifier = .{ state = meta.any(&NO_STATE), check = verify };
+pub const VERIFIER := auth.Verifier.{ state = meta.any(&NO_STATE), check = verify };
 
 const NO_STATE: b8 = false;
 

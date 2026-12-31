@@ -107,14 +107,14 @@ pub const variables := fn(memory: *mut arena.Arena) -> Result(Slice(*environment
 
 /// The path of the running file; the length of what it wrote, 0 where the system does not say.
 pub const executable := fn(into: *mut u8[PATH_BYTES_MAX]) -> u64 {
-    let mut units: u16[PATH_UNITS_MAX] = .{};
+    let mut units := u16[PATH_UNITS_MAX].{};
     let count := module_path(.none, &mut units[0], PATH_UNITS_MAX);
     // A path that was cut fills the whole room.
     return if count < PATH_UNITS_MAX { path_read(units[..count], into) } else { 0 };
 };
 
 pub const working_directory := fn(into: *mut u8[PATH_BYTES_MAX]) -> u64 {
-    let mut units: u16[PATH_UNITS_MAX] = .{};
+    let mut units := u16[PATH_UNITS_MAX].{};
     let count := current_directory(PATH_UNITS_MAX, &mut units[0]);
     // Where the room is too small it answers the room it needs.
     return if count < PATH_UNITS_MAX { path_read(units[..count], into) } else { 0 };
@@ -123,13 +123,13 @@ pub const working_directory := fn(into: *mut u8[PATH_BYTES_MAX]) -> u64 {
 /// 0 for a path that does not fit, since half a path is worse than none.
 const path_read := fn(units: Slice(*u16), into: *mut u8[PATH_BYTES_MAX]) -> u64 {
     // Room for one character past the longest path that counts, so a full room says that something was cut.
-    let mut bytes: u8[PATH_BYTES_MAX + 4] = .{};
+    let mut bytes := u8[PATH_BYTES_MAX + 4].{};
     let count := code.wide_read(units, bytes[..]);
     return if count <= PATH_BYTES_MAX { processor.text_write(bytes[..count], into[..]) } else { 0 };
 };
 
 pub const page_bytes := fn() -> u64 {
-    let mut information: SystemInformation = .{};
+    let mut information := SystemInformation.{};
     system_information(&mut information);
     return information.page_bytes;
 };

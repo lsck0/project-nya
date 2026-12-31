@@ -93,7 +93,7 @@ const ceremony_give := fn(
 };
 
 /// COSE's numbers for ES256 and EdDSA, the ones `std/accounts/passkey` reads.
-const ALGORITHMS: s32[2] = .{ -7, -8 };
+const ALGORITHMS := s32[2].{ -7, -8 };
 
 const begin_refused := fn(exchange: *mut Exchange, why: keys.BeginRefusal) -> http.Status {
     return switch why {

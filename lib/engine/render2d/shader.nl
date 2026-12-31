@@ -127,7 +127,7 @@ const built_in_fragment := fn(
     let across := gpu.ddx(input.uv);
     let down := gpu.ddy(input.uv);
     let kind := input.kind & 15;
-    let mut texel: f32x4 = .{ 1.0, 1.0, 1.0, 1.0 };
+    let mut texel := f32x4.{ 1.0, 1.0, 1.0, 1.0 };
     if kind != 0 {
         texel = switch (input.kind >> 4) & 3 {
             case 0: { first.sample_level(input.uv, texture_level(first.size(), across, down)) };
@@ -152,7 +152,7 @@ const built_in_fragment := fn(
 /// The level a sample reads at where the picture changes by `across` and `down` to the next pixel: the one the sampler
 /// itself picks, which is 0 where the texture has no smaller ones.
 const texture_level := fn(size: u32x2, across: f32x2, down: f32x2) -> f32 {
-    let texels: f32x2 = .{ convert.round_nearest(f32, size.x), convert.round_nearest(f32, size.y) };
+    let texels := f32x2.{ convert.round_nearest(f32, size.x), convert.round_nearest(f32, size.y) };
     let reach_across := across * texels;
     let reach_down := down * texels;
     let spread := math.max(math.dot(reach_across, reach_across), math.dot(reach_down, reach_down));
@@ -201,7 +201,7 @@ requires is_fitting(gpu.shaders(varying_vertex, fragment))
     and meta.type_info(T).size <= UNIFORM_BYTES_MAX
 {
     const SHADERS := gpu.shaders(varying_vertex, fragment);
-    let mut made: Shader = .{ shaders = &SHADERS, value_type = meta.type_info(T).name };
+    let mut made := Shader.{ shaders = &SHADERS, value_type = meta.type_info(T).name };
     for byte in meta.bytes(value) {
         made.value[made.value_count] = *byte;
         made.value_count += 1;

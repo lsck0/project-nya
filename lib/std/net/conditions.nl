@@ -90,7 +90,7 @@ pub const Conditioner.create := fn(
 ) -> Result(Conditioner($BYTES), arena.OutOfMemory)
 requires conditions.is_valid()
 {
-    let mut conditioner: Conditioner(BYTES) = .{
+    let mut conditioner := Conditioner(BYTES).{
         conditions,
         random = context.random.child("network conditions"),
         held = memory.push_slice(Held(BYTES), HELD_MAX)!,

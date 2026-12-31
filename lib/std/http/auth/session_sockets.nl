@@ -59,7 +59,7 @@ const OVER_PER_ROUND: u64 = 256;
 
 const HELD: u64 = 0;
 const OVER: u64 = 1;
-const WATCH: live.Kind = .{
+const WATCH := live.Kind.{
     name = "websocket session watch",
     numbers = .{ .{ name = "sessions with websockets" }, .{ name = "sessions over" } },
 };

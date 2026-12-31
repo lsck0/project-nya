@@ -299,7 +299,7 @@ pub const later := fn(now: time.Instant, wait: time.Duration) -> time.Instant {
 
 /// From the system and not from `context.random`, whose stream a workflow repeats.
 const token_draw := fn() -> Result(String, error.Error) {
-    let mut bytes: u8[16] = .{};
+    let mut bytes := u8[16].{};
     context.entropy.fill(bytes[..])!;
     return .value(encoding.hex_encode(context.temporary, bytes[..])!);
 };

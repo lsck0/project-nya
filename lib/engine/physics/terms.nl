@@ -102,7 +102,7 @@ pub const Name := struct {
 
 /// Keeps the end of a longer one, which is the part that tells two paths apart, from a character's start.
 pub const Name.of := fn(words: String) -> Name {
-    let mut kept: Name = .{ bytes = .{} };
+    let mut kept := Name.{ bytes = .{} };
     let mut first := if words.count > NAME_BYTES_MAX { words.count - NAME_BYTES_MAX } else { 0 };
     while first > 0 and first < words.count and (words.bytes()[first] & 0xC0) == 0x80 limit iterations 4 {
         first += 1;

@@ -30,7 +30,7 @@ const PRIORITY: s32 = 1000;
 const CLIPS_MAX: u64 = 9;
 
 /// In the order of `audio.Side`.
-const SIDES: String[4] = .{ "^", ">", "v", "<" };
+const SIDES := String[4].{ "^", ">", "v", "<" };
 
 /// The sounds of an interface, loaded.
 pub const Speaker := struct {
@@ -157,7 +157,7 @@ pub const Interface.captions := fn(interface: *mut Interface($State, $presenter)
         return;
     }
     // Wrapped, since a line of speech is longer than the room under a scene.
-    let panel: ui.Panel = .{ anchor = .bottom, align = .center, overflow = .wrap, is_passive = true };
+    let panel := ui.Panel.{ anchor = .bottom, align = .center, overflow = .wrap, is_passive = true };
     if not interface.panel_begin("captions", panel, site) {
         return;
     }

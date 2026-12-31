@@ -75,7 +75,7 @@ const HEXADECIMAL_BYTES_MAX: u64 = 16;
 const hexadecimal_write := fn(out: *mut io.Writer, bytes: Slice(*u8)) -> Result(void, error.Error)
 requires bytes.count <= HEXADECIMAL_BYTES_MAX
 {
-    let mut digits: u8[HEXADECIMAL_BYTES_MAX * 2] = .{};
+    let mut digits := u8[HEXADECIMAL_BYTES_MAX * 2].{};
     for index in 0 .. bytes.count {
         digits[index * 2] = hexadecimal_digit(bytes[index] >> 4);
         digits[index * 2 + 1] = hexadecimal_digit(bytes[index] & 0xF);
@@ -110,9 +110,9 @@ pub const Parent.parse := fn(header: String) -> Result(Parent, ParseError) {
     if bytes.count < 55 or bytes[2] != '-' or bytes[35] != '-' or bytes[52] != '-' {
         return .error(.malformed);
     }
-    let mut version: u8[1] = .{};
-    let mut parent: Parent = .{ trace_id = .{}, span_id = .{} };
-    let mut flags: u8[1] = .{};
+    let mut version := u8[1].{};
+    let mut parent := Parent.{ trace_id = .{}, span_id = .{} };
+    let mut flags := u8[1].{};
     let is_read := hexadecimal_read(bytes[0 .. 2], version[..])
         and hexadecimal_read(bytes[3 .. 35], parent.trace_id.bytes[..])
         and hexadecimal_read(bytes[36 .. 52], parent.span_id.bytes[..])
@@ -161,7 +161,7 @@ pub const Parent.format := fn(
 
 /// Begins a trace here. The ids come from `context.random`, so a seed gives the same ones.
 pub const Parent.create := fn(is_sampled: b8 = true) -> Parent {
-    let mut parent: Parent = .{ trace_id = .{}, span_id = .{}, is_sampled };
+    let mut parent := Parent.{ trace_id = .{}, span_id = .{}, is_sampled };
     context.random.fill(parent.trace_id.bytes[..]);
     // The last bit makes sure that neither is all zeros.
     parent.trace_id.bytes[15] |= 1;
@@ -231,7 +231,7 @@ const CAPTURE_DROPPED: u64 = 1;
 /// `capture_stop` says the last.
 const EVENTS_PUBLISHED_EACH: u64 = 256;
 
-const CAPTURE: live.Kind = .{
+const CAPTURE := live.Kind.{
     name = "trace capture",
     numbers = .{ .{ name = "events" }, .{ name = "dropped" } },
     states = .{ "recording", "writing" },
@@ -311,7 +311,7 @@ const Capture.prepare := fn(
     capture.words_count.store(0, .relaxed);
     capture.words_dropped_count.store(0, .relaxed);
     capture.frames_left.store(options.frames.or(0), .relaxed);
-    let opening: file.OpenOptions = .{ access = .write, creates = true, permissions = PERMISSIONS };
+    let opening := file.OpenOptions.{ access = .write, creates = true, permissions = PERMISSIONS };
     switch file.File.open(path, opening, site) {
         case .value(opened): { capture.opened = .some(opened); };
         case .error(failure): { return .error(.file(failure)); };
@@ -467,7 +467,7 @@ pub const log_add := fn(level: u8, line: String, message_count: u64) {
     if is_capturing() {
         let profiler := context.profiler;
         let track := profiler.track_index();
-        let event: Event = .{
+        let event := Event.{
             ticks = profiler.now(),
             arguments = .{ message_count, 0 },
             kind = .log,
@@ -485,7 +485,7 @@ pub const counter_add := fn(name: String, value: f64) {
     if is_capturing() {
         let profiler := context.profiler;
         let track := profiler.track_index();
-        let event: Event = .{
+        let event := Event.{
             ticks = profiler.now(),
             arguments = .{ convert.bits(value), 0 },
             kind = .counter,
@@ -504,7 +504,7 @@ requires (kind == .flow_begin or kind == .flow_end)
 {
     if is_capturing() {
         let profiler := context.profiler;
-        let event: Event = .{
+        let event := Event.{
             ticks = profiler.now(),
             arguments = .{ number, 0 },
             kind,
@@ -555,7 +555,7 @@ const Capture.write := fn(
     let .some(opened) := &mut capture.opened else {
         unreachable();
     };
-    let mut output: Output = .{ opened, buffer = text.Buffer.create(room) };
+    let mut output := Output.{ opened, buffer = text.Buffer.create(room) };
     let process := context.environment.process_id;
     let scale := profiler.scale();
     let mut names := Names.create(room, profiler);

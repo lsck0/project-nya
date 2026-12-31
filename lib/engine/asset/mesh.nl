@@ -162,7 +162,7 @@ const words := fn(value: ufbx.ufbx_string, memory: *mut arena.Arena) -> Result(S
     let .some(start) := value.data else {
         return .value("");
     };
-    let bytes: Slice(*u8) = .{ start = meta.cast(*u8, start), count = value.length };
+    let bytes := Slice(*u8).{ start = meta.cast(*u8, start), count = value.length };
     // Out of ufbx's memory, which goes when the file was read.
     return .value(text.from_utf8_lossy(memory, memory.copy(bytes)!)!);
 };
@@ -188,7 +188,7 @@ const matrix := fn(value: ufbx.ufbx_matrix) -> f32x4x4 {
 const transform := fn(value: ufbx.ufbx_matrix) -> math.Transform {
     let parts := ufbx.ufbx_matrix_to_transform(&value);
     let turned := parts.rotation;
-    let lanes: f32x4 = .{ narrow(turned.x), narrow(turned.y), narrow(turned.z), narrow(turned.w) };
+    let lanes := f32x4.{ narrow(turned.x), narrow(turned.y), narrow(turned.z), narrow(turned.w) };
     return .{
         position = vector(parts.translation),
         // One in `f64` is not quite one in `f32`.
@@ -250,7 +250,7 @@ const rigging_read := fn(loading: *mut asset.Loading, scene: *ufbx.ufbx_scene) -
     // The same through every cluster.
     let bind := product(clusters[0].bind_to_world, clusters[0].geometry_to_bone);
     let bones := loading.memory.push_uninitialized(Bone, bone_count)!;
-    let mut rigging: Rigging = .{ skeleton = .{ bones, clips = .{}, stamp = 0 }, skin, bind };
+    let mut rigging := Rigging.{ skeleton = .{ bones, clips = .{}, stamp = 0 }, skin, bind };
     for index in 0 .. bone_count {
         let cluster := clusters[order[index].cluster];
         rigging.nodes[index] = cluster.bone_node;
@@ -310,7 +310,7 @@ const clusters_order := fn(
     let order := memory.push_uninitialized(Placed, clusters.count)!;
     let mut depth_max: u32 = 0;
     for (index, cluster) in clusters |> iter.enumerate() {
-        let mut found: Placed = .{ cluster = convert.exact(u32, index) };
+        let mut found := Placed.{ cluster = convert.exact(u32, index) };
         let mut above := if let .some(node) := cluster.bone_node { node.parent } else { .none };
         while let .some(node) := above limit iterations NODE_DEPTH_MAX {
             if let .some(other) := of_nodes[node.typed_id] {
@@ -346,8 +346,8 @@ const clips_read := fn(
     let stacks := pointers(scene.anim_stacks.data, scene.anim_stacks.count);
     let bones := rigging.skeleton.bones;
     let clips := loading.memory.push_uninitialized(Clip, stacks.count)!;
-    let mut worlds: Worlds = .{ known = loading.staging.push_slice(World, scene.nodes.count)! };
-    let mut is_parent: b8[BONES_MAX] = .{};
+    let mut worlds := Worlds.{ known = loading.staging.push_slice(World, scene.nodes.count)! };
+    let mut is_parent := b8[BONES_MAX].{};
     for bone in 0 .. bones.count {
         if let .some(parent) := bones[bone].parent {
             is_parent[parent] = true;
@@ -422,7 +422,7 @@ const Worlds.at := fn(
     node: ?*mut ufbx.ufbx_node,
     time: f64,
 ) -> ufbx.ufbx_matrix {
-    let mut chain: list.Fixed(*mut ufbx.ufbx_node, NODE_DEPTH_MAX) = .{};
+    let mut chain := list.Fixed(*mut ufbx.ufbx_node, NODE_DEPTH_MAX).{};
     let mut step := node;
     let mut world := ufbx.ufbx_identity_matrix;
     while let .some(at) := step limit iterations NODE_DEPTH_MAX {
@@ -514,8 +514,8 @@ const Source.influence := fn(source: *Source, corner: u32) -> Influence {
         return .{};
     }
     let entry := &entries[numbers[corner]];
-    let mut bones: u32[WEIGHTS_PER_VERTEX] = .{};
-    let mut shares: f32[WEIGHTS_PER_VERTEX] = .{};
+    let mut bones := u32[WEIGHTS_PER_VERTEX].{};
+    let mut shares := f32[WEIGHTS_PER_VERTEX].{};
     let mut taken: u32 = 0;
     let mut total: f32 = 0.0;
     for index in 0 .. entry.num_weights {
@@ -538,7 +538,7 @@ const Source.influence := fn(source: *Source, corner: u32) -> Influence {
     if not (total > 0.0 and math.is_finite(total)) {
         return .{};
     }
-    let mut packed: Influence = .{ weights = 0 };
+    let mut packed := Influence.{ weights = 0 };
     let mut left: u32 = 255;
     // From the weakest, so what rounding leaves over goes to the strongest, where it does not show.
     for done in 0 .. taken {
@@ -679,7 +679,7 @@ pub const Mesh.decode := fn(
     _: ?*Mesh.Facts,
 ) -> Result(Mesh, asset.Failure) {
     // Exporters disagree about both. A face of any number of corners is cut into triangles below.
-    let settings: ufbx.ufbx_load_opts = .{
+    let settings := ufbx.ufbx_load_opts.{
         target_axes = ufbx.ufbx_axes_right_handed_y_up,
         target_unit_meters = 1.0,
         generate_missing_normals = true,
@@ -696,7 +696,7 @@ pub const Mesh.decode := fn(
     let vertices_max := scene_check(loading, scene)!;
 
     let rigging := rigging_read(loading, scene)!;
-    let mut model: Model = .{
+    let mut model := Model.{
         vertices = loading_vertices(loading, options.keeps_vertices).push_uninitialized(Vertex, vertices_max)!,
         influences = loading.staging.push_uninitialized(Influence, if rigging is .some { vertices_max } else { 0 })!,
         parts = .create(loading.memory),
@@ -726,7 +726,7 @@ pub const Mesh.decode := fn(
         return .error(loading.malformed("a vertex of the model has a place, or one on its image, that is not finite"));
     }
     let vertices := model.vertices[..model.count];
-    let mut mesh: Mesh = .{
+    let mut mesh := Mesh.{
         name = loading.path,
         vertex_count = convert.exact(u32, model.count),
         vertices,
@@ -810,7 +810,7 @@ const Model.add := fn(
         model.part_add(first, .{ first = 0, count = 0 })!;
     }
     for (index, run) in runs |> iter.enumerate() {
-        let mut part: Part = .{ first = 0, count = 0 };
+        let mut part := Part.{ first = 0, count = 0 };
         if index < materials.count {
             let material := materials[index];
             part.style = .some(style_of(material));
@@ -840,7 +840,7 @@ const Model.part_add := fn(model: *mut Model, first: u64, part: Part) -> Result(
     if count == 0 {
         return;
     }
-    let mut sum: f32x3 = .{ 0, 0, 0 };
+    let mut sum := f32x3.{ 0, 0, 0 };
     for vertex in model.vertices[first .. model.count] {
         sum += vertex.position;
     }
@@ -870,7 +870,7 @@ const Model.face_add := fn(
         }
         let position := attribute(positions, mesh.vertex_position.indices, *corner);
         let normal := attribute(normals, mesh.vertex_normal.indices, *corner);
-        let mut uv: f32x2 = .{ 0, 0 };
+        let mut uv := f32x2.{ 0, 0 };
         // Not every mesh has them. FBX counts from the lower edge.
         if mesh.vertex_uv.exists {
             let found := attribute(uvs, mesh.vertex_uv.indices, *corner);

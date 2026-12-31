@@ -33,7 +33,7 @@ const REFUSED: u64 = 3;
 const EXPANDED: u64 = 4;
 const WAITED: u64 = 5;
 const TURNED_AWAY: u64 = 6;
-const ROUTER: live.Kind = .{
+const ROUTER := live.Kind.{
     name = "nav router",
     numbers = .{
         .{ name = "asked" },
@@ -520,7 +520,7 @@ pub const Answers.next := fn(answers: *mut Answers) -> ?(Question, Answer) {
     while answers.tick + router.options.delay_ticks <= router.now limit iterations router.batches.count + 1 {
         let batch := &router.batches[answers.tick % router.batches.count];
         if answers.index < batch.count {
-            let ticket: Ticket = .{ tick = answers.tick, index = answers.index };
+            let ticket := Ticket.{ tick = answers.tick, index = answers.index };
             answers.index += 1;
             return .some((batch.questions[ticket.index], router.answer(ticket)));
         }

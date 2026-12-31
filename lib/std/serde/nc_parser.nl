@@ -109,20 +109,7 @@ pub const Declaration := struct {
 
 // Parsing
 
-const RESERVED: String[_] = .{
-    "if",
-    "else",
-    "and",
-    "or",
-    "not",
-    "true",
-    "false",
-    "const",
-    "let",
-    "is",
-    "in",
-    "switch",
-};
+const RESERVED := String[_].{ "if", "else", "and", "or", "not", "true", "false", "const", "let", "is", "in", "switch" };
 
 pub const NcParser := struct {
     input: *mut Input;
@@ -197,7 +184,7 @@ pub const NcParser.declarations_read := fn(parser: *mut NcParser) -> Result(void
         }
         _ = input.word_read();
         parser.space()!;
-        let mut declaration: Declaration = .{ is_let, offset = input.position, name = parser.name("a name")! };
+        let mut declaration := Declaration.{ is_let, offset = input.position, name = parser.name("a name")! };
         if parser.names.contains(declaration.name) {
             input.position = declaration.offset;
             return .error(input.stop_syntax("each name once", f"{declaration.name} again"));
@@ -286,7 +273,7 @@ const Symbol := struct {
     operator: Operator;
 };
 
-const SYMBOLS: Slice(*Symbol) = .{
+const SYMBOLS := Slice(*Symbol).{
     .{ text = "==", operator = .equal },
     .{ text = "!=", operator = .not_equal },
     .{ text = "<=", operator = .less_equal },
@@ -560,7 +547,7 @@ limit depth CALLS_MAX
     let input := parser.input;
     let start := input.position;
     let mut members := list.DynamicArray(Member).create(input.scratch());
-    let mut names: Names = .{ few = parser.name_room()! };
+    let mut names := Names.{ few = parser.name_room()! };
     defer parser.names_open -= 1;
     let mut has_names := false;
     input.position += 2;

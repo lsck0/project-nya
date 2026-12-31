@@ -179,7 +179,7 @@ const tiles_reshape := fn(tiles: *mut list.DynamicArray(u32), from: u32x2, to: u
     let held := math.min(tiles.items.count, columns_from * u64.(from.y));
     let rows_kept := u64.(math.min(from.y, to.y));
     let cells := columns_to * u64.(to.y);
-    let room: Slice(*mut u32) = .{ start = tiles.items.start, count = tiles.capacity };
+    let room := Slice(*mut u32).{ start = tiles.items.start, count = tiles.capacity };
     for step in 0 .. rows_kept {
         let row := if columns_to <= columns_from { step } else { rows_kept - 1 - step };
         let first := row * columns_from;
@@ -231,7 +231,7 @@ pub const Tilemap.to_grid := fn(map: *Tilemap, world: f32x2) -> f32x2 {
 
 /// `size` cells from `cell` on, from the first one's corner on along x, y, and back.
 pub const Tilemap.corners := fn(map: *Tilemap, cell: u32x2, size: u32x2 = .{ 1, 1 }) -> f32x2[4] {
-    let low: f32x2 = .{ convert.round_nearest(f32, cell.x), convert.round_nearest(f32, cell.y) };
+    let low := f32x2.{ convert.round_nearest(f32, cell.x), convert.round_nearest(f32, cell.y) };
     let high := low + f32x2.{ convert.round_nearest(f32, size.x), convert.round_nearest(f32, size.y) };
     return .{
         map.to_world(low),
@@ -307,7 +307,7 @@ pub const Neighbours.count := fn(neighbours: Neighbours) -> u32 {
 };
 
 /// Clockwise from north: sides at even places, corners at odd ones.
-const AROUND: s32x2[8] = .{
+const AROUND := s32x2[8].{
     .{ 0, -1 },
     .{ 1, -1 },
     .{ 1, 0 },
@@ -373,7 +373,7 @@ const is_cell_filled := fn(before: Slice(*u32), size: u32x2, outside: b8, cell: 
     if cell.x < 0 or cell.y < 0 {
         return outside;
     }
-    let at: u32x2 = .{ convert.exact(u32, cell.x), convert.exact(u32, cell.y) };
+    let at := u32x2.{ convert.exact(u32, cell.x), convert.exact(u32, cell.y) };
     if at.x >= size.x or at.y >= size.y {
         return outside;
     }
@@ -387,7 +387,7 @@ const neighbours_mask := fn(before: Slice(*u32), size: u32x2, outside: b8, colum
     let stride := u64.(size.x);
     let has_all := column > 0 and row > 0 and column + 1 < size.x and row + 1 < size.y
         and (u64.(row) + 2) * stride <= before.count;
-    let cell: s32x2 = .{ convert.exact(s32, column), convert.exact(s32, row) };
+    let cell := s32x2.{ convert.exact(s32, column), convert.exact(s32, row) };
     let place := u64.(row) * stride + u64.(column);
     let mut mask: u32 = 0;
     for index in u32.(0) .. 8 {

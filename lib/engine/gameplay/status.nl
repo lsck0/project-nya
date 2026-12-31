@@ -230,7 +230,7 @@ const Statuses.place := fn(
     target: Target(Stat, $Source, Tag),
 ) -> Result((u64, Outcome(Status)), union { too_many_statuses; }) {
     let definition := definitions.get(status);
-    let fresh: Active(Status, Giver) = .{ status, giver, remaining_s = definition.duration_s };
+    let fresh := Active(Status, Giver).{ status, giver, remaining_s = definition.duration_s };
     let mut met: ?u64 = .none;
     for position in 0 .. statuses.active.count {
         let other := statuses.active[position].status;
@@ -301,7 +301,7 @@ const Statuses.stats_save := fn(
     status: Status,
     target: Target(Stat, $Source, Tag),
 ) -> list.Fixed(Saved(Stat, Source), 2) {
-    let mut saved: list.Fixed(Saved(Stat, Source), 2) = .{};
+    let mut saved := list.Fixed(Saved(Stat, Source), 2).{};
     stat_save(&mut saved, definitions.get(status), target);
     for active in statuses.active {
         if active.status != status and is_same_group(definitions, active.status, status) {
@@ -402,7 +402,7 @@ const Statuses.after_begin := fn(
     let .some(left) := definition.after else {
         return;
     };
-    let begun: After(Status) = .{ status, remaining_s = left.duration_s };
+    let begun := After(Status).{ status, remaining_s = left.duration_s };
     let mut nearest: u64 = 0;
     for position in 0 .. statuses.after.count {
         let after := &statuses.after[position];
@@ -425,7 +425,7 @@ const Statuses.tags_sync := fn(
     definitions: *Definitions(Status, $Stat, $Attribute, Tag),
     tags: *mut tagging.Set(Tag),
 ) {
-    let mut wanted: tagging.Set(Tag) = .{};
+    let mut wanted := tagging.Set(Tag).{};
     for active in statuses.active {
         wanted = wanted | definitions.get(active.status).grants;
     }
@@ -474,7 +474,7 @@ pub const Statuses.tick := fn(
 ) -> Ticked(Status, Attribute, Giver)
 requires types.converts(Origin(Status), Source) and delta_s >= 0.0
 {
-    let mut ticked: Ticked(Status, Attribute, Giver) = .{};
+    let mut ticked := Ticked(Status, Attribute, Giver).{};
     // Before the statuses, so that what one leaves behind in this step lasts its whole time.
     for after in &mut statuses.after {
         after.remaining_s -= delta_s;
@@ -607,7 +607,7 @@ const ACTIVE: u64 = 0;
 const LEFT_BEHIND: u64 = 1;
 const NEXT_END: u64 = 2;
 /// What `context.live` shows of it, see `show`.
-pub const Statuses.KIND: live.Kind = .{
+pub const Statuses.KIND := live.Kind.{
     name = "statuses",
     numbers = .{
         .{ name = "active", bound = .refuses },

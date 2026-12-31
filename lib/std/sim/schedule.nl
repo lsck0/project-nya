@@ -182,7 +182,7 @@ pub const Trapped := struct {
 
 /// A copy of what a boundary caught, in the world's memory.
 pub const trapped_from := fn(world: *mut worlds.World, trap: *meta.Trap, thread_name: String) -> Trapped {
-    let mut stack: error.Stack = .{};
+    let mut stack := error.Stack.{};
     stack.count = math.min(trap.stack.count, stack.frames.count);
     for index in 0 .. stack.count {
         stack.frames[index] = trap.stack[index];

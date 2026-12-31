@@ -225,7 +225,7 @@ const EDITS: u64 = 3;
 const REJECTED: u64 = 4;
 const WAITING: u64 = 5;
 
-const SESSION: live.Kind = .{
+const SESSION := live.Kind.{
     name = "coedit session",
     numbers = .{
         .{ name = "values" },
@@ -538,7 +538,7 @@ const Session.texts_compact := fn(session: *mut Session) -> Result(void, arena.O
             count += one.path.count;
         }
         session.spare.reset();
-        let mut mover: Mover = .{ into = session.spare.push_uninitialized(u8, count)! };
+        let mut mover := Mover.{ into = session.spare.push_uninitialized(u8, count)! };
         for entry in &mut session.values {
             entry.path = mover.move(entry.path);
             entry.value = mover.move(entry.value);
@@ -628,7 +628,7 @@ const Session.edit_from := fn(
     stood: ?String,
 ) -> Result(void, Error) {
     let before := session.edit_make(path, value)!;
-    let undo: Undo = .{
+    let undo := Undo.{
         path = session.text_keep(path)!,
         number = session.edits_made,
         before = if before is .some(_) { before } else { session.optional_keep(stood)! },
@@ -1067,7 +1067,7 @@ const Session.part_push := fn(session: *mut Session, index: u64) -> Result(void,
         values.push(.{ path = entry.path, value = entry.value })!;
     }
     let mut selections := list.DynamicArray(Selection).create(context.temporary);
-    let mut locks: Slice(*Lock) = .{};
+    let mut locks := Slice(*Lock).{};
     if not person.is_begun {
         locks = session.locks.view();
         for shown in &session.selections {
@@ -1279,7 +1279,7 @@ const Session.letters_move := fn(session: *mut Session, gone: u64) -> Result(voi
     let next := 1 - session.letters_at;
     let into := &mut session.letters_memories[next];
     into.reset();
-    let mut kept: list.DynamicArray(Letter) = .{};
+    let mut kept := list.DynamicArray(Letter).{};
     if gone < session.letters.items.count {
         kept = .create(into);
         kept.reserve(session.letters.items.count - gone)!;
@@ -1497,7 +1497,7 @@ const Session.person_take := fn(session: *mut Session, message: *Message) -> Res
                 }
             }
             for entry in part.values {
-                let change: Change = .{ path = entry.path, value = .some(entry.value) };
+                let change := Change.{ path = entry.path, value = .some(entry.value) };
                 if not is_change(&change) {
                     return .error(.path_invalid);
                 }
@@ -1525,7 +1525,7 @@ const Session.flying_again := fn(session: *mut Session) -> Result(Slice(*Change)
         if one.newest == 0 {
             continue;
         }
-        let change: Change = .{
+        let change := Change.{
             path = arena.print(into, one.path)!,
             value = optional_print(into, session.find(one.path))!,
         };
@@ -1625,7 +1625,7 @@ requires meta.tag_find(field, Editable) is .some(_)
     if serde.json_write(&mut line, value) is .error(_) {
         return .error(.value_invalid);
     }
-    let named: replicate.Reference = .{ slot = row.slot, generation = row.handle().generation };
+    let named := replicate.Reference.{ slot = row.slot, generation = row.handle().generation };
     let path := world_path(named, E, field);
     session.edit_from(path, .some(line.view()), world_value(kept, path))!;
     *kept[row.handle()].at(field) = value;
@@ -1641,7 +1641,7 @@ pub const ApplyError := union {
 /// The row and the name of the field a path means in this world, whether or not there is such a field.
 const world_find := fn(kept: *mut world.World($E), path: String) -> ?(world.Row(*mut world.World(E)), String) {
     let (named, name) := world_split(path)?;
-    let entity: handle.Handle(E) = .{ slot = named.slot, generation = named.generation };
+    let entity := handle.Handle(E).{ slot = named.slot, generation = named.generation };
     return .some((kept.find(entity)?, name));
 };
 

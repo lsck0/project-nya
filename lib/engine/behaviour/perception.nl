@@ -154,7 +154,7 @@ const Memory.remember := fn(
     sense: Sense,
 ) {
     let known := &mut memory.remembered;
-    let new: Remembered(E) = .{
+    let new := Remembered(E).{
         source,
         position,
         sensed = memory.clock,

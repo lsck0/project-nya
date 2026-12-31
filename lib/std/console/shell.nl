@@ -67,7 +67,7 @@ const LANE_BYTES_MAX: u64 = 4194304;
 const REFUSALS_LOGGED_MAX: u64 = 8;
 const REASON_BYTES_MAX: u64 = 512;
 
-const CONSOLE: live.Kind = .{
+const CONSOLE := live.Kind.{
     name = "console",
     numbers = .{
         .{ name = "runs" },
@@ -93,7 +93,7 @@ const Number := enum u64 {
     followed;
 };
 
-const RUN: live.Kind = .{
+const RUN := live.Kind.{
     name = "console command",
     numbers = .{ .{ name = "ticks held" } },
     states = .{ "waiting", "running", "held", "answered" },
@@ -363,7 +363,7 @@ pub const KeptCaller := struct {
 };
 
 const KeptCaller.create := fn(caller: *calls.Caller) -> KeptCaller {
-    let mut kept: KeptCaller = .{ caller = *caller };
+    let mut kept := KeptCaller.{ caller = *caller };
     kept.caller.id.count = text_keep(kept.id[..], caller.id);
     kept.caller.name.count = text_keep(kept.name[..], caller.name);
     return kept;
@@ -778,7 +778,7 @@ pub const Console.holder := fn(console: Console, caller: *calls.Caller) -> u64 {
     }
     let id := if caller.id.count > 0 { caller.id } else { caller.name };
     // The texts stand last, so no id can be written that reads as another's.
-    let mut room: u8[calls.CALLER_BYTES_MAX + 64] = .{};
+    let mut room := u8[calls.CALLER_BYTES_MAX + 64].{};
     let mut out := io.Writer.over(room[..]);
     _ = out.write(f"{caller.origin}/{caller.session}/{text.truncate(id, calls.CALLER_BYTES_MAX)}");
     return console.state.lanes[LIVE].followed_shares.holder_of(out.written().bytes());
@@ -822,7 +822,7 @@ const differs := fn(state: *mut State, how: String) {
 };
 
 const outcome_keep := fn(state: *mut State, lane: *Lane, run: *Run) {
-    let outcome: Outcome = .{ tick = state.tick, command = run.command, status = run.answer.status };
+    let outcome := Outcome.{ tick = state.tick, command = run.command, status = run.answer.status };
     if lane.first == PLACES {
         let at := state.replayed_next.outcome;
         state.replayed_next.outcome += 1;
@@ -1593,7 +1593,7 @@ pub const Console.follow := fn(console: Console, caller: *calls.Caller, name: St
         say(state, lane, lane.followed[place].audience, f"{lane.followed[place].words()} is followed no longer");
         followed_remove(state, lane, place);
     }
-    let mut followed: Followed = .{ audience, caller = KeptCaller.create(caller), subject };
+    let mut followed := Followed.{ audience, caller = KeptCaller.create(caller), subject };
     followed.name_count = text_keep(followed.name[..], name);
     lane.followed.push(followed)!;
     lane.followed_shares.add(audience);
@@ -1674,7 +1674,7 @@ const followed_look := fn(console: Console) {
             break;
         }
         let followed := &mut lane.followed[index];
-        let mut room: u8[NOTICE_BYTES_MAX] = .{};
+        let mut room := u8[NOTICE_BYTES_MAX].{};
         let mut out := io.Writer.over(room[..]);
         let caller := followed.caller.view();
         // A value longer than a notice fills the room, and what fits is still told.
@@ -2033,7 +2033,7 @@ const binding_ask := fn(console: Console, binding: *mut Binding) {
     if has_become {
         // Nobody pressed anything.
         let name := binding.name_text();
-        let caller: calls.Caller = .{ origin = .binding, role = .owner, effect_most = .destroys, name };
+        let caller := calls.Caller.{ origin = .binding, role = .owner, effect_most = .destroys, name };
         binding_run(console, binding, &caller);
     }
 };

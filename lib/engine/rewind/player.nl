@@ -85,7 +85,7 @@ pub const Player.create := fn(past: rewind.History($E, $Rest, $Input), first: u6
 
 /// A label longer than 64 characters loses its end.
 pub const Player.mark := fn(player: *mut Player($E, $Rest, $Input), kind: MarkerKind, label: String) {
-    let mut marker: Marker = .{ tick = player.past.cursor, kind };
+    let mut marker := Marker.{ tick = player.past.cursor, kind };
     for character in label {
         if marker.label.push(character) is .error(_) {
             break;

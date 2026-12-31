@@ -340,7 +340,7 @@ pub const Encoding.name := fn(encoding: Encoding) -> String {
     };
 };
 
-const ENCODINGS_BY_PREFERENCE: Encoding[3] = .{ .brotli, .gzip, .deflate };
+const ENCODINGS_BY_PREFERENCE := Encoding[3].{ .brotli, .gzip, .deflate };
 
 /// The one of `available` that `accept`, an `Accept-Encoding`, weighs highest, and `.identity` where it wants none of
 /// them.

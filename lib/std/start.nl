@@ -37,7 +37,7 @@ const text := scope "std/text";
 const thread := scope "std/thread";
 const windows := scope "std/os/windows/start";
 
-const ALLOCATOR: arena.Options = .{ name = "program", capacity_bytes = 1 << 36 };
+const ALLOCATOR := arena.Options.{ name = "program", capacity_bytes = 1 << 36 };
 
 const PATH_BYTES_MAX: u64 = 4096;
 
@@ -105,7 +105,7 @@ const refuse := fn(reason: String, status: u8) -> noreturn {
 /// `argument 3 is not UTF-8`, counted from 1 as a shell does. The digits are written by hand, since a text with a hole
 /// needs a context.
 const refuse_argument := fn(index: u64) -> noreturn {
-    let mut line: u8[64] = .{};
+    let mut line := u8[64].{};
     let mut count: u64 = 0;
     for byte in "argument ".bytes() {
         line[count] = *byte;
@@ -192,7 +192,7 @@ const environment_read := fn(
         case .windows: { windows.arguments(memory)! };
         case _: { arguments_read(memory, argument_count, arguments)! };
     };
-    let mut path: u8[PATH_BYTES_MAX] = .{};
+    let mut path := u8[PATH_BYTES_MAX].{};
     let executable := path_copy(
         memory,
         &path,
@@ -211,7 +211,7 @@ const environment_read := fn(
             linux.working_directory(&mut path)
         },
     )!;
-    let mut features: cpu.Feature[meta.values(cpu.Feature).count] = .{};
+    let mut features := cpu.Feature[meta.values(cpu.Feature).count].{};
     let features_count := cpu.features_read(features[..]);
     let called := if given.count > 0 { given[0] } else { "" };
     let variables: environment.VariablesRead = switch build.target.os {
@@ -296,7 +296,7 @@ const process_open := fn(begun: *mut Process) {
         case .value(seeded): { context.random = seeded; };
         case .error(_): { refuse("the system gives no randomness", STATUS_NO_START); };
     }
-    let mut drawn: u64[2] = .{};
+    let mut drawn := u64[2].{};
     switch context.entropy.fill(meta.bytes_mut(&mut drawn)) {
         case .value(_): { context.hash_key = (drawn[0], drawn[1]); };
         case .error(failure): {

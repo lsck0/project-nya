@@ -497,7 +497,7 @@ pub const Arena.reset := fn(memory: *mut Arena, site: meta.Location = meta.calle
     }
     if allocation.IS_TRACKED {
         let kept_count: u32 = if kept_bytes > 0 { 1 } else { 0 };
-        let place: allocation.Place = .{ runs_count = kept_count, run_pushes_count = kept_count };
+        let place := allocation.Place.{ runs_count = kept_count, run_pushes_count = kept_count };
         allocation.rewound(&mut memory.pushes, .reset, kept_bytes, &place, site);
     }
 };
@@ -540,7 +540,7 @@ pub const scratch := fn(output: *mut Arena) -> *mut Arena {
         return context.temporary;
     }
     if context.scratch.second is .none {
-        let options: Options = .{ name = "scratch", capacity_bytes = SCRATCH_CAPACITY_BYTES, is_one_thread = true };
+        let options := Options.{ name = "scratch", capacity_bytes = SCRATCH_CAPACITY_BYTES, is_one_thread = true };
         let .value(created) := Arena.create(options) else {
             meta.trap(.out_of_memory, "the system refused the second scratch arena");
         };

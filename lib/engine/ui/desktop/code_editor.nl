@@ -81,7 +81,7 @@ const NUMBER_CARET_LINE: u64 = 4;
 const NUMBER_SELECTED: u64 = 5;
 
 /// A view while it is on screen. Its text is never listed, only how much there is.
-const TEXT_VIEW: live.Kind = .{
+const TEXT_VIEW := live.Kind.{
     name = "ui text view",
     states = .{ "reading", "typing" },
     numbers = .{
@@ -1059,7 +1059,7 @@ const syntax_state_at := fn(view: *mut TextView, content: String, upto: u64) -> 
 
     // The points up to `upto` that the text still has, each proved by the bytes since the one before.
     let mut valid: u64 = 0;
-    let mut start: SyntaxPoint = .{};
+    let mut start := SyntaxPoint.{};
     while valid < memory.count limit iterations SYNTAX_POINTS_MAX {
         let point := memory.points[valid];
         if point.upto > upto or point.upto > bytes.count {
@@ -1186,7 +1186,7 @@ const bar_draw := fn(
 ) {
     // It stands on the bottom of its row, which one as high as the row fills.
     let top := y + page.line - height;
-    let bar: Rect = .{ x = math.round(x), y = top, width = math.max(math.round(width), 1.0), height };
+    let bar := Rect.{ x = math.round(x), y = top, width = math.max(math.round(width), 1.0), height };
     interface.draw(.{ content = .rule, bounds = mirrored(interface, bar, page.area), color });
 };
 
@@ -1199,7 +1199,7 @@ const words_draw := fn(
     words: String,
     color: Color,
 ) {
-    let place: Rect = .{ x = math.round(x), y, width, height = page.line };
+    let place := Rect.{ x = math.round(x), y, width, height = page.line };
     interface.draw(
         .{
             content = .label(
@@ -1248,7 +1248,7 @@ const spans_draw := fn(
     let style := &interface.look().style;
     // One run where all letters are drawn as they are stored, which the bytes of the line tell without resolving levels.
     let line := content[row.start .. row.end];
-    let mut runs: bidi.Runs = .{};
+    let mut runs := bidi.Runs.{};
     if bidi.has_right_to_left(line) {
         runs = bidi.runs_of(line);
     } else if line.count > 0 {
@@ -1294,7 +1294,7 @@ const ground_draw := fn(interface: *mut Interface($State, $presenter), page: *Pa
     let paper := if page.is_code { style.panel } else { style.track };
     interface.draw(.{ content = .stripe, bounds = area, color = paper });
     if area.x > page.bounds.x {
-        let gutter: Rect = .{
+        let gutter := Rect.{
             x = page.bounds.x,
             y = page.bounds.y,
             width = area.x - page.bounds.x,
@@ -1304,7 +1304,7 @@ const ground_draw := fn(interface: *mut Interface($State, $presenter), page: *Pa
     }
     if not page.is_code and is_editing {
         let height := math.max(math.round(page.cell * UNDERLINE_HEIGHT), 1.0);
-        let bounds: Rect = .{ x = area.x, y = area.far().y - height, width = area.width, height };
+        let bounds := Rect.{ x = area.x, y = area.far().y - height, width = area.width, height };
         interface.draw(.{ content = .rule, bounds, color = style.accent });
     }
 };
@@ -1348,7 +1348,7 @@ const row_marks_draw := fn(
     let content := shown.content;
     let color := interface.look().style.selection;
     if is_caret_row and view.has_line_band {
-        let bounds: Rect = .{ x = page.area.x, y = at.y, width = page.area.width, height = page.line };
+        let bounds := Rect.{ x = page.area.x, y = at.y, width = page.area.width, height = page.line };
         let band := present.color_with_alpha(color, color.alpha * BAND_SHARE);
         interface.draw(.{ content = .stripe, bounds, color = band });
     }
@@ -1387,13 +1387,13 @@ const rows_draw := fn(
     // Colours are found for whole lines, since what a wrapped row begins inside of is known only from the line's start.
     let mut line := 0 .. 0;
     let mut syntax: code_syntax.State = .closed;
-    let mut room: code_syntax.Spans = .{};
-    let mut spans: Slice(*code_syntax.Span) = .{};
+    let mut room := code_syntax.Spans.{};
+    let mut spans := Slice(*code_syntax.Span).{};
     let is_colored := view.language != .plain;
 
     for index in in_sight {
         let row := row_range(rows, content, index);
-        let at: f32x2 = .{ page.origin.x - view.scroll.x, row_y(page, view, index) };
+        let at := f32x2.{ page.origin.x - view.scroll.x, row_y(page, view, index) };
         let is_caret_row := caret_row == .some(index);
         row_marks_draw(interface, page, view, shown, row, is_caret_row, at);
 
@@ -1505,7 +1505,7 @@ const view_run := fn(
     }
     view.match = offset_valid(content, view.match.start) .. offset_valid(content, view.match.end);
 
-    let mut shown: Shown = .{ content, rows = rows.items, match = view.match };
+    let mut shown := Shown.{ content, rows = rows.items, match = view.match };
     if is_editing {
         let selection := selection_of(&state.editor);
         shown.caret = .some(state.editor.caret);
@@ -1542,7 +1542,7 @@ const view_run := fn(
         // Where what an input method offers is to stand beside.
         let index := row_of(shown.rows, caret);
         let row := row_range(shown.rows, shown.content, index);
-        let bounds: Rect = .{
+        let bounds := Rect.{
             x = page.origin.x - view.scroll.x + caret_x(interface, page, shown.content, row, caret),
             y = row_y(page, view, index),
             width = math.max(page.cell * CARET_WIDTH, 1.0),
@@ -1647,20 +1647,20 @@ requires view.bytes_max <= TEXT_BYTES_MAX and source.view().count <= u32.maximum
     let digits := math.max(digits_count(lines), NUMBER_DIGITS_MIN);
     let gutter := math.round(convert.round_nearest(f32, digits) * cell + margin * 2.0);
     let lines_natural := convert.round_nearest(f32, math.min(lines, NATURAL_LINES_MAX) + 1);
-    let natural: f32x2 = .{ gutter + cell * NATURAL_COLUMNS, lines_natural * line };
+    let natural := f32x2.{ gutter + cell * NATURAL_COLUMNS, lines_natural * line };
 
     let bounds := interface.state.place(grown, natural, true);
     let widget := interface.widget(id, bounds, false, site);
     if widget.id == 0 {
         return false;
     }
-    let area: Rect = .{
+    let area := Rect.{
         x = bounds.x + gutter,
         y = bounds.y,
         width = math.max(bounds.width - gutter, 1.0),
         height = bounds.height,
     };
-    let page: Page = .{
+    let page := Page.{
         id = widget.id,
         role,
         is_code = true,
@@ -1718,8 +1718,8 @@ requires options.rows > 0 and view.bytes_max <= TEXT_BYTES_MAX and source.view()
         );
     }
 
-    let box: Rect = .{ x = whole.x, y = whole.y + caption, width = whole.width, height };
-    let page: Page = .{
+    let box := Rect.{ x = whole.x, y = whole.y + caption, width = whole.width, height };
+    let page := Page.{
         id = widget.id,
         role,
         is_code = false,
@@ -1921,8 +1921,8 @@ const Asked := struct {
 
 const bar_declare := fn(interface: *mut Interface($State, $presenter), find: *mut Find) -> Asked {
     let words := find.words;
-    let row: ui.Panel = .{ direction = .row, width = ui.grow(1.0), is_frameless = true };
-    let mut asked: Asked = .{};
+    let row := ui.Panel.{ direction = .row, width = ui.grow(1.0), is_frameless = true };
+    let mut asked := Asked.{};
 
     let mut query_row := row;
     query_row.align = .center;

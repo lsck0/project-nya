@@ -160,14 +160,14 @@ const Cursor.field := fn(cursor: *mut Cursor, lowest: u64, highest: u64) -> Resu
 };
 
 pub const Cron.parse := fn(source: String) -> Result(Cron, CronError) {
-    let mut cursor: Cursor = .{ bytes = source.bytes() };
+    let mut cursor := Cursor.{ bytes = source.bytes() };
     if source.count > CRON_BYTES_MAX {
         return .error(.{ offset = CRON_BYTES_MAX, expected = "at most 255 bytes" });
     }
-    const LOWEST: u64[5] = .{ 0, 0, 1, 1, 0 };
-    const HIGHEST: u64[5] = .{ 59, 23, 31, 12, 7 };
-    let mut fields: u64[5] = .{};
-    let mut starts_open: b8[5] = .{};
+    const LOWEST := u64[5].{ 0, 0, 1, 1, 0 };
+    const HIGHEST := u64[5].{ 59, 23, 31, 12, 7 };
+    let mut fields := u64[5].{};
+    let mut starts_open := b8[5].{};
     cursor.gap_skip();
     for index in u64.(0) .. 5 {
         starts_open[index] = cursor.is_at('*');

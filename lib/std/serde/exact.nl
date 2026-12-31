@@ -72,7 +72,7 @@ pub const Rational := struct {
 };
 
 const Natural.from := fn(value: u128) -> Natural {
-    let mut made: Natural = .{};
+    let mut made := Natural.{};
     let mut rest := value;
     while rest != 0 limit iterations 4 {
         made.limbs[made.count] = convert.truncate(u32, rest);
@@ -140,7 +140,7 @@ const Natural.compare := fn(left: *Natural, right: *Natural) -> Order {
 };
 
 const Natural.add := fn(left: *Natural, right: *Natural) -> Natural {
-    let mut sum: Natural = .{};
+    let mut sum := Natural.{};
     let mut carry: u64 = 0;
     for index in 0 .. math.max(left.count, right.count) {
         // Limbs above a count are zero.
@@ -159,7 +159,7 @@ const Natural.add := fn(left: *Natural, right: *Natural) -> Natural {
 const Natural.subtract := fn(left: *Natural, right: *Natural) -> Natural
 requires not (left.compare(right) is .less)
 {
-    let mut rest: Natural = .{};
+    let mut rest := Natural.{};
     let mut borrow: u64 = 0;
     for index in 0 .. left.count {
         let limb := u64.(left.limbs[index]) -% right.limbs[index] -% borrow;
@@ -174,7 +174,7 @@ requires not (left.compare(right) is .less)
 const Natural.multiply := fn(left: *Natural, right: *Natural) -> Natural
 requires left.count + right.count <= LIMBS_MAX
 {
-    let mut product: Natural = .{};
+    let mut product := Natural.{};
     for row in 0 .. left.count {
         let mut carry: u64 = 0;
         for column in 0 .. right.count {
@@ -194,7 +194,7 @@ requires value.bits() + count <= LIMBS_MAX * 32
 {
     let limbs := count / 32;
     let bits := count % 32;
-    let mut shifted: Natural = .{};
+    let mut shifted := Natural.{};
     let mut carry: u64 = 0;
     for index in 0 .. value.count {
         let limb := (u64.(value.limbs[index]) << bits) | carry;
@@ -213,7 +213,7 @@ requires value.bits() + count <= LIMBS_MAX * 32
 const Natural.shift_right := fn(value: *Natural, count: u64) -> Natural
 requires count < 32
 {
-    let mut shifted: Natural = .{};
+    let mut shifted := Natural.{};
     for index in 0 .. value.count {
         let above: u64 = if index + 1 < value.count { value.limbs[index + 1] } else { 0 };
         shifted.limbs[index] = convert.truncate(u32, ((above << 32) | value.limbs[index]) >> count);
@@ -230,7 +230,7 @@ requires right.count > 0
     if left.compare(right) is .less {
         return (.{}, *left);
     }
-    let mut quotient: Natural = .{};
+    let mut quotient := Natural.{};
     if right.count == 1 {
         let divisor: u64 = right.limbs[0];
         let mut rest: u64 = 0;
@@ -319,7 +319,7 @@ pub const Rational.keep := fn(value: *Rational, memory: *mut arena.Arena) -> Res
 };
 
 pub const Kept.number := fn(kept: *Kept) -> Rational {
-    let mut made: Rational = .{ form = kept.form, is_negative = kept.is_negative };
+    let mut made := Rational.{ form = kept.form, is_negative = kept.is_negative };
     natural_fill(&mut made.numerator, kept.numerator);
     natural_fill(&mut made.denominator, kept.denominator);
     return made;
@@ -737,7 +737,7 @@ pub const Scanned.number := fn(scanned: *Scanned) -> ?Rational {
 /// costs a hundred times what either does. `.none` where the digits or the power are past what `number` takes.
 pub const Scanned.fraction := fn(scanned: *Scanned) -> ?Rational {
     let bytes := scanned.token.bytes();
-    let mut significand: Natural = .{};
+    let mut significand := Natural.{};
     for index in scanned.first .. scanned.end {
         let .some(digit) := digit_value(bytes[index], scanned.radix) else {
             continue;

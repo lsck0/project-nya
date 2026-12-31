@@ -30,7 +30,7 @@ pub const RealTime := struct {
 };
 
 /// The C functions such a thread may call, each looked at by hand.
-const C_ALLOWED: String[_] = .{
+const C_ALLOWED := String[_].{
     // This thread holds the stream's lock already, and SDL's queue takes memory only until it has chunks enough.
     "SDL_PutAudioStreamData",
     // It reads the machine's monotonic clock, which no thread holds.
@@ -42,7 +42,7 @@ const C_ALLOWED: String[_] = .{
 };
 
 /// What a module does to a thread that may not stop.
-const BLOCKING: (String, String)[_] = .{
+const BLOCKING := (String, String)[_].{
     ("std/arena", "allocates"),
     ("std/heap", "allocates"),
     ("std/list", "may grow an array"),
@@ -82,7 +82,7 @@ const Walk := struct {
 @check
 const real_time_functions := fn(checked: *meta.Program) -> Slice(*meta.Diagnostic) {
     let mut findings: meta.Diagnostic[] = .create(meta.arena());
-    let mut walk: Walk = .{
+    let mut walk := Walk.{
         checked,
         path = .create(meta.arena()),
         seen = .create(meta.arena()),

@@ -80,7 +80,7 @@ requires V: Vector and V.Lane: Unsigned
 };
 
 const lanes_mapped := fn(vector: $V, $function: fn(lane: V.Lane) -> V.Lane) -> V {
-    let lanes: V.Lane[_] = .{ vector };
+    let lanes := V.Lane[_].{ vector };
     let mut result := vector;
     for index in 0 .. lanes.count {
         result[index] = function(vector[index]);

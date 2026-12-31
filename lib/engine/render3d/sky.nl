@@ -140,7 +140,7 @@ const born := fn(dice: *mut random.Generator, view: *View, clock: f32) -> Meteor
         from = math.normalize(f32x3.{ from.x, 0.2, from.z });
     }
     let side: f32 = if dice.unit(f32) < 0.5 { -1.0 } else { 1.0 };
-    let fall: f32x3 = .{ 0, -0.35 - 0.3 * dice.unit(f32), 0 };
+    let fall := f32x3.{ 0, -0.35 - 0.3 * dice.unit(f32), 0 };
     return .{ from, heading = math.normalize(axes.right * side + fall), born = clock, is_alive = true };
 };
 
@@ -191,7 +191,7 @@ pub const Uniform.create := fn(sky: *Sky, view: *View, meteors: *mut Meteors) ->
     meteors.step(sky, view, clock);
     let clouds := sky.clouds.or(.{ coverage = 0.0 });
     let eye := view.camera.position.xz;
-    let mut uniform: Uniform = .{
+    let mut uniform := Uniform.{
         right = view.basis.right,
         tangent = view.camera.tangent(),
         up = view.basis.up,
@@ -242,7 +242,7 @@ pub const Uniform.create := fn(sky: *Sky, view: *View, meteors: *mut Meteors) ->
 
 /// The sky as a mirror lying level sees it: up is down, across stays.
 pub const Uniform.mirrored := fn(uniform: *Uniform) -> Uniform {
-    const DOWN: f32x3 = .{ 1, -1, 1 };
+    const DOWN := f32x3.{ 1, -1, 1 };
     let mut seen := *uniform;
     seen.right = uniform.right * DOWN;
     seen.up = uniform.up * DOWN;
@@ -328,8 +328,8 @@ pub const sky_light := fn(sky: *Uniform, ray: f32x3, pixel: f32) -> f32x3 {
     let light := (sky.sun_color * toward_sun + sky.moon_color * toward_moon) / math.max(toward_sun + toward_moon, 1e-4);
     let distant := (1.0 - smoothstep(0.02, 0.35, height)) * sky.cloud_haze;
     if sky.streak_coverage > 0.0 {
-        let across: f32x2 = .{ -sky.wind.y, sky.wind.x };
-        let carried: f32x2 = .{ math.dot(sky.cloud_offset, sky.wind), math.dot(sky.cloud_offset, across) };
+        let across := f32x2.{ -sky.wind.y, sky.wind.x };
+        let carried := f32x2.{ math.dot(sky.cloud_offset, sky.wind), math.dot(sky.cloud_offset, across) };
         let at := f32x2.{ math.dot(plane, sky.wind) / sky.streak_stretch, math.dot(plane, across) } * sky.streak_scale
             + carried * (0.35 / sky.streak_stretch);
         let density := noise(at) * 0.65 + noise(at * 2.7 + 9.3) * 0.35;

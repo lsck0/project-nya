@@ -67,7 +67,7 @@ const NANOSECONDS_PER_SECOND: f64 = 1000000000.0;
 const CLOCK_SECONDS_MAX: f64 = 9200000000.0;
 
 /// Whole seconds, minutes, hours, days, weeks, months and years.
-const TIME_STEPS: f64[25] = .{
+const TIME_STEPS := f64[25].{
     1.0,
     2.0,
     5.0,
@@ -95,7 +95,7 @@ const TIME_STEPS: f64[25] = .{
     SECONDS_YEAR,
 };
 
-const NICE_STEPS: f64[3] = .{ 1.0, 2.0, 5.0 };
+const NICE_STEPS := f64[3].{ 1.0, 2.0, 5.0 };
 
 /// The bounds of the axes, so that a range has a width that is a number and its steps stay one too.
 const X_LIMIT: f64 = 1e300;
@@ -127,7 +127,7 @@ const STEP_GROWTH: f64 = 1.5;
 const READOUT_PRECISION: f64 = 10.0;
 
 /// In an order that keeps like colours apart.
-const TONES: ui.Tone[SERIES_MAX] = .{ .accent, .red, .yellow, .cyan, .violet, .green, .orange, .blue };
+const TONES := ui.Tone[SERIES_MAX].{ .accent, .red, .yellow, .cyan, .violet, .green, .orange, .blue };
 
 pub const Kind := enum u8 {
     line;
@@ -373,7 +373,7 @@ requires step > 0.0
     // A range is kept in fewer digits than its ticks, so the ones at its very ends may lie a hair beyond.
     let slack := step * TICK_SLACK;
     let first := math.ceil((low + offset - slack) / step) * step;
-    let mut ticks: Ticks = .{};
+    let mut ticks := Ticks.{};
     // One more at each end, for a place that a change of the clocks moves out of the range or onto another.
     for index in 0 .. TICKS_MAX + 2 {
         let shown := first + convert.round_nearest(f64, index) * step;
@@ -533,7 +533,7 @@ const Extent := struct {
 /// The ranges the points take, the colours, and the places of the bars. The ticks come later, once the plot's size is
 /// known.
 const frame_fit := fn(plotted: *Chart, style: *ui.Style) -> Frame {
-    let mut frame: Frame = .{};
+    let mut frame := Frame.{};
     let mut extent: ?Extent = .none;
     let mut slot: ?f64 = .none;
     for index in 0 .. plotted.series.count {
@@ -665,7 +665,7 @@ const x_ticks_set := fn(
     gap: f32,
 ) -> (f64, TickLabels) {
     let span := frame.x_high - frame.x_low;
-    let mut labels: TickLabels = .{};
+    let mut labels := TickLabels.{};
 
     // The label at the far end tells how many may fit.
     let sample := x_text(axis, frame.x_high, step_from(axis, span / 4.0));
@@ -785,7 +785,7 @@ const legend_draw := fn(
     y_step: f64,
 ) {
     let style := &interface.look().style;
-    let mut legend: Legend = .{ row, x = row.x, gap, ink = style.text_dim };
+    let mut legend := Legend.{ row, x = row.x, gap, ink = style.text_dim };
     let swatch := math.round(interface.pixels(SWATCH));
     for index in 0 .. plotted.series.count {
         let name := plotted.series[index].label;
@@ -854,11 +854,11 @@ requires plotted.series.count <= SERIES_MAX and plotted.marks.count <= MARKS_MAX
     }
 
     let mut frame := frame_fit(&plotted, style);
-    let mut plot: Rect = .{ x = bounds.x, y = bounds.y + legend_height, width = bounds.width, height };
+    let mut plot := Rect.{ x = bounds.x, y = bounds.y + legend_height, width = bounds.width, height };
     let mut x_step := (frame.x_high - frame.x_low) / READOUT_PRECISION;
     let mut y_step := (f64.(frame.y_high) - f64.(frame.y_low)) / READOUT_PRECISION;
-    let mut x_labels: TickLabels = .{};
-    let mut y_labels: TickLabels = .{};
+    let mut x_labels := TickLabels.{};
+    let mut y_labels := TickLabels.{};
     if plotted.has_axes {
         y_step = frame.y_ticks_set(&plotted, height, line);
         let mut column: f32 = 0.0;
@@ -876,7 +876,7 @@ requires plotted.series.count <= SERIES_MAX and plotted.marks.count <= MARKS_MAX
         } else {
             frame.y_ticks = .{};
         }
-        let row: Rect = .{ x = bounds.x, y = plot.far().y + gap, width = bounds.width, height = line };
+        let row := Rect.{ x = bounds.x, y = plot.far().y + gap, width = bounds.width, height = line };
         (x_step, x_labels) = x_ticks_set(interface, &mut frame, &plotted.x_axis, plot, row, gap);
     }
     if let .some(pointer) := interface.pointer() {
@@ -904,14 +904,14 @@ requires plotted.series.count <= SERIES_MAX and plotted.marks.count <= MARKS_MAX
     for index in 0 .. frame.y_ticks.count {
         let centered := math.round(frame.y_at(plot, convert.saturate(f32, frame.y_ticks.places[index])) - line * 0.5);
         let y := math.clamp(centered, plot.y ..= math.max(plot.far().y - line, plot.y));
-        let place: Rect = .{ x = bounds.x, y, width = plot.x - bounds.x - gap, height = line };
+        let place := Rect.{ x = bounds.x, y, width = plot.x - bounds.x - gap, height = line };
         label_draw(interface, place, y_labels[index].words, style.text_dim, .end);
     }
     for tick in &x_labels[..frame.x_ticks.count] {
         label_draw(interface, tick.bounds, tick.words, style.text_dim);
     }
 
-    let row: Rect = .{ x = plot.x, y = bounds.y, width = bounds.far().x - plot.x, height = line };
+    let row := Rect.{ x = plot.x, y = bounds.y, width = bounds.far().x - plot.x, height = line };
     if let .some(hover) := frame.hover {
         let words := readout_text(&plotted, hover, x_step, y_step);
         if has_legend {

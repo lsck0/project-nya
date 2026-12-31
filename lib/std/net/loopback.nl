@@ -22,13 +22,13 @@ const Event := transport.Event;
 const Peer := transport.Peer;
 
 /// What each end calls the other: the last place, which an endpoint beside it leaves free.
-pub const OTHER: Peer = .{ generation = 1, index = transport.LOCAL_INDEX };
+pub const OTHER := Peer.{ generation = 1, index = transport.LOCAL_INDEX };
 
 const MESSAGES: u64 = 0;
 const BYTES: u64 = 1;
 const WAITING: u64 = 2;
 
-const PAIR: live.Kind = .{
+const PAIR := live.Kind.{
     name = "net loopback",
     numbers = .{ .{ name = "messages" }, .{ name = "carried", unit = .bytes }, .{ name = "waiting" } },
 };

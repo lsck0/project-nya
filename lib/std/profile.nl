@@ -139,7 +139,7 @@ const Name := struct {
 
 const Name.of := fn(words: String) -> Name {
     let kept := text.truncate(words, NAME_BYTES_MAX).bytes();
-    let mut name: Name = .{ count = kept.count };
+    let mut name := Name.{ count = kept.count };
     for index in 0 .. kept.count {
         name.bytes[index] = kept[index];
     }
@@ -171,7 +171,7 @@ const SITES: u64 = 1;
 const UNTRACKED: u64 = 2;
 const SPANS_DROPPED: u64 = 3;
 
-const PROFILER: live.Kind = .{
+const PROFILER := live.Kind.{
     name = "profiler",
     numbers = .{
         .{ name = "threads" },
@@ -229,7 +229,7 @@ pub const Profiler.create := fn(
 ) -> Result(Profiler, arena.OutOfMemory)
 requires options.sites_max > 0
 {
-    let mut profiler: Profiler = .{
+    let mut profiler := Profiler.{
         source = options.source,
         sites_max = options.sites_max,
         tracks = memory.push_slice(Track, THREADS_MAX)!,
@@ -393,7 +393,7 @@ pub const Profiler.begin := fn(profiler: *mut Profiler, site: *Site) {
             frame.allocated = allocated_read();
             // Last, so that the span does not contain its own bookkeeping.
             frame.started = profiler.now();
-            let event: trace.Event = .{
+            let event := trace.Event.{
                 ticks = frame.started,
                 arguments = .{ frame.feature, 0 },
                 name = site.index,
@@ -479,7 +479,7 @@ pub const Profiler.end := fn(profiler: *mut Profiler) {
         outer.nested += elapsed;
         outer.allocated_nested += allocated;
     }
-    let event: trace.Event = .{
+    let event := trace.Event.{
         ticks = ended,
         arguments = .{ allocated, 0 },
         name = site.index,
@@ -828,7 +828,7 @@ pub const Profiler.features_read := fn(profiler: *Profiler) -> Spans {
 };
 
 const Profiler.span_read := fn(profiler: *Profiler, index: u64, scale: *Scale) -> ?Span {
-    let mut span: Span = .{};
+    let mut span := Span.{};
     let is_feature := index < FEATURES_MAX;
     let mut parent: u32 = 0;
     for track in profiler.tracks {
@@ -967,7 +967,7 @@ pub const Profiler.write := fn(
     out: *mut io.Writer,
     order: Ranking = .own,
 ) -> Result(void, error.Error) {
-    let mut room: Span[PRINTED_MAX] = .{};
+    let mut room := Span[PRINTED_MAX].{};
     let mut own_all: u64 = 0;
     for span in profiler.spans() {
         own_all += span.own_ns;
@@ -1018,7 +1018,7 @@ pub const Profiler.open_write := fn(
         if depth == 0 or not track.is_used.load(.relaxed) or not (is_own or is_captured) {
             continue;
         }
-        let name: String = .{ start = &track.name_bytes[0], count = track.name_count };
+        let name := String.{ start = &track.name_bytes[0], count = track.name_count };
         out.write(f"  thread {name}\n")!;
         for back in 1 ..= depth {
             let frame := &track.frames[depth - back];

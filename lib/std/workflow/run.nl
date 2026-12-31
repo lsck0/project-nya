@@ -815,7 +815,7 @@ pub const Run.sleep := fn(
     duration: time.Duration,
     options: StepOptions = .{},
 ) -> Result(void, error.Error) {
-    let waits: Wait[1] = .{ .timer(duration) };
+    let waits := Wait[1].{ .timer(duration) };
     _ = run.wait_any(name, waits[..], options)!;
 };
 
@@ -827,7 +827,7 @@ pub const Run.wait_signal := fn(
     timeout: ?time.Duration = .none,
     options: StepOptions = .{},
 ) -> Result(?T, error.Error) {
-    let waits: Wait[2] = .{ .signal(name), .timer(timeout.or(.{})) };
+    let waits := Wait[2].{ .signal(name), .timer(timeout.or(.{})) };
     let count: u64 = if timeout is .some(_) { 2 } else { 1 };
     let waited := run.wait_any(name, waits[..count], options)!;
     if waited.index == 1 {
@@ -844,7 +844,7 @@ pub const Run.wait_child := fn(
     id: JobId,
     options: StepOptions = .{},
 ) -> Result(?kinds.ResultOf(target), error.Error) {
-    let waits: Wait[1] = .{ .child(id) };
+    let waits := Wait[1].{ .child(id) };
     let waited := run.wait_any(name, waits[..], options)!;
     if waited.failures > 0 {
         return .value(.none);
@@ -854,7 +854,7 @@ pub const Run.wait_child := fn(
 
 /// Waits for all children started so far and gives how many ended otherwise than done.
 pub const Run.wait_children := fn(run: *mut Run, name: String, options: StepOptions = .{}) -> Result(u64, error.Error) {
-    let waits: Wait[1] = .{ .children };
+    let waits := Wait[1].{ .children };
     return .value(run.wait_any(name, waits[..], options)!.failures);
 };
 
@@ -908,7 +908,7 @@ const Run.wait_decide := fn(
     // A clock that ran ahead wrote it, and a timer counted from there would come so much too late.
     let started := if written > queues.later(now, model.CLOCK_SLACK) { now } else { written };
     let mut first: ?u64 = .none;
-    let mut value: Slice(*u8) = .{};
+    let mut value := Slice(*u8).{};
     let mut met: u64 = 0;
     let mut failures: u64 = 0;
     // The next time worth a look: the earliest of the ones waited for.

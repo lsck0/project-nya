@@ -50,7 +50,7 @@ pub const Shares.create := fn(
 ) -> Result(Shares, union { unavailable; out_of_memory; })
 requires places_max > 0
 {
-    let mut drawn: u64[2] = .{};
+    let mut drawn := u64[2].{};
     secrets.entropy_fill(meta.bytes_mut(&mut drawn))!;
     return .value(.{ key = (drawn[0], drawn[1]), entries = memory.push_slice(Entry, places_max * 2, site)! });
 };

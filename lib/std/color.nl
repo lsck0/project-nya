@@ -21,41 +21,41 @@ pub const Color := struct {
     alpha: f32 = 1.0;
 };
 
-pub const AQUA: Color = .{ red = 0.0, green = 1.0, blue = 1.0 };
-pub const BEIGE: Color = .{ red = 0.961, green = 0.961, blue = 0.863 };
-pub const BLACK: Color = .{ red = 0.0, green = 0.0, blue = 0.0 };
-pub const BLUE: Color = .{ red = 0.0, green = 0.0, blue = 1.0 };
-pub const BROWN: Color = .{ red = 0.545, green = 0.271, blue = 0.075 };
-pub const CORAL: Color = .{ red = 1.0, green = 0.498, blue = 0.314 };
-pub const CRIMSON: Color = .{ red = 0.863, green = 0.078, blue = 0.235 };
-pub const CYAN: Color = .{ red = 0.0, green = 1.0, blue = 1.0 };
-pub const DARK_GRAY: Color = .{ red = 0.25, green = 0.25, blue = 0.25 };
-pub const GOLD: Color = .{ red = 1.0, green = 0.843, blue = 0.0 };
-pub const GRAY: Color = .{ red = 0.5, green = 0.5, blue = 0.5 };
-pub const GREEN: Color = .{ red = 0.0, green = 1.0, blue = 0.0 };
-pub const INDIGO: Color = .{ red = 0.294, green = 0.0, blue = 0.510 };
-pub const KHAKI: Color = .{ red = 0.941, green = 0.902, blue = 0.549 };
-pub const LAVENDER: Color = .{ red = 0.902, green = 0.902, blue = 0.980 };
-pub const LIGHT_GRAY: Color = .{ red = 0.75, green = 0.75, blue = 0.75 };
-pub const LIME: Color = .{ red = 0.75, green = 1.0, blue = 0.0 };
-pub const MAGENTA: Color = .{ red = 1.0, green = 0.0, blue = 1.0 };
-pub const MAROON: Color = .{ red = 0.502, green = 0.0, blue = 0.0 };
-pub const MINT: Color = .{ red = 0.596, green = 1.0, blue = 0.596 };
-pub const NAVY: Color = .{ red = 0.0, green = 0.0, blue = 0.5 };
-pub const OLIVE: Color = .{ red = 0.5, green = 0.5, blue = 0.0 };
-pub const ORANGE: Color = .{ red = 1.0, green = 0.647, blue = 0.0 };
-pub const PINK: Color = .{ red = 1.0, green = 0.412, blue = 0.706 };
-pub const PURPLE: Color = .{ red = 0.5, green = 0.0, blue = 0.5 };
-pub const RED: Color = .{ red = 1.0, green = 0.0, blue = 0.0 };
-pub const SALMON: Color = .{ red = 0.980, green = 0.502, blue = 0.447 };
-pub const SILVER: Color = .{ red = 0.75, green = 0.75, blue = 0.75 };
-pub const SKY_BLUE: Color = .{ red = 0.529, green = 0.808, blue = 0.922 };
-pub const TEAL: Color = .{ red = 0.0, green = 0.5, blue = 0.5 };
-pub const TRANSPARENT: Color = .{ red = 0.0, green = 0.0, blue = 0.0, alpha = 0.0 };
-pub const TURQUOISE: Color = .{ red = 0.251, green = 0.878, blue = 0.816 };
-pub const VIOLET: Color = .{ red = 0.933, green = 0.510, blue = 0.933 };
-pub const WHITE: Color = .{ red = 1.0, green = 1.0, blue = 1.0 };
-pub const YELLOW: Color = .{ red = 1.0, green = 1.0, blue = 0.0 };
+pub const AQUA := Color.{ red = 0.0, green = 1.0, blue = 1.0 };
+pub const BEIGE := Color.{ red = 0.961, green = 0.961, blue = 0.863 };
+pub const BLACK := Color.{ red = 0.0, green = 0.0, blue = 0.0 };
+pub const BLUE := Color.{ red = 0.0, green = 0.0, blue = 1.0 };
+pub const BROWN := Color.{ red = 0.545, green = 0.271, blue = 0.075 };
+pub const CORAL := Color.{ red = 1.0, green = 0.498, blue = 0.314 };
+pub const CRIMSON := Color.{ red = 0.863, green = 0.078, blue = 0.235 };
+pub const CYAN := Color.{ red = 0.0, green = 1.0, blue = 1.0 };
+pub const DARK_GRAY := Color.{ red = 0.25, green = 0.25, blue = 0.25 };
+pub const GOLD := Color.{ red = 1.0, green = 0.843, blue = 0.0 };
+pub const GRAY := Color.{ red = 0.5, green = 0.5, blue = 0.5 };
+pub const GREEN := Color.{ red = 0.0, green = 1.0, blue = 0.0 };
+pub const INDIGO := Color.{ red = 0.294, green = 0.0, blue = 0.510 };
+pub const KHAKI := Color.{ red = 0.941, green = 0.902, blue = 0.549 };
+pub const LAVENDER := Color.{ red = 0.902, green = 0.902, blue = 0.980 };
+pub const LIGHT_GRAY := Color.{ red = 0.75, green = 0.75, blue = 0.75 };
+pub const LIME := Color.{ red = 0.75, green = 1.0, blue = 0.0 };
+pub const MAGENTA := Color.{ red = 1.0, green = 0.0, blue = 1.0 };
+pub const MAROON := Color.{ red = 0.502, green = 0.0, blue = 0.0 };
+pub const MINT := Color.{ red = 0.596, green = 1.0, blue = 0.596 };
+pub const NAVY := Color.{ red = 0.0, green = 0.0, blue = 0.5 };
+pub const OLIVE := Color.{ red = 0.5, green = 0.5, blue = 0.0 };
+pub const ORANGE := Color.{ red = 1.0, green = 0.647, blue = 0.0 };
+pub const PINK := Color.{ red = 1.0, green = 0.412, blue = 0.706 };
+pub const PURPLE := Color.{ red = 0.5, green = 0.0, blue = 0.5 };
+pub const RED := Color.{ red = 1.0, green = 0.0, blue = 0.0 };
+pub const SALMON := Color.{ red = 0.980, green = 0.502, blue = 0.447 };
+pub const SILVER := Color.{ red = 0.75, green = 0.75, blue = 0.75 };
+pub const SKY_BLUE := Color.{ red = 0.529, green = 0.808, blue = 0.922 };
+pub const TEAL := Color.{ red = 0.0, green = 0.5, blue = 0.5 };
+pub const TRANSPARENT := Color.{ red = 0.0, green = 0.0, blue = 0.0, alpha = 0.0 };
+pub const TURQUOISE := Color.{ red = 0.251, green = 0.878, blue = 0.816 };
+pub const VIOLET := Color.{ red = 0.933, green = 0.510, blue = 0.933 };
+pub const WHITE := Color.{ red = 1.0, green = 1.0, blue = 1.0 };
+pub const YELLOW := Color.{ red = 1.0, green = 1.0, blue = 0.0 };
 
 pub const Hsv := struct {
     /// In degrees, any turn of it: red at 0, green at 120, blue at 240.
@@ -90,7 +90,7 @@ pub const Color.parse := fn(source: String) -> Result(Color, text.Unexpected) {
     if not text.starts_with(source, "(") or not text.ends_with(source, ")") {
         return .error(.{ offset = 0, expected = "`#` and hexadecimal digits, or four numbers in parentheses" });
     }
-    let mut numbers: f32[4] = .{ 0.0, 0.0, 0.0, 0.0 };
+    let mut numbers := f32[4].{ 0.0, 0.0, 0.0, 0.0 };
     let mut count: u64 = 0;
     let mut offset: u64 = 1;
     for part in text.split(source[1 .. source.count - 1], ',') {

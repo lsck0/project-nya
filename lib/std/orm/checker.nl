@@ -106,7 +106,7 @@ pub const check := fn(
     statement: parser.Statement,
     holes: Slice(*u64),
 ) -> Result(Answer, Failure) {
-    let mut checker: Checker = .{
+    let mut checker := Checker.{
         models,
         wanted = list.DynamicArray(Wanted).create(meta.arena()),
         edits = list.DynamicArray(Edit).create(meta.arena()),
@@ -306,7 +306,7 @@ limit depth parser.DEPTH_MAX
     }
 
     let is_compound := query.cores.count > 1;
-    let mut shape: Shape = .{};
+    let mut shape := Shape.{};
     let mut last := scope_create(.some(&mut shared));
     for index in 0 .. query.cores.count {
         last = scope_create(.some(&mut shared));
@@ -829,7 +829,7 @@ const output_field := fn(
     );
 };
 
-const WORDS_OF_NYA: Slice(*String) = .{
+const WORDS_OF_NYA := Slice(*String).{
     "scope",
     "const",
     "let",
@@ -1720,7 +1720,7 @@ const Checker.merged := fn(
     optional: u64,
     start: u64,
 ) -> Result(Meaning, Failure) {
-    let mut result: Meaning = .{ type = noreturn, is_finite = true };
+    let mut result := Meaning.{ type = noreturn, is_finite = true };
     // A literal takes the type of the columns beside it, wherever it stands.
     for reads_literals in (false, true) {
         for value in values {
@@ -2012,7 +2012,7 @@ limit depth parser.DEPTH_MAX
             let message := f"whether `{called.name}` gathers rows is not known here, so it takes no `*`, `distinct` or `filter`";
             return .error(fault(operand.start, message));
         }
-        let mut result: Meaning = .{ type = T, is_nullable = true, is_cast = true };
+        let mut result := Meaning.{ type = T, is_nullable = true, is_cast = true };
         for argument in called.arguments {
             let meaning := checker.expression(*argument, here)!;
             if meaning.hole is .some(_) {
@@ -2122,7 +2122,7 @@ const described := fn(
 
 /// The functions of SQLite whose answer depends on their arguments alone. `random()` and `datetime('now')` are not among
 /// them: a program draws from `context.random` and reads `context.clock`, so a run replays, and binds what it got.
-const FUNCTIONS: Slice(*Function) = .{
+const FUNCTIONS := Slice(*Function).{
     described("count", .anything, .own(s64), 0, 1, .never, true),
     described("sum", .number, .argument, 1, 1, .always, true),
     described("total", .number, .own(f64), 1, 1, .passes, true),
@@ -2151,7 +2151,7 @@ const FUNCTIONS: Slice(*Function) = .{
 
 /// The other functions of SQLite. A `cast` around one tells its class, and not that it gathers rows, gives null, or
 /// answers otherwise each time.
-const FUNCTIONS_UNREAD: Slice(*String) = .{
+const FUNCTIONS_UNREAD := Slice(*String).{
     "acos",
     "acosh",
     "asin",
@@ -2344,7 +2344,7 @@ limit depth parser.DEPTH_MAX
     let mut values := list.DynamicArray(Placed).create(meta.arena());
     let mut nulls: u64 = 0;
     let mut is_secret: b8 = false;
-    let mut flows: Slice(*u64) = .{};
+    let mut flows := Slice(*u64).{};
     for argument in call.arguments {
         let meaning := checker.expression(*argument, here)!;
         nulls += if meaning.is_nullable { 1 } else { 0 };
@@ -2365,7 +2365,7 @@ limit depth parser.DEPTH_MAX
     }
 
     let picks_first := function.name == "coalesce" or function.name == "ifnull";
-    let mut result: Meaning = .{ type = noreturn };
+    let mut result := Meaning.{ type = noreturn };
     if function.takes == .alike {
         // The last one is what stands where all before it were null.
         result = checker.merged(values.items, if picks_first { count - 1 } else { 0 }, start)!;

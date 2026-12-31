@@ -73,7 +73,7 @@ const TRAIL := "crumbs";
 const ROOT_LABEL := "root";
 
 /// Reserved on Windows whatever ending follows, so `con.txt` is no file there.
-const DEVICES: String[22] = .{
+const DEVICES := String[22].{
     "con",
     "prn",
     "aux",
@@ -100,7 +100,7 @@ const DEVICES: String[22] = .{
 
 /// A header button's words for each column and each mark: none, ascending, descending, after the name's `##`.
 const HEADER_MARKS: u64 = 3;
-const HEADER_LABELS: String[meta.values(Column).count * HEADER_MARKS] = .{
+const HEADER_LABELS := String[meta.values(Column).count * HEADER_MARKS].{
     "name##name",
     "name ^##name",
     "name v##name",
@@ -111,10 +111,10 @@ const HEADER_LABELS: String[meta.values(Column).count * HEADER_MARKS] = .{
     "modified ^##modified",
     "modified v##modified",
 };
-const COLUMN_WIDTHS: f32[meta.values(Column).count] = .{ 0.0, SIZE_WIDTH, MODIFIED_WIDTH };
-const COLUMN_ALIGNS: ui.Align[meta.values(Column).count] = .{ .start, .end, .start };
+const COLUMN_WIDTHS := f32[meta.values(Column).count].{ 0.0, SIZE_WIDTH, MODIFIED_WIDTH };
+const COLUMN_ALIGNS := ui.Align[meta.values(Column).count].{ .start, .end, .start };
 
-const PICKER: live.Kind = .{
+const PICKER := live.Kind.{
     name = "file picker",
     numbers = .{ .{ name = "entries" }, .{ name = "left out" }, .{ name = "listings" } },
 };
@@ -837,7 +837,7 @@ const Trail.push := fn(trail: *mut Trail, label: String, end: u64) {
 };
 
 const trail_of := fn(path: String) -> Trail {
-    let mut trail: Trail = .{};
+    let mut trail := Trail.{};
     if text.starts_with(path, paths.SEPARATOR) {
         trail.push(ROOT_LABEL, 1);
     }
@@ -948,7 +948,7 @@ const listing_draw := fn(
         let row_units := row_height / interface.scale();
         let rows := picker.rows_fit(interface, row_height);
         // Named by the directory, so each keeps its own place, and going back up finds it again.
-        let options: ui.List = .{
+        let options := ui.List.{
             count = picker.entries.count,
             row_height = row_units,
             height = ui.fixed(row_units * rows),
@@ -1074,7 +1074,7 @@ const body_draw := fn(
     defer interface.panel_end();
 
     if picker.recent_count > 0 {
-        let mut places: String[RECENT_MAX] = .{};
+        let mut places := String[RECENT_MAX].{};
         for index in 0 .. picker.recent_count {
             places[index] = name_shown(picker.recent[index].view());
         }

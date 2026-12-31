@@ -213,7 +213,7 @@ pub const encoded_count := fn(scalar: u32) -> u64 {
 
 pub const encode := fn(character: char) -> Encoded {
     let scalar := character.value();
-    let mut encoded: Encoded = .{};
+    let mut encoded := Encoded.{};
     if scalar < 0x80 {
         encoded.bytes[0] = convert.truncate(u8, scalar);
         encoded.count = 1;
@@ -1076,12 +1076,12 @@ pub const edit_distance := fn(typed: String, known: String, distance_max: u64) -
     let known_bytes := known.bytes();
 
     // One row of the table at a time. A row whose least is past the bound ends the search.
-    let mut previous: u64[EDIT_DISTANCE_BYTES_MAX + 1] = .{};
+    let mut previous := u64[EDIT_DISTANCE_BYTES_MAX + 1].{};
     for column in 0 ..= known.count {
         previous[column] = column;
     }
     for row in 1 ..= typed.count {
-        let mut current: u64[EDIT_DISTANCE_BYTES_MAX + 1] = .{};
+        let mut current := u64[EDIT_DISTANCE_BYTES_MAX + 1].{};
         current[0] = row;
         let mut least := row;
         for column in 1 ..= known.count {
@@ -1103,7 +1103,7 @@ pub const edit_distance := fn(typed: String, known: String, distance_max: u64) -
     return distance;
 };
 
-const BYTE_UNITS: String[4] = .{ "KiB", "MiB", "GiB", "TiB" };
+const BYTE_UNITS := String[4].{ "KiB", "MiB", "GiB", "TiB" };
 
 /// A size for a person, `1023 B` or `1.5 MiB`, in the largest unit up to TiB that leaves at least one. The text is an
 /// f-string's, in `context.temporary`.

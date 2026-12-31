@@ -39,10 +39,10 @@ pub const Capsules := list.Fixed(Capsule, cloth.CAPSULES_MAX);
 /// The capsules nearest to a character's hitboxes. A box gives one along its longest side, as wide as the wider of the
 /// other two and flush with its ends, so its edges stand out a little.
 pub const capsules_of := fn(boxes: Slice(*hitbox.Hitbox)) -> Result(Capsules, union { too_many: u64; }) {
-    let mut made: Capsules = .{};
+    let mut made := Capsules.{};
     for box in boxes {
         let turn := math.Quaternion.from_euler(box.rotation);
-        let mut axis: f32x3 = .{ 0, 1, 0 };
+        let mut axis := f32x3.{ 0, 1, 0 };
         let mut radius: f32 = 0.0;
         let mut half: f32 = 0.0;
         switch box.shape {
@@ -157,7 +157,7 @@ const Rig.resolve := fn(
     frames: Slice(*f32x4x4),
     placement: f32x4x4,
 ) -> Result(Attached, AttachError) {
-    let mut held: Attached = .{};
+    let mut held := Attached.{};
     if rig.pins.count > PINS_MAX {
         return .error(.too_many(rig.pins.count));
     }
@@ -236,7 +236,7 @@ pub const Attached.detach := fn(held: *mut Attached, sheet: *mut cloth.Cloth) {
 };
 
 /// What a rig on a cloth is in `context.live`: `context.live.open(&cloth_rig.Attached.KIND, "cape")`.
-pub const Attached.KIND: live.Kind = .{ name = "cloth rig", numbers = .{ .{ name = "pins" }, .{ name = "capsules" } } };
+pub const Attached.KIND := live.Kind.{ name = "cloth rig", numbers = .{ .{ name = "pins" }, .{ name = "capsules" } } };
 const PINS: u64 = 0;
 const CAPSULES: u64 = 1;
 

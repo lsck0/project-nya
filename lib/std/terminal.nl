@@ -315,7 +315,7 @@ pub const ColorDepth.text := fn(depth: ColorDepth) -> String {
 };
 
 /// xterm's first sixteen, which most terminals start from.
-const SIXTEEN: Color[16] = .{
+const SIXTEEN := Color[16].{
     .{ red = 0x00, green = 0x00, blue = 0x00 },
     .{ red = 0xCD, green = 0x00, blue = 0x00 },
     .{ red = 0x00, green = 0xCD, blue = 0x00 },
@@ -334,7 +334,7 @@ const SIXTEEN: Color[16] = .{
     .{ red = 0xFF, green = 0xFF, blue = 0xFF },
 };
 
-const CUBE_LEVELS: u8[6] = .{ 0, 95, 135, 175, 215, 255 };
+const CUBE_LEVELS := u8[6].{ 0, 95, 135, 175, 215, 255 };
 
 const GREY_FIRST: u32 = 8;
 const GREY_STEP: u32 = 10;
@@ -378,12 +378,12 @@ const palette_index := fn(wanted: Color) -> u32 {
     let red := cube_step(wanted.red);
     let green := cube_step(wanted.green);
     let blue := cube_step(wanted.blue);
-    let cube: Color = .{ red = CUBE_LEVELS[red], green = CUBE_LEVELS[green], blue = CUBE_LEVELS[blue] };
+    let cube := Color.{ red = CUBE_LEVELS[red], green = CUBE_LEVELS[green], blue = CUBE_LEVELS[blue] };
 
     let mean := (u32.(wanted.red) + wanted.green + wanted.blue) / 3;
     let grey_step := math.min((math.subtract_saturate(mean, GREY_FIRST) + GREY_STEP / 2) / GREY_STEP, 23);
     let level := convert.exact(u8, GREY_FIRST + grey_step * GREY_STEP);
-    let grey: Color = .{ red = level, green = level, blue = level };
+    let grey := Color.{ red = level, green = level, blue = level };
     if distance(wanted, grey) < distance(wanted, cube) {
         return 232 + grey_step;
     }
@@ -405,7 +405,7 @@ const palette_index := fn(wanted: Color) -> u32 {
 // Neighbouring ranges are joined over a gap of less than 64 characters of which Unicode has given out none.
 
 /// The ranges, both ends included and in order, that a terminal draws two cells wide.
-const WIDE: Slice(*u32[2]) = .{
+const WIDE := Slice(*u32[2]).{
     .{ 0x1100, 0x115F },
     .{ 0x231A, 0x231B },
     .{ 0x2329, 0x232A },
@@ -498,7 +498,7 @@ const WIDE: Slice(*u32[2]) = .{
 };
 
 /// Those drawn in no cell of their own.
-const ZERO_WIDTH: Slice(*u32[2]) = .{
+const ZERO_WIDTH := Slice(*u32[2]).{
     .{ 0x0300, 0x036F },
     .{ 0x0483, 0x0489 },
     .{ 0x0591, 0x05BD },
@@ -882,7 +882,7 @@ pub const Attributes := struct {
     is_reversed: b8 = false;
 };
 
-pub const INK_DEFAULT: Color = .{ red = 0xC0, green = 0xC0, blue = 0xC0 };
+pub const INK_DEFAULT := Color.{ red = 0xC0, green = 0xC0, blue = 0xC0 };
 
 /// One character. Every cell is compared with the last frame's, so it stays small.
 @c_layout
@@ -935,7 +935,7 @@ const NUMBER_DROPPED: u64 = 5;
 const NUMBER_HELD: u64 = 6;
 const NUMBER_IMAGES: u64 = 7;
 
-const TERMINAL: live.Kind = .{
+const TERMINAL := live.Kind.{
     name = "terminal",
     numbers = .{
         .{ name = "cells" },
@@ -1097,7 +1097,7 @@ pub const Terminal.open := fn(
     }
     state.enter();
 
-    let screen: Terminal = .{ state = .some(state) };
+    let screen := Terminal.{ state = .some(state) };
     screen.clear();
     report(state, site);
     return screen;
@@ -1244,10 +1244,10 @@ const State.restore := fn(state: *mut State) {
 /// Takes the images off in a few writes, the commands of a batch of images together, since a program that drew a
 /// changing picture may have thousands and the terminal is being given back.
 const State.images_restore := fn(state: *mut State) {
-    let mut batch: u8[IMAGE_REMOVE_BATCH_BYTES] = .{};
+    let mut batch := u8[IMAGE_REMOVE_BATCH_BYTES].{};
     let mut batch_count: u64 = 0;
     for id in state.image_first .. state.image_next {
-        let mut room: u8[IMAGE_REMOVE_BYTES_MAX] = .{};
+        let mut room := u8[IMAGE_REMOVE_BYTES_MAX].{};
         storage.copy(batch[batch_count .. batch_count + IMAGE_REMOVE_BYTES_MAX], image_remove_text(id, &mut room));
         batch_count += IMAGE_REMOVE_BYTES_MAX;
         if batch_count == IMAGE_REMOVE_BATCH_BYTES {
@@ -1396,7 +1396,7 @@ const State.size_refresh := fn(state: *mut State) -> b8 {
         state.is_size_warned = true;
         log.warn("the terminal is larger than the grid", .{ columns = found.columns, rows = found.rows });
     }
-    let size: Size = .{ columns = math.min(found.columns, COLUMNS_MAX), rows = math.min(found.rows, ROWS_MAX) };
+    let size := Size.{ columns = math.min(found.columns, COLUMNS_MAX), rows = math.min(found.rows, ROWS_MAX) };
     if size == state.size {
         return false;
     }
@@ -1461,7 +1461,7 @@ const State.push := fn(state: *mut State, character: char) {
 
 /// By hand, since it runs for every cell.
 const State.push := fn(state: *mut State, number: u64) {
-    let mut digits: u8[20] = .{};
+    let mut digits := u8[20].{};
     let mut first := digits.count;
     let mut rest := number;
     loop limit iterations 20 {
@@ -1655,7 +1655,7 @@ const State.push_style := fn(state: *mut State, pen: *mut Pen, cell: *Cell) {
 /// cleared screen would flicker at every step of a resize.
 const frame_encode := fn(state: *mut State) {
     let columns := state.size.columns;
-    let mut pen: Pen = .{};
+    let mut pen := Pen.{};
     let mut is_started := false;
     for row in 0 .. state.size.rows {
         for column in 0 .. columns {
@@ -1858,7 +1858,7 @@ const mouse_step := fn(parameters: u32[PARAMETERS_MAX], parameter_count: u64, la
         return .skipped(count);
     }
     let code := parameters[0];
-    let pointer: Pointer = .{
+    let pointer := Pointer.{
         column = math.subtract_saturate(parameters[1], 1),
         row = math.subtract_saturate(parameters[2], 1),
         modifiers = .{ has_shift = (code & 4) != 0, has_alt = (code & 8) != 0, has_control = (code & 16) != 0 },
@@ -1902,7 +1902,7 @@ const control_step := fn(bytes: Slice(*u8)) -> Step {
         is_mouse = bytes[position] == '<';
         position += 1;
     }
-    let mut parameters: u32[PARAMETERS_MAX] = .{};
+    let mut parameters := u32[PARAMETERS_MAX].{};
     let mut parameter_count: u64 = 0;
     let mut digits: u64 = 0;
     let mut is_too_long := false;
@@ -2353,7 +2353,7 @@ const State.images_remove := fn(state: *mut State) -> b8 {
         return false;
     }
     for id in state.image_first .. state.image_next {
-        let mut room: u8[IMAGE_REMOVE_BYTES_MAX] = .{};
+        let mut room := u8[IMAGE_REMOVE_BYTES_MAX].{};
         state.push_bytes(image_remove_text(id, &mut room));
     }
     state.image_first = state.image_next;

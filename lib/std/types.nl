@@ -56,7 +56,7 @@ const subtype_within := fn(T: type, U: type, assumed: ?*Chain) -> b8 {
     if T == U or T == noreturn or is_assumed(T, U, assumed) {
         return true;
     }
-    let next: Chain = .{ pair = .{ from = T, to = U }, previous = assumed };
+    let next := Chain.{ pair = .{ from = T, to = U }, previous = assumed };
     if let .some(from) := meta.pointer(T) and let .some(to) := meta.pointer(U) {
         // Writing through `U` could store what the owner of a `T` never holds, so its target stays the same type.
         return not to.is_mutable and subtype_within(from.target, to.target, .some(&next));
@@ -106,7 +106,7 @@ const converts_within := fn(T: type, U: type, assumed: ?*Chain) -> b8 {
     if subtype(T, U) or is_assumed(T, U, assumed) {
         return true;
     }
-    let next: Chain = .{ pair = .{ from = T, to = U }, previous = assumed };
+    let next := Chain.{ pair = .{ from = T, to = U }, previous = assumed };
     return switch route(T, U, .some(&next)) {
         case .none: { false };
         case _: { true };
@@ -473,7 +473,7 @@ pub const cardinality := fn(T: type) -> Count {
 
 const lanes_count := fn(V: type) -> u64 {
     // An array literal lays a vector's lanes out and takes its length from them, R-045.
-    let lanes: V.Lane[_] = .{ meta.zero(V) };
+    let lanes := V.Lane[_].{ meta.zero(V) };
     return lanes.count;
 };
 
@@ -998,7 +998,7 @@ const refuse_unmapped := fn(P: type, Q: type, name: String, within: ?*Chain, is_
     if is_assumed(P, Q, within) {
         meta.fail_at_value(name, f"`{name}` leads back to its own type, which only `fold_derive` walks");
     }
-    let next: Chain = .{ pair = .{ from = P, to = Q }, previous = within };
+    let next := Chain.{ pair = .{ from = P, to = Q }, previous = within };
     if let .some(pointer) := meta.pointer(if meta.generic(P) == Slice { meta.argument_types(P)[0] } else { P }) {
         if not is_copied {
             meta.fail_at_value(name, f"`{name}` holds the items behind a pointer; `traverse_derive` copies them");

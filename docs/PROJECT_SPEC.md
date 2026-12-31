@@ -11972,3 +11972,12 @@ Requirement ids point to where the rule lives now.
   `struct` written in place of a type, R-213, and `is` as a value are P6's; a named result, R-319, is P7's; `limit
   calls`, R-067, is P9's. `patterns_of_a_later_phase_report_it` and `a_pattern_after_is_is_never_checked_as_a_value`
   expect the new phases. Rejected: marks that repeat what the checker says, which would hold its mistakes.
+- 2026-12-31, how `nya format` gives a literal its one form, R-102, decided by the agent, under the principles of R-004:
+  a step before the layout moves the type of a `let` or a `const` before its `.{` and writes `x = x` as `x`, and reads
+  the file again. A type stands before `.{` where a suffix binds to all of it: a name, a path, a call, an array of any
+  of these, a tuple, a type in parentheses, `(?T)[2]`, and a `struct { ... }` written in place, `struct { ... }[5]`.
+  `?T` and `*T` stay, since the `.{` would bind to the `T` alone, as does a declaration with a comment between the two.
+  `x = x` stays in a pattern, where it matches the constant `x`, R-212, and in an argument or an operand of a form that
+  may be one, where the file has a constant `x`. An interface keeps its types, since `nya bind` states each. The library
+  and the examples are written in the new form. Rejected: a pass over the formatted text, whose lists would have been
+  broken for the longer spelling.

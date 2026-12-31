@@ -320,7 +320,7 @@ pub const Recent := struct {
     handled_by: String = "";
 };
 
-const QUEUE: live.Kind = .{
+const QUEUE := live.Kind.{
     name = "event queue",
     numbers = .{ .{ name = "waiting" }, .{ name = "sent" }, .{ name = "delivered" }, .{ name = "refused" } },
 };
@@ -400,7 +400,7 @@ pub const start := fn(site: meta.Location = meta.caller()) -> Result(void, error
         return;
     }
     rows_build(events)!;
-    let mut arriving: Arriving = .{ rooms = .{} };
+    let mut arriving := Arriving.{ rooms = .{} };
     defer(.error) rooms_close(&mut arriving);
     for name in ROOM_NAMES {
         let memory := arena.Arena.create(.{ name = *name, capacity_bytes = PAYLOAD_BYTES_MAX })!;
@@ -426,7 +426,7 @@ pub const start := fn(site: meta.Location = meta.caller()) -> Result(void, error
     log.debug("events are heard", .{ handlers = events.rows.items.count });
 };
 
-const ROOM_NAMES: String[DELIVERIES_MAX + 1] = .{ "events 0", "events 1", "events 2", "events 3", "events 4" };
+const ROOM_NAMES := String[DELIVERIES_MAX + 1].{ "events 0", "events 1", "events 2", "events 3", "events 4" };
 
 /// What a room has room for at the least, so that a frame of ordinary size grows nothing while the queue's lock is held.
 const EVENTS_RESERVED_MIN: u64 = 256;
@@ -564,7 +564,7 @@ requires (not is_frame_point(kind) or options.when is .arrival)
 /// One that is gone already is no error, so a handler that removes itself and its owner that does so too agree.
 pub const handler_remove := fn(handler: HandlerId) {
     let events := &mut context.events;
-    let both: Slice(*mut HandlerRow)[2] = .{ events.rows.items, events.added.items };
+    let both := Slice(*mut HandlerRow)[2].{ events.rows.items, events.added.items };
     for rows in both {
         for row in rows {
             if row.id == handler {
@@ -689,8 +689,8 @@ const value_copy := fn(T: type, value: meta.Any, memory: *mut arena.Arena) -> Re
     // Chunks as strictly aligned as any type is.
     let chunks := memory.push_uninitialized(u64x8, (information.size + 63) / 64)!;
     let target := meta.cast(*mut u8, chunks.start);
-    let target_run: Slice(*mut u8) = .{ start = target, count = information.size };
-    let source_run: Slice(*u8) = .{ start = source, count = information.size };
+    let target_run := Slice(*mut u8).{ start = target, count = information.size };
+    let source_run := Slice(*u8).{ start = source, count = information.size };
     storage.copy(target_run, source_run);
     return .{ pointer = .some(target), type_info = .some(information) };
 };
@@ -733,7 +733,7 @@ pub const deliver := fn() {
         log.error("a delivery inside so many others is refused", .{ chain = events.chain.view() });
         return;
     }
-    let mut taken: Taken = .{};
+    let mut taken := Taken.{};
     queue.arriving.locked(
         fn[mut taken](arriving) {
             // They stand in their room, unmoved, while others arrive in the next free one. Taking turns keeps the texts of

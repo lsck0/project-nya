@@ -43,7 +43,7 @@ pub const BlobId.parse := fn(source: String) -> Result(BlobId, BlobIdError) {
     if digits.count != 2 * ID_BYTES {
         return .error(.malformed);
     }
-    let mut id: BlobId = .{ bytes = .{} };
+    let mut id := BlobId.{ bytes = .{} };
     for index in 0 .. ID_BYTES {
         let high := digit_value(digits[2 * index]).or_error(.malformed)!;
         let low := digit_value(digits[2 * index + 1]).or_error(.malformed)!;

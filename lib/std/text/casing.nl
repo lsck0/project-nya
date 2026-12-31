@@ -194,7 +194,7 @@ const converted := fn(
     let bytes := value.bytes();
     let mut buffer := text.Buffer.create(memory, site);
     buffer.reserve(bytes.count, site)!;
-    let mut before: Before = .{};
+    let mut before := Before.{};
     // Everything before `written` is in the buffer. What does not change is copied in runs.
     let mut written: u64 = 0;
     let mut at: u64 = 0;

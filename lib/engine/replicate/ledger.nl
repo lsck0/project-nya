@@ -68,7 +68,7 @@ const Head.write := fn(head: *Head, out: *mut wire.Writer) {
 };
 
 const Head.read := fn(reader: *mut wire.Reader) -> Head {
-    let mut head: Head = .{ chain = .{} };
+    let mut head := Head.{ chain = .{} };
     let chain := reader.take(HASH_BYTES);
     for index in 0 .. chain.count {
         head.chain[index] = chain[index];
@@ -83,7 +83,7 @@ const ENTRIES: u64 = 0;
 const BYTES: u64 = 1;
 const NOT_KEPT: u64 = 2;
 
-const LEDGER: live.Kind = .{
+const LEDGER := live.Kind.{
     name = "replicate ledger",
     numbers = .{ .{ name = "entries" }, .{ name = "kept", unit = .bytes }, .{ name = "entries not kept" } },
 };
@@ -125,7 +125,7 @@ pub const Ledger.close := fn(ledger: *mut Ledger($Input), site: meta.Location = 
 /// The host writes every arrival, departure and command itself; a game adds its digests.
 pub const Ledger.push := fn(ledger: *mut Ledger($Input), entry: Entry(Input)) {
     let mut bytes := meta.unwritten(u8[ENTRY_BYTES_MAX]);
-    let mut out: wire.Writer = .{ bytes = bytes[..] };
+    let mut out := wire.Writer.{ bytes = bytes[..] };
     if plain.plain_write(&mut out, &entry) is .error(_) {
         // A player's input was finite when it was read, so this is the host's own, and nothing a player can bring
         // about.
@@ -138,7 +138,7 @@ pub const Ledger.push := fn(ledger: *mut Ledger($Input), entry: Entry(Input)) {
     };
     chain_push(&mut ledger.head, entry.tick, written);
     context.live.set(ledger.object, ENTRIES, ledger.head.entries);
-    let mut into: wire.Writer = .{ bytes = ledger.records[ledger.used .. ledger.records.count] };
+    let mut into := wire.Writer.{ bytes = ledger.records[ledger.used .. ledger.records.count] };
     into.block(written);
     if into.is_full {
         ledger.not_kept();
@@ -159,7 +159,7 @@ const Ledger.not_kept := fn(ledger: *mut Ledger($Input)) {
 
 const chain_push := fn(head: *mut Head, tick: u64, record: Slice(*u8)) {
     let mut bytes := meta.unwritten(u8[HASH_BYTES + ENTRY_BYTES_MAX]);
-    let mut out: wire.Writer = .{ bytes = bytes[..] };
+    let mut out := wire.Writer.{ bytes = bytes[..] };
     out.append(head.chain[..]);
     out.append(record);
     head.chain = hash.blake2b(HASH_BYTES, bytes[0 .. out.count]).bytes;
@@ -183,7 +183,7 @@ pub const Walk.next := fn(walk: *mut Walk($Input)) -> ?Entry(Input) {
     if walk.reader.rest_count() == 0 {
         return .none;
     }
-    let mut record: wire.Reader = .{ bytes = walk.reader.block(ENTRY_BYTES_MAX) };
+    let mut record := wire.Reader.{ bytes = walk.reader.block(ENTRY_BYTES_MAX) };
     let entry := plain.plain_read(Entry(Input), &mut record, context.temporary).value()?;
     return if record.finish() { .some(entry) } else { .none };
 };
@@ -199,11 +199,11 @@ pub const key_load := fn(
     key: *mut signature.KeyPair,
     site: meta.Location = meta.caller(),
 ) -> Result(void, identity.Error) {
-    let mut kept: identity.KeyPair = .{};
+    let mut kept := identity.KeyPair.{};
     identity.load_or_create(path, &mut kept, site)!;
     defer kept.destroy(site);
     // Derived, so the same file never serves as two sorts of key.
-    let mut seed: secret.Scratch(signature.SEED_BYTES) = .{};
+    let mut seed := secret.Scratch(signature.SEED_BYTES).{};
     defer crypto.wipe(seed.bytes[..]);
     hash.blake2b_fill(seed.bytes[..], kept.secret.view(), KEY.bytes());
     key.set(seed.bytes[..], site);
@@ -222,17 +222,17 @@ pub const Ledger.save := fn(
     key: *signature.KeyPair,
     path: String,
 ) -> Result(void, union { file: file.Error; out_of_memory: arena.OutOfMemory; }) {
-    let mut sealing: u8[SEAL.count + HEAD_BYTES + 1] = .{};
-    let mut sealed: wire.Writer = .{ bytes = sealing[..] };
+    let mut sealing := u8[SEAL.count + HEAD_BYTES + 1].{};
+    let mut sealed := wire.Writer.{ bytes = sealing[..] };
     seal_message(&ledger.head, ledger.is_whole, &mut sealed);
     // The start of the file is small and stands here; the records are written from where they are.
-    let mut start: u8[FILE_START.count + HEAD_BYTES + 1 + signature.SIGNATURE_BYTES] = .{};
-    let mut out: wire.Writer = .{ bytes = start[..] };
+    let mut start := u8[FILE_START.count + HEAD_BYTES + 1 + signature.SIGNATURE_BYTES].{};
+    let mut out := wire.Writer.{ bytes = start[..] };
     out.append(FILE_START.bytes());
     ledger.head.write(&mut out);
     out.byte(if ledger.is_whole { 1 } else { 0 });
     out.append(key.sign(sealing[..]).bytes[..]);
-    let parts: Slice(*u8)[2] = .{ start[0 .. out.count], ledger.records[0 .. ledger.used] };
+    let parts := Slice(*u8)[2].{ start[0 .. out.count], ledger.records[0 .. ledger.used] };
     file.write_parts(path, parts[..])!;
     log.info("a ledger was sealed", .{ path, entries = ledger.head.entries, is_whole = ledger.is_whole });
 };
@@ -276,13 +276,13 @@ pub const load := fn(
     let scratch_mark := scratch.scope_begin();
     defer scratch.scope_end(scratch_mark);
     let bytes := file.read_all(path, scratch)!;
-    let mut reader: wire.Reader = .{ bytes };
+    let mut reader := wire.Reader.{ bytes };
     if not slice.equal(reader.take(FILE_START.count), FILE_START.bytes()) {
         return .error(.malformed);
     }
     let head := Head.read(&mut reader);
     let whole := reader.bounded(1) == 1;
-    let mut signed: signature.Signature = .{ bytes = .{} };
+    let mut signed := signature.Signature.{ bytes = .{} };
     let sent := reader.take(signature.SIGNATURE_BYTES);
     for index in 0 .. sent.count {
         signed.bytes[index] = sent[index];
@@ -291,10 +291,10 @@ pub const load := fn(
         return .error(.malformed);
     }
     let start := reader.position;
-    let mut reached: Head = .{ chain = hash.blake2b(HASH_BYTES, START.bytes()).bytes };
+    let mut reached := Head.{ chain = hash.blake2b(HASH_BYTES, START.bytes()).bytes };
     while reader.rest_count() > 0 limit iterations bytes.count {
         let record := reader.block(ENTRY_BYTES_MAX);
-        let mut parts: wire.Reader = .{ bytes = record };
+        let mut parts := wire.Reader.{ bytes = record };
         let .value(entry) := plain.plain_read(Entry(Input), &mut parts, context.temporary) else {
             return .error(.malformed);
         };
@@ -307,8 +307,8 @@ pub const load := fn(
     if (whole and reached != head) or (not whole and reached.entries >= head.entries) {
         return .error(.broken_chain);
     }
-    let mut sealing: u8[SEAL.count + HEAD_BYTES + 1] = .{};
-    let mut sealed: wire.Writer = .{ bytes = sealing[..] };
+    let mut sealing := u8[SEAL.count + HEAD_BYTES + 1].{};
+    let mut sealed := wire.Writer.{ bytes = sealing[..] };
     seal_message(&head, whole, &mut sealed);
     if key.verify(sealing[..], &signed) is .error(_) {
         return .error(.other_signature);
@@ -323,13 +323,13 @@ pub const load := fn(
 pub const difference := fn(left: *Ledger($Input), right: *Ledger(Input)) -> ?u64 {
     let mark := context.temporary.scope_begin();
     defer context.temporary.scope_end(mark);
-    let mut first: wire.Reader = .{ bytes = left.records[0 .. left.used] };
-    let mut second: wire.Reader = .{ bytes = right.records[0 .. right.used] };
+    let mut first := wire.Reader.{ bytes = left.records[0 .. left.used] };
+    let mut second := wire.Reader.{ bytes = right.records[0 .. right.used] };
     while first.rest_count() > 0 or second.rest_count() > 0 limit iterations left.used + right.used {
         let one := if first.rest_count() > 0 { first.block(ENTRY_BYTES_MAX) } else { .{} };
         let other := if second.rest_count() > 0 { second.block(ENTRY_BYTES_MAX) } else { .{} };
         if not slice.equal(one, other) {
-            let mut parts: wire.Reader = .{ bytes = if one.count > 0 { one } else { other } };
+            let mut parts := wire.Reader.{ bytes = if one.count > 0 { one } else { other } };
             return if let .value(entry) := plain.plain_read(Entry(Input), &mut parts, context.temporary) {
                 .some(entry.tick)
             } else {

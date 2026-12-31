@@ -48,7 +48,7 @@ const NUMBER_FLOATERS: u64 = 0;
 const NUMBER_DROPPED: u64 = 1;
 
 /// What `context.live` shows of it, opened by whoever holds it, `engine/shown`.
-pub const Hud.KIND: live.Kind = .{
+pub const Hud.KIND := live.Kind.{
     name = "ui hud",
     numbers = .{ .{ name = "floaters", bound = .overwrites }, .{ name = "dropped floaters" } },
 };
@@ -131,7 +131,7 @@ requires options.lifetime_seconds > 0.0 and options.rise >= 0.0 and options.spre
         case 1: { 0.0 };
         case _: { 1.0 };
     };
-    let mut kept: text.Fixed(FLOATER_BYTES_MAX) = .{};
+    let mut kept := text.Fixed(FLOATER_BYTES_MAX).{};
     kept.set(label);
     _ = hud.floaters.push(
         .{
@@ -193,7 +193,7 @@ pub const Interface.hud_floaters := fn(
         let share := math.min(floater.age_seconds / floater.lifetime_seconds, 1.0);
         let rest := 1.0 - share;
         let eased := 1.0 - rest * rest;
-        let climbed: f32x2 = .{ interface.pixels(floater.drift * eased), -interface.pixels(floater.rise * eased) };
+        let climbed := f32x2.{ interface.pixels(floater.drift * eased), -interface.pixels(floater.rise * eased) };
         // The world is not mirrored with the interface.
         let foot := interface.state.unmirrored(point + climbed);
 
@@ -207,7 +207,7 @@ pub const Interface.hud_floaters := fn(
             floater.width_line = line;
         }
         let width := floater.width;
-        let wanted: Rect = .{ x = foot.x - width * 0.5, y = foot.y - line, width, height = line };
+        let wanted := Rect.{ x = foot.x - width * 0.5, y = foot.y - line, width, height = line };
         hud.pass_note(interface.pass());
         let bounds := hud.clear_of_placed(wanted);
         hud.placed_add(bounds);
@@ -239,10 +239,10 @@ requires options.width > 0.0 and options.height > 0.0
     if interface.is_input() or (options.hides_full and share >= 1.0) or not interface.surface().contains(point) {
         return;
     }
-    let size: f32x2 = .{ interface.pixels(options.width), interface.pixels(options.height) };
+    let size := f32x2.{ interface.pixels(options.width), interface.pixels(options.height) };
     // The world is not mirrored with the interface.
     let foot := interface.state.unmirrored(point);
-    let wanted: Rect = .{ x = foot.x - size.x * 0.5, y = foot.y - size.y, width = size.x, height = size.y };
+    let wanted := Rect.{ x = foot.x - size.x * 0.5, y = foot.y - size.y, width = size.x, height = size.y };
     hud.pass_note(interface.pass());
     if hud.bars < BARS_AVOIDED_MAX {
         hud.bars += 1;
@@ -258,7 +258,7 @@ requires options.width > 0.0 and options.height > 0.0
     interface.panel_end();
 };
 
-const FLOAT: ui.Panel = .{ is_frameless = true, role = .body, align = .center, gap = 0.0 };
+const FLOAT := ui.Panel.{ is_frameless = true, role = .body, align = .center, gap = 0.0 };
 
 const role_color := fn(interface: *Interface($State, $presenter), role: Role) -> Color {
     let style := &interface.look().style;

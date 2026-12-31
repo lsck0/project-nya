@@ -60,7 +60,7 @@ const NUMBER_STEPS: u64 = 0;
 const NUMBER_SHOTS: u64 = 1;
 const NUMBER_FAILURES: u64 = 2;
 
-const WALK: live.Kind = .{
+const WALK := live.Kind.{
     name = "ui walk",
     numbers = .{ .{ name = "steps" }, .{ name = "shots" }, .{ name = "failures" } },
 };
@@ -401,7 +401,7 @@ const Walk.pointer_move := fn(walk: *mut Walk, position: f32x2) {
 };
 
 const Walk.button_send := fn(walk: *mut Walk, button: input.MouseButton, is_down: b8) {
-    let press: event.Press = .{ button, position = walk.cursors[walk.surface] };
+    let press := event.Press.{ button, position = walk.cursors[walk.surface] };
     walk.send(if is_down { .mouse_down(press) } else { .mouse_up(press) });
 };
 

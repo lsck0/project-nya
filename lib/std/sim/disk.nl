@@ -28,7 +28,7 @@ const LINKS_MAX: u64 = 40;
 /// The one device all simulated files are on.
 const DEVICE: u64 = 1;
 /// The user and the group the program runs as. As an ordinary user it can give no file to another one.
-const PROGRAM_OWNER: file.Owner = .{ user = 1000, group = 1000 };
+const PROGRAM_OWNER := file.Owner.{ user = 1000, group = 1000 };
 const PERMISSIONS_FILE: u16 = 0o644;
 const PERMISSIONS_DIRECTORY: u16 = 0o755;
 const PERMISSIONS_LINK: u16 = 0o777;
@@ -367,7 +367,7 @@ const Disk.find_from := fn(
     follows_last: b8,
     links: *mut u64,
 ) -> Result(Found, s32) {
-    let mut found: Found = .{ directory = start, name = ".", node = .some(start) };
+    let mut found := Found.{ directory = start, name = ".", node = .some(start) };
     let mut rest := path;
     while rest.count > 0 limit iterations path.count + 1 {
         let (part, after) := text.cut(rest, paths.SEPARATOR).or((rest, ""));
@@ -717,7 +717,7 @@ const Disk.open := fn(
     }
     let is_known := place < disk.handles.items.count and disk.handles[place].path == path;
     let kept := if is_known { disk.handles[place].path } else { worlds.kept(path.copy(&mut disk.world.memory)) };
-    let opened: Handle = .{ node, path = kept, options };
+    let opened := Handle.{ node, path = kept, options };
     if place < disk.handles.items.count {
         disk.handles[place] = opened;
     } else {

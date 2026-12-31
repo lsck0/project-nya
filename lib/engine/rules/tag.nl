@@ -43,7 +43,7 @@ pub const Set.written_as := fn() -> type {
 };
 
 pub const Set.written := fn(set: *Set($Tag)) -> Names(Tag) {
-    let mut names: Names(Tag) = .{};
+    let mut names := Names(Tag).{};
     for value in *set {
         if names.push(value) is .error(_) {
             meta.trap(.unreachable, "a set holds each tag once");
@@ -58,7 +58,7 @@ pub const Set.from_written := fn(names: list.Fixed($Tag, $count)) -> ?Set(Tag) {
 
 /// For every tag itself and all that stand under it.
 const under := fn(Tag: type) -> keyed.Keyed(Tag, u64[WORDS]) {
-    let mut masks: keyed.Keyed(Tag, u64[WORDS]) = .{};
+    let mut masks := keyed.Keyed(Tag, u64[WORDS]).{};
     for value in meta.values(Tag) {
         let position := keyed.position_of(*value);
         let mut above: ?Tag = .some(*value);
@@ -72,7 +72,7 @@ const under := fn(Tag: type) -> keyed.Keyed(Tag, u64[WORDS]) {
 };
 
 pub const Set.of := fn(tags: Slice(*$Tag)) -> Set(Tag) {
-    let mut set: Set(Tag) = .{};
+    let mut set := Set(Tag).{};
     for value in tags {
         set.add(*value);
     }

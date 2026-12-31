@@ -221,7 +221,7 @@ const Caller := struct {
 };
 
 const Caller.of := fn(name: String) -> Caller {
-    let mut caller: Caller = .{};
+    let mut caller := Caller.{};
     let words := text.truncate(name, CALLER_BYTES_MAX);
     memories.copy(caller.bytes[0 .. words.count], words.bytes());
     caller.count = words.count;
@@ -536,7 +536,7 @@ const REPLAYED: u64 = 2;
 const REFUSED: u64 = 3;
 const CUT: u64 = 4;
 const EVICTED: u64 = 5;
-const STORE: live.Kind = .{
+const STORE := live.Kind.{
     name = "http once store",
     numbers = .{
         .{ name = "keys" },
@@ -575,10 +575,10 @@ requires options.keys_max > 0 and options.keys_per_caller > 0 and options.body_b
         };
     }
     let shares := share.Shares.create(memory, options.keys_max, site)!;
-    let keys: Index = .{ slots = memory.push_slice(?u64, options.keys_max * 2, site)! };
-    let holders: Index = .{ slots = memory.push_slice(?u64, options.keys_max * 2, site)! };
+    let keys := Index.{ slots = memory.push_slice(?u64, options.keys_max * 2, site)! };
+    let holders := Index.{ slots = memory.push_slice(?u64, options.keys_max * 2, site)! };
     let shared := memory.push(Shared, site)!;
-    let first: Table = .{ places, shares, keys, holders, free_first = .some(0) };
+    let first := Table.{ places, shares, keys, holders, free_first = .some(0) };
     let table := thread.Mutex.create(Table, first, .{ name = "http once store" }, site)!;
     *shared = .{ options, table };
     let object := context.live.open(&STORE, options.name, site);
@@ -651,7 +651,7 @@ const Own := struct {
 
 const Table.own_find := fn(table: *Table, holder: u64, now: time.Instant) -> Own {
     let places := table.places;
-    let mut own: Own = .{ oldest = now, answered = .none };
+    let mut own := Own.{ oldest = now, answered = .none };
     let mut cursor := table.holder_find(holder);
     while let .some(index) := cursor limit iterations places.count {
         let kept := &places[index];
@@ -856,7 +856,7 @@ const Store.replay := fn(
 };
 
 const answer_of := fn(kept: *Kept, memory: *mut arena.Arena) -> Result(?Answer, arena.OutOfMemory) {
-    let location: String = .{ start = kept.location.start, count = kept.location_count };
+    let location := String.{ start = kept.location.start, count = kept.location_count };
     return .value(
         .some(
             .{

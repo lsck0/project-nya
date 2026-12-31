@@ -287,7 +287,7 @@ const unmask := fn(target: Slice(*mut u8), payload: Slice(*u8), mask: ?u8[4]) {
     };
     // The key written twice makes a word that meets eight bytes of payload at a time: each word starts at a multiple of
     // eight bytes into the payload, where the key begins again.
-    let key_twice: u8[8] = .{ key[0], key[1], key[2], key[3], key[0], key[1], key[2], key[3] };
+    let key_twice := u8[8].{ key[0], key[1], key[2], key[3], key[0], key[1], key[2], key[3] };
     let mut key_word: u64 = 0;
     memories.copy(meta.bytes_mut(&mut key_word)[0 .. 8], key_twice[..]);
     let mut done: u64 = 0;
@@ -336,7 +336,7 @@ const Protocol.data_take := fn(protocol: *mut Protocol, frame: *Frame, payload: 
 };
 
 const Protocol.control_take := fn(protocol: *mut Protocol, frame: *Frame, payload: Slice(*u8)) -> ?Event {
-    let mut storage: u8[CONTROL_BYTES_MAX] = .{};
+    let mut storage := u8[CONTROL_BYTES_MAX].{};
     let plain := storage[0 .. payload.count];
     unmask(plain, payload, frame.mask);
     if frame.opcode == .ping {
@@ -443,7 +443,7 @@ requires code.is_sendable()
 const Protocol.close_write := fn(protocol: *mut Protocol, code: CloseCode, reason: String) {
     let number := meta.enum_value(code);
     let words := text.truncate(reason, CONTROL_BYTES_MAX - 2).bytes();
-    let mut payload: u8[CONTROL_BYTES_MAX] = .{};
+    let mut payload := u8[CONTROL_BYTES_MAX].{};
     payload[0] = convert.truncate(u8, number >> 8);
     payload[1] = convert.truncate(u8, number);
     memories.copy(payload[2 .. 2 + words.count], words);
@@ -518,7 +518,7 @@ const Protocol.frame_parts_write := fn(
     let mut mask: ?u8[4] = .none;
     if is_masked {
         // Nobody may guess it, or a page's script could choose the bytes a proxy on the way sees.
-        let mut key: u8[4] = .{};
+        let mut key := u8[4].{};
         if context.entropy.fill(key[..]) is .error(_) {
             meta.trap(.assert, "the system gives no entropy to mask a frame with");
         }

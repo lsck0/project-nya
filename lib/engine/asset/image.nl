@@ -52,7 +52,7 @@ pub const TextureOptions := struct {
 };
 
 /// Each pixel a square however large it is drawn: `asset.image("hero.png", asset.PIXEL_ART)`.
-pub const PIXEL_ART: TextureOptions = .{ sampler = .{ filter = .nearest } };
+pub const PIXEL_ART := TextureOptions.{ sampler = .{ filter = .nearest } };
 
 pub const Texture := struct {
     /// `.none` in a program without a `gpu.Device`.
@@ -87,7 +87,7 @@ const Magic := struct {
     bytes: String;
 };
 
-const MAGICS: Magic[_] = .{
+const MAGICS := Magic[_].{
     .{ kind = .png, at = 0, bytes = "\x89PNG\r\n\x1A\n" },
     .{ kind = .jpeg, at = 0, bytes = "\xFF\xD8\xFF" },
     .{ kind = .gif, at = 0, bytes = "GIF8" },
@@ -266,7 +266,7 @@ const svg_size := fn(content: Slice(*u8)) -> ?u32x2 {
     let .some((tag, _)) := text.cut(behind, '>') else {
         return .none;
     };
-    let mut box: (?f32)[4] = .{};
+    let mut box := (?f32)[4].{};
     if let .some(view) := attribute(tag, "viewBox") {
         let mut count: u64 = 0;
         for part in text.split(view, ',') {
@@ -293,7 +293,7 @@ pub const Texture.check := fn(content: Slice(*u8), options: *TextureOptions) -> 
         return .error(UNKNOWN);
     };
     let size := size_read(kind, content, options)!;
-    let mut facts: Texture.Facts = .{ kind, size = if kind == .svg { .none } else { .some(size) } };
+    let mut facts := Texture.Facts.{ kind, size = if kind == .svg { .none } else { .some(size) } };
     if options.decode == .loading {
         return .value(facts);
     }
@@ -304,7 +304,7 @@ pub const Texture.check := fn(content: Slice(*u8), options: *TextureOptions) -> 
         case .value(found): { found };
         case .error(reason): { return .error(png_words(reason)); };
     };
-    let mut decoded: Decoded = .{ pixels = found.pixels, size = .{ found.width, found.height } };
+    let mut decoded := Decoded.{ pixels = found.pixels, size = .{ found.width, found.height } };
     let .value(prepared) := prepare(&mut decoded, options, true, meta.arena()) else {
         return .error("the pixels do not fit the compiler's memory");
     };
@@ -481,14 +481,14 @@ const surface_rows_copy := fn(
     let .some(first) := plain.pixels else {
         return .error(loading.malformed("the image has no pixels"));
     };
-    let size: u32x2 = .{ convert.exact(u32, plain.w), convert.exact(u32, plain.h) };
+    let size := u32x2.{ convert.exact(u32, plain.w), convert.exact(u32, plain.h) };
     if size.x > wanted.x or size.y > wanted.y {
         return .error(loading.malformed("the image is larger than its head says"));
     }
     // A surface may leave a gap after each row.
     let row_bytes := u64.(size.x) * 4;
     let pitch := convert.exact(u64, plain.pitch);
-    let source: Slice(*u8) = .{ start = meta.cast(*u8, first), count = pitch * size.y };
+    let source := Slice(*u8).{ start = meta.cast(*u8, first), count = pitch * size.y };
     let pixels := loading.staging.push_uninitialized(u8, row_bytes * size.y)!;
     for row in 0 .. u64.(size.y) {
         storage.copy(pixels[row * row_bytes .. (row + 1) * row_bytes], source[row * pitch .. row * pitch + row_bytes]);
@@ -538,7 +538,7 @@ pub const Texture.decode := fn(
 ) -> Result(Texture, asset.Failure) {
     let name := loading.path;
     if let .some(known) := facts and known.pixels.count > 0 and let .some(size) := known.size {
-        let mut prepared: Prepared = .{ pixels = known.pixels, format = known.format };
+        let mut prepared := Prepared.{ pixels = known.pixels, format = known.format };
         if let .some(kind) := block_format(known.format) and not loading.has_blocks {
             let pixels := loading.staging.push_uninitialized(u8, u64.(size.x) * size.y * 4)!;
             blocks.decode(kind, known.pixels, size.x, size.y, pixels);

@@ -103,7 +103,7 @@ pub const BoxVertex := struct {
 pub const BOX: BoxVertex[36] = box_triangles();
 
 const box_triangles := fn() -> BoxVertex[36] {
-    const CORNERS: u32[36] = .{
+    const CORNERS := u32[36].{
         0,
         2,
         3,
@@ -221,7 +221,7 @@ pub const volume_fragment := fn(
     let way := math.max(span.y - span.x, 0.0);
     let entry := start + direction * span.x;
     let step := math.max(march.step, way / march.steps);
-    let mut light: f32x3 = .{ 0, 0, 0 };
+    let mut light := f32x3.{ 0, 0, 0 };
     let mut let_through: f32 = 1.0;
     let mut along: f32 = 0.0;
     let within := jitter(point.position.xy);

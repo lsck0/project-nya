@@ -58,7 +58,7 @@ pub const Network.parse := fn(source: String) -> Result(Network, NetworkError) {
         }
         prefix_bits = written;
     }
-    let network: Network = .{ bytes = bytes_of(host), prefix_bits = bits_before + prefix_bits };
+    let network := Network.{ bytes = bytes_of(host), prefix_bits = bits_before + prefix_bits };
     if network.bytes != masked(network.bytes, network.prefix_bits) {
         return .error(.host_bits_set);
     }
@@ -120,7 +120,7 @@ pub const host_network := fn(host: net.Host) -> Network {
     return .{ bytes = masked(bytes, prefix_bits), prefix_bits };
 };
 
-const V4_MAPPED: Network = .{ bytes = v4_mapped(.{ 0, 0, 0, 0 }), prefix_bits = V4_PREFIX_BITS };
+const V4_MAPPED := Network.{ bytes = v4_mapped(.{ 0, 0, 0, 0 }), prefix_bits = V4_PREFIX_BITS };
 /// NAT64 and 6to4 carry a v4 address inside, by which they are judged.
 const NAT64: Network = range("64:ff9b::/96");
 const SIX_TO_FOUR: Network = range("2002::/16");
@@ -135,7 +135,7 @@ const range := fn(source: String) -> Network {
 
 /// What IANA's special-purpose registries reserve: this host, private and shared networks, loopback, link-local with
 /// the metadata service of every cloud, protocols, documentation, benchmarks, multicast and what is not given out yet.
-const NOT_PUBLIC: Network[30] = .{
+const NOT_PUBLIC := Network[30].{
     range("0.0.0.0/8"),
     range("10.0.0.0/8"),
     range("100.64.0.0/10"),

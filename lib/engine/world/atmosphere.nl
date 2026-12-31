@@ -169,7 +169,7 @@ const DEGREES_BELOW: u64 = 5;
 const WIND_SPEED: u64 = 6;
 const WIND_HEADING: u64 = 7;
 
-pub const Atmosphere.KIND: live.Kind = .{
+pub const Atmosphere.KIND := live.Kind.{
     name = "atmosphere",
     numbers = .{
         .{ name = "cloud cover, thousandths" },
@@ -245,7 +245,7 @@ requires is_share(intensity)
     let mut wet: f32 = 1.0;
     for _ in 0 .. FRONT_HALVINGS {
         let middle := (dry + wet) * 0.5;
-        let mut trial: Atmosphere = .{
+        let mut trial := Atmosphere.{
             front_humidity = middle,
             front_warmth = warmth,
             humidity = middle,
@@ -383,7 +383,7 @@ const Atmosphere.wind_wanted := fn(air: *Atmosphere, daylight: f32) -> f32x2 {
     }
     let cosine := math.cos(veer);
     let sine := math.sin(veer);
-    let turned: f32x2 = .{
+    let turned := f32x2.{
         air.front_wind.x * cosine - air.front_wind.y * sine,
         air.front_wind.x * sine + air.front_wind.y * cosine,
     };

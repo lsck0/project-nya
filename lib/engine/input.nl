@@ -116,7 +116,7 @@ pub const Modifiers := flags.flags(Modifier, u16);
 pub const Source := struct { device: Device; id: u32 = 0; };
 
 /// The keyboard SDL lets go of every key as when a window loses the focus, whichever keyboard pressed it.
-const KEYBOARDS_ALL: Source = .{ device = .keyboard, id = 0 };
+const KEYBOARDS_ALL := Source.{ device = .keyboard, id = 0 };
 
 /// Whose input is asked for, 1 to `PLAYERS_MAX`.
 pub const Player := distinct u8;
@@ -243,7 +243,7 @@ const State := struct {
 #context.Field.{ name = "controls" }
 pub const Controls := struct { state: ?*mut State = .none; };
 
-const CONTROLS: live.Kind = .{
+const CONTROLS := live.Kind.{
     name = "input",
     numbers = .{
         .{ name = "sources", bound = .refuses },
@@ -271,9 +271,9 @@ pub const start := fn() -> Result(void, arena.OutOfMemory) {
         return;
     }
     let memory := context.allocator;
-    let program: Record = .{ views = views_create(memory)! };
-    let game: Record = .{ views = views_create(memory)! };
-    let nothing: Record = .{ views = views_create(memory)! };
+    let program := Record.{ views = views_create(memory)! };
+    let game := Record.{ views = views_create(memory)! };
+    let nothing := Record.{ views = views_create(memory)! };
     let object := context.live.open(&CONTROLS, "input", meta.caller());
     context.live.capacity_set(object, CONTROLS_SOURCES, SOURCES_MAX);
     context.live.capacity_set(object, CONTROLS_GAMEPADS, GAMEPADS_MAX);
@@ -554,7 +554,7 @@ pub const action_is_changed := fn(wanted: ActionId) -> b8 {
 
 pub const access_set := fn(wanted: ActionId, new: Access) {
     let state := held();
-    let kept: Access = .{
+    let kept := Access.{
         mode = new.mode,
         hold_seconds = if new.hold_seconds > 0.0 { math.min(new.hold_seconds, HOLD_SECONDS_MAX) } else { 0.0 },
     };
@@ -649,7 +649,7 @@ const binding_read := fn(state: *State, view: *View, by: Player, binding: *Bindi
         };
         case .mouse(button): { reading_at(&view.mouse, meta.enum_value(button)) };
         case .button(button): {
-            let mut reading: Reading = .{};
+            let mut reading := Reading.{};
             for slot in state.program.gamepads {
                 if let .some(pad) := &slot and is_theirs(state, pad, by) {
                     reading.join(reading_at(&pad.buttons, meta.enum_value(button)));
@@ -658,7 +658,7 @@ const binding_read := fn(state: *State, view: *View, by: Player, binding: *Bindi
             reading
         };
         case .axis(bound): {
-            let mut reading: Reading = .{};
+            let mut reading := Reading.{};
             for slot in state.program.gamepads {
                 if let .some(pad) := &slot and is_theirs(state, pad, by) {
                     reading.join(axis_read(pad, bound));
@@ -667,7 +667,7 @@ const binding_read := fn(state: *State, view: *View, by: Player, binding: *Bindi
             reading
         };
         case .touch(bound): {
-            let mut reading: Reading = .{};
+            let mut reading := Reading.{};
             for touch in view.touches.view() {
                 reading.join(touch_read(touch, bound));
             }
@@ -752,7 +752,7 @@ pub const tick_begin := fn(is_game_still: b8 = true) {
                 continue;
             }
             for index in 0 .. action.DECLARED.count {
-                let mut reading: Reading = .{};
+                let mut reading := Reading.{};
                 if state.is_enabled {
                     for binding in state.bindings[index].view() {
                         reading.join(binding_read(state, view, Player.(number), binding));
@@ -1628,7 +1628,7 @@ const gamepads_roll := fn(state: *mut State) {
     }
 };
 
-const MODIFIER_KEYS: Key[8] = .{
+const MODIFIER_KEYS := Key[8].{
     .left_shift,
     .right_shift,
     .left_control,
@@ -1679,7 +1679,7 @@ const offer := fn(state: *mut State, happened: *event.Event) {
 
 const chord_of := fn(stroke: event.Key) -> Binding {
     let held_keys := stroke.modifiers;
-    let chord: Chord = .{
+    let chord := Chord.{
         key = stroke.key,
         control = .left_control in held_keys or .right_control in held_keys,
         shift = .left_shift in held_keys or .right_shift in held_keys,

@@ -137,7 +137,7 @@ pub const Interface.carry_end := fn(
     }
     // In the draw pass alone, or it would take the pointer from the target under it.
     let point := interface.state.pointer.or(.{ 0.0, 0.0 }) - carried.grip;
-    let at: Rect = .{ x = point.x, y = point.y, width = carried.width };
+    let at := Rect.{ x = point.x, y = point.y, width = carried.width };
     let words := carried.label;
     if interface.float_begin("carried", .{ align = .center }, at, site, at.y) {
         interface.label(words.view());
@@ -228,7 +228,7 @@ const Interface.is_let_go := fn(interface: *Interface($State, $presenter)) -> b8
 
 const Interface.outline_draw := fn(interface: *mut Interface($State, $presenter), bounds: Rect, color: Color) {
     let thickness := math.max(interface.pixels(MARK), 1.0);
-    let edges: Rect[4] = .{
+    let edges := Rect[4].{
         .{ x = bounds.x, y = bounds.y, width = bounds.width, height = thickness },
         .{ x = bounds.x, y = bounds.far().y - thickness, width = bounds.width, height = thickness },
         .{ x = bounds.x, y = bounds.y, width = thickness, height = bounds.height },
@@ -304,7 +304,7 @@ pub const Interface.sortable := fn(
         return .none;
     }
     let own := interface.identity();
-    let mut places: list.Fixed(Rect, ITEMS_MAX) = .{};
+    let mut places := list.Fixed(Rect, ITEMS_MAX).{};
     let mut shifted: ?Shift = .none;
     for index in 0 .. count {
         let payload := payload_of(index);
@@ -327,7 +327,7 @@ pub const Interface.sortable := fn(
         if places.push(interface.last_bounds()) is .error {
             continue;
         }
-        let position: Position = .{ list = options.list, index };
+        let position := Position.{ list = options.list, index };
         _ = interface.source_at(interface.last_bounds(), payload, .some(position));
         if let .some(found) := interface.state.focus_found and found >= first {
             if let .some(steps) := interface.move_keys() {
@@ -383,14 +383,14 @@ const Interface.sortable_move := fn(
     }
     interface.carried.is_dropped = true;
     interface.state.cue_set(.activate);
-    let to: Position = .{ list = options.list, index };
+    let to := Position.{ list = options.list, index };
     return if from == to { .none } else { .some(.{ payload = interface.carried.payload(), from, to }) };
 };
 
 /// Where the keys move an item to, `.none` past an end.
 const Carrying.shift_move := fn(carried: *Carrying, options: *Sortable, count: u64, shift: *Shift) -> ?Move {
-    let from: Position = .{ list = options.list, index = shift.index };
-    let payload: Payload = .{ kind = options.kind, value = shift.value };
+    let from := Position.{ list = options.list, index = shift.index };
+    let payload := Payload.{ kind = options.kind, value = shift.value };
     if shift.steps.y != 0 {
         let is_back := shift.steps.y < 0;
         let is_at_end := if is_back { shift.index == 0 } else { shift.index + 1 >= count };
@@ -408,7 +408,7 @@ const Carrying.shift_move := fn(carried: *Carrying, options: *Sortable, count: u
         if beside.kind != options.kind {
             continue;
         }
-        let place: Position = .{ list = beside.list, index = math.min(shift.index, beside.count) };
+        let place := Position.{ list = beside.list, index = math.min(shift.index, beside.count) };
         if has_passed {
             return .some(.{ payload, from, to = place });
         }
@@ -450,7 +450,7 @@ const Interface.gap_find := fn(
         }
     }
     // Half a gap before the item it lands ahead of, after the last one, or at the start of an empty list.
-    let whole: Rect = .{ x = top.origin.x, y = top.origin.y, width = top.extent.x, height = top.extent.y };
+    let whole := Rect.{ x = top.origin.x, y = top.origin.y, width = top.extent.x, height = top.extent.y };
     let beside := after.or(before.or(whole));
     let half := top.gap * 0.5;
     let edge := if after is .some(_) {
@@ -577,12 +577,12 @@ pub const Interface.drop_zone := fn(
     site: meta.Location = meta.caller(),
 ) -> Dropped {
     let key := core.id_named(interface.identity(), id);
-    let mut panel: ui.Panel = .{ width = ui.grow(), align = .center };
+    let mut panel := ui.Panel.{ width = ui.grow(), align = .center };
     if drops.is_over and drops.lit == key {
         panel.fill = .some(interface.look().style.track);
     }
     let mut result: Dropped = .nothing;
-    let mut bounds: Rect = .{};
+    let mut bounds := Rect.{};
     if interface.panel_begin(id, panel, site) {
         interface.label(label, interface.look().style.text_dim);
         if interface.button(browse) {

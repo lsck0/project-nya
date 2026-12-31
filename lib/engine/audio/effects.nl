@@ -113,7 +113,7 @@ const SHARE_MAX: f32 = 16.0;
 /// The same with every number in the range the units work with. `Audio.effects_set` does it on the game's thread, for
 /// the mixer works with what it is given.
 pub const Effects.bounded := fn(chosen: *Effects) -> Effects {
-    let plain: Effects = .{};
+    let plain := Effects.{};
     let mut bounded := *chosen;
     let pass := &mut bounded.pass;
     number_bound(&mut pass.lowpass_hz, 0.0 ..= HZ_MAX, plain.pass.lowpass_hz);
@@ -228,8 +228,8 @@ const COMBS: u64 = 4;
 const ALLPASSES: u64 = 2;
 
 /// Freeverb's delays, in frames at 44.1 kHz. They share no factor, since shared ones stack echoes into a metallic ring.
-const COMB_FRAMES: f32[COMBS] = .{ 1116, 1188, 1277, 1356 };
-const ALLPASS_FRAMES: f32[ALLPASSES] = .{ 556, 441 };
+const COMB_FRAMES := f32[COMBS].{ 1116, 1188, 1277, 1356 };
+const ALLPASS_FRAMES := f32[ALLPASSES].{ 556, 441 };
 const LINES_RATE_HZ: f32 = 44100.0;
 
 /// How much longer the right side's delays are, prime as well, so the two never fall in step.
@@ -501,7 +501,7 @@ requires samples.count <= BLOCK_FRAMES * CHANNELS_MAX
 // THE CHAIN
 
 const BANDS: u64 = 3;
-const BAND_SHAPES: Shape[BANDS] = .{ .low_shelf, .bell, .high_shelf };
+const BAND_SHAPES := Shape[BANDS].{ .low_shelf, .bell, .high_shelf };
 
 const HIGHPASS_OPEN_HZ: f32 = 10.0;
 
@@ -765,7 +765,7 @@ const Chain.echo_render := fn(
 
 /// What a row gives the left and the right line. One channel feeds both.
 const sides_of := fn(row: Slice(*f32)) -> f32[SIDES] {
-    let mut sides: f32[SIDES] = .{};
+    let mut sides := f32[SIDES].{};
     for channel in 0 .. row.count {
         sides[channel % SIDES] += row[channel];
     }
@@ -797,9 +797,9 @@ const Chain.reflect := fn(
     }
     let frames := run.count / channels;
     let share := ease / convert.round_nearest(f32, frames);
-    let mut gain_steps: f32[TAPS] = .{};
-    let mut delay_steps: f32[TAPS] = .{};
-    let mut pans: f32x2[TAPS] = .{};
+    let mut gain_steps := f32[TAPS].{};
+    let mut delay_steps := f32[TAPS].{};
+    let mut pans := f32x2[TAPS].{};
     for index in 0 .. TAPS {
         let goal := &wanted.taps[index];
         let tap := &mut chain.taps[index];
@@ -823,7 +823,7 @@ const Chain.reflect := fn(
             sum += *value;
         }
         line.buffer[line.cursor] = sum / convert.round_nearest(f32, channels);
-        let mut echoed: f32x2 = .{ 0.0, 0.0 };
+        let mut echoed := f32x2.{ 0.0, 0.0 };
         for index in 0 .. TAPS {
             let tap := &mut chain.taps[index];
             tap.gain += gain_steps[index];
@@ -883,7 +883,7 @@ const Chain.reverberate := fn(
         state.wet += wet_step;
         state.dry += dry_step;
         let input := sides_of(row);
-        let mut rung: f32[SIDES] = .{};
+        let mut rung := f32[SIDES].{};
         for side in 0 .. SIDES {
             // Combs side by side make the tail, allpasses one after the other make it dense.
             for comb in lines.combs[side][..] {

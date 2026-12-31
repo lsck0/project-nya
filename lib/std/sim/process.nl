@@ -233,7 +233,7 @@ const process_start := fn(
         },
     );
 
-    let seen: environment.Environment = .{
+    let seen := environment.Environment.{
         program = name,
         arguments = arguments[1..],
         variables,
@@ -258,7 +258,7 @@ const process_start := fn(
     };
     simulated.children[id - PROCESS_ID - 1].exit_code = exit_code;
 
-    let mut process: processes.Process = .{ program = name, id, is_group = options.is_group };
+    let mut process := processes.Process.{ program = name, id, is_group = options.is_group };
     if is_captured {
         let memory := options.memory.or(context.allocator);
         let .value(room) := memory.push_uninitialized(processes.Capture, 1) else {

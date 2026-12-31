@@ -46,7 +46,7 @@ const MEMORY_BYTES_MAX: u64 = 16777216;
 /// For what the callers of `execute` wait on, more than a program can have threads.
 const WAITS_BYTES_MAX: u64 = 4194304;
 
-const WRITER: live.Kind = .{
+const WRITER := live.Kind.{
     name = "database writer",
     numbers = .{
         .{ name = "writes" },
@@ -348,7 +348,7 @@ pub const Writer.execute := fn(
     site: meta.Location = meta.caller(),
 ) -> Result(connections.Changed, WriteError) {
     let state := writer.state;
-    let mut request: Request = .{ query, site };
+    let mut request := Request.{ query, site };
     state.guard.acquire();
     if state.is_stopping {
         state.guard.release();

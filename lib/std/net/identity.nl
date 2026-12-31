@@ -30,7 +30,7 @@ pub const ALLOWED_MAX: u64 = 64;
 pub const KEY_DIGITS: u64 = exchange.KEY_BYTES * 2;
 
 /// What a peer that names no identity sends in its place.
-pub const NOBODY: PublicKey = .{ bytes = .{} };
+pub const NOBODY := PublicKey.{ bytes = .{} };
 
 /// The bits of a key's last byte that count; X25519 ignores the highest.
 const LAST_BITS: u8 = 0x7F;
@@ -61,7 +61,7 @@ pub const load_or_create := fn(
     }
     pair.draw(site)!;
     defer(.error) pair.destroy(site);
-    let mut digits: secret.Scratch(KEY_DIGITS) = .{};
+    let mut digits := secret.Scratch(KEY_DIGITS).{};
     defer crypto.wipe(digits.bytes[..]);
     digits_write(pair.secret.view().bytes, digits.bytes[..]);
     file.write(path, digits.bytes[..], .{ is_private = true })!;
@@ -77,13 +77,13 @@ const load := fn(path: String, pair: *mut KeyPair, site: meta.Location) -> Resul
         case .error(.failed(reason)): { return .error(.failed(reason)); };
     };
     defer opened.close();
-    let mut stored: secret.Scratch(FILE_BYTES) = .{};
+    let mut stored := secret.Scratch(FILE_BYTES).{};
     defer crypto.wipe(stored.bytes[..]);
     let mut stored_count := opened.read(stored.bytes[..])!;
     while stored_count > 0 and text.is_space(stored.bytes[stored_count - 1]) limit iterations FILE_BYTES {
         stored_count -= 1;
     }
-    let mut held: secret.Scratch(exchange.KEY_BYTES) = .{};
+    let mut held := secret.Scratch(exchange.KEY_BYTES).{};
     defer crypto.wipe(held.bytes[..]);
     if not digits_read(stored.bytes[0 .. stored_count], held.bytes[..]) {
         log.warn("the key file holds no key and is replaced", .{ path });
@@ -102,8 +102,8 @@ const load := fn(path: String, pair: *mut KeyPair, site: meta.Location) -> Resul
 /// The key a store's account stands for, where the store's own network already proves who a peer is and no secret of
 /// ours is needed: `store` names it, `steam`.
 pub const account_key := fn(store: String, account: u64) -> PublicKey {
-    let mut named: u8[128] = .{};
-    let mut writer: wire.Writer = .{ bytes = named[..] };
+    let mut named := u8[128].{};
+    let mut writer := wire.Writer.{ bytes = named[..] };
     writer.text("nya account 1");
     writer.text(store);
     writer.fixed(account);

@@ -158,7 +158,7 @@ pub const register_begin := fn(
         };
     }
     let challenge := challenge_seal(accounts, REGISTER_LABEL, memory)!;
-    let mut handle_bytes: u8[account.HANDLE_BYTES] = .{};
+    let mut handle_bytes := u8[account.HANDLE_BYTES].{};
     secrets.entropy_fill(handle_bytes[..])!;
     let handle := encoding.base64url_encode(handle_bytes[..], memory)!;
     // The challenge stands in it and is good once, so a draft cannot be kept and used with another.
@@ -235,7 +235,7 @@ pub const register := fn(
 };
 
 /// It counts as a second factor too, since the authenticator had to check its holder.
-const PASSKEY_PROOF: sessions.How = .{ proof = .passkey, has_second_factor = true };
+const PASSKEY_PROOF := sessions.How.{ proof = .passkey, has_second_factor = true };
 
 pub const sign_in_begin := fn(accounts: *Accounts, memory: *mut arena.Arena) -> Result(Begun, error.Error) {
     if accounts.shared.options.party is .none {
@@ -364,7 +364,7 @@ const challenge_seal := fn(
     label: String,
     memory: *mut arena.Arena,
 ) -> Result(String, error.Error) {
-    let mut nonce: u8[NONCE_BYTES] = .{};
+    let mut nonce := u8[NONCE_BYTES].{};
     secrets.entropy_fill(nonce[..])!;
     let seal_secrets := &accounts.shared.options.secrets;
     return seal.token_seal(seal_secrets, label, nonce[..], passkey.CHALLENGE_LIFE, context.clock.now(), memory)!;
