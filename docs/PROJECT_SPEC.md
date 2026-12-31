@@ -1847,9 +1847,10 @@ Five rules keep agent-written code honest, `AGENTS.md` pointing to them, each ch
   phase adds tests to the file freely. The designer may review them at any time. A change to a hashed gate test fails CI
   unless it carries a dated decision: in the change, and in each of its commits that has not landed, a listed test
   rehashed, tagged with another phase or listed no longer needs a dated Decisions entry the change adds, or a line it
-  adds to one, naming it, and a hash standing for a test its phase does not list fails. A gate test is committed open:
-  the commit holds the phase's gate tests and the public API they call, each body returning the reported error `not
-  supported yet: P<n>`, so they compile and fake nothing; a body that cannot fail calls
+  adds to one, naming it, and a hash standing for a test its phase does not list fails. A test that moves to another
+  file with its name, its phase, its hash and its mark is the same test and needs no entry. A gate test is committed
+  open: the commit holds the phase's gate tests and the public API they call, each body returning the reported error
+  `not supported yet: P<n>`, so they compile and fake nothing; a body that cannot fail calls
   `harness::not_supported("P<n>")`, the one allowed panic: it panics with the payload `NotSupported("P<n>")`, which the
   crash funnel's hook prints as `not supported yet: P<n>` and turns into exit 2 with no crash report, and which fails an
   in-process test as any panic does, never ending the test binary; and `cargo xtask ci` fails such a call once its phase
@@ -12527,3 +12528,9 @@ Requirement ids point to where the rule lives now.
   Their tests stay where they were, so `cargo xtask structure` asks for the file that holds them,
   `tests/backend/codegen_llvm.rs` and `tests/cli/executable.rs`. Rejected: a file of each name in `tests/backend/` that
   holds no test.
+- 2026-12-31, a listed test that moves to another file needs no entry, decided by the agent, under the first honesty
+  rule: what a gate test asks is its body, its phase and its mark, and `cargo xtask hash --check` compares all three at
+  its new path. A row of the change stands for one test of the parent, so of two alike one cannot go unseen. It reverses
+  what the entry on the parent of a change said, that a moved test's id is a removal, under which the split of
+  `tests/frontend/check.rs` asked for an entry naming more than 300 tests, which nobody reads. Rejected: a rename
+  followed by the hash alone, since a test's name is what its reader is told it holds.

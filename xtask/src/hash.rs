@@ -5,7 +5,7 @@
 //! 1. `frozen_check` compares the frozen hashes in `benches/budgets.toml` with the tests of the working tree.
 //! 2. `frozen_change_check` compares both files, and the golden cases that pass, with those of the parent.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::path::Path;
 
@@ -122,12 +122,14 @@ fn unlisted_hashes_push(now: &FrozenGate, failures: &mut Failures) {
 }
 
 /// A test of `parent` that `now` drops, retags, rehashes or no longer marks passed carries a dated decision naming it,
-/// and so does a golden case it no longer lists, or lists with another text.
+/// and so does a golden case it no longer lists, or lists with another text. A test that moved to another file is judged
+/// where it stands now.
 fn frozen_change_check(parent: &FrozenGate, now: &FrozenGate, decides: impl Fn(&str) -> bool) -> Failures {
     let mut failures = Failures::default();
     let listed: BTreeMap<&str, &ListedTest> = now.tests.iter().map(|test| (test.id.as_str(), test)).collect();
+    let mut moved = moved_tests_find(parent, now);
     for before in &parent.tests {
-        let after = listed.get(before.id.as_str()).copied();
+        let after = listed.get(before.id.as_str()).copied().or_else(|| moved.remove(before.id.as_str()));
         if let Some(change) = frozen_test_change(parent, now, before, after)
             && !decides(&before.function)
         {
@@ -147,6 +149,27 @@ fn frozen_change_check(parent: &FrozenGate, now: &FrozenGate, decides: impl Fn(&
         }
     }
     failures
+}
+
+/// The tests of `parent` that `now` lists under another path, by their id in `parent`: the function keeps its name and
+/// its hash, and each new row stands for one test.
+fn moved_tests_find<'now>(parent: &FrozenGate, now: &'now FrozenGate) -> BTreeMap<String, &'now ListedTest> {
+    let ids_before: BTreeSet<&str> = parent.tests.iter().map(|test| test.id.as_str()).collect();
+    let ids_now: BTreeSet<&str> = now.tests.iter().map(|test| test.id.as_str()).collect();
+    let mut arrived: Vec<&ListedTest> =
+        now.tests.iter().filter(|test| !ids_before.contains(test.id.as_str())).collect();
+    let mut moved = BTreeMap::new();
+    for before in parent.tests.iter().filter(|test| !ids_now.contains(test.id.as_str())) {
+        let Some(hash) = budgets_gate_hash(&parent.budgets, &before.phase, &before.id) else { continue };
+        let found = arrived.iter().position(|after| {
+            after.function == before.function
+                && budgets_gate_hash(&now.budgets, &after.phase, &after.id).as_ref() == Some(&hash)
+        });
+        if let Some(index) = found {
+            moved.insert(before.id.clone(), arrived.swap_remove(index));
+        }
+    }
+    moved
 }
 
 /// What happened to a frozen test of `parent` that is `after` in `now`; `None` when it stands as it was.
@@ -327,6 +350,33 @@ mod tests {
         let renamed = gate(&[("tests/a.rs::uno", "P0", "1"), ("tests/a.rs::two", "P2", "2")]);
         let dropped = "tests/a.rs::one dropped without a dated Decisions entry naming it";
         assert_eq!(frozen_lines(&renamed, &marked(&["one"]), ""), [dropped]);
+    }
+
+    /// A path is no part of what a test asks, so a move needs no decision, and what else changes with it does.
+    #[test]
+    fn frozen_check_follows_a_test_that_moved_to_another_file() {
+        let marked = |rows: &[(&str, &str, &str)]| {
+            let mut gate = gate(rows);
+            gate.tests.iter_mut().for_each(|test| test.passed = PassMark::Whole);
+            gate
+        };
+        let parent = marked(&[("tests/a.rs::one", "P0", "1"), ("tests/a.rs::two", "P0", "2")]);
+        let stays = ("tests/a.rs::two", "P0", "2");
+        assert!(frozen_lines(&marked(&[("tests/a/b.rs::one", "P0", "1"), stays]), &parent, "").is_empty());
+        let without = "without a dated Decisions entry naming it";
+        for (now, change) in [
+            (marked(&[("tests/a/b.rs::one", "P0", "9"), stays]), "dropped"),
+            (marked(&[("tests/a/b.rs::uno", "P0", "1"), stays]), "dropped"),
+            (marked(&[("tests/a/b.rs::one", "P2", "1"), stays]), "retagged P0 to P2"),
+            (gate(&[("tests/a/b.rs::one", "P0", "1"), stays]), "no longer marked as before with what passed"),
+        ] {
+            let lines = frozen_lines(&now, &parent, "two");
+            assert_eq!(lines, [format!("tests/a.rs::one {change} {without}")]);
+        }
+        // One row stands for one test: of two alike, one is gone.
+        let twice = marked(&[("tests/a.rs::one", "P0", "1"), ("tests/b.rs::one", "P0", "1")]);
+        let once = marked(&[("tests/c.rs::one", "P0", "1")]);
+        assert_eq!(frozen_lines(&once, &twice, ""), [format!("tests/b.rs::one dropped {without}")]);
     }
 
     #[test]
