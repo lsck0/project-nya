@@ -1607,9 +1607,10 @@ Ada's does, R-282, and never backtracks.
   operand beside them, and where that is untyped too the operator is open as they are, `let half: f32 = 0.5 * (if c {
   1.0 } else { 2.0 });` being an `f32`. Its default is that of its operands, `f64` where one is no whole number,
   whichever side it stands on, and a comparison takes it at once, since its own type is a `b8`. Branches with a call in
-  them are no literal, so where they do not take that type they have their default, `small - (if c { id(300) } else { 1
-  })` over a `u8` being an `s32` as `small - id(300)` is. Branches whose default is a pointer are read through it at
-  once, as an operand of that type is, R-283.
+  them are no literal and are read as that call is: one whose result only its place tells gives them their default,
+  `small - (if c { id(3) } else { 1 })` over a `u8` being an `s32` as `small - id(3)` is, and so does any other where
+  the branches do not take the type beside them. Branches whose default is a pointer are read through it at once, as an
+  operand of that type is, R-283.
 - The value of a branch is read as an argument is. Where a branch has a type, the open values of the others take it as
   they would a parameter's, and a `.name` that this type does not have makes it `?T`, R-120. Branches that are the value
   of a branch count as those of one join do, so where a `.name` is among them they wait with their typed values and pass

@@ -151,11 +151,7 @@ impl BodyChecker<'_> {
         if nodes.len() < 2 || nodes.iter().any(|&part| self.view.kind(part) == NodeKind::Named) {
             return Argument::Value(self.tuple_check(node, None));
         }
-        let mut parts: Scratch<OpenPart> = Scratch::new();
-        for part in nodes {
-            let node = FoldRef::syntax(part);
-            parts.push(self.part_read(node));
-        }
+        let parts: Scratch<OpenPart> = nodes.into_iter().map(|part| self.part_read(part.into())).collect();
         if parts.iter().any(|part| self.is_part_in_error(*part)) {
             return Argument::Value(self.error_expression());
         }
@@ -237,8 +233,8 @@ impl BodyChecker<'_> {
 
     /// `true`, `false` or `.name` without a payload.
     fn is_plain_word(&self, node: FoldRef) -> bool {
-        let node = self.node_named(node);
-        node.is_some_and(|node| matches!(self.view.kind(node), NodeKind::Boolean | NodeKind::EnumLiteral))
+        self.node_named(node)
+            .is_some_and(|node| matches!(self.view.kind(node), NodeKind::Boolean | NodeKind::EnumLiteral))
     }
 
     /// The first `.name` without a payload that a branch gives, of branches in the branches too, and that `is_sought`.
@@ -377,10 +373,13 @@ impl BodyChecker<'_> {
 
     /// Whether an open value has a call or a typed value in it, and is no untyped literal through and through.
     pub(super) fn holds_call(&self, part: OpenPart) -> bool {
-        let Argument::Group(group) = part.argument else {
-            return matches!(part.argument, Argument::Value(_) | Argument::Use(_) | Argument::Asked(_));
-        };
-        self.group_parts(group).any(|part| self.holds_call(part))
+        self.holds(part, |held| matches!(held, Argument::Value(_) | Argument::Use(_) | Argument::Asked(_)))
+    }
+
+    /// Whether an open value, or one of the values in it, `is_sought`.
+    pub(super) fn holds(&self, part: OpenPart, is_sought: fn(Argument) -> bool) -> bool {
+        let Argument::Group(group) = part.argument else { return is_sought(part.argument) };
+        self.group_parts(group).any(|part| self.holds(part, is_sought))
     }
 
     /// The type of untyped values of which one is wanted: `f64` for whole numbers beside one that is not, else the first

@@ -1078,7 +1078,8 @@ const mk := fn(a: u64) -> u64 { return a; };
 const id := fn(a: $T) -> T { return a; };
 const f := fn(c: b8, w: u8, k: u64) {
     let a := w - ({ mk(3) }); let a_known: s32 = a; let b := w - (if c { id(300) } else { 1 }); let b_known: s32 = b;
-    let d := k - ({ mk(3) }); let d_known: u64 = d; let e := w + (if c { id(3) } else { 1 }); let e_known: u8 = e;
+    let d := k - ({ mk(3) }); let d_known: u64 = d;
+    let g := w - ({ id(3) }); let g_known: *s32 = &g; let e := w + (if c { id(3) } else { 1 }); let e_known: *s32 = &e;
 };
 "#;
 

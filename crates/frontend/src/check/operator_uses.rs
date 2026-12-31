@@ -298,8 +298,9 @@ impl BodyChecker<'_> {
             return self.operand_close(reached);
         }
         let part = OpenPart { node: node.into(), argument: self.argument_read(node.into()) };
-        // A pointer is read as an operand's own is, R-283.
+        // A pointer is read as an operand's own is, R-283, and a call that only its place tells has its default, R-278.
         if let Argument::Group(group) = part.argument
+            && !self.holds(part, |held| matches!(held, Argument::Asked(_)))
             && !self.open_default(part).is_some_and(|default| default.is_pointer(self.db))
         {
             return Operand::Group { node: node.into(), group };
