@@ -18,7 +18,7 @@ use super::names::{
 };
 use super::operators::attached_named;
 use super::scope_parameters::{ImportLiteral, holds_arguments, is_parameter_of_scope, item_value, scope_line_uses};
-use super::signatures::{names_function_type, string_value};
+use super::signatures::{is_value_literal, names_function_type, string_value};
 use super::tags::declaration_tags;
 use super::uses::Scratch;
 use super::{
@@ -623,9 +623,10 @@ pub(crate) fn is_signature_of_scalars(db: Db<'_>, declaration: Declaration) -> b
         view.kind(written) == NodeKind::Identifier && Scalar::from_name(view.token_text(written)).is_some()
     };
     if let Some(written) = view.slot(node, 1) {
-        // A constant that names another one alone reads its signature, which may stand in a scope that arguments give.
-        let names_another = || view.slot(node, 2).is_some_and(|value| queries::path_root(view.tree, value).is_some());
-        return is_scalar(written) && !(queries::program_gives_arguments(db) && names_another());
+        // The signature reads the value too, as an untyped number, and what that names may stand in a scope that
+        // arguments give.
+        let names_none = || view.slot(node, 2).is_none_or(|value| is_value_literal(view.kind(value)));
+        return is_scalar(written) && (!queries::program_gives_arguments(db) || names_none());
     }
     let Some(function) = view.slot(node, 2).filter(|&value| view.kind(value) == NodeKind::Function) else {
         return false;

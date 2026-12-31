@@ -396,6 +396,28 @@ pub const w: u64 = s0.read();
     scopes_check("nested_circle", &files, Known::Codes(codes)).unwrap_or_else(|error| panic!("{error}"));
 }
 
+/// A constant whose value is computed from what an import gives needs that import before its type is known to hold it,
+/// so that one is evaluated first and not within the check that needs it, however many clauses lead to the next one.
+#[test]
+fn a_value_that_an_import_gives_is_evaluated_before_what_needs_it() {
+    let files = [
+        ("main.nl", "scope main;\nconst arc := scope \"arc\";\n"),
+        (
+            "arc.nl",
+            "scope arc(n: u64 = 1) requires g();
+const g := fn() -> b8 { const bow := scope \"bow\"(.{ n = n + 1 }); return bow.v < 9000; };
+pub const v: u64 = n;
+",
+        ),
+        (
+            "bow.nl",
+            "scope bow(n: u64 = 0);\nconst arc := scope \"arc\"(.{ n = n });\npub const v: u64 = (arc.v) % 50;\n",
+        ),
+    ];
+    let files = files.map(|(name, text)| (name.to_owned(), text.to_owned()));
+    scopes_check("nested_clauses", &files, Known::Codes(&["N0050"])).unwrap_or_else(|error| panic!("{error}"));
+}
+
 /// Programs whose scopes take arguments from each other, R-229: whatever needs whatever, the check ends without an
 /// internal error and says the same on every count of threads.
 #[test]
