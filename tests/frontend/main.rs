@@ -7,6 +7,7 @@ mod checkout;
 mod completion;
 mod constant;
 mod constant_order;
+mod control_forms;
 mod cycles;
 mod database;
 mod diagnostic;

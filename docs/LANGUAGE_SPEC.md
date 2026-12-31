@@ -1905,6 +1905,23 @@ const InputAction.display_name := fn(action: InputAction) -> String {
 };
 ```
 
+What gives a value, and what is a statement. A form gives its value in every place an expression stands, R-061:
+
+| form                                                     | its value                                                     | rule         |
+| :------------------------------------------------------- | :------------------------------------------------------------ | :----------- |
+| `{ ... }`, `[captures] { ... }`                          | its last expression without `;`                               | R-061, R-066 |
+| `block:name { ... }`                                     | its last expression, or what `break name value;` gives        | R-284        |
+| `switch`                                                 | the arm that matches                                          | R-046        |
+| `if`, `if let`, a condition with `and let`, with `else`  | the branch that runs                                          | R-275        |
+| `loop`, `while`, `for`                                   | `void`; a `loop` no `break` leaves is `noreturn`              | R-284, R-275 |
+| `asm`                                                    | its `out` operands                                            | R-241        |
+| `if` without `else`                                      | a statement                                                   | R-061        |
+| `if condition: return;` and every form with a `:`        | a statement, a guard alone                                    | R-270, R-275 |
+| `return`, `break`, `continue`                            | statements of the type `noreturn`, so a block may end in one  | R-060        |
+| `defer`                                                  | a statement, which runs at the block's exit                   | R-056        |
+| `let`, `let ... else`, `const`                           | statements, which bind names                                  | R-210, R-212 |
+| `a = b`, `a += b`                                        | statements                                                    | R-116, R-269 |
+
 - [ ] **R-050** A function is a value, `fn(parameters) -> Return { body }`, R-053, and a named function is a constant
       holding one, `[pub] const name := fn(parameters) -> Return { body };`, at file scope or in a body alike. A body
       returns only through `return`: its last expression is never its value, so every function that returns a value ends
@@ -1919,23 +1936,38 @@ const InputAction.display_name := fn(action: InputAction) -> String {
       -> s64;`, an `@c_import`, R-057, and otherwise a forward declaration, R-256. A function type may leave out its
       parameter names, `fn(Hero) -> Result(void, E)`. The return may carry a name for the clause, `-> root: u64`, R-319,
       which the body never sees.
-- [ ] **R-061** `if` and `switch` are expressions. `switch` is core and `if` a prelude template over it, R-275, under
-      the same rule: used as a value, every branch ends in an expression without `;`, and a missing `else` or case is a
-      compile error, one that names the `if` as written, R-272. Its branches give one type: a branch whose value is
-      untyped takes the type of the typed ones, `if c { size } else { 1 }` being a `u32` with `size`, and where every
-      branch is untyped the whole is, R-261. The same holds for the values a `loop` gives with `break name value;`. A
-      function still returns such a value with `return`, R-050. `else _` takes a block or another `if`, a `requires`
-      entry over its `meta.Code` operand, `requires (otherwise.kind == .block or otherwise.word == "if")`, R-268, so
-      `else if` and `else if let`, R-212, chain, `else 2` fails the build, and a chain used as a value needs its final
-      `else`. An `if` used as a value without its final `else` is an error at the last `if`, where the `else` goes.
+- [ ] **R-061** Every control form is an expression, and it gives the same value wherever an expression stands: as the
+      value of a `let`, a `const`, an assignment or a `return`, as an argument, a field, an element or an index, in
+      parentheses, as the last operand of a chain of operators, `1 + if c { a } else { b }`, as the body of an arm or
+      behind `break name`, in a compile-time run and in the program alike. The table above says which forms these are.
+      `switch` is core and `if` a prelude template over it, R-275, under the same rule: used as a value, every branch
+      ends in an expression without `;`, and a missing `else` or case is a compile error, one that names the `if` as
+      written, R-272. Its branches give one type: a branch whose value is untyped takes the type of the typed ones, `if
+      c { size } else { 1 }` being a `u32` with `size`, and where every branch is untyped the whole is, R-261. The same
+      holds for the values a labelled block gives with `break name value;`. A branch that never reaches its end, since a
+      `return`, `break`, `continue` or a call of `noreturn` ends it, gives no type, so the others decide, and where none
+      reaches its end the form is `noreturn` and fits every place, R-060. Where every branch ends in a `void` expression
+      without `;` the form is `void`, and one that gives a value beside one that gives `void` is an error at the later.
+      Where the place wants `void`, as `let v: void =` does, a branch may end without a value, and in a statement each
+      branch ends as it likes, what it gives being dropped. The value is built before the block's defers run, R-056, and
+      a form is evaluated in its turn among the operands around it, R-326. A form that ends in a block ends its
+      expression: an operator, a call or a member on the line of the last `}` is an error whose `certain` fix writes the
+      form in parentheses, `(if c { a } else { b }) + 1`. In the head of another form it stands in parentheses too,
+      R-270. A function still returns such a value with `return`, R-050. `else _` takes a block or another `if`, a
+      `requires` entry over its `meta.Code` operand, `requires (otherwise.kind == .block or otherwise.word == "if")`,
+      R-268, so `else if` and `else if let`, R-212, chain, `else 2` fails the build, and a chain used as a value needs
+      its final `else`. An `if` used as a value without its final `else` is an error at the last `if`, where the `else`
+      goes.
 - [ ] **R-060** `noreturn` is `language/core`'s `pub const noreturn := union {};`, the return type of a function that
-      never returns and the type of `return`, `break`, `continue` and a `loop` without `break`, R-401. A call to a
-      function returning any union without variants ends its path for exhaustiveness and initialization, R-212. Such a
-      union is the empty type, R-215, of size 0: a struct, tuple or array holding a `noreturn` by value, `noreturn[N]`
-      with `N > 0` included, is empty, and a payload any by-value part of which is empty needs no arm, so coverage skips
-      it, the induction of R-237; `noreturn[0]` holds one value, as `void` does, and a `Slice(*noreturn)` is always
-      empty. For coverage a pointer to an empty type is itself empty, so a payload that holds one, `(*noreturn,
-      Slice(*noreturn))`, needs no arm in a `switch` on the value; behind a pointer R-046 holds.
+      never returns and the type of `return`, `break`, `continue` and a `loop` without `break`, R-401. Those three are
+      statements and no operands: where a value goes, a block that ends in one stands for it, `if c { size } else {
+      return; }`. A call to a function returning any union without variants ends its path for exhaustiveness and
+      initialization, R-212. Such a union is the empty type, R-215, of size 0: a struct, tuple or array holding a
+      `noreturn` by value, `noreturn[N]` with `N > 0` included, is empty, and a payload any by-value part of which is
+      empty needs no arm, so coverage skips it, the induction of R-237; `noreturn[0]` holds one value, as `void` does,
+      and a `Slice(*noreturn)` is always empty. For coverage a pointer to an empty type is itself empty, so a payload
+      that holds one, `(*noreturn, Slice(*noreturn))`, needs no arm in a `switch` on the value; behind a pointer R-046
+      holds.
 - [ ] **R-064** A result of a type `Result(T, E)` or of a function marked `@must_use` is used or discarded with `_ =
       call;`, and any other result may be dropped. `_ = call;` is the one discard form: `let _ := call;` is an error,
       and its `nya fix` rewrite is a library check's, R-246, the error carrying the certain edit to `_ = call;` that
@@ -3627,18 +3659,25 @@ let ready := (count > 0 and open) or forced;
       return is the checker's error with the same fix, where no name follows on its line. Used as a value it has no fix,
       since braces give none either. Inside a form only a reserved leading word, `switch`, `loop`, `if`, `for`, `while`,
       `unroll` or `tail`, opens a nested form; any other name is a word of the outer form, so `else if` nests and `while
-      ... limit iterations 8 {` has `iterations` as a word. `in` ends an operand inside a form and is a word there;
-      elsewhere it is the operator `(_ in _)`, so a membership test in a `for` operand takes parentheses, `for x in (a
-      in b) {`. `let` starts an operand in a form and in a value, for `if let`, `while let` and `let ... else`, and
-      `requires` may follow a binding's value. A use's skeleton writes `{_}` for a block and `_` for any other operand.
-      A block also matches a declared `_`, so `} else { ... }` uses `(if _ {_} else _)`; a declared `{_}` matches only a
-      block. The longest declared skeleton that fits wins. A hole parses as an expression that admits pattern forms,
-      read as a pattern once resolved; a trailing hole, as `else _`, parses as the loosest expression, so parsing needs
-      no declaration; a declared group tighter than that is checked after the fold, an error asking for parentheses. No
-      pattern starts with `_ {`, a `let ... else` value ends in `}` only inside parentheses, and a `[` after a space
-      opens a capture list, never an index, R-066. Operator declarations stand at top level and never come from a macro,
-      and the table is built from their heads, so a body edit leaves importers parsed and the language server keeps a
-      file's last good table.
+      ... limit iterations 8 {` has `iterations` as a word. A nested form ends the outer one, as in `else if`. In the
+      head of another, where the outer block follows, it stands in parentheses, `if (if a { b } else { c }) { ... }`,
+      since its last block would read as the outer one's: in the condition of an `if` or `while`, in what a `for` walks,
+      in the value of an `if let`, and behind an operator there, in a scrutinee and in a guard. Without them it is an
+      error at the form whose `certain` fix writes them. A `switch`, an `if` or a `loop` that is the whole scrutinee, or
+      a whole condition of a guard, needs none, R-046. Outside a head the reserved forms and blocks stand behind an
+      operator as they stand alone, R-061, and a form that a program declares stands there in parentheses, a name behind
+      an operator being an operand. `in` ends an operand inside a form and is a word there; elsewhere it is the operator
+      `(_ in _)`, so a membership test in a `for` operand takes parentheses, `for x in (a in b) {`. `let` starts an
+      operand in a form and in a value, for `if let`, `while let` and `let ... else`, and `requires` may follow a
+      binding's value. A use's skeleton writes `{_}` for a block and `_` for any other operand. A block also matches a
+      declared `_`, so `} else { ... }` uses `(if _ {_} else _)`; a declared `{_}` matches only a block. The longest
+      declared skeleton that fits wins. A hole parses as an expression that admits pattern forms, read as a pattern once
+      resolved; a trailing hole, as `else _`, parses as the loosest expression, so parsing needs no declaration; a
+      declared group tighter than that is checked after the fold, an error asking for parentheses. No pattern starts
+      with `_ {`, a `let ... else` value ends in `}` only inside parentheses, and a `[` after a space opens a capture
+      list, never an index, R-066. Operator declarations stand at top level and never come from a macro, and the table
+      is built from their heads, so a body edit leaves importers parsed and the language server keeps a file's last good
+      table.
 
 ### Binding and fixity
 

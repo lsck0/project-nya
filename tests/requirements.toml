@@ -466,12 +466,17 @@ tests = [
     { test = "tests/frontend/check.rs::r060_a_call_returning_noreturn_ends_its_path_for_initialization", phase = "P5", passed = true },
     { test = "tests/frontend/check.rs::r060_the_empty_type_and_every_type_holding_it_by_value_have_size_zero", phase = "P6" },
     { test = "tests/frontend/check.rs::r060_a_payload_holding_noreturn_by_value_needs_no_arm_and_noreturn_array_of_zero_does", phase = "P6" },
+    { test = "tests/backend/lower/control_forms.rs::r060_a_form_takes_the_type_of_the_branches_that_end", phase = "P6", passed = true },
 ]
 
 [R-061]
 tests = [
     { test = "tests/frontend/check.rs::r061_if_and_switch_used_as_values_end_every_branch_in_an_expression_without_semicolon", phase = "P6", passed = true },
     { test = "tests/frontend/check.rs::r061_else_takes_a_block_or_another_if_and_a_chain_used_as_a_value_needs_its_final_else", phase = "P6", passed = true },
+    { test = "tests/frontend/control_forms.rs::r061_both_parsers_and_the_formatter_take_a_form_in_every_place", phase = "P6", passed = true },
+    { test = "tests/frontend/control_forms.rs::r061_a_form_ends_the_operators_it_stands_behind", phase = "P6", passed = true },
+    { test = "tests/backend/lower/control_forms.rs::r061_a_form_gives_its_value_in_every_place_of_an_expression", phase = "P6", passed = true },
+    { test = "tests/backend/lower/control_forms.rs::r061_a_block_builds_its_value_before_its_defers_run", phase = "P6", passed = true },
 ]
 
 [R-063]
@@ -1598,6 +1603,7 @@ tests = [
     { test = "tests/frontend/precedence.rs::r270_forms_open_at_a_leading_word_and_a_block_fills_a_declared_hole", phase = "P2" },
     { test = "tests/frontend/precedence.rs::r270_override_syntax_redefines_a_prelude_form_and_forms_parse_without_types", phase = "P2" },
     { test = "tests/frontend/precedence.rs::r270_two_imported_patterns_of_one_shape_conflict_at_the_import", phase = "P2" },
+    { test = "tests/frontend/control_forms.rs::r270_a_form_that_only_parentheses_make_clear_is_one_error_that_writes_them", phase = "P1b", passed = true },
 ]
 
 [R-271]
@@ -1915,6 +1921,7 @@ tests = [{ test = "tests/backend/lower.rs::r325_emitted_modules_carry_no_attribu
 tests = [
     { test = "tests/backend/lower.rs::r326_core_evaluation_order_golden", phase = "P1a", passed = true },
     { test = "tests/backend/lower.rs::r326_evaluation_order_golden", phase = "P3", passed = true },
+    { test = "tests/backend/lower/control_forms.rs::r326_a_form_runs_in_its_turn_among_the_operands_beside_it", phase = "P3", passed = true },
 ]
 
 [R-327]

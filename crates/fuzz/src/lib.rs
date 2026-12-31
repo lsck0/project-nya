@@ -3,6 +3,7 @@
 //! `tests/oracle/`, the oracles outside the checker and the checkout's `std/`.
 
 pub mod checkout;
+pub mod control_forms;
 #[cfg(feature = "backend")]
 pub mod differential;
 pub mod evaluate;

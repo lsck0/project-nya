@@ -3666,6 +3666,10 @@ impl<'source> Parser<'source> {
             if expression.place.standalone != Standalone::None && self.standalone_expression_starts(0, expression.place)
             {
                 self.standalone_expression_push(&expression);
+                // A statement that ends in a block ends there, R-027, and what follows is another.
+                if !expression.place.statement && self.kind_before() == TokenKind::BraceClose {
+                    self.operator_after_block_report(context);
+                }
                 break;
             }
             expression.place.standalone = Standalone::None;
@@ -3737,6 +3741,9 @@ impl<'source> Parser<'source> {
         }
         if !self.operand_starts(0, expression.place) && !self.mut_operand_starts(expression.children_start) {
             if !is_first {
+                if self.is_form_operand(expression.context) {
+                    return self.form_operand_push(expression.context);
+                }
                 self.missing_operand_report("an operand");
             }
             return false;
@@ -3759,6 +3766,81 @@ impl<'source> Parser<'source> {
         }
         self.stack.push(operand);
         !ends_chain
+    }
+
+    /// Whether a control form or a block with a value stands here behind an operator, R-061. A form a program declares
+    /// stands there in parentheses, since a name behind an operator is an operand.
+    #[cold]
+    fn is_form_operand(&self, context: Context) -> bool {
+        let kind = self.kind_here();
+        let is_whole_value = context.standalone == Standalone::All;
+        if matches!(kind, TokenKind::BraceOpen | TokenKind::BracketOpen | TokenKind::Block | TokenKind::Asm)
+            || kind == TokenKind::With
+        {
+            return is_whole_value;
+        }
+        let opens_form = matches!(kind, TokenKind::If | TokenKind::For | TokenKind::While | TokenKind::Unroll)
+            || matches!(kind, TokenKind::Tail | TokenKind::Switch | TokenKind::Loop);
+        opens_form && !context.takes_type() && (is_whole_value || context.in_ends || !context.whole_patterns)
+    }
+
+    /// Pushes the form behind an operator, the last operand of its chain where the chain is a whole value. Where a block
+    /// follows the chain, as behind a condition, the form stands in parentheses, R-270. Whether an operator may follow.
+    #[cold]
+    fn form_operand_push(&mut self, context: Context) -> bool {
+        if context.standalone != Standalone::All {
+            let form = self.head_form_read();
+            self.stack.push(form);
+            return true;
+        }
+        let form = self.operand_read(Context { statement: false, assigns: Assigns::Never, ..context });
+        self.stack.push(form);
+        self.operator_after_block_report(context);
+        false
+    }
+
+    /// A form in the head of another, reported, since its block would read as the one that follows the head, R-270.
+    #[cold]
+    fn head_form_read(&mut self) -> u32 {
+        let reported = self.tree.diagnostics.len();
+        let form = self.operand_read(FORM);
+        let is_whole = self.tree.diagnostics.len() == reported;
+        self.parentheses_report(form, "a form in the head of another stands in parentheses", is_whole);
+        form
+    }
+
+    /// Reports `form`, which reads as one operand only in the parentheses that the fix writes.
+    #[cold]
+    fn parentheses_report(&mut self, form: u32, message: &str, is_certain: bool) {
+        if !self.is_report_due() {
+            return;
+        }
+        let range = self.tree.byte_range(NodeIndex(form));
+        let at = |offset: u32| Span::new(self.file, offset, offset);
+        let applicability = if is_certain { Applicability::Certain } else { Applicability::Suggested };
+        let diagnostic = Diagnostic::error(Code::UnexpectedToken, message)
+            .with_primary(Span::new(self.file, range.start, range.end), "ends in a block")
+            .with_help("write it in parentheses")
+            .with_edit(applicability, at(range.start), "(")
+            .with_edit(applicability, at(range.end), ")");
+        self.tree.diagnostics.push(diagnostic);
+    }
+
+    /// Reports an operator, a call or a member on the line of the `}` that ends the operand pushed last, the last of its
+    /// chain, R-061.
+    #[cold]
+    fn operator_after_block_report(&mut self, context: Context) {
+        let Some(&form) = self.stack.last() else { return };
+        if self.line_breaks_before(0) {
+            return;
+        }
+        let is_infix = self.infix_operator_starts(context);
+        let is_postfix = !self.is_spaced_left(0) && self.is_spaced_right(0) && self.is_operator(0);
+        if !self.tree.ends_in_block(NodeIndex(form)) || !(is_infix || is_postfix || self.suffix_starts()) {
+            return;
+        }
+        let is_certain = !is_infix || self.operand_starts(1, OPERAND);
+        self.parentheses_report(form, "a form that ends in a block is no left operand", is_certain);
     }
 
     /// Whether the operand just read is the name of a `name @ pattern`. An `@` that touches the word behind it is a mark's
@@ -5247,7 +5329,7 @@ impl<'source> Parser<'source> {
         if !self.token_take_if(TokenKind::ColonEqual) {
             self.expected_report("`:=`");
         }
-        let value = self.expression_read(BINDING);
+        let value = if self.is_form_operand(BINDING) { self.head_form_read() } else { self.expression_read(BINDING) };
         if value == 0 {
             self.missing_operand_report("a value");
         }
@@ -5477,14 +5559,34 @@ impl<'source> Parser<'source> {
             }
             TokenKind::If | TokenKind::For | TokenKind::While | TokenKind::Unroll | TokenKind::Tail if after_word => {
                 let context = Context { statement: form.statement, ..FORM };
-                Some(FormPart { node: self.operand_read(context), element: FormElement::NestedForm })
+                Some(self.nested_form_read(context, FormElement::NestedForm))
             }
-            TokenKind::Switch | TokenKind::Loop if after_word => {
-                Some(FormPart { node: self.operand_read(FORM), element: FormElement::Block })
-            }
+            TokenKind::Switch | TokenKind::Loop if after_word => Some(self.nested_form_read(FORM, FormElement::Block)),
             _ if after_word && self.operand_starts(0, FORM) => Some(self.form_operand_read(form)),
             _ => None,
         }
+    }
+
+    /// A form behind a word, which ends the outer one behind `else`, `else if`, or as a last operand. Where the outer
+    /// form goes on behind its block, it stood in the head and needs parentheses, R-270.
+    #[inline(never)]
+    fn nested_form_read(&mut self, context: Context, element: FormElement) -> FormPart {
+        let follows_else = self.kind_before() == TokenKind::Else;
+        let reported = self.tree.diagnostics.len();
+        let node = self.operand_read(context);
+        let follows = [TokenKind::BraceOpen, TokenKind::BracketOpen, TokenKind::Limit, TokenKind::Colon];
+        let goes_on = follows.contains(&self.kind_here()) || self.infix_operator_starts(FORM);
+        let is_whole = self.tree.diagnostics.len() == reported;
+        if follows_else
+            || !goes_on
+            || !is_whole
+            || self.line_breaks_before(0)
+            || !self.tree.ends_in_block(NodeIndex(node))
+        {
+            return FormPart { node, element };
+        }
+        self.parentheses_report(node, "a form in the head of another stands in parentheses", true);
+        FormPart { node, element: FormElement::Operand }
     }
 
     /// Whether a statement that leaves stands here, where a form's word would: a jump, or behind a form that lacks its

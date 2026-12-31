@@ -148,9 +148,9 @@ module.exports = grammar({
     [$._form_after_second_word_closed, $._form_after_second_word_open],
     [$.type_requirement, $._shape_chain, $.postfix_expression],
     [$.type_requirement, $._shape_chain],
-    [$.type_requirement, $._value_chain, $._shape_chain, $.postfix_expression],
-    [$.type_requirement, $._value_chain, $._shape_chain],
-    [$.type_requirement, $._value_chain],
+    [$.type_requirement, $._type_chain, $._shape_chain, $.postfix_expression],
+    [$.type_requirement, $._type_chain, $._shape_chain],
+    [$.type_requirement, $._type_chain],
     [$._shape_chain_after_operand, $.postfix_expression],
     [$._operator_chain_after_operand, $._value_chain_after_operand, $._form_chain_after_operand, $._tested_chain_after_operand],
     [$._operator_chain_after_operator, $._value_chain_after_operator, $._form_chain_after_operator, $._tested_chain_after_operator],
@@ -802,6 +802,15 @@ module.exports = grammar({
         alias($._value_chain, $.operator_chain),
         alias($._user_form_closed, $.form),
         alias($._user_form_open, $.form),
+        $._control_form,
+        $.quote_expression,
+        $.function_literal,
+        $.marked_block,
+      ),
+
+    /** What gives a value by its blocks, which stands behind an operator as it stands alone, R-061. */
+    _control_form: ($) =>
+      choice(
         alias($._reserved_form_closed, $.form),
         alias($._reserved_form_open, $.form),
         $.switch_expression,
@@ -810,15 +819,12 @@ module.exports = grammar({
         $.block,
         $.capture_block,
         $.asm_expression,
-        $.quote_expression,
-        $.function_literal,
-        $.marked_block,
       ),
 
     _type: ($) =>
       choice(
         $._operand,
-        alias($._value_chain, $.operator_chain),
+        alias($._type_chain, $.operator_chain),
         alias($._function_operand, $.function_literal),
       ),
 
@@ -832,6 +838,12 @@ module.exports = grammar({
     ...chainRules("operator_chain", ($) => $._operand, ["and", "or", "is", "in"]),
     ...chainRules(
       "_value_chain",
+      ($) => $._operand,
+      ["and", "or", "is", "in"],
+      ($) => choice(alias($._function_operand, $.function_literal), $._control_form),
+    ),
+    ...chainRules(
+      "_type_chain",
       ($) => $._operand,
       ["and", "or", "is", "in"],
       ($) => alias($._function_operand, $.function_literal),
@@ -874,7 +886,7 @@ module.exports = grammar({
       "_alternatives_chain",
       ($) => choice($._operand, $.type_requirement),
       ALTERNATIVES_WORDS,
-      ($) => alias($._function_operand, $.function_literal),
+      ($) => choice(alias($._function_operand, $.function_literal), $._control_form),
     ),
 
     /**

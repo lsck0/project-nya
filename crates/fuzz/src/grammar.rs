@@ -528,9 +528,9 @@ impl GrammarTree {
                     starts = true;
                     false
                 }
-                // `mut` stands before what is written, no literal, R-219, and no `T: Interface`, R-240.
+                // `mut` stands before what is written, neither a literal, R-219, nor a form, and no `T: Interface`, R-240.
                 Rule::Class(Class::Named) if follows_mut => true,
-                Rule::Class(Class::Function) if in_form || follows_mut => true,
+                _ if (in_form || follows_mut) && WHOLE_KINDS.contains(&self.name(child)) => true,
                 _ => std::mem::replace(&mut operand_before, true),
             };
             if refused {
@@ -929,12 +929,32 @@ impl GrammarTree {
         misses_digit.then(|| format!("the `.` at {} misses its digit, R-262", self.ends[index]))
     }
 
+    /// Whether one of a form's `children` is a form behind another word than `else` that a block or an operator follows
+    /// on its line, so that it stood in the head, R-270. The grammar reads a next statement or a word there.
+    fn holds_form_in_head(&self, children: &[usize], source: &[u8]) -> bool {
+        children.iter().enumerate().any(|(position, &form)| {
+            let follows_else = position > 0 && self.text(children[position - 1], source) == b"else";
+            let is_form = matches!(self.name(form), "form" | "switch_expression" | "loop_expression");
+            if !is_form || follows_else || !self.text(form, source).ends_with(b"}") {
+                return false;
+            }
+            let behind = source.get(self.ends[form] as usize..).unwrap_or_default();
+            let blanks = behind.iter().take_while(|&&byte| byte != b'\n' && is_blank(byte)).count();
+            let next = &behind[blanks..];
+            let name_length = next.iter().take_while(|byte| byte.is_ascii_alphanumeric() || **byte == b'_').count();
+            next.starts_with(b"{") || next.starts_with(b"[") || matches!(&next[..name_length], b"and" | b"or" | b"is")
+        })
+    }
+
     /// Why the form at `index` is none: a name is a word only before a spaced operand, R-270, so neither `a'c'` nor
     /// `a - {` opens one, and a `limit` clause bounds what stands before it, which `in`, `else` and `with` still lack.
     fn form_refusal(&self, index: usize, source: &[u8]) -> Option<String> {
         let children: Vec<usize> = self.children(index).collect();
         if children.first().is_some_and(|&first| self.name(first) == "limit_clause") {
             return Some(format!("no operand before the limit clause of the form at {}, R-270", self.starts[index]));
+        }
+        if self.holds_form_in_head(&children, source) {
+            return Some(format!("a form stands in the head of the one at {} without parentheses", self.starts[index]));
         }
         children.windows(2).enumerate().find_map(|(position, pair)| {
             let [word, next] = *pair else { return None };

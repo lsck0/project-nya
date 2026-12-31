@@ -1018,12 +1018,10 @@ Designer's order of 2026-12-26:
   to PROJECT_SPEC's File system structure, its import rule beside R-403 and R-021, and a Decisions entry; it also
   settles what stays the engine's, since the spec says whatever wraps SDL is the engine's, P12 and P13, and `std/gpu`
   and the GPU device row of the library table (R-406) are the first overlap to decide.
-- [ ] Everything is properly an expression and treated well: `if`, `switch`, blocks, `loop` and the other control forms
-  give a value where a value is wanted, in any place an expression may stand (a `let`, an argument, a `return`, the body
-  of a guard behind its `:`), and the checker, the lowering, the interpreter, the formatter and the language server
-  treat each the same way. First an audit of what is a statement today and what is an expression, with each form that
-  is not one listed with its place in LANGUAGE_SPEC; then the spec's rule, a requirement with tests for each form, the
-  type of a form whose branches end differently (`noreturn`, `void`, a value), and a Decisions entry.
+- An operand of the type `noreturn` where the overload is chosen by it, R-060: `a[exit(1)]`, an index whose every branch
+  leaves, is `N0012`, no overload of the subscript takes `noreturn`, and `s64.(if c { return 1; } else { return 2; })`
+  is `N0018`, twelve conversions fit. The empty type fits every parameter, so a call is not ambiguous for it: what never
+  runs needs no choice.
 
 Raw findings and reviews that are not repeated here, since this file is public. Each open item they lead to stands in
 this file:

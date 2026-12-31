@@ -342,7 +342,7 @@ paths = ["crates/backend/src/codegen_llvm.rs", "crates/backend/src/codegen_llvm/
 lines = 5000
 paths = ["crates/backend/src/codegen_spirv.rs", "crates/backend/src/codegen_spirv/**"]
 [component.linking]             # Line budgets: linking, targets, C import, packaging, runners
-lines = 5356
+lines = 5107
 paths = ["crates/backend/src/link.rs", "crates/backend/src/package.rs", "crates/backend/src/asm.rs",
          "crates/backend/src/c_import.rs", "crates/cli/src/runner.rs"]
 [component.bind]                # Line budgets: nya bind
@@ -368,7 +368,7 @@ paths = ["crates/lsp/src/**", "crates/frontend/src/completion.rs", "crates/front
 lines = 1500
 paths = ["crates/documentation/src/**"]
 [component.generator]           # Line budgets: generator, fuzzer, reducer, brute-force oracles
-lines = 12351
+lines = 12600
 paths = ["crates/fuzz/src/**"]
 [component.neovim]              # Line budgets: Neovim plugin, R-402
 lines = 1000
@@ -937,6 +937,7 @@ rename_candidate_rate = 0.0
 
 [gate.P1b.tests]
 "tests/frontend/syntax.rs::r257_a_brace_or_a_semicolon_beside_an_operator_is_space" = "4ac0e08b0063ccda158954070863c663"
+"tests/frontend/control_forms.rs::r270_a_form_that_only_parentheses_make_clear_is_one_error_that_writes_them" = "41f573bc6c1267db5acbe8df3d824a8f"
 "tests/frontend/interpret/values.rs::r270_a_word_behind_a_limit_goes_on_with_a_form_in_a_compile_time_run" = "0e424b7a20aaa8eb3bd81a71d862a74f"
 "tests/backend/lower/control.rs::r270_a_word_behind_a_limit_goes_on_with_a_form_at_run_time" = "52632f19a68740ccf01c9f50731219a2"
 "tests/frontend/syntax.rs::r270_a_right_statement_has_no_error_whatever_stands_before_it_on_its_line" = "560818884cfa766f959707750d27339e"
@@ -1289,6 +1290,7 @@ rename_candidate_rate = 0.0
 "tests/backend/lower/number_operators.rs::r116_a_negated_minimum_traps_at_its_operator_in_every_signed_type" = "c1a546e8b339164326d51e111d071a5a"
 "tests/backend/lower/number_operators.rs::r045_every_integer_operator_over_lanes_is_the_scalar_one_of_each_lane" = "3f5f44b0868396d62ee8574c49be0de4"
 "tests/backend/target.rs::r330_layouts_and_constants_are_clangs_on_pointers_of_4_and_of_8_bytes" = "fd2fd8300134bb2c5404a1a16779fb1b"
+"tests/backend/lower/control_forms.rs::r326_a_form_runs_in_its_turn_among_the_operands_beside_it" = "cf9cd94e139c795702ac458772119c9a"
 "tests/frontend/check.rs::r033_distinct_of_a_struct_keeps_every_default" = "26e95f5eff6b7cde55b056af9a0a8f1d"
 "tests/frontend/resolve.rs::r185_float_types_attach_their_constants" = "c56089c1847aca6a583e175fcafa5aba"
 "tests/frontend/diagnostic.rs::r141_unimported_implicit_from_a_float_gets_its_import" = "1d9aeb27e529f7eda3fffaed6c0e572e"
@@ -1873,6 +1875,11 @@ rename_candidate_rate = 0.0
 "tests/backend/hot.rs::r016_inline_marked_function_edit_under_watch_regenerates_its_inliners" = "1d5313ff3dfe5ebccbab17b423423525"
 
 [gate.P6.tests]
+"tests/frontend/control_forms.rs::r061_both_parsers_and_the_formatter_take_a_form_in_every_place" = "8207e1cd6a42800811dbf424c74822c5"
+"tests/frontend/control_forms.rs::r061_a_form_ends_the_operators_it_stands_behind" = "8445057bea6917e5d9c004799698fe87"
+"tests/backend/lower/control_forms.rs::r061_a_form_gives_its_value_in_every_place_of_an_expression" = "591b0b0131711928ab0fcf07528bb483"
+"tests/backend/lower/control_forms.rs::r061_a_block_builds_its_value_before_its_defers_run" = "d66c4f42f45f1534116e6f8e6a8c8b5a"
+"tests/backend/lower/control_forms.rs::r060_a_form_takes_the_type_of_the_branches_that_end" = "ca5be68cf432baa7e63c90e0a6726773"
 "tests/cli/commands.rs::r107_text_cut_splits_at_the_first_separator" = "41e54c6d540cc76813304826ef7842ac"
 "tests/frontend/check.rs::r108_char_attaches_hash" = "41341b323c1cfc4edaa1b6344e9b8a68"
 "tests/frontend/check.rs::r110_string_attaches_hash" = "a7d609de0d6202409ac6ec7505d4fc8e"

@@ -363,3 +363,46 @@ const b := .return;
     (identifier)
     (implicit_member
       (identifier))))
+
+================================================================================
+a control form as the last operand
+================================================================================
+
+scope t;
+const a := 1 + if b { c } else { d };
+const e := not switch b { case _: c; };
+const f := b - { c };
+
+--------------------------------------------------------------------------------
+
+(source_file
+  (scope_line
+    (identifier))
+  (const_declaration
+    (identifier)
+    (operator_chain
+      (number)
+      (operator)
+      (form
+        (identifier)
+        (block
+          (identifier))
+        (word)
+        (block
+          (identifier)))))
+  (const_declaration
+    (identifier)
+    (operator_chain
+      (word_operator)
+      (switch_expression
+        (identifier)
+        (case_arm
+          (identifier)
+          (identifier)))))
+  (const_declaration
+    (identifier)
+    (operator_chain
+      (identifier)
+      (operator)
+      (block
+        (identifier)))))

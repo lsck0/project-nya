@@ -323,6 +323,7 @@ crates/
   fuzz/
     src/checkout.rs         the checkout's lib/std/ and lib/language/ for tests, benches and fuzz targets: a
                             platform's copy, and the files a program reaches
+    src/control_forms.rs    every control form in every place of an expression, with what each program gives, R-061
     src/generate.rs         the seeded choice-sequence generator of valid P1a core programs, replayed from its choices
     src/generate_body.rs    checked bodies written row by row, and seeded programs of them beside their model, R-080
     src/generate_ir.rs      hello's nya IR and a seeded generator of valid IR, behind the `backend` feature
@@ -421,6 +422,7 @@ tests/
   backend/ir/stream.rs      the bytes the IR hash reads, decoded back into their one function, and the dump's text
   backend/lower/characters.rs  characters and strings, natively and as compile time evaluates them, R-100, R-107
   backend/lower/constants.rs  constants in read-only data and what they point into, natively, R-070, R-113
+  backend/lower/control_forms.rs  every control form in every place, what a build and a compile-time run give, R-061
   backend/lower/defer.rs    every way out of a block with a `defer`, natively, R-056
   backend/lower/enums.rs    generated enums beside their C twins, R-037
   backend/lower/indexing.rs  arrays, slices and ranges through language/core, and the `bounds` trap, R-277
@@ -432,6 +434,7 @@ tests/
   backend/lower/values.rs   `meta.zero`, `meta.default`, `.{}` and `meta.bytes`, natively, R-117, R-331
   frontend/check/argument_judging.rs  programs by how their arguments are judged, each in two orders, R-186, R-279
   frontend/check/open_values.rs  tuples and branches whose type their place says, evaluated, R-061, R-261
+  frontend/control_forms.rs  every control form in every place, as both parsers and the formatter read it, R-061
   frontend/check/allocations.rs  the allocator calls one more of an item adds to a check, R-378
   frontend/check/constants.rs  constants whose value a body gives, R-070
   frontend/check/indexing.rs  arrays, slices and ranges, and the errors of each
@@ -12449,3 +12452,27 @@ Requirement ids point to where the rule lives now.
   of before, every row is what it was; with the 40 new declarations under plain names, five rows rise by 5 to 30 and
   four fall by 5 to 100. So no item makes a call more, and the cause is that of the entry on seven rows of this date,
   how often salsa's tables double. Rejected: the same as there.
+- 2026-12-31, every control form is an expression in every place, by the designer's order of 2026-12-26, "Everything is
+  properly an expression and treated well: `if`, `switch`, blocks, `loop` and the other control forms give a value where
+  a value is wanted, in any place an expression may stand". How, decided by the agent, under R-061, R-257 and R-270. The
+  audit ran 12 forms in 38 places through a compile-time run, a `debug` and a `release` build and `nya format`: the
+  values, the order of operands, the defers and the labels were right everywhere, and what was missing was the parser's,
+  a form behind an operator, `1 + if c { a } else { b }`. It stands there now as the last operand of its chain. Going on
+  behind its last `}` takes parentheses, and so does a form in the head of another, since a reader could not tell whose
+  block the next one is; each is an error whose fix writes them. A whole scrutinee and a whole condition of a guard stay
+  as decided on 2026-12-30. The table of forms and places is `crates/fuzz/src/control_forms.rs`, which the tests of both
+  parsers, the formatter, the compile-time run and both builds read. In `tests/fuzz/grammar.rs`, `xs.map(fn(p) p + if a
+  { b });` moves from the programs both parsers refuse to those they accept, and `if switch a { case _: { b }; } { c }`
+  the other way: it parsed, but no form `(if _)` made it a program. Rejected: a chain that goes on behind a block, `if c
+  { a } else { b } + 1`, which as a statement would read otherwise than as a value; reading a form in a head up to where
+  it still fits, a guess the reader would have to repeat.
+- 2026-12-31, `return`, `break` and `continue` stay statements, whose type is `noreturn`, and `defer` and an assignment
+  stay statements without a value, decided by the agent, under R-056, R-060, R-116 and R-269. Where a value goes, `{
+  return x; }` stands for one that leaves, which every executor already takes, so nothing is out of reach, and an exit
+  always begins a statement, where a reader looks for it. Branches that end differently: one that never reaches its end
+  gives no type, `void` stands only beside `void`, and a value beside `void` is an error, as the checker already had it.
+  Rejected: `a or return`, a second way to write a guard, which has one short form, R-275.
+- 2026-12-31, `component.generator` raised from 12,351 to 12,600 lines and `component.linking` lowered from 7,011 to
+  6,762, the total unchanged, decided by the agent as COMPILER_SPEC, Line budgets, allows. The table of control forms
+  and places brings the generator to 12,552 lines. Rejected: the table twice, in the tests of the parsers and of the
+  backend.
