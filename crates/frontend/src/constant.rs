@@ -10,11 +10,14 @@
 use crate::database::Instance;
 use crate::interpret::{Object, Pointer, Value};
 
-/// The address of an allocation without bytes, which nothing reads: not null, and aligned for every type.
-pub const EMPTY_ADDRESS: u64 = 1 << 32;
-const POINTER_BYTES: usize = 8;
 /// The alignment nothing asks more of, a page.
 const ALIGN_LOG_MAX: u32 = 12;
+
+/// The address, in a pointer of `pointer_bytes`, of an allocation without bytes, which nothing reads: not null, and
+/// aligned for every type.
+pub const fn empty_address(pointer_bytes: u32) -> u64 {
+    1 << (4 * pointer_bytes)
+}
 
 /// What a relocation adds its addend to.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -27,7 +30,7 @@ pub enum DataTarget {
     Function(u32),
 }
 
-/// An address in a block: the eight zero bytes at `offset` that hold it, and the `addend` from its target's start. A
+/// An address in a block: the zero bytes at `offset` that hold it, as many as the target's pointers take, and the `addend` from its target's start. A
 /// pointer may lie outside its storage, R-327, so the addend may lead before its target or past it.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub struct DataRelocation {
@@ -160,8 +163,9 @@ impl<'value> DataWriter<'value> {
         let placement = self.placements[pointer.object as usize];
         let Some(target) = placement.target else {
             let slot = bytes_start + offset as usize;
-            let address = EMPTY_ADDRESS.wrapping_add(pointer.target);
-            self.data.bytes[slot..slot + POINTER_BYTES].copy_from_slice(&address.to_le_bytes());
+            let address = empty_address(pointer.bytes).wrapping_add(pointer.target);
+            let size = pointer.bytes as usize;
+            self.data.bytes[slot..slot + size].copy_from_slice(&address.to_le_bytes()[..size]);
             return;
         };
         // The offset wraps as an address does, so one before the storage is negative.
@@ -278,7 +282,7 @@ pub fn bytes_align(byte_count: usize) -> u32 {
 
 fn object_align(object: &Object) -> u32 {
     let divides = bytes_align(object.bytes.len());
-    if object.pointers.is_empty() { divides } else { divides.max(POINTER_BYTES as u32) }
+    object.pointers.first().map_or(divides, |pointer| divides.max(pointer.bytes))
 }
 
 /// A place in a constant's data, which the evaluation's budget of bytes keeps far below 4 GiB, R-080.
@@ -297,7 +301,7 @@ mod tests {
     }
 
     fn pointer(offset: u64, object: u32, target: u64) -> Pointer {
-        Pointer { offset, target, object }
+        Pointer { offset, target, object, bytes: 8 }
     }
 
     fn data_of(objects: Vec<Object>) -> ConstantData {
@@ -346,7 +350,7 @@ mod tests {
     fn a_pointer_to_an_allocation_without_bytes_is_not_null() {
         let data = data_of(vec![pointing(8, &[pointer(0, 1, 0)]), pointing(0, &[])]);
         assert_eq!(data.blocks.len(), 1);
-        assert_eq!(data.bytes, EMPTY_ADDRESS.to_le_bytes());
+        assert_eq!(data.bytes, empty_address(8).to_le_bytes());
         assert!(data.relocations.is_empty());
     }
 }

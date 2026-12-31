@@ -1301,36 +1301,37 @@ its symbol, its result type and the C symbol it may have. An instruction's type 
 `u128`, `s8` to `s128`, `f16`, `f32`, `f64`, `ptr` or a vector of one but `ptr`, or an index into `layouts` for an
 aggregate, never a `TypeId`. A layout also says what C alone reads beside its bytes, R-303: whether it is a C union, and
 the alignment a field was given by itself. An array is a layout of one field repeated to its size. A function C calls,
-R-058, carries the C symbol it is called by. `f16` is only moved and converted, R-199: no arithmetic and no compare
-takes it. A row over vectors traps when any lane does, before any lane's result is used. A compare's predicate is part
-of the opcode, and a conversion's source type, signedness included, is its operand's machine class, since two operand
-words leave no room for either. nya IR's hash, the R-017 key, never reads an id value: a `call`'s `InstanceId` hashes as
-its stable symbol plus canonical arguments and a layout as its canonical type key, the keys of Interned ids and arenas,
-so one function's IR hashes equal in every process. Interned ids are first come, first served, so a hash over them would
-miss the disk cache across processes and could let two different IRs hash equal and serve wrong code. A test builds one
-program in two processes at different thread counts and asserts equal IR hashes per function, from P3. An instruction is
-16 bytes; variadic operands live in `extra`, never an enum with heap payloads or a box per instruction. Measured
-2026-12-22 at 1M instructions: struct-of-arrays holds 17% less at the same speed on passes reading every field; a
-32-byte Rust enum with a `Vec` per call costs 1.9 times the memory and 12 times the cycles to scan opcodes; a box per
-instruction 3 times the memory and 2 times the build (design repo: `experiments/bench-data/REPORT.md` 5). Every layout
-is resolved, every conversion explicit, every `defer` expanded into cleanup edges, every overload and operator resolved
-to one `InstanceId`, every default argument inlined at its call. It is the one input of LLVM and SPIR-V, and its hash is
-the R-017 cache key. The interpreter does not read it, and the cost is one more place that expands cleanup edges, which
-the differential tests cover. `crates/frontend/src/interpret.rs` compiles and runs the bytecode; its target is about a
-hundredth of debug executable speed, a target measured at P3 by `benches/compile_time_execution`, and the step and
-memory budgets are the real guard. The speed question is settled at P3 on real work, not at P11:
-`benches/compile_time_execution` runs a compile time corpus taken from nyangine, its books read by a reader the bench
-writes, since `std/serde` is P8's, its SoA tables, its tag sets and one shader, with a budget per item. Memory stays
-bytes plus masks, never a value per element, which is what made Zig's arrays slow. A function tiers up to ORC `-O0`,
-R-345, once its interpreted steps pass about 1 ms of work, twice the measured break-even; `-O1` for compile time code
-waits for a measured need. Measured 2026-12-22 on four kernels and `fib(15)`: the bytecode runs at 3 to 5 ns per
-operation, 8 to 23 times slower than ORC `-O0`; ORC `-O0` costs 0.25 to 0.45 ms of setup per function, so it wins after
-100k to 160k interpreted operations; `-O1` costs 6 times that setup for 2 to 6 times the speed (design repo:
-`experiments/bench-pipeline/REPORT.md` 2). Measured again 2026-12-22 on a register bytecode with heap frames, over a
-Collatz kernel of 1.15 G steps (design repo: `experiments/mini-d/`): the interpreter took 2.32 s, 497 M steps/s, and 244
-to 309 M steps/s on generated programs; tier-up at 1 000, 100 000 or 1 000 000 steps took 0.25 s, 9.3 times faster, its
-compile 1.27 ms, 1.11 ms of it LLVM; native `-O0` 0.18 s and `-O2` 0.04 s. A salsa lookup of the callee's bytecode per
-call cost 16% of interpreter time, so the interpreter caches each callee's bytecode per instance.
+R-058, carries the C symbol it is called by. A function holds the size of a `ptr`, its target's, R-012, which the
+verifier holds equal across a module and which the hash and the dump say where it is not 8. `f16` is only moved and
+converted, R-199: no arithmetic and no compare takes it. A row over vectors traps when any lane does, before any lane's
+result is used. A compare's predicate is part of the opcode, and a conversion's source type, signedness included, is its
+operand's machine class, since two operand words leave no room for either. nya IR's hash, the R-017 key, never reads an
+id value: a `call`'s `InstanceId` hashes as its stable symbol plus canonical arguments and a layout as its canonical
+type key, the keys of Interned ids and arenas, so one function's IR hashes equal in every process. Interned ids are
+first come, first served, so a hash over them would miss the disk cache across processes and could let two different IRs
+hash equal and serve wrong code. A test builds one program in two processes at different thread counts and asserts equal
+IR hashes per function, from P3. An instruction is 16 bytes; variadic operands live in `extra`, never an enum with heap
+payloads or a box per instruction. Measured 2026-12-22 at 1M instructions: struct-of-arrays holds 17% less at the same
+speed on passes reading every field; a 32-byte Rust enum with a `Vec` per call costs 1.9 times the memory and 12 times
+the cycles to scan opcodes; a box per instruction 3 times the memory and 2 times the build (design repo:
+`experiments/bench-data/REPORT.md` 5). Every layout is resolved, every conversion explicit, every `defer` expanded into
+cleanup edges, every overload and operator resolved to one `InstanceId`, every default argument inlined at its call. It
+is the one input of LLVM and SPIR-V, and its hash is the R-017 cache key. The interpreter does not read it, and the cost
+is one more place that expands cleanup edges, which the differential tests cover. `crates/frontend/src/interpret.rs`
+compiles and runs the bytecode; its target is about a hundredth of debug executable speed, a target measured at P3 by
+`benches/compile_time_execution`, and the step and memory budgets are the real guard. The speed question is settled at
+P3 on real work, not at P11: `benches/compile_time_execution` runs a compile time corpus taken from nyangine, its books
+read by a reader the bench writes, since `std/serde` is P8's, its SoA tables, its tag sets and one shader, with a budget
+per item. Memory stays bytes plus masks, never a value per element, which is what made Zig's arrays slow. A function
+tiers up to ORC `-O0`, R-345, once its interpreted steps pass about 1 ms of work, twice the measured break-even; `-O1`
+for compile time code waits for a measured need. Measured 2026-12-22 on four kernels and `fib(15)`: the bytecode runs at
+3 to 5 ns per operation, 8 to 23 times slower than ORC `-O0`; ORC `-O0` costs 0.25 to 0.45 ms of setup per function, so
+it wins after 100k to 160k interpreted operations; `-O1` costs 6 times that setup for 2 to 6 times the speed (design
+repo: `experiments/bench-pipeline/REPORT.md` 2). Measured again 2026-12-22 on a register bytecode with heap frames, over
+a Collatz kernel of 1.15 G steps (design repo: `experiments/mini-d/`): the interpreter took 2.32 s, 497 M steps/s, and
+244 to 309 M steps/s on generated programs; tier-up at 1 000, 100 000 or 1 000 000 steps took 0.25 s, 9.3 times faster,
+its compile 1.27 ms, 1.11 ms of it LLVM; native `-O0` 0.18 s and `-O2` 0.04 s. A salsa lookup of the callee's bytecode
+per call cost 16% of interpreter time, so the interpreter caches each callee's bytecode per instance.
 
 In a build the functions lie in `ProgramIr`: those of a range side by side in 12 columns of their worker's segment, each
 function a range in every column, read through `FunctionRef`. Segments are joined by index and no function is copied. A
@@ -2157,13 +2158,16 @@ libraries, R-403, whose archives `cargo xtask archives` builds, R-404. `link.rs`
 `build.nl`'s own archives first and a shipped one second, and hands lld the shipped archives in the order their
 `SOURCE`s state.
 
-**One description of a target.** `frontend::target` holds one row for each pair of R-012, and nothing else in the
-compiler says what a target is: the size of a pointer, the alignment of 8 and of 16 bytes, the type of a count, LLVM's
-triple, CPU, features and ABI, the relocation mode, the widest atomic access, and whether it links and from which phase.
-The row is an input of the checker's database, so the checker, the interpreter, the lowering, the code generator, `nya
-bind` and the queries read the same one, R-080, and a changed target is a changed input. LLVM's data layout is not
-written down a second time: a test reads it from LLVM for each row and holds the row to it. `cargo xtask structure`
-refuses a pointer's size written as a number outside that file.
+**One description of a target.** `target.rs` of `crates/nya_native`, which the harness gives every crate, holds one row
+for each pair of R-012, and nothing else in the compiler says what a target is: the size of a pointer, the alignment of
+8 bytes, whether C's `char` is unsigned, LLVM's triple, features and ABI, the relocation mode, the widest atomic access,
+how it links, and from which phase it is checked and built. The type of a count and the largest type follow from the
+size of a pointer. The row stands beside `lib/` in what a program's database is made with and never changes there, so
+the checker, the interpreter, the lowering and the queries read the same one, R-080, and no query records that it did;
+the code generator, the linker and `nya bind` read the row of their own target. LLVM's data layout is not written down a
+second time: a test reads it from LLVM for each row and holds the row to it. The rule `pointer_sizes` of `cargo xtask
+style` finds a pointer's size written as a number outside that file: a constant named for it, or the arm of a `match`
+that gives it for the variant `Pointer`.
 
 The targets with 32-bit pointers, each a row, its features and its tests. `riscv32-none` comes first and its code
 generation next; the others follow in this order when the designer asks for one:

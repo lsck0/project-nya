@@ -6,8 +6,8 @@ use std::collections::BTreeMap;
 
 use backend::ir::opcode::Opcode;
 use backend::ir::{
-    Block, Class, FIELD_WORDS, Field, FunctionBuilder, Instruction, IrFunction, Layout, Lifetime, Module, SITE_NONE,
-    SymbolIndex, SymbolKind, Symbols, TrapSite, Type, Value, module_verify,
+    Block, Class, FIELD_WORDS, Field, FunctionBuilder, Instruction, IrFunction, Layout, Lifetime, Module,
+    POINTER_BYTES_MARK, SITE_NONE, SymbolIndex, SymbolKind, Symbols, TrapSite, Type, Value, module_verify,
 };
 use fuzz::generate_ir::{hello_module, module_random_blocks};
 use harness::sim::{Random, Seed};
@@ -176,7 +176,12 @@ impl Decoder<'_> {
     }
 
     fn function(mut self) -> (Symbols, IrFunction) {
-        for _ in 0..self.word() {
+        let mut layout_count = self.word();
+        if layout_count & POINTER_BYTES_MARK != 0 {
+            self.function.pointer_bytes = u8::try_from(layout_count & !POINTER_BYTES_MARK).expect("a size");
+            layout_count = self.word();
+        }
+        for _ in 0..layout_count {
             let [low, high] = self.long();
             let (align, field_count, is_union) = (self.word(), self.word(), self.word() == 1);
             let fields: Vec<[u32; 4]> =
@@ -404,4 +409,29 @@ fn an_unused_layout_changes_no_operand() {
     };
     assert_ne!(stream(false, false), stream(true, true));
     assert_eq!(stream(false, false), stream(true, false), "a layout no type reaches is no part of the function");
+}
+
+#[test]
+fn a_stream_and_a_dump_say_a_pointers_size_where_it_is_another() {
+    let pointer = Type::class(Class::Pointer);
+    let module_with = |pointer_bytes: u32| {
+        let mut symbols = Symbols::default();
+        let symbol = symbols.add(SymbolKind::Function, b"unit.f");
+        let mut builder = FunctionBuilder::new(symbol, &[], Type::VOID);
+        builder.pointer_bytes_set(pointer_bytes);
+        builder.local(pointer);
+        builder.return_value(None);
+        module_of(&symbols, &builder.finish())
+    };
+    let [narrow, wide] = [4, 8].map(module_with);
+    let stream = |module: &Module| module.functions[0].stream(&module.symbols);
+    assert!(dump(&narrow).contains("ptr: size 4\n"), "{}", dump(&narrow));
+    assert!(!dump(&wide).contains("ptr: size"), "{}", dump(&wide));
+    assert_ne!(stream(&narrow), stream(&wide));
+    for module in [narrow, wide] {
+        let read = decoded(&stream(&module));
+        assert_eq!(module_verify(&read), Ok(()));
+        assert_eq!(read.pointer_bytes(), module.pointer_bytes());
+        assert_eq!(dump(&read), dump(&module));
+    }
 }

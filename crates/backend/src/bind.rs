@@ -24,6 +24,7 @@ use nya_native::clang::{
     self, C_LIBRARY_HEADERS, Enum, Field, Function, Header, HeaderFile, Macro, MacroKind, NONE, Obstacle, Record,
     Symbol, Text, Type, TypeKind, WRAPPER_PREFIX, header_read,
 };
+use nya_native::target::{self, Architecture, System, Target};
 use serde_json::{Map, Value};
 
 /// Clang's own headers, `stdint.h` among them, for a simulated file system that holds them.
@@ -34,6 +35,8 @@ pub const INTERFACE_DIRECTORY: &str = "vendor";
 pub const INTERFACE_EXTENSION: &str = "ni";
 /// The extension of the C file that gives the header's inline functions names a linker sees.
 pub const WRAPPERS_EXTENSION: &str = "inline.c";
+/// The one target whose C library's headers a header may include.
+const C_LIBRARY_TARGET: &str = "x86_64-linux";
 /// The prelude this compiler ships.
 const PRELUDE: &str = include_str!("../../../lib/language/core.nl");
 /// The name of the directory a `<...>` include resolves against.
@@ -49,92 +52,54 @@ const TYPE_BYTES_MAX: usize = 4096;
 
 // ----------------------------------------------------------------------------------------------------------- targets
 
-/// A target of R-012 as clang knows it.
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
-pub struct Target {
-    pub pair: &'static str,
-    triple: &'static str,
-    /// The C library headers a header may include beside clang's own, `None` where `nya` has none for the target.
-    c_library: Option<&'static str>,
-}
-
-const fn target(pair: &'static str, triple: &'static str) -> Target {
-    Target { pair, triple, c_library: None }
-}
-
-/// Every target, in the order that decides between two bindings shared by equally many.
-pub const TARGETS: &[Target] = &[
-    // temporary(devenv_c_headers): until P8
-    Target { c_library: Some(C_LIBRARY_HEADERS), ..target("x86_64-linux", "x86_64-unknown-linux-gnu") },
-    target("aarch64-linux", "aarch64-unknown-linux-gnu"),
-    target("riscv64-linux", "riscv64-unknown-linux-gnu"),
-    target("x86_64-none", "x86_64-unknown-none-elf"),
-    target("aarch64-none", "aarch64-unknown-none-elf"),
-    target("riscv64-none", "riscv64-unknown-none-elf"),
-    target("aarch64-android", "aarch64-unknown-linux-android"),
-    target("x86_64-android", "x86_64-unknown-linux-android"),
-    target("riscv64-android", "riscv64-unknown-linux-android"),
-    target("x86_64-windows", "x86_64-w64-windows-gnu"),
-    target("aarch64-windows", "aarch64-w64-windows-gnu"),
-    target("wasm64-web", "wasm64-unknown-unknown"),
-];
+/// The targets an interface is written for: every one but `riscv32-none`, the table's last, which joins them with its
+/// code generation, P8, since nothing links C for it before.
+pub const TARGETS: &[Target] = match target::TARGETS.split_last() {
+    Some((last, others)) if last.pointer_bytes() == 4 => others,
+    _ => target::TARGETS,
+};
 
 /// What clang's driver spells out of `riscv64-android`'s processor, each extension that another implies too.
-const ANDROID_RISCV_FEATURES: &[&str] = &[
-    "+m",
-    "+a",
-    "+f",
-    "+d",
-    "+c",
-    "+b",
-    "+v",
-    "+zba",
-    "+zbb",
-    "+zbs",
-    "+zve32f",
-    "+zve32x",
-    "+zve64d",
-    "+zve64f",
-    "+zve64x",
-    "+zvl128b",
-    "+zvl32b",
-    "+zvl64b",
-    "+unaligned-scalar-mem",
-    "+unaligned-vector-mem",
-];
+const ANDROID_RISCV_FEATURES: &str = "+m,+a,+f,+d,+c,+b,+v,+zba,+zbb,+zbs,+zve32f,+zve32x,+zve64d,+zve64f,+zve64x,\
+                                      +zvl128b,+zvl32b,+zvl64b,+unaligned-scalar-mem,+unaligned-vector-mem";
 
-impl Target {
-    /// `clang -cc1`'s arguments for a header whose `<...>` includes resolve against `include_root`: the language a C
-    /// compiler reads by default, clang's resource headers and the target's C library, and nothing of the machine's.
-    pub fn clang_arguments(&self, include_root: &str) -> Vec<String> {
-        let mut arguments: Vec<String> = ["-triple", self.triple, "-fsyntax-only", "-x", "c", "-std=gnu17", "-w"]
-            .into_iter()
-            .chain(["-ferror-limit", "0", "-fgnuc-version=4.2.1", "-nostdsysteminc", "-I", include_root])
-            // Its search for a name like an unknown one takes the square of the name's length.
-            .chain(["-internal-isystem", CLANG_HEADERS, "-disable-pragma-debug-crash", "-fno-spell-checking"])
-            .map(str::to_owned)
-            .collect();
-        // What `clang` tells `-cc1` of each target's processor and `char`.
-        let (architecture, system) = self.pair.split_once('-').unwrap_or((self.pair, ""));
-        let (own, features): (&[&str], &[&str]) = match (architecture, system) {
-            ("x86_64", "android") => (&["-target-cpu", "x86-64"], &["+sse4.2", "+popcnt", "+cx16"]),
-            ("x86_64", _) => (&["-target-cpu", "x86-64"], &[]),
-            ("aarch64", _) => (&["-target-abi", "aapcs"], &["+v8a", "+fp-armv8", "+neon"]),
-            ("riscv64", "android") => (&["-target-abi", "lp64d"], ANDROID_RISCV_FEATURES),
-            ("riscv64", _) => (&["-target-abi", "lp64d"], &["+m", "+a", "+f", "+d", "+c"]),
-            _ => (&["-target-cpu", "generic"], &[]),
-        };
-        let features = features.iter().flat_map(|name| ["-target-feature", name]);
-        arguments.extend(own.iter().copied().chain(features).map(str::to_owned));
-        if matches!(architecture, "aarch64" | "riscv64") && system != "windows" {
-            arguments.push("-fno-signed-char".to_owned());
-        }
-        match self.c_library {
-            Some(headers) => arguments.extend(["-internal-externc-isystem", headers].map(str::to_owned)),
-            None => arguments.push("-ffreestanding".to_owned()),
-        }
-        arguments
+/// `clang -cc1`'s arguments for a header whose `<...>` includes resolve against `include_root`: the language a C
+/// compiler reads by default, clang's resource headers and the target's C library, and nothing of the machine's.
+pub fn clang_arguments(target: &Target, include_root: &str) -> Vec<String> {
+    let mut arguments: Vec<String> = ["-triple", target.triple, "-fsyntax-only", "-x", "c", "-std=gnu17", "-w"]
+        .into_iter()
+        .chain(["-ferror-limit", "0", "-fgnuc-version=4.2.1", "-nostdsysteminc", "-I", include_root])
+        // Its search for a name like an unknown one takes the square of the name's length.
+        .chain(["-internal-isystem", CLANG_HEADERS, "-disable-pragma-debug-crash", "-fno-spell-checking"])
+        .map(str::to_owned)
+        .collect();
+    // What `clang` tells `-cc1` of each target's processor and `char`, which it knows nothing of by itself.
+    let own: &[&str] = match target.architecture {
+        Architecture::X86_64 => &["-target-cpu", "x86-64"],
+        Architecture::Aarch64 => &["-target-abi", "aapcs"],
+        Architecture::Riscv64 | Architecture::Riscv32 => &[],
+        Architecture::Wasm64 => &["-target-cpu", "generic"],
+    };
+    let features = match (target.architecture, target.system) {
+        (Architecture::X86_64, System::Android) => "+sse4.2,+popcnt,+cx16",
+        (Architecture::Aarch64, _) => "+v8a,+fp-armv8,+neon",
+        (Architecture::Riscv64, System::Android) => ANDROID_RISCV_FEATURES,
+        (Architecture::Riscv64 | Architecture::Riscv32, _) => target.architecture.features(),
+        _ => "",
+    };
+    let abi = target.architecture.abi().into_iter().flat_map(|abi| ["-target-abi", abi]);
+    let features = features.split(',').filter(|name| !name.is_empty()).flat_map(|name| ["-target-feature", name]);
+    arguments.extend(own.iter().copied().chain(abi).chain(features).map(str::to_owned));
+    if target.char_is_unsigned() {
+        arguments.push("-fno-signed-char".to_owned());
     }
+    // temporary(devenv_c_headers): until P8
+    if target.name == C_LIBRARY_TARGET {
+        arguments.extend(["-internal-externc-isystem", C_LIBRARY_HEADERS].map(str::to_owned));
+    } else {
+        arguments.push("-ffreestanding".to_owned());
+    }
+    arguments
 }
 
 // ------------------------------------------------------------------------------------------------------------- files
@@ -301,7 +266,7 @@ const _: () = assert!(size_of::<HeaderError>() == 56);
 /// One target's binding as rows in declaration order.
 #[derive(Clone, PartialEq, Eq, Default, Debug)]
 pub struct TargetBinding {
-    pub pair: &'static str,
+    pub name: &'static str,
     text: String,
     paths: Vec<String>,
     pub items: Vec<Item>,
@@ -325,7 +290,7 @@ impl TargetBinding {
     /// The row's `dump` event fields and its line.
     pub fn dump(&self, item: &Item) -> (Map<String, Value>, String) {
         let fields = [
-            ("target", self.pair),
+            ("target", self.name),
             ("kind", item.kind.name()),
             ("name", self.name_of(item)),
             ("text", self.text_of(item).trim_end()),
@@ -521,7 +486,7 @@ impl Findings<'_> {
         let mut failed: BTreeMap<&HeaderError, Vec<&str>> = BTreeMap::new();
         for target in targets.iter().filter(|_| is_bound) {
             if let Some(error) = target.errors.first() {
-                failed.entry(error).or_default().push(target.pair);
+                failed.entry(error).or_default().push(target.name);
             }
         }
         for (error, pairs) in failed {
@@ -557,8 +522,8 @@ fn interfaces_write(targets: &[TargetBinding], header: &NamedHeader<'_>, stem: &
     for target in targets.iter().filter(|target| target.errors.is_empty()) {
         let body = (target.body(), target.wrappers.as_str());
         match groups.iter_mut().find(|(known, _)| *known == body) {
-            Some((_, pairs)) => pairs.push(target.pair),
-            None => groups.push((body, vec![target.pair])),
+            Some((_, pairs)) => pairs.push(target.name),
+            None => groups.push((body, vec![target.name])),
         }
     }
     // The first of the largest groups.
@@ -583,8 +548,8 @@ fn interfaces_write(targets: &[TargetBinding], header: &NamedHeader<'_>, stem: &
     for target in targets {
         for (binding, pairs) in groups.iter().enumerate().filter(|(index, _)| *index != common).map(|(_, group)| group)
         {
-            if pairs.contains(&target.pair) {
-                write(&format!("{stem}.{}", target.pair), binding, &[target.pair]);
+            if pairs.contains(&target.name) {
+                write(&format!("{stem}.{}", target.name), binding, &[target.name]);
             }
         }
     }
@@ -618,7 +583,7 @@ fn interface_format(text: &str, stem: &str) -> String {
 fn target_bind(target: &Target, files: &HeaderFiles, path: &str, root: &str, stem: &str) -> TargetBinding {
     let header = {
         let _span = harness::probe!("bind.read");
-        header_read(path, root, &target.clang_arguments(root), &|path| files.find(path))
+        header_read(path, root, &clang_arguments(target, root), &|path| files.find(path))
     };
     let file_path = |file: u32| header.files.get(file as usize).map_or("", |&path| header.text(path));
     let errors: Vec<HeaderError> = header
@@ -630,18 +595,18 @@ fn target_bind(target: &Target, files: &HeaderFiles, path: &str, root: &str, ste
             message: header.text(finding.message).to_owned(),
         })
         .collect();
-    let mut bound = TargetBinding { pair: target.pair, errors, ..TargetBinding::default() };
+    let mut bound = TargetBinding { name: target.name, errors, ..TargetBinding::default() };
     if !bound.errors.is_empty() {
         harness::log!(
             Level::Info,
             "bind.target_failed",
-            text = &format!("{}: {}", target.pair, bound.errors[0].message)
+            text = &format!("{}: {}", target.name, bound.errors[0].message)
         );
         return bound;
     }
     let _span = harness::probe!("bind.write");
     bound.paths = (0..header.files.len()).map(|file| file_path(file as u32).to_owned()).collect();
-    Writer::new(&header, stem, bound).write()
+    Writer { pointer_bytes: target.pointer_bytes(), ..Writer::new(&header, stem, bound) }.write()
 }
 
 // ----------------------------------------------------------------------------------------------------------- writing
@@ -665,6 +630,7 @@ const WIDE_VALUE_REASON: &str = "its enum names a value of more than 64 bits";
 
 struct Writer<'header> {
     header: &'header Header,
+    pointer_bytes: u32,
     library: &'header str,
     /// The scope's name of each function, typedef and constant, by its C name.
     ordinary_names: BTreeMap<&'header str, String>,
@@ -694,16 +660,30 @@ struct Writer<'header> {
 }
 
 /// The fixed type a C library typedef stands for: its width is its meaning, whatever C type a target spells it with.
-fn fixed_type(name: &str) -> Option<&'static str> {
+fn fixed_type(name: &str, pointer_bytes: u32) -> Option<&'static str> {
     Some(match name {
+        "intptr_t" | "ptrdiff_t" | "ssize_t" => {
+            if pointer_bytes == 4 {
+                "s32"
+            } else {
+                "s64"
+            }
+        }
+        "uintptr_t" | "size_t" => {
+            if pointer_bytes == 4 {
+                "u32"
+            } else {
+                "u64"
+            }
+        }
         "int8_t" => "s8",
         "int16_t" => "s16",
         "int32_t" => "s32",
-        "int64_t" | "intmax_t" | "intptr_t" | "ptrdiff_t" | "ssize_t" => "s64",
+        "int64_t" | "intmax_t" => "s64",
         "uint8_t" => "u8",
         "uint16_t" => "u16",
         "uint32_t" => "u32",
-        "uint64_t" | "uintmax_t" | "uintptr_t" | "size_t" => "u64",
+        "uint64_t" | "uintmax_t" => "u64",
         _ => return None,
     })
 }
@@ -887,6 +867,7 @@ impl<'header> Writer<'header> {
     fn new(header: &'header Header, library: &'header str, bound: TargetBinding) -> Self {
         Self {
             header,
+            pointer_bytes: 0,
             library,
             ordinary_names: BTreeMap::new(),
             record_names: Vec::with_capacity(header.records.len()),
@@ -985,7 +966,7 @@ impl<'header> Writer<'header> {
         let mut found = self.type_of(id);
         while found.kind == TypeKind::Alias {
             let alias = &self.header.aliases[found.first as usize];
-            if alias.symbol.is_bound || fixed_type(self.header.text(alias.symbol.name)).is_some() {
+            if alias.symbol.is_bound || fixed_type(self.header.text(alias.symbol.name), self.pointer_bytes).is_some() {
                 break;
             }
             found = self.type_of(alias.type_id);
@@ -1146,7 +1127,9 @@ impl<'header> Writer<'header> {
                 TypeKind::Alias => {
                     let alias = &header.aliases[found.first as usize];
                     // A bound typedef is a declaration of its own, and a fixed type needs nothing behind it.
-                    if !alias.symbol.is_bound && fixed_type(header.text(alias.symbol.name)).is_none() {
+                    if !alias.symbol.is_bound
+                        && fixed_type(header.text(alias.symbol.name), self.pointer_bytes).is_none()
+                    {
                         pending.push((alias.type_id, is_value));
                     }
                 }
@@ -1308,7 +1291,8 @@ impl<'header> Writer<'header> {
                 if alias.symbol.is_bound {
                     return self.alias_text(alias).map(|(own, _)| own);
                 }
-                fixed_type(name).map_or_else(|| self.type_text(alias.type_id), |fixed| Ok(fixed.to_owned()))
+                fixed_type(name, self.pointer_bytes)
+                    .map_or_else(|| self.type_text(alias.type_id), |fixed| Ok(fixed.to_owned()))
             }
             TypeKind::FlexibleArray => Err("it holds an array without a length".to_owned()),
             _ => Err(format!("nya has no type for C's `{}`", header.text(found.text()))),
@@ -1430,7 +1414,7 @@ impl<'header> Writer<'header> {
         // In bits: the end of what lies so far, the largest member of a union, and the end of the unit Windows gives a
         // run of bit-fields whole, which every other target ends at the last bit's byte.
         let (mut end, mut largest, mut unit_end) = (0u64, 0u64, 0u64);
-        let is_windows = self.bound.pair.ends_with("windows");
+        let is_windows = self.bound.name.ends_with("windows");
         for field in fields {
             let name = self.header.text(field.name);
             if record.is_union {

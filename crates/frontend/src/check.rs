@@ -1352,7 +1352,8 @@ pub(crate) fn defer_diagnostic(db: Db<'_>, declaration: Declaration) -> Option<D
 
 /// The error of a type past the largest size, at the name of the declaration that first holds it.
 fn too_large(db: Db<'_>, declaration: Declaration, written: &str) -> Option<Diagnostic> {
-    Some(Diagnostic::type_too_large(declaration_name_span(db, declaration)?, written))
+    let size_max = queries::target(db).type_bytes_max();
+    Some(Diagnostic::type_too_large(declaration_name_span(db, declaration)?, written, size_max))
 }
 
 /// `body_check`'s body: an instance's function body, when it has one, a declared type's layout, or the cycle a constant

@@ -1,7 +1,7 @@
 //! The one crate where `unsafe` is allowed, COMPILER_SPEC, Source layout, each part behind a feature of its own: the
 //! safe LLVM facade, `llvm`, the clang facade, `clang`, the crash funnel's signal handler, `signal`, and the grammar's
 //! compiled parser, `tree_sitter`, so a fuzz build that reaches no backend builds without LLVM. The compiler's memory,
-//! `memory`, stands behind none.
+//! `memory`, and the table of targets, `target`, stand behind none.
 
 #[cfg(feature = "clang")]
 pub mod c_abi;
@@ -14,6 +14,7 @@ pub mod meter;
 #[allow(dead_code, reason = "these tests start their processes themselves, not through `cli::run`")]
 mod process;
 pub mod reserve;
+pub mod target;
 
 #[cfg(feature = "llvm")]
 mod llvm_arena;
@@ -122,6 +123,7 @@ mod llvm {
     use std::sync::{LazyLock, Once};
 
     use crate::llvm_arena::{ArenaPart, SLICES_PER_THREAD};
+    use crate::target::Architecture;
 
     use inkwell::attributes::{Attribute, AttributeLoc};
     use inkwell::basic_block::BasicBlock;
@@ -158,8 +160,6 @@ mod llvm {
     pub const INTEGER_BITS_MAX: u32 = 128;
     /// The narrowest integer `wasm64` computes on, and the narrowest its FastISel selects arithmetic of, R-294.
     const WASM_BITS_MIN: u32 = 32;
-    /// Every target is 64-bit, R-012.
-    pub const POINTER_BYTES: u32 = 8;
 
     /// What a facade failed at: an LLVM or clang error, or a handle or a row its caller had no right to give.
     #[derive(Clone, PartialEq, Eq, Debug)]
@@ -474,6 +474,13 @@ mod llvm {
         pub triple: String,
     }
 
+    impl crate::target::Target {
+        /// The machine the target's objects are generated for.
+        pub fn options(&self) -> TargetOptions {
+            TargetOptions { triple: self.triple.to_owned() }
+        }
+    }
+
     impl TargetOptions {
         pub fn host() -> Self {
             let triple = TargetMachine::get_default_triple();
@@ -482,7 +489,12 @@ mod llvm {
 
         /// The architecture the triple's first component names, refused when R-012 has no such target.
         pub fn architecture(&self) -> Result<Architecture, NativeError> {
-            Architecture::of_triple(&self.triple)
+            Architecture::of_triple(&self.triple).ok_or_else(|| {
+                NativeError::new(format!(
+                    "target {}: an architecture outside x86_64, aarch64, riscv64, riscv32 and wasm64",
+                    self.triple
+                ))
+            })
         }
 
         /// Whether C calls follow Windows' ABI, which the triple's operating system decides.
@@ -508,76 +520,6 @@ mod llvm {
     pub struct InstructionSelection {
         pub fast_isel: bool,
         pub global_isel: bool,
-    }
-
-    /// The architectures of R-012's targets, each with what its TargetMachine needs, COMPILER_SPEC, Backends.
-    #[derive(Clone, Copy, PartialEq, Eq, Debug)]
-    pub enum Architecture {
-        X86_64,
-        Aarch64,
-        Riscv64,
-        Wasm64,
-    }
-
-    impl Architecture {
-        /// The architecture a triple's first component names; any other is refused.
-        fn of_triple(triple: &str) -> Result<Self, NativeError> {
-            match triple.split('-').next().unwrap_or_default() {
-                "x86_64" => Ok(Self::X86_64),
-                "aarch64" | "arm64" => Ok(Self::Aarch64),
-                "riscv64" => Ok(Self::Riscv64),
-                "wasm64" => Ok(Self::Wasm64),
-                _ => Err(NativeError::new(format!(
-                    "target {triple}: an architecture outside x86_64, aarch64, riscv64 and wasm64"
-                ))),
-            }
-        }
-
-        /// The `generic` CPU's features: riscv64 is RV64GC, since its `generic` CPU alone is soft-float RV64I, and
-        /// wasm64 has the tail calls `musttail` needs, R-390.
-        fn features(self) -> &'static str {
-            match self {
-                Self::Riscv64 => "+m,+a,+f,+d,+c",
-                Self::Wasm64 => "+tail-call",
-                Self::X86_64 | Self::Aarch64 => "",
-            }
-        }
-
-        /// The ABI set on the TargetMachine and as the module flag `target-abi`, where the triple's default is not it.
-        fn abi(self) -> Option<&'static str> {
-            match self {
-                Self::Riscv64 => Some("lp64d"),
-                Self::X86_64 | Self::Aarch64 | Self::Wasm64 => None,
-            }
-        }
-
-        /// The bits of the widest atomic the CPU above does without a lock, past which LLVM calls a library's.
-        fn atomic_bits_max(self) -> u32 {
-            match self {
-                Self::Aarch64 => 128,
-                Self::X86_64 | Self::Riscv64 | Self::Wasm64 => 64,
-            }
-        }
-
-        /// Whether the features above hold a fused multiply-add of `f32` and `f64`; LLVM calls libm's `fma` elsewhere,
-        /// which R-042 keeps out.
-        fn fused_multiply_add(self) -> bool {
-            matches!(self, Self::Aarch64 | Self::Riscv64)
-        }
-
-        /// Position-independent code, but on `wasm64`, where the mode is dynamic linking's: it reaches each address
-        /// through a table of imported globals, which FastISel hands on, R-294.
-        fn relocation_mode(self) -> RelocMode {
-            match self {
-                Self::Wasm64 => RelocMode::Static,
-                Self::X86_64 | Self::Aarch64 | Self::Riscv64 => RelocMode::PIC,
-            }
-        }
-
-        /// FastISel where LLVM has it; riscv64 has none and takes SelectionDAG, R-294.
-        fn fast_isel(self) -> bool {
-            !matches!(self, Self::Riscv64)
-        }
     }
 
     /// What one `object_emit` writes beside the object.
@@ -772,7 +714,7 @@ mod llvm {
                 Optimization::Less => OptimizationLevel::Less,
                 Optimization::Default => OptimizationLevel::Default,
             })
-            .set_reloc_mode(architecture.relocation_mode())
+            .set_reloc_mode(if architecture.position_independent() { RelocMode::PIC } else { RelocMode::Static })
             .set_code_model(CodeModel::Small);
         if let Some(abi) = architecture.abi() {
             options = options.set_abi(abi);
@@ -1431,7 +1373,7 @@ mod llvm {
                 }
                 self.member_types.push(pointer);
                 self.operands.push(std::ptr::null_mut());
-                position = offset + POINTER_BYTES as usize;
+                position = offset + self.architecture.pointer_bytes() as usize;
             }
             let tail = bytes.get(position..).ok_or_else(|| NativeError::new("a relocation past the constant's end"))?;
             if !tail.is_empty() || self.operands.is_empty() {
@@ -2152,7 +2094,7 @@ mod llvm {
         /// without a lock, R-333; the type's size is its alignment.
         fn atomic_align(&self, value_type: ValueType) -> Result<u32, NativeError> {
             let bits = match value_type {
-                ValueType::Pointer => POINTER_BYTES * 8,
+                ValueType::Pointer => self.architecture.pointer_bytes() * 8,
                 ValueType::Integer(bits) if bits >= 8 && bits.is_power_of_two() => bits,
                 _ => return Err(NativeError::new("an atomic of neither an integer of whole bytes nor a pointer")),
             };
@@ -2856,7 +2798,7 @@ mod llvm {
             let target = TargetOptions { triple: "mips64-unknown-linux-gnu".to_owned() };
             let error = object_emit("facade_test", &target, EmitOptions::default(), |_| Ok(())).expect_err("refused");
             assert!(error.message.contains("mips64-unknown-linux-gnu"), "{error}");
-            assert!(error.message.contains("outside x86_64, aarch64, riscv64 and wasm64"), "{error}");
+            assert!(error.message.contains("outside x86_64, aarch64, riscv64, riscv32 and wasm64"), "{error}");
         }
 
         #[test]

@@ -9,9 +9,9 @@ use super::values::{Refusal, is_cyclic};
 use super::{
     BodyChecker, CheckedBody, Db, Expression, FieldSignature, Place, SignatureKind, Type, TypeKey, View, type_name,
 };
-use crate::database::{self as queries, Declaration, c_numbers, name_text};
+use crate::database::{self as queries, Declaration, name_text};
 use crate::diagnostic::{Code, Diagnostic, Span};
-use crate::lang::{CNumber, Lanes, LongDouble, Scalar};
+use crate::lang::{self, CNumber, Lanes, LongDouble, Scalar};
 use crate::layout::type_layout;
 use crate::syntax::{NodeIndex, NodeKind};
 
@@ -274,7 +274,7 @@ impl SignatureReader<'_> {
     pub(super) fn c_number_read(&mut self, name: NodeIndex) -> Type {
         let is_text = self.view.kind(name) == NodeKind::String;
         let written = is_text.then(|| string_value(&self.view, name)).flatten().unwrap_or_default();
-        match c_numbers(self.db).number(&written) {
+        match lang::c_number(queries::target(self.db), &written) {
             Some(CNumber::Scalar(scalar)) => Type::scalar(scalar),
             Some(CNumber::LongDouble(LongDouble { unit, count })) => {
                 Type::storage(self.db, Type::scalar(unit), Type::value(self.db, count))

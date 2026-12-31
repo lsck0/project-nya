@@ -137,7 +137,7 @@ impl Lowerer<'_, '_> {
             Shape::Void | Shape::Never => 1,
             Shape::Scalar(scalar) => class_of(scalar).bytes(),
             Shape::Vector(lanes) => lanes.bytes(),
-            Shape::Pointer => Class::Pointer.bytes(),
+            Shape::Pointer => self.input.pointer_bytes,
             Shape::Aggregate(index) => self.input.aggregates[index as usize].align,
         };
         let part = Type::class(Class::U8);
@@ -290,7 +290,7 @@ impl Lowerer<'_, '_> {
             Shape::Void | Shape::Never => return Value::NONE,
             Shape::Scalar(scalar) => (u64::from(class_of(scalar).bytes()), class_of(scalar).bytes()),
             Shape::Vector(lanes) => (u64::from(lanes.bytes()), lanes.bytes()),
-            Shape::Pointer => (u64::from(Class::Pointer.bytes()), Class::Pointer.bytes()),
+            Shape::Pointer => (self.input.pointer_bytes.into(), self.input.pointer_bytes),
             Shape::Aggregate(index) => {
                 let layout = self.input.aggregates[index as usize];
                 (layout.size, layout.align)

@@ -25,6 +25,7 @@ use harness::NotSupported;
 use harness::intern::{NameId, NameInterner, TypePool};
 use harness::log::Level;
 use harness::meter::{Owner, owner_enter};
+use harness::target::Target;
 use salsa::{Durability, Setter as _};
 use serde_json::{Map, Value};
 
@@ -42,7 +43,7 @@ use crate::expand::{
 };
 use crate::instances::{self, GrowingTypes, HeldBy, ProgramInstances};
 use crate::interpret::{self, BodyAsks, Bytecode, ConstantRun, EntryTable, Evaluation, Functions, Limits, Subject};
-use crate::lang::{self, CNumbers};
+use crate::lang;
 use crate::layout::{self, TypeLayout};
 use crate::loader::{Layout, path_order};
 use crate::outline::{self, Outline, OutlineEntry};
@@ -602,23 +603,22 @@ struct InstalledShaderCompiler {
     compiler: ShaderCompiler,
 }
 
-/// What the program is checked for: C's number types there, R-304, and the C libraries the toolchain ships for it,
-/// R-403, which lie on disk, where a query reads nothing. The driver installs both once, before any query asks.
+/// The C libraries the toolchain ships for the target, R-403, which the driver installs, since they lie on disk and a
+/// query reads no file; set once and never written again.
 #[salsa::input(singleton)]
-struct BuildTarget {
-    c_numbers: &'static CNumbers,
+struct ShippedLibraries {
     #[returns(ref)]
-    libraries: BTreeSet<String>,
+    names: BTreeSet<String>,
 }
 
 /// The names of the shipped C libraries, for `@c_import`.
 pub(crate) fn libraries_shipped(db: &dyn salsa::Database) -> &BTreeSet<String> {
-    BuildTarget::get(db).libraries(db)
+    ShippedLibraries::get(db).names(db)
 }
 
-/// C's number types on the target.
-pub(crate) fn c_numbers(db: &dyn salsa::Database) -> &'static CNumbers {
-    BuildTarget::get(db).c_numbers(db)
+/// The target the program is checked for, set once with the program's layout.
+pub fn target(db: &dyn salsa::Database) -> &'static Target {
+    Program::get(db).layout(db).library.target
 }
 
 /// The id of `name` in the database's interner, for what a signature names: a parameter, a field, a C symbol.
@@ -2746,8 +2746,7 @@ impl Database {
         let _shaders =
             InstalledShaderCompiler::builder(shader_compiler).durability(Durability::NEVER_CHANGE).new(&database);
         let _precedence = PrecedenceHeld::builder(None).durability(Durability::HIGH).new(&database);
-        let _target =
-            BuildTarget::builder(CNumbers::host(), BTreeSet::new()).durability(Durability::HIGH).new(&database);
+        let _libraries = ShippedLibraries::builder(BTreeSet::new()).durability(Durability::HIGH).new(&database);
         file_parse_or_phase::set_lru_capacity(&mut database, trees_cap);
         database
     }
@@ -2761,7 +2760,6 @@ impl Database {
         if let Some(hash) = CodeHasher::get(self).hash(self) {
             database.code_hasher_install(*hash);
         }
-        database.c_numbers_install(c_numbers(self));
         database.libraries_install(libraries_shipped(self).clone());
         database
     }
@@ -2800,12 +2798,7 @@ impl Database {
 
     /// Installs the names of the C libraries the toolchain ships for the target, once, before any query asks them.
     pub fn libraries_install(&mut self, names: BTreeSet<String>) {
-        BuildTarget::get(self).set_libraries(self).with_durability(Durability::HIGH).to(names);
-    }
-
-    /// Installs C's number types on the target, once, before any query asks them; without it they are the host's.
-    pub fn c_numbers_install(&mut self, numbers: &'static CNumbers) {
-        BuildTarget::get(self).set_c_numbers(self).with_durability(Durability::HIGH).to(numbers);
+        ShippedLibraries::get(self).set_names(self).with_durability(Durability::HIGH).to(names);
     }
 
     pub fn language_item(&self, name: &'static str) -> Option<Declaration> {

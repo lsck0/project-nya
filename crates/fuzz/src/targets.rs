@@ -20,7 +20,7 @@ use backend::ir::{Module, VerifyError};
 use frontend::check::{
     CheckedBody, Expression, FunctionInput, Implementation, InputMissing, Place, SignatureKind, Statement,
 };
-use frontend::constant::{ConstantData, DataTarget, EMPTY_ADDRESS};
+use frontend::constant::{ConstantData, DataTarget, empty_address};
 use frontend::database::{
     Database, Declaration, DeclarationEntry, DeclarationKind, DeclarationSyntax, Instance, PlacedDeclaration,
     SourceFile, SourceText,
@@ -514,7 +514,7 @@ fn value_graph_read(bytes: &[u8]) -> Vec<Object> {
             let target_object = usize::from(next()) % count;
             // Past its storage or before it too, R-327.
             let target = i64::from(next() as i8) as u64;
-            object.pointers.push(Pointer { offset: index as u64 * 8, target, object: target_object as u32 });
+            object.pointers.push(Pointer { offset: index as u64 * 8, target, object: target_object as u32, bytes: 8 });
         }
         for byte_index in pointers * 8..pointers * 8 + plain {
             object.bytes[byte_index] = next();
@@ -747,7 +747,8 @@ fn data_loads_back(value: &Value, data: &ConstantData) {
             let target_index = pointer.object as usize;
             let slot = pointer.offset as usize;
             if objects[target_index].bytes.is_empty() {
-                expected[slot..slot + 8].copy_from_slice(&EMPTY_ADDRESS.wrapping_add(pointer.target).to_le_bytes());
+                let address = empty_address(pointer.bytes).wrapping_add(pointer.target);
+                expected[slot..slot + 8].copy_from_slice(&address.to_le_bytes());
                 continue;
             }
             let target = relocation_target(data, place, slot, pointer);

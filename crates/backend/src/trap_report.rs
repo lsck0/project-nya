@@ -25,10 +25,10 @@
 use std::fmt::Write as _;
 use std::io::Write as _;
 
+use nya_native::target::Architecture;
 use nya_native::{
-    Address, Architecture, AtomicUpdate, BlockId, CCallee, CParameter, CParameterRole, CPrototype, Extension,
-    FunctionId, GlobalId, IntegerOperation, ModuleWriter, NativeError, Optimization, Ordering, POINTER_BYTES,
-    Predicate, TargetOptions, ValueId, ValueType,
+    Address, AtomicUpdate, BlockId, CCallee, CParameter, CParameterRole, CPrototype, Extension, FunctionId, GlobalId,
+    IntegerOperation, ModuleWriter, NativeError, Optimization, Ordering, Predicate, TargetOptions, ValueId, ValueType,
 };
 use xxhash_rust::xxh3::Xxh3;
 
@@ -45,6 +45,9 @@ const INSTALL_SYMBOL_PREFIX: &str = "__nya_trap_install";
 pub const HANDLER_FUNCTIONS: u32 = 3;
 /// The object of the report where an output has several, a name no module or part of one has.
 pub const REPORT_OBJECT: &str = "nya.trap_report";
+
+/// The size of an address on each target `TrapReport::for_target` has a report for.
+const POINTER_BYTES: u32 = Architecture::X86_64.pointer_bytes();
 
 /// The one format of a trap's record, which starts and ends at a multiple of `RECORD_ALIGN` bytes: at `ADDRESS_PLACE`
 /// the address of the trap's one instruction, at `LENGTH_PLACE` how many bytes the line to print has, a `u32`, and at
@@ -240,7 +243,7 @@ impl TrapReport {
             // `llvm.trap` is `brk` there, a breakpoint, which raises `SIGTRAP`.
             Architecture::Aarch64 => ("udf #0", false),
             Architecture::Riscv64 => ("unimp", true),
-            Architecture::Wasm64 => return Ok(None),
+            Architecture::Riscv32 | Architecture::Wasm64 => return Ok(None),
         };
         let mut hasher = Xxh3::new();
         hasher.update(include_bytes!("trap_report.rs"));

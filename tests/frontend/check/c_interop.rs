@@ -4,9 +4,8 @@
 
 use std::path::Path;
 
-use backend::codegen_llvm::Target;
-use frontend::lang::C_NUMBERS;
 use harness::sim::{Platform, Seed};
+use harness::target::TARGETS;
 
 use super::super::check::{
     LIBRARY_PATH, check_error_text, check_run, check_run_with, codes_and_lines, platform_with_std,
@@ -159,20 +158,22 @@ fn every_c_number_type_takes_literals_and_converts_by_name_alone() {
     }
 }
 
-/// `nya check -target` reads C's number types as each target `nya` builds for has them: `long` has 32 bits on Windows
-/// and 64 elsewhere, and `char` is unsigned on Arm and RISC-V but for Windows.
+/// `nya check -target` reads C's number types as each target it checks for has them: `long` has 32 bits on Windows and
+/// where a pointer has, and 64 elsewhere, and `char` is unsigned on Arm and RISC-V but for Windows.
 #[test]
 fn r304_a_c_number_type_is_the_targets() {
-    let pairs: Vec<&str> = C_NUMBERS.iter().map(|numbers| numbers.pair).collect();
-    let built: Vec<&str> = pairs.into_iter().filter(|pair| Target::find(pair).is_some()).collect();
-    assert!(built.contains(&"x86_64-windows"), "{built:?}");
-    assert!(built.contains(&"aarch64-linux"), "{built:?}");
-    for pair in built {
+    let checked = TARGETS.iter().filter(|target| target.checked_from.is_none());
+    let checked: Vec<&str> = checked.map(|target| target.name).collect();
+    assert!(checked.contains(&"x86_64-windows"), "{checked:?}");
+    assert!(checked.contains(&"aarch64-linux"), "{checked:?}");
+    assert!(checked.contains(&"riscv32-none"), "{checked:?}");
+    for pair in checked {
         let is_windows = pair.ends_with("windows");
+        let is_long_narrow = is_windows || pair.starts_with("riscv32");
         let is_char_signed = is_windows || pair.starts_with("x86_64") || pair.starts_with("wasm64");
         for (declaration, is_held) in [
-            ("const HELD: c_long = 3000000000;", !is_windows),
-            ("const HELD: c_ulong = 5000000000;", !is_windows),
+            ("const HELD: c_long = 3000000000;", !is_long_narrow),
+            ("const HELD: c_ulong = 5000000000;", !is_long_narrow),
             ("const HELD: c_char = 200;", !is_char_signed),
             ("const HELD: c_char = -1;", is_char_signed),
         ] {

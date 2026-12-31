@@ -4,9 +4,8 @@ use std::collections::BTreeMap;
 
 use frontend::check::{Convention, Conversion, Expression, FunctionInput, Shape, Statement};
 use frontend::lang::Scalar;
-use frontend::layout::{FUNCTION_BYTES, FUNCTION_CODE_OFFSET};
 
-use super::{InlinedCall, Lowerer, Storage, layouts_find};
+use super::{InlinedCall, Lowerer, Storage, TWO_WORDS_BYTES_MAX, layouts_find};
 use crate::ir::{Class, SymbolKind, Type, Value};
 
 /// The two words of a function value.
@@ -226,8 +225,12 @@ impl<'input> Lowerer<'input, '_> {
         let input = self.input;
         let symbol = input.callee_symbol(&input.callees[callee as usize]).as_bytes();
         let symbol = self.table.add(SymbolKind::Function, symbol);
-        let words = [0; FUNCTION_BYTES];
-        Some(self.builder.constant(self.ir_type(shape), &words, &[(FUNCTION_CODE_OFFSET as u32, symbol)]))
+        let Shape::Aggregate(index) = shape else { panic!("a function value is an aggregate, not {shape:?}") };
+        let layout = input.aggregates[index as usize];
+        let (code_offset, _) = input.aggregate_parts(&layout)[FUNCTION_CODE_PART as usize];
+        let zeros = [0; TWO_WORDS_BYTES_MAX];
+        let words = &zeros[..layout.size as usize];
+        Some(self.builder.constant(self.layouts[index as usize], words, &[(code_offset as u32, symbol)]))
     }
 }
 

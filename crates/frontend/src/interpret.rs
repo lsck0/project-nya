@@ -16,7 +16,7 @@ use harness::intern::NameId;
 use harness::log::Level;
 
 use crate::check::{Db, Members, Type, TypeKey, members_of};
-use crate::database::{Instance, declaration_name, instance_index};
+use crate::database::{self as queries, Instance, declaration_name, instance_index};
 use crate::lang::{Intrinsic, Scalar, TrapKind};
 
 mod bytecode;
@@ -366,7 +366,7 @@ impl<'run> Interpreter<'run> {
             indices: BTreeMap::new(),
             links: Vec::new(),
             texts: Vec::new(),
-            arena: Arena::new(limits.bytes),
+            arena: Arena::new(limits.bytes, queries::target(db)),
             steps: 0,
             stop: 0,
             frames_peak: 0,
@@ -414,7 +414,7 @@ impl<'run> Interpreter<'run> {
             self.arena.registers[index + 1] = match class {
                 Class::Nothing => continue,
                 Class::Scalar(size) => Register(self.arena.load(root, offset, u64::from(size))?),
-                Class::Pointer => self.arena.load_pointer(root, offset)?,
+                Class::Pointer(_) => self.arena.load_pointer(root, offset)?,
                 Class::Aggregate(size) => {
                     let storage = self.arena.allocate(size)?;
                     if size > 0 {

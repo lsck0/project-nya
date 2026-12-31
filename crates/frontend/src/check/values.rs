@@ -4,6 +4,7 @@
 use std::borrow::Cow;
 
 use super::generics::{Members, members_of};
+use super::types::count_type;
 use super::{BodyChecker, Db, Expression, Type, TypeKey, type_name};
 use crate::database as queries;
 use crate::diagnostic::Code;
@@ -281,11 +282,10 @@ impl BodyChecker<'_> {
         }
         let byte_pointer = Type::scalar(Scalar::U8).pointer_to(self.db, mutable);
         let Some(slice) = self.byte_slice(byte_pointer, node) else { return self.error_expression() };
-        let word = Type::scalar(Scalar::U64);
         // The same address as a pointer to bytes.
-        let index = self.literal_push(0, word);
+        let index = self.literal_push(0, Type::scalar(Scalar::U64));
         let start = self.push(Expression::Element { pointer, index }, byte_pointer);
-        let count = self.literal_push(u128::from(type_layout(self.db, pointee).size), word);
+        let count = self.literal_push(u128::from(type_layout(self.db, pointee).size), count_type(self.db));
         self.struct_push(vec![0, start, 1, count], slice)
     }
 

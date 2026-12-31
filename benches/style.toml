@@ -286,9 +286,9 @@
 [member_comments]
 "benches/inputs.rs" = 3
 "benches/runtime_release.rs" = 1
-"crates/backend/src/bind.rs" = 22
+"crates/backend/src/bind.rs" = 21
 "crates/backend/src/c_import.rs" = 4
-"crates/backend/src/codegen_llvm.rs" = 40
+"crates/backend/src/codegen_llvm.rs" = 36
 "crates/backend/src/codegen_llvm/c_call.rs" = 2
 "crates/backend/src/codegen_llvm/number.rs" = 2
 "crates/backend/src/codegen_llvm/sharing.rs" = 13
@@ -304,7 +304,7 @@
 "crates/backend/src/lower/matching.rs" = 9
 "crates/backend/src/lower/program.rs" = 2
 "crates/backend/src/trap_report.rs" = 13
-"crates/cli/src/commands.rs" = 20
+"crates/cli/src/commands.rs" = 19
 "crates/cli/src/fix_command.rs" = 2
 "crates/cli/src/format_command.rs" = 3
 "crates/cli/src/lib.rs" = 22
@@ -476,7 +476,7 @@
 "crates/frontend/src/check/values.rs" = 6
 "crates/frontend/src/check/vectors.rs" = 6
 "crates/frontend/src/completion.rs" = 6
-"crates/frontend/src/constant.rs" = 6
+"crates/frontend/src/constant.rs" = 5
 "crates/frontend/src/constant_order.rs" = 1
 "crates/frontend/src/database.rs" = 3
 "crates/frontend/src/diagnostic.rs" = 12

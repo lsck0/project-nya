@@ -6,6 +6,8 @@
 
 use std::fmt;
 
+use harness::target::Target;
+
 use crate::syntax::{number_fault, number_radix};
 
 // ------------------------------------------------------------------------------------------------------------ names
@@ -24,16 +26,6 @@ pub(crate) const fn name_prefix(name: &str) -> u64 {
         index += 1;
     }
     u64::from_be_bytes(prefix)
-}
-
-/// `left == right` where a constant is computed.
-const fn names_are_equal(left: &str, right: &str) -> bool {
-    let (left, right) = (left.as_bytes(), right.as_bytes());
-    let mut index = 0;
-    while index < left.len() && index < right.len() && left[index] == right[index] {
-        index += 1;
-    }
-    index == left.len() && index == right.len()
 }
 
 // ---------------------------------------------------------------------------------------------------------- scalars
@@ -209,21 +201,6 @@ impl fmt::Display for Scalar {
 
 // ------------------------------------------------------------------------------------------------- C's number types
 
-/// C's number types on one target, the `pair` that `-target` names, R-012, R-304, each signed one's unsigned twin being
-/// as wide. A test holds every row to what clang says of its target.
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
-pub struct CNumbers {
-    pub pair: &'static str,
-    char: Scalar,
-    short: Scalar,
-    int: Scalar,
-    long: Scalar,
-    long_long: Scalar,
-    float: Scalar,
-    double: Scalar,
-    long_double: LongDouble,
-}
-
 /// The bytes of C's `long double`, of whose format nya has no number: `count` of `unit`, which aligns them.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub struct LongDouble {
@@ -238,83 +215,31 @@ pub enum CNumber {
     LongDouble(LongDouble),
 }
 
-/// C's numbers where `long` is 64 bits wide, `char` signed and `long double` of 16 bytes, as on `x86_64` Linux.
-const C_NUMBERS_X86_64: CNumbers = CNumbers {
-    pair: "x86_64-linux",
-    char: Scalar::S8,
-    short: Scalar::S16,
-    int: Scalar::S32,
-    long: Scalar::S64,
-    long_long: Scalar::S64,
-    float: Scalar::F32,
-    double: Scalar::F64,
-    long_double: LongDouble { unit: Scalar::U128, count: 1 },
-};
-/// The same where `char` is unsigned, as Arm and RISC-V have it.
-const C_NUMBERS_ARM: CNumbers = CNumbers { char: Scalar::U8, ..C_NUMBERS_X86_64 };
-/// Windows, where `long` is 32 bits wide.
-const C_NUMBERS_WINDOWS: CNumbers = CNumbers { pair: "x86_64-windows", long: Scalar::S32, ..C_NUMBERS_X86_64 };
-
-/// The rows of every target, R-012.
-pub const C_NUMBERS: &[CNumbers] = &[
-    C_NUMBERS_X86_64,
-    CNumbers { pair: "aarch64-linux", ..C_NUMBERS_ARM },
-    CNumbers { pair: "riscv64-linux", ..C_NUMBERS_ARM },
-    CNumbers { pair: "x86_64-none", ..C_NUMBERS_X86_64 },
-    CNumbers { pair: "aarch64-none", ..C_NUMBERS_ARM },
-    CNumbers { pair: "riscv64-none", ..C_NUMBERS_ARM },
-    CNumbers { pair: "aarch64-android", ..C_NUMBERS_ARM },
-    CNumbers { pair: "x86_64-android", ..C_NUMBERS_X86_64 },
-    CNumbers { pair: "riscv64-android", ..C_NUMBERS_ARM },
-    C_NUMBERS_WINDOWS,
-    CNumbers { pair: "aarch64-windows", long_double: LongDouble { unit: Scalar::U64, count: 1 }, ..C_NUMBERS_WINDOWS },
-    CNumbers { pair: "wasm64-web", ..C_NUMBERS_X86_64 },
-];
-
-impl CNumbers {
-    pub fn find(pair: &str) -> Option<&'static Self> {
-        C_NUMBERS.iter().find(|numbers| numbers.pair == pair)
-    }
-
-    /// The row of a target of the compiler's own tables, where a pair without one does not build.
-    pub const fn of_target(pair: &str) -> &'static Self {
-        let mut row = 0;
-        while row < C_NUMBERS.len() {
-            if names_are_equal(C_NUMBERS[row].pair, pair) {
-                return &C_NUMBERS[row];
-            }
-            row += 1;
+/// The type C spells `name` on `target`, R-012, R-304, `None` for a name that is no number type of C's. A test holds
+/// each to what clang says of the target.
+pub fn c_number(target: &Target, name: &str) -> Option<CNumber> {
+    let long = if target.c_long_bytes() == 4 { Scalar::S32 } else { Scalar::S64 };
+    let scalar = match name {
+        "char" if target.char_is_unsigned() => Scalar::U8,
+        "char" | "signed char" => Scalar::S8,
+        "unsigned char" => Scalar::U8,
+        "short" => Scalar::S16,
+        "unsigned short" => Scalar::U16,
+        "int" => Scalar::S32,
+        "unsigned int" => Scalar::U32,
+        "long" => long,
+        "unsigned long" => long.unsigned(),
+        "long long" => Scalar::S64,
+        "unsigned long long" => Scalar::U64,
+        "float" => Scalar::F32,
+        "double" => Scalar::F64,
+        "long double" => {
+            let unit = if target.c_long_double_bytes() == 8 { Scalar::U64 } else { Scalar::U128 };
+            return Some(CNumber::LongDouble(LongDouble { unit, count: 1 }));
         }
-        panic!("the target has no row in `C_NUMBERS`")
-    }
-
-    /// The row of the machine `nya` runs on, the first on a host R-012 has no target for.
-    pub fn host() -> &'static Self {
-        let host = format!("{}-{}", std::env::consts::ARCH, std::env::consts::OS);
-        Self::find(&host).unwrap_or(&C_NUMBERS[0])
-    }
-
-    /// The type C spells `name`, `None` for a name that is no number type of C's.
-    pub fn number(&self, name: &str) -> Option<CNumber> {
-        let scalar = match name {
-            "char" => self.char,
-            "signed char" => Scalar::S8,
-            "unsigned char" => Scalar::U8,
-            "short" => self.short,
-            "unsigned short" => self.short.unsigned(),
-            "int" => self.int,
-            "unsigned int" => self.int.unsigned(),
-            "long" => self.long,
-            "unsigned long" => self.long.unsigned(),
-            "long long" => self.long_long,
-            "unsigned long long" => self.long_long.unsigned(),
-            "float" => self.float,
-            "double" => self.double,
-            "long double" => return Some(CNumber::LongDouble(self.long_double)),
-            _ => return None,
-        };
-        Some(CNumber::Scalar(scalar))
-    }
+        _ => return None,
+    };
+    Some(CNumber::Scalar(scalar))
 }
 
 // ----------------------------------------------------------------------------------------------------------- vectors
@@ -1143,6 +1068,8 @@ pub enum Primitive {
     Spirv,
     /// A type whose values exist at compile time alone, `meta.Code` and its like.
     Handle,
+    Count,
+    CountOf,
 }
 
 /// Each primitive and compile time type by the name after `meta.`.
@@ -1171,6 +1098,8 @@ const PRIMITIVES: &[(&str, Primitive)] = &[
     ("c_type", Primitive::CType),
     ("Literal", Primitive::Handle),
     ("Code", Primitive::Handle),
+    ("Count", Primitive::Count),
+    ("count_of", Primitive::CountOf),
 ];
 
 impl Primitive {

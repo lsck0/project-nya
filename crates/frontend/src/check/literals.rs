@@ -8,16 +8,18 @@ use super::generics::{Members, members_of};
 use super::names::Scope;
 use super::operators::has_literal_hook;
 use super::patterns::variant_index;
+use super::types::count_type;
 use super::values::is_cyclic;
 use super::{
-    BodyChecker, CheckedBody, Expression, FieldSignature, SignatureKind, Type, TypeKey, View, declaration_name_span,
+    BodyChecker, CheckedBody, Expression, FieldSignature, SITE_NONE, SignatureKind, Type, TypeKey, View,
+    declaration_name_span,
 };
 use crate::database::{
     self as queries, Declaration, DeclarationKind, Instance, declaration_file_id, declaration_name, name_text,
 };
 use crate::diagnostic::{Applicability, Code, Diagnostic, Span};
 use crate::expand;
-use crate::lang::{Primitive, Scalar, TrapKind};
+use crate::lang::{Intrinsic, Operation, Primitive, Scalar, TrapKind};
 use crate::precedence::{self, FoldRef, Folded};
 use crate::query::{Seen, Target};
 use crate::syntax::{NodeIndex, NodeKind};
@@ -721,11 +723,15 @@ impl BodyChecker<'_> {
             | Primitive::Embed
             | Primitive::Spirv
             | Primitive::EnumValue
+            | Primitive::CountOf
             | Primitive::Values => 1,
             // Types and what reads them are values of the interpreter.
-            Primitive::Storage | Primitive::CFunction | Primitive::CType | Primitive::Kind | Primitive::Handle => {
-                harness::not_supported("P5")
-            }
+            Primitive::Storage
+            | Primitive::CFunction
+            | Primitive::CType
+            | Primitive::Kind
+            | Primitive::Handle
+            | Primitive::Count => harness::not_supported("P5"),
         };
         if arguments.len() != takes {
             let message = format!("this function takes {takes} arguments, given {}", arguments.len());
@@ -821,9 +827,23 @@ impl BodyChecker<'_> {
             (Primitive::Embed, [path]) => self.embed_check(node, *path),
             (Primitive::Spirv, [entry]) => self.spirv_check(*entry),
             (Primitive::CUnionRead, [written, value]) => self.c_union_read_check(node, *written, *value),
+            (Primitive::CountOf, [value]) => self.count_check(*value),
             (Primitive::Trap, [kind, message]) => self.trap_check(*kind, *message, node),
             _ => panic!("a primitive's arguments are counted above"),
         }
+    }
+
+    /// `meta.count_of(value)`: the value itself where a count is a `u64`, else its low bits, which hold all of it.
+    fn count_check(&mut self, value: NodeIndex) -> u32 {
+        let wide = Type::scalar(Scalar::U64);
+        let count = count_type(self.db);
+        let checked = self.expression_check(value, Some(wide));
+        if count == wide || self.type_of(checked).is_never(self.db) {
+            return checked;
+        }
+        let target = count.as_scalar().expect("a count is an integer");
+        let intrinsic = Intrinsic { operand: Scalar::U64, operation: Operation::ConvertWrap, target };
+        self.lanes_intrinsic(intrinsic, &[checked], count, SITE_NONE)
     }
 
     pub(super) fn pointer_wanted(&mut self, written: Type, node: NodeIndex) -> u32 {

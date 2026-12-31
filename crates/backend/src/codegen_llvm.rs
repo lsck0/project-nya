@@ -34,17 +34,18 @@ mod number;
 mod sharing;
 mod wasm;
 
-use frontend::lang::CNumbers;
 use frontend::layout::FRAME_BYTES_MAX;
 use harness::crash::PanicRecord;
 use harness::jobs::{Executor, map};
 use harness::log::Level;
 use harness::meter::{Owner, owner_enter};
 pub use nya_native::Optimization;
+pub use nya_native::target::Target;
+use nya_native::target::{self, Architecture};
 use nya_native::{
-    Address, Architecture, ArgumentId, AtomicUpdate, BlockId, CParameter, CPrototype, Definition, EmitOptions,
-    Fallbacks, FloatCompare, FloatOperation, FunctionId, GlobalId, IntegerOperation, Lane, ModuleWriter, NativeError,
-    Ordering, OverflowOperation, POINTER_BYTES, Predicate, TargetOptions, ValueId, ValueType,
+    Address, ArgumentId, AtomicUpdate, BlockId, CParameter, CPrototype, Definition, EmitOptions, Fallbacks,
+    FloatCompare, FloatOperation, FunctionId, GlobalId, IntegerOperation, Lane, ModuleWriter, NativeError, Ordering,
+    OverflowOperation, Predicate, TargetOptions, ValueId, ValueType,
 };
 pub use sharing::SharingWalk;
 use sharing::{PartSharing, SharingRule, SymbolLinkage, parts_share};
@@ -71,102 +72,33 @@ pub const STD_COPIED_INSTRUCTIONS_MAX: u32 = 63;
 /// The word of the thread a `wasm64` call through a function value passes the environment in.
 const ENVIRONMENT_SYMBOL: &str = "__nya_environment";
 
-/// The container of a target's objects and executables.
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
-pub enum ObjectFormat {
-    Elf,
-    Coff,
-    Wasm,
+/// The rows of the target table a build generates code for, in its order.
+pub const TARGETS: &[Target] = &targets_built::<{ targets_built_count() }>();
+
+const fn is_built(target: &Target) -> bool {
+    target.built_from.is_none()
 }
 
-/// The command line lld reads for a target, R-011: its ELF, MinGW or WebAssembly driver.
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
-pub enum LinkerFlavor {
-    Gnu,
-    MinGw,
-    Wasm,
+const fn targets_built_count() -> usize {
+    let (mut count, mut row) = (0, 0);
+    while row < target::TARGETS.len() {
+        count += is_built(&target::TARGETS[row]) as usize;
+        row += 1;
+    }
+    count
 }
 
-/// One row of the target table, R-012: the pair `-target` names, the LLVM triple its objects are generated for and what
-/// the link of those objects reads.
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
-pub struct Target {
-    pub name: &'static str,
-    pub triple: &'static str,
-    pub c_numbers: &'static CNumbers,
-    pub object_format: ObjectFormat,
-    pub linker_flavor: LinkerFlavor,
-    /// The directory of the row's shipped C archives under the toolchain's `archives/`, R-403.
-    pub archives_directory: &'static str,
-    /// What stands before and after a system library's name on the linker's command line.
-    pub system_library: [&'static str; 2],
-    /// The linker's flags that drop each section no kept one reaches, R-403.
-    pub section_collection: &'static [&'static str],
-    /// The linker's flags that keep a system library no kept section names out of the executable's own list.
-    pub library_collection: &'static [&'static str],
-}
-
-const fn elf(name: &'static str, triple: &'static str, archives_directory: &'static str) -> Target {
-    Target {
-        name,
-        triple,
-        c_numbers: CNumbers::of_target(name),
-        object_format: ObjectFormat::Elf,
-        linker_flavor: LinkerFlavor::Gnu,
-        archives_directory,
-        system_library: ["-l", ""],
-        section_collection: &["--gc-sections"],
-        library_collection: &["--as-needed"],
+const fn targets_built<const COUNT: usize>() -> [Target; COUNT] {
+    let mut built = [target::TARGETS[0]; COUNT];
+    let (mut count, mut row) = (0, 0);
+    while row < target::TARGETS.len() {
+        if is_built(&target::TARGETS[row]) {
+            built[count] = target::TARGETS[row];
+            count += 1;
+        }
+        row += 1;
     }
-}
-
-const fn windows(name: &'static str, triple: &'static str, archives_directory: &'static str) -> Target {
-    Target {
-        object_format: ObjectFormat::Coff,
-        linker_flavor: LinkerFlavor::MinGw,
-        ..elf(name, triple, archives_directory)
-    }
-}
-
-/// The target table: every pair R-012 builds a single file for, in its order; the three `none` rows join at P5. Linux
-/// is glibc's triple while the system `cc` links the host, P8, and Windows mingw-w64's, whose headers `nya` ships,
-/// R-013.
-pub const TARGETS: &[Target] = &[
-    elf("x86_64-linux", "x86_64-unknown-linux-gnu", "x86_64-linux-glibc"),
-    elf("aarch64-linux", "aarch64-unknown-linux-gnu", "aarch64-linux-glibc"),
-    elf("riscv64-linux", "riscv64-unknown-linux-gnu", "riscv64-linux-glibc"),
-    elf("aarch64-android", "aarch64-unknown-linux-android", "aarch64-android"),
-    elf("x86_64-android", "x86_64-unknown-linux-android", "x86_64-android"),
-    elf("riscv64-android", "riscv64-unknown-linux-android", "riscv64-android"),
-    windows("x86_64-windows", "x86_64-w64-windows-gnu", "x86_64-windows"),
-    windows("aarch64-windows", "aarch64-w64-windows-gnu", "aarch64-windows"),
-    Target {
-        object_format: ObjectFormat::Wasm,
-        linker_flavor: LinkerFlavor::Wasm,
-        library_collection: &[],
-        ..elf("wasm64-web", "wasm64-unknown-unknown", "wasm64-web")
-    },
-];
-
-impl Target {
-    /// The row `-target` names.
-    pub fn find(name: &str) -> Option<&'static Self> {
-        TARGETS.iter().find(|target| target.name == name)
-    }
-
-    /// The row of the machine `nya` runs on, `None` on a host R-012 has no target for.
-    pub fn host() -> Option<&'static Self> {
-        Self::find(&format!("{}-{}", std::env::consts::ARCH, std::env::consts::OS))
-    }
-
-    pub fn options(&self) -> TargetOptions {
-        TargetOptions { triple: self.triple.to_owned() }
-    }
-
-    /// Whether an object types each C function it imports, so the program calls one by one signature alone.
-    pub fn imports_are_typed(&self) -> bool {
-        self.object_format == ObjectFormat::Wasm
-    }
+    built
 }
 
 /// What every module of one build is generated with. `links_internal` makes a function that no other module of a whole
@@ -1251,7 +1183,7 @@ impl<'part, 'writer, 'context> PartWriter<'part, 'writer, 'context> {
             return self.writer.parameter(hidden_parameter_count(function.result) + passed_count);
         }
         let word = self.writer.thread_pointer(ENVIRONMENT_SYMBOL);
-        self.writer.load(ValueType::Pointer, word, POINTER_BYTES)
+        self.writer.load(ValueType::Pointer, word, self.architecture.pointer_bytes())
     }
 
     /// Writes one instruction and returns the value it gives, `None` for a row that gives none.
@@ -2003,7 +1935,7 @@ impl<'part, 'writer, 'context> PartWriter<'part, 'writer, 'context> {
         if !lanes.is_power_of_two() && tail == VectorTail::Zeroed {
             value = self.writer.lanes_widen(value, lanes.next_power_of_two())?;
         }
-        self.writer.store(value, place, lane.bytes() * lanes.next_power_of_two())
+        self.writer.store(value, place, self.lanes_align(lane, lanes))
     }
 
     fn copy_write(&mut self, function: &LlvmFunction<'part>, instruction: &Instruction) -> Result<(), NativeError> {
@@ -2048,10 +1980,15 @@ impl<'part, 'writer, 'context> PartWriter<'part, 'writer, 'context> {
         Ok(loaded)
     }
 
+    /// The alignment of a scalar or vector in memory, R-045.
+    fn lanes_align(&self, lane: Class, lanes: u32) -> u32 {
+        lane.bytes_in(self.architecture.pointer_bytes()) * lanes.next_power_of_two()
+    }
+
     /// The scalar or vector at `place`, each `b1` the low bit of its byte.
     fn value_load(&mut self, loaded_type: Type, place: ValueId) -> Result<ValueId, NativeError> {
         let (lane, lanes) = Self::lane_class_and_count(loaded_type)?;
-        let align = lane.bytes() * lanes.next_power_of_two();
+        let align = self.lanes_align(lane, lanes);
         if lane != Class::B1 {
             return self.writer.load(value_type(loaded_type), place, align);
         }
@@ -2075,7 +2012,7 @@ impl<'part, 'writer, 'context> PartWriter<'part, 'writer, 'context> {
         let mut bits_type = value_type(loaded_type);
         let mut bits = value;
         if bits_type == ValueType::Pointer {
-            bits_type = ValueType::Integer(Class::Pointer.bits());
+            bits_type = ValueType::Integer(8 * self.architecture.pointer_bytes());
             bits = writer.bit_cast(value, bits_type)?;
         }
         let mut invalid = writer.splat_constant(bits_type.with_lane(Lane::Integer(1)), 1)?;
@@ -2301,7 +2238,7 @@ impl<'part, 'writer, 'context> PartWriter<'part, 'writer, 'context> {
             arguments.push(environment);
         } else {
             let word = self.writer.thread_pointer(ENVIRONMENT_SYMBOL);
-            self.writer.store(environment, word, POINTER_BYTES)?;
+            self.writer.store(environment, word, self.architecture.pointer_bytes())?;
         }
         let returned =
             self.writer.call_value(code, &signature.parameters, signature.result, arguments, has_register)?;

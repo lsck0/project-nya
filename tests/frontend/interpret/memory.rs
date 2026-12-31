@@ -3,7 +3,8 @@
 use frontend::interpret::{Object, Pointer, Value};
 
 pub(super) fn pointing(bytes: usize, pointers: &[(u64, u32, u64)]) -> Object {
-    let pointers = pointers.iter().map(|&(offset, object, target)| Pointer { offset, target, object }).collect();
+    let pointers =
+        pointers.iter().map(|&(offset, object, target)| Pointer { offset, target, object, bytes: 8 }).collect();
     Object { pointers, ..Object::written(vec![0; bytes]) }
 }
 
@@ -25,7 +26,7 @@ fn a_value_is_numbered_depth_first_and_drops_what_nothing_reaches() {
     ]);
     assert_eq!(value, relabelled);
     assert_eq!(value.objects().len(), 4);
-    assert_eq!(value.objects()[0].pointers[0], Pointer { offset: 0, target: 0, object: 1 });
+    assert_eq!(value.objects()[0].pointers[0], Pointer { offset: 0, target: 0, object: 1, bytes: 8 });
     assert_eq!(value.encode(|_| String::new()), relabelled.encode(|_| String::new()));
 }
 

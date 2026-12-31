@@ -8,6 +8,7 @@
 use super::enums::EnumSignature;
 use super::generics::{Members, members_of};
 use super::input::instance_symbol;
+use super::types::count_type;
 use super::{Db, Type, TypeKey, type_name};
 use crate::database::{self as queries, Declaration, Instance, name_text};
 use crate::interpret::{Pointer, Value};
@@ -264,7 +265,9 @@ impl ValueFormatter<'_> {
             return None;
         }
         // `start` and `count`, R-104.
-        let count = self.number_read(address.offset_by(8), 8)? as u64;
+        let target = queries::target(self.db);
+        let count_size = count_type(self.db).as_scalar()?.bytes();
+        let count = self.number_read(address.offset_by(u64::from(target.pointer_bytes())), count_size)? as u64;
         let Some(start) = self.pointer_read(address).filter(|_| count > 0) else { return Some("\"\"".to_owned()) };
         let bytes = &self.value.objects()[start.object as usize].bytes;
         let bytes = bytes.get(start.target as usize..(start.target + count.min(ELEMENTS_MAX)) as usize)?;

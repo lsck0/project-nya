@@ -1011,6 +1011,11 @@ pub fn type_symbol(db: Db<'_>, written: Type) -> String {
     type_text(db, written, u32::MAX, &NameWriting { declared: &declared, function: &function, numbers_repeated })
 }
 
+/// The type of a `.count` on the program's target, as wide as its pointers, R-012.
+pub(crate) fn count_type(db: Db<'_>) -> Type {
+    Type::scalar(if queries::target(db).pointer_bytes() == 4 { Scalar::U32 } else { Scalar::U64 })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

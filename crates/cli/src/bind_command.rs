@@ -107,7 +107,7 @@ fn interfaces_write(binding: &Binding, directory: &Path, platform: &Platform, ou
     let names = TARGETS
         .iter()
         .flat_map(|target| {
-            [INTERFACE_EXTENSION, WRAPPERS_EXTENSION].map(|extension| format!("{stem}.{}.{extension}", target.pair))
+            [INTERFACE_EXTENSION, WRAPPERS_EXTENSION].map(|extension| format!("{stem}.{}.{extension}", target.name))
         })
         .chain([format!("{stem}.{WRAPPERS_EXTENSION}")]);
     for name in names {

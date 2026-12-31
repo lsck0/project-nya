@@ -8,10 +8,10 @@
 
 use std::fmt::Write as _;
 
-use backend::codegen_llvm::TARGETS;
 use harness::jobs::THREAD_COUNT_MAX;
 use harness::log::Level;
 use harness::sim::Environment;
+use harness::target::{TARGETS, Target};
 
 /// What a flag takes after its name.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -44,23 +44,11 @@ pub struct Flag {
     pub maximum: Option<u64>,
     /// The phase that brings the flag when it lands after its command, else `None`.
     pub phase: Option<&'static str>,
-    /// The values that land after the flag, each with the phase that brings it.
-    pub values_later: &'static [(&'static str, &'static str)],
 }
 
 /// A flag of the common case: optional, shown, no variable, landing with its command.
 const fn flag(name: &'static str, value: FlagValue, summary: &'static str) -> Flag {
-    Flag {
-        name,
-        value,
-        summary,
-        hidden: false,
-        required: false,
-        environment: None,
-        maximum: None,
-        phase: None,
-        values_later: &[],
-    }
+    Flag { name, value, summary, hidden: false, required: false, environment: None, maximum: None, phase: None }
 }
 
 pub struct Positional {
@@ -189,10 +177,7 @@ const TEST_WORDS: &[Word] = &[
     Word { phase: Some("P7"), ..plain_word_new("mutants", "test the tests with mutations of the code") },
 ];
 const RUN_KINDS: &[Word] = &[TEST_KIND, DEV, RELEASE, PROFILE];
-const TARGET: Flag = Flag {
-    values_later: &[("x86_64-none", "P5"), ("aarch64-none", "P5"), ("riscv64-none", "P5")],
-    ..flag("target", FlagValue::Target, "the target pair, the host's by default")
-};
+const TARGET: Flag = flag("target", FlagValue::Target, "the target pair, the host's by default");
 const ONLY: Flag = flag("only", FlagValue::Text("symbol"), "the one stable symbol to run");
 const MATCH: Flag = flag("match", FlagValue::Text("text"), "run those whose symbol contains the text");
 const PATH: Positional = positional("path", false, false);
@@ -795,11 +780,11 @@ impl Parser {
             return Err(self.usage(format!("-{} is given twice", flag.name)));
         }
         if self.flag_phase.is_none() {
-            let word_phase = match &value {
-                Value::Text(text) => flag.values_later.iter().find(|(word, _)| word == text).map(|(_, phase)| *phase),
-                Value::Number(_) | Value::Boolean(_) => None,
+            let target = match (flag.value, &value) {
+                (FlagValue::Target, Value::Text(name)) => Target::find(name),
+                _ => None,
             };
-            self.flag_phase = flag.phase.or(word_phase);
+            self.flag_phase = flag.phase.or(target.and_then(|target| target.checked_from));
         }
         self.values.push((flag.name, value));
         Ok(())
@@ -867,10 +852,7 @@ fn value_check(flag: &Flag, text: &str) -> Result<Value, String> {
         },
         FlagValue::Text(_) => Ok(Value::Text(text.to_owned())),
         FlagValue::Choice(choices) => word_check(name, text, choices),
-        FlagValue::Target => {
-            let later = flag.values_later.iter().map(|(word, _)| *word);
-            word_check(name, text, &TARGETS.iter().map(|target| target.name).chain(later).collect::<Vec<_>>())
-        }
+        FlagValue::Target => word_check(name, text, &TARGETS.iter().map(|target| target.name).collect::<Vec<_>>()),
         FlagValue::Count(_) => match (text.parse::<u64>(), flag.maximum) {
             (Ok(count), Some(maximum)) if count > maximum => {
                 Err(format!("-{name} is at most {maximum}, and `{text}` is more"))

@@ -93,7 +93,10 @@ fn an_interned_value_has_one_nan() {
     let given = mixed(PAYLOAD, 0xfff0_0000_0000_0001, 0x7f80_0001);
     let interned = mixed(QUIET, 0x7ff8_0000_0000_0000, QUIET);
     let holding = |object: &Object| {
-        let to = Object { pointers: vec![Pointer { offset: 0, target: 0, object: 1 }], ..Object::written(vec![0; 8]) };
+        let to = Object {
+            pointers: vec![Pointer { offset: 0, target: 0, object: 1, bytes: 8 }],
+            ..Object::written(vec![0; 8])
+        };
         Value::new(vec![to, object.clone()])
     };
     let written = |name| named(&database, name);
@@ -117,7 +120,7 @@ fn every_element_of_a_slice_and_of_a_matrix_is_interned() {
     let intern = |name: &str, value: Value| value_intern(&database, named(&database, name), value);
     let slice = |count: u64| {
         let mut object = Object::written([0u64.to_le_bytes(), count.to_le_bytes()].concat());
-        object.pointers.push(Pointer { offset: 0, target: 0, object: 1 });
+        object.pointers.push(Pointer { offset: 0, target: 0, object: 1, bytes: 8 });
         object
     };
     let floats = |bits: u32, count: usize| Object::written(bits.to_le_bytes().repeat(count));
@@ -129,8 +132,8 @@ fn every_element_of_a_slice_and_of_a_matrix_is_interned() {
 
     let links = |bits: u32, second: Object| {
         let mut starts = Object::written(vec![0; 16]);
-        starts.pointers.push(Pointer { offset: 0, target: 0, object: 2 });
-        starts.pointers.push(Pointer { offset: 8, target: 0, object: 3 });
+        starts.pointers.push(Pointer { offset: 0, target: 0, object: 2, bytes: 8 });
+        starts.pointers.push(Pointer { offset: 8, target: 0, object: 3, bytes: 8 });
         Value::new(vec![slice(2), starts, floats(bits, 1), second])
     };
     assert_eq!(intern("Links", links(PAYLOAD, floats(PAYLOAD, 1))), Ok(links(QUIET, floats(QUIET, 1))));

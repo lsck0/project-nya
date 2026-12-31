@@ -21,6 +21,7 @@ use harness::jobs::{Executor, map};
 use harness::log::Level;
 use harness::meter::{Owner, owner_enter};
 use harness::sim::{DirectoryEntry, EntryKind, FileSystem, Platform};
+use harness::target::Target;
 
 use crate::database::{
     CheckRun, Database, EmbedContent, EmbedKey, FileHead, ForeignFile, FormsMet, ParameterFile, ProjectRoot,
@@ -47,7 +48,8 @@ pub const INTERFACE_EXTENSION: &str = "ni";
 /// The file that is its directory's scope where the directory has one, R-021.
 pub const INDEX_FILE: &str = "index.nl";
 
-/// The toolchain's `lib/`, which holds all its nya code, and the names of the scopes in it.
+/// The toolchain's `lib/`, which holds all its nya code, and the names of the scopes in it, as a program built for
+/// `target` sees it.
 #[derive(Clone, PartialEq, Eq, Debug)]
 pub struct Library {
     pub root: PathBuf,
@@ -56,6 +58,7 @@ pub struct Library {
     pub scopes: Vec<String>,
     /// What of `lib/` did not list, R-380; a folder that is not there lists as empty.
     pub unread: Option<UnreadFolder>,
+    pub target: &'static Target,
 }
 
 /// A folder that did not list, with its OS error.
@@ -72,12 +75,18 @@ impl Library {
             Ok(scopes) => (scopes, None),
             Err(unread) => (Vec::new(), Some(unread)),
         };
-        Self { root, scopes, unread }
+        Self { root, scopes, unread, target: Target::assumed() }
     }
 
     /// `lib/` at `root` with these scopes, for a program that is not read from a disk.
     pub fn of_scopes(root: impl Into<PathBuf>, scopes: &[&str]) -> Self {
-        Self { root: root.into(), scopes: scopes.iter().map(|&name| name.to_owned()).collect(), unread: None }
+        let scopes = scopes.iter().map(|&name| name.to_owned()).collect();
+        Self { root: root.into(), scopes, unread: None, target: Target::assumed() }
+    }
+
+    /// The same `lib/` for a program built for `target`.
+    pub fn for_target(self, target: &'static Target) -> Self {
+        Self { target, ..self }
     }
 
     /// Whether an import whose first segment is `name` names a file of `lib/`. `std` and `language` always do, so that

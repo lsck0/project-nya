@@ -21,7 +21,6 @@ use crate::check::{
 };
 use crate::database::Instance;
 use crate::lang::{Intrinsic, Lanes, Operation, Scalar, TrapKind};
-use crate::layout::{FUNCTION_CODE_OFFSET, FUNCTION_ENVIRONMENT_OFFSET};
 
 /// What an instruction does. `a`, `b` and `c` name registers of the window unless the text says otherwise.
 #[repr(u8)]
@@ -700,7 +699,7 @@ impl Compiler<'_> {
             Shape::Void | Shape::Never => 0,
             Shape::Scalar(scalar) => u64::from(scalar.bytes()),
             Shape::Vector(lanes) => u64::from(lanes.bytes()),
-            Shape::Pointer => super::memory::POINTER_BYTES,
+            Shape::Pointer => u64::from(self.input.pointer_bytes),
             Shape::Aggregate(index) => self.input.aggregates[index as usize].size,
         }
     }
@@ -709,7 +708,7 @@ impl Compiler<'_> {
         match shape {
             Shape::Void | Shape::Never => Class::Nothing,
             Shape::Scalar(scalar) => Class::Scalar(scalar.bytes() as u8),
-            Shape::Pointer => Class::Pointer,
+            Shape::Pointer => Class::Pointer(self.input.pointer_bytes),
             Shape::Aggregate(_) | Shape::Vector(_) => Class::Aggregate(self.size(shape)),
         }
     }
@@ -1966,9 +1965,8 @@ impl Compiler<'_> {
     /// Writes a function value, R-053: the address of its code and of its environment, null for a function that
     /// captures nothing.
     fn function_value(&mut self, callee: u32, environment: Option<u32>, shape: Shape, destination: Destination) {
-        let address = self.storage_for(shape, destination);
-        let code_place = Address { offset: address.offset + FUNCTION_CODE_OFFSET, ..address };
-        let environment_place = Address { offset: address.offset + FUNCTION_ENVIRONMENT_OFFSET, ..address };
+        let code_place = self.storage_for(shape, destination);
+        let environment_place = self.environment_place(code_place);
         let code = self.temporary_register();
         self.emit_plain(Opcode::Function, code, 0, callee);
         self.store(Shape::Pointer, code, code_place);
@@ -1982,11 +1980,15 @@ impl Compiler<'_> {
     fn function_words(&mut self, function_value: u32) -> FunctionWords {
         let place = self.memory_operand(function_value, false);
         let words = FunctionWords { code: self.temporary_register(), environment: self.temporary_register() };
-        for (offset, word) in [(FUNCTION_CODE_OFFSET, words.code), (FUNCTION_ENVIRONMENT_OFFSET, words.environment)] {
-            let address = Address { offset: place.offset + offset, ..place };
-            self.load(Shape::Pointer, Location::Memory(address), Destination::Register(word));
-        }
+        self.load(Shape::Pointer, Location::Memory(place), Destination::Register(words.code));
+        let environment_place = self.environment_place(place);
+        self.load(Shape::Pointer, Location::Memory(environment_place), Destination::Register(words.environment));
         words
+    }
+
+    /// Where the function value at `code_place` holds its environment, behind the address of its code.
+    fn environment_place(&self, code_place: Address) -> Address {
+        Address { offset: code_place.offset + u64::from(self.input.pointer_bytes), ..code_place }
     }
 
     /// Passes the environment in the register after the last argument's of the window just made.

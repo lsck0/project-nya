@@ -879,14 +879,16 @@ fn check(
         Target::File { project, root, .. } => (project.clone(), root),
     };
     output.counts.name(&["errors", "warnings"]);
-    let layout = Layout { library: library(platform), project };
+    let row = target_row(invocation);
+    let library = library(platform);
+    let library = match row {
+        Some(row) => library.for_target(row),
+        None => library,
+    };
+    let layout = Layout { library, project };
     let mut loaded = loader::load(platform, executor, layout, root, lower::spirv_compile);
     loaded.database.code_hasher_install(lower::function_hash);
-    let row = target_row(invocation);
     loaded.database.libraries_install(libraries_shipped(platform, row));
-    if let Some(row) = row {
-        loaded.database.c_numbers_install(row.c_numbers);
-    }
     match invocation.text("compiler_dump") {
         Some(stage @ ("tokens" | "syntax" | "format")) => trees_dump(&loaded, stage, output),
         Some("load") => load_dump(&loaded, output),
@@ -1126,6 +1128,9 @@ fn build(
     let Some((loaded, root)) = checked.as_ref().filter(|_| exit_code == EXIT_SUCCESS) else {
         return (exit_code, checked);
     };
+    if let Some(phase) = row.built_from {
+        harness::not_supported(phase);
+    }
     let reached = lower::entry_reach(loaded, root);
     let modules = lower::modules_lower(loaded, &reached, |path| target.path_shown(path));
     assert!(modules.iter().any(|module| module.entry.is_some()), "the `main` of a program that checked lowers");

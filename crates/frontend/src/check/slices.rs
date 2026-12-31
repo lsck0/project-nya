@@ -13,6 +13,7 @@ use std::collections::BTreeMap;
 use std::sync::Arc;
 
 use super::literals::Item;
+use super::types::count_type;
 use super::{Block, BodyChecker, CheckedBody, Db, Expression, Type, control, sizes_checked};
 use crate::database::{self as queries, Declaration, Instance, name_intern};
 use crate::diagnostic::{Code, Diagnostic, Span};
@@ -153,13 +154,12 @@ impl BodyChecker<'_> {
         count: usize,
     ) -> u32 {
         let site = self.view.start(literal);
-        let count_type = Type::scalar(Scalar::U64);
         let callee = self.callee_index(constant);
         let place = self.named_place(callee, storage, site);
         let pointer = self.push_at(Expression::Address(place), storage.pointer_to(self.db, false), site);
-        let index = self.literal_push(0, count_type);
+        let index = self.literal_push(0, Type::scalar(Scalar::U64));
         let start = self.push(Expression::Element { pointer, index }, wanted.element.pointer_to(self.db, false));
-        let count = self.literal_push(count as u128, count_type);
+        let count = self.literal_push(count as u128, count_type(self.db));
         self.struct_push(vec![0, start, 1, count], wanted.slice)
     }
 

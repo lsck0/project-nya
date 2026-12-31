@@ -20,7 +20,7 @@ use crate::database::{
     self as queries, Declaration, Instance, SourceFile, declaration_index, declaration_name, name_text,
 };
 use crate::lang::{Lanes, Scalar};
-use crate::layout::{FUNCTION_CODE_OFFSET, FUNCTION_ENVIRONMENT_OFFSET, LayoutKind, type_layout, types_held};
+use crate::layout::{LayoutKind, type_layout, types_held};
 use crate::query::Target;
 use harness::log::Level;
 
@@ -111,6 +111,7 @@ const _: () = assert!(size_of::<Conversion>() == 8);
 #[derive(Clone, PartialEq, Eq, Debug)]
 pub struct FunctionInput {
     pub symbol: String,
+    pub pointer_bytes: u32,
     /// The shapes of the parameters, the first locals; one without bytes is `Void` or `Never` and passes nothing.
     pub parameters: Vec<Shape>,
     /// Whether the first parameter is the address of the environment of a literal with captures, which a call passes
@@ -617,6 +618,7 @@ fn function_shape(
     harness::counter!("check.inputs", 1);
     Ok(FunctionInput {
         symbol: String::new(),
+        pointer_bytes: queries::target(db).pointer_bytes(),
         parameters,
         takes_environment: environment.is_some(),
         result,
@@ -941,7 +943,8 @@ impl<'shapes> Shapes<'shapes> {
             LayoutKind::Scalar(scalar) => return Shape::Scalar(*scalar),
             LayoutKind::Pointer => return Shape::Pointer,
             LayoutKind::Function => {
-                vec![(FUNCTION_CODE_OFFSET, Shape::Pointer), (FUNCTION_ENVIRONMENT_OFFSET, Shape::Pointer)]
+                let pointer_bytes = u64::from(queries::target(self.db).pointer_bytes());
+                vec![(0, Shape::Pointer), (pointer_bytes, Shape::Pointer)]
             }
             LayoutKind::Lanes(lanes) if !lanes.is_matrix() => return Shape::Vector(*lanes),
             LayoutKind::Lanes(lanes) => {
@@ -1123,6 +1126,7 @@ fn shared_import_read(db: Db<'_>, declaration: Declaration, symbol: &str) -> Opt
     }
     let signature = FunctionInput {
         symbol: symbol.to_owned(),
+        pointer_bytes: queries::target(db).pointer_bytes(),
         parameters,
         takes_environment: false,
         result,

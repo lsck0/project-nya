@@ -5,6 +5,7 @@
 use std::path::Path;
 
 use super::signatures::string_value;
+use super::types::count_type;
 use super::{BodyChecker, Expression, Type};
 use crate::database::{self as queries, Declaration, EmbedContent, ForeignFile};
 use crate::diagnostic::{Code, Diagnostic};
@@ -60,7 +61,7 @@ impl BodyChecker<'_> {
         self.body.text.extend_from_slice(bytes);
         let end = text_end(&self.body.text);
         let start = self.push(Expression::Bytes { start, end }, byte_pointer);
-        let count = self.literal_push(bytes.len() as u128, Type::scalar(Scalar::U64));
+        let count = self.literal_push(bytes.len() as u128, count_type(self.db));
         self.struct_push(vec![0, start, 1, count], slice)
     }
 

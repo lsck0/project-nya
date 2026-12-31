@@ -29,6 +29,8 @@
 #include "clang/CodeGen/ModuleBuilder.h"
 #include "clang/Lex/HeaderSearchOptions.h"
 #include "clang/Lex/PreprocessorOptions.h"
+#include "llvm/ADT/SmallVector.h"
+#include "llvm/ADT/StringRef.h"
 #include "llvm/IR/DataLayout.h"
 #include "llvm/IR/DerivedTypes.h"
 #include "llvm/IR/LLVMContext.h"
@@ -62,7 +64,7 @@ struct Answer {
 // preprocessor with the target's macros.
 class Unit {
 public:
-    explicit Unit(const char *triple) : target_options(target_options_of(triple)) {}
+    explicit Unit(const Request &request) : target_options(target_options_of(request)) {}
 
     bool open() {
         target = clang::TargetInfo::CreateTargetInfo(diagnostics, target_options);
@@ -87,15 +89,15 @@ public:
     const llvm::DataLayout &data_layout() { return generator->GetModule()->getDataLayout(); }
 
 private:
-    // riscv64 is RV64GC with lp64d on every row, as nya's own code there is, though clang's driver takes another for
-    // `none`: C sources are compiled with the same two.
-    static clang::TargetOptions target_options_of(const char *triple) {
+    // The ABI and the features are those of nya's own code on the target's every system, though clang's driver takes
+    // others for some.
+    static clang::TargetOptions target_options_of(const Request &request) {
         clang::TargetOptions options;
-        options.Triple = triple;
-        if (llvm::Triple(triple).isRISCV64()) {
-            options.ABI = "lp64d";
-            options.FeaturesAsWritten = {"+m", "+a", "+f", "+d", "+c"};
-        }
+        options.Triple = request.triple;
+        if (request.abi) options.ABI = request.abi;
+        llvm::SmallVector<llvm::StringRef> features;
+        llvm::StringRef(request.features).split(features, ',', -1, false);
+        for (llvm::StringRef feature : features) options.FeaturesAsWritten.push_back(feature.str());
         return options;
     }
 
@@ -349,7 +351,7 @@ const char *passing_add(
 }
 
 void classify(const Request &request, Answer &answer) {
-    Unit unit(request.triple);
+    Unit unit(request);
     if (!unit.open()) {
         answer.error = std::string("clang has no target `") + request.triple + "`";
         return;

@@ -352,6 +352,7 @@ crates/
                             tests/scaling/ and tests/frontend/, R-378
     src/c_abi.rs c_abi.cpp  C signatures classified by clang into flat tables, behind the `clang` feature, R-303
     src/clang.rs clang.cpp  a C header read by clang into flat tables, behind the `clang` feature, R-304
+    src/target.rs           `harness::target`, what each target of R-012 is: one row each, its pointers' size among it
     src/memory.rs           the compiler's memory: units of reserved address space, scratch columns, kept answers
     src/reserve.rs          behind the allocator of `nya`, what it answers from once the machine refuses memory
     src/llvm_arena.rs llvm_arena.cpp
@@ -12308,3 +12309,7 @@ Requirement ids point to where the rule lives now.
     within a type is signed, in LLVM and in C.
   - `meta.size_of` stays `u64`, so a program computes sizes alike on every target. Rejected: `meta.Count`, which would
     make each product of sizes one that may trap on a small target only.
+  - The interpreter's memory holds a pointer, on a target of 4 bytes, as its distance from the start of its allocation,
+    and compares distances as that target does, so a constant's bytes and a wrapped pointer are the target's.
+  - `nya bind` writes no interface for `riscv32-none` before its code is generated, P8. Rejected: at once, since every
+    committed interface would change for a target nothing can link.

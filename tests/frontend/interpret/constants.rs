@@ -72,7 +72,7 @@ fn a_constant_is_the_value_its_body_gives() {
     let doubled: Vec<u8> = [2f32, 4., 1.].iter().flat_map(|lane| lane.to_le_bytes()).collect();
     assert_eq!(value(&database, "doubled").bytes()[..12], doubled);
     let link = value(&database, "link");
-    assert_eq!(link.objects()[0].pointers, [Pointer { offset: 8, target: 0, object: 1 }]);
+    assert_eq!(link.objects()[0].pointers, [Pointer { offset: 8, target: 0, object: 1, bytes: 8 }]);
     assert_eq!((&link.bytes()[..4], &link.objects()[1]), (&[6, 0, 0, 0][..], &origin.objects()[0]));
     let within = database.evaluation(declared(&database, "within"), Value::of_bytes(&3u32.to_le_bytes()));
     assert_eq!(within.outcome.as_ref().map(Value::bytes), Ok(&10u32.to_le_bytes()[..]));
@@ -123,7 +123,7 @@ fn an_optional_pointer_is_its_pointer_while_compiling() {
     );
     assert_eq!(reported(&database), []);
     assert_eq!(value(&database, "found").bytes(), [3u32, 0, 7, 8, 9].map(u32::to_le_bytes).concat());
-    assert_eq!(value(&database, "head").objects()[0].pointers, [Pointer { offset: 8, target: 0, object: 1 }]);
+    assert_eq!(value(&database, "head").objects()[0].pointers, [Pointer { offset: 8, target: 0, object: 1, bytes: 8 }]);
 }
 
 /// `meta.zero` of a `?*T` is `.none`, R-117, R-266, and one value has one encoding, R-289, also as a field.

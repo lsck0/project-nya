@@ -329,7 +329,7 @@ impl Describer {
 
     fn type_add(&mut self, function: &IrFunction, value_type: Type) -> Result<u32, NativeError> {
         if let Some(class) = value_type.as_class() {
-            return self.class_add(class);
+            return self.class_add(function, class);
         }
         if value_type.as_layout().is_some() {
             return self.aggregate_add(function, value_type);
@@ -337,11 +337,11 @@ impl Describer {
         self.vector_add(function, value_type)
     }
 
-    fn class_add(&mut self, class: Class) -> Result<u32, NativeError> {
+    fn class_add(&mut self, function: &IrFunction, class: Class) -> Result<u32, NativeError> {
         if let Some(known) = self.class_rows[class as usize] {
             return Ok(known);
         }
-        let row = self.type_without_fields_add(scalar_row(class)?);
+        let row = self.type_without_fields_add(scalar_row(function, class)?);
         self.class_rows[class as usize] = Some(row);
         Ok(row)
     }
@@ -350,7 +350,7 @@ impl Describer {
         let (class, count) = vector.as_lanes().ok_or_else(|| c_abi_error("a type that is none of the IR's"))?;
         let (size_bytes, align_bytes) =
             function.size_align(vector).ok_or_else(|| c_abi_error("a vector without a size"))?;
-        let lane = self.class_add(class)?;
+        let lane = self.class_add(function, class)?;
         Ok(self.type_without_fields_add(CType { kind: CTypeKind::Vector, align_bytes, size_bytes, first: lane, count }))
     }
 
@@ -419,7 +419,7 @@ impl Describer {
     }
 }
 
-fn scalar_row(class: Class) -> Result<CType, NativeError> {
+fn scalar_row(function: &IrFunction, class: Class) -> Result<CType, NativeError> {
     let kind = match class {
         Class::Void => CTypeKind::Void,
         Class::B8 => CTypeKind::Bool,
@@ -429,7 +429,7 @@ fn scalar_row(class: Class) -> Result<CType, NativeError> {
         _ if class.is_integer() => CTypeKind::Unsigned,
         _ => return Err(c_abi_error("a value of a class C has no type for")),
     };
-    let size = if class == Class::Void { 0 } else { class.bytes() };
+    let size = if class == Class::Void { 0 } else { function.class_bytes(class) };
     Ok(CType { kind, align_bytes: size, size_bytes: size.into(), first: 0, count: 0 })
 }
 

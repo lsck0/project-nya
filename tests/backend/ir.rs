@@ -7,8 +7,8 @@ mod stream;
 
 use backend::ir::opcode::{AtomicOperation, MemoryOrdering, Opcode, TrapKind};
 use backend::ir::{
-    Class, Constant, Field, FunctionBuilder, Layout, Module, SymbolIndex, SymbolKind, Symbols, Type, Value,
-    module_verify,
+    Class, Constant, DataRelocation, Field, FunctionBuilder, Layout, Module, SymbolIndex, SymbolKind, Symbols, Type,
+    Value, module_verify,
 };
 
 use frontend::layout::FRAME_BYTES_MAX;
@@ -1244,4 +1244,91 @@ fn verifier_holds_a_function_c_calls_to_a_c_symbol_of_its_own() {
     assert!(rule_broken(&texts).contains("a C function's symbol"));
     let flags = module([c; 2], ["first", "second"], Type::vector(Class::B8, 4));
     assert!(rule_broken(&flags).contains("a function C calls"));
+}
+
+// ---------------------------------------------------------------------------------------------- the size of a pointer
+
+/// `function_module` of a function that returns nothing, for a target whose pointers take `pointer_bytes`.
+fn pointer_module<Body>(pointer_bytes: u32, body: Body) -> Module
+where
+    Body: FnOnce(&mut FunctionBuilder, &mut Symbols),
+{
+    function_module(&[], Type::VOID, |builder, symbols| {
+        builder.pointer_bytes_set(pointer_bytes);
+        body(builder, symbols);
+        None
+    })
+}
+
+#[test]
+fn verifier_holds_a_relocation_to_the_modules_pointer_size() {
+    // Two words of 4 bytes, the second the address.
+    let second_word = |pointer_bytes: u32| {
+        pointer_module(pointer_bytes, |builder, symbols| {
+            let text = symbols.add(SymbolKind::Text, b"x");
+            let layout = builder.layout_add(8, 4, &[(0, Type::class(Class::U32)), (4, Type::class(Class::U32))]);
+            builder.constant(layout, &[1, 0, 0, 0, 0, 0, 0, 0], &[(4, text)]);
+        })
+    };
+    assert_eq!(module_verify(&second_word(4)), Ok(()));
+    assert!(rule_broken(&second_word(8)).contains("zeroed pointer slot"));
+
+    let address = |pointer_bytes: u32, byte_count: usize| {
+        pointer_module(pointer_bytes, |builder, symbols| {
+            let text = symbols.add(SymbolKind::Text, b"x");
+            builder.constant(Type::class(Class::Pointer), &[0; 8][..byte_count], &[(0, text)]);
+        })
+    };
+    for (pointer_bytes, other) in [(4, 8), (8, 4)] {
+        assert_eq!(module_verify(&address(pointer_bytes, pointer_bytes as usize)), Ok(()));
+        assert!(rule_broken(&address(pointer_bytes, other)).contains("exactly its type's bytes"));
+    }
+}
+
+#[test]
+fn verifier_holds_a_block_of_data_to_the_modules_pointer_size() {
+    let adjacent = |pointer_bytes: u32| {
+        pointer_module(pointer_bytes, |_, symbols| {
+            let to_itself = |offset: u32| DataRelocation { offset, addend: 0, symbol: None };
+            let record = symbols.data_record(4, &[0; 8], &[to_itself(0), to_itself(4)]);
+            symbols.add(SymbolKind::Data, &record);
+        })
+    };
+    assert_eq!(module_verify(&adjacent(4)), Ok(()));
+    assert!(rule_broken(&adjacent(8)).contains("a block of data"));
+}
+
+#[test]
+fn verifier_takes_a_ptrs_bits_as_an_integer_of_the_modules_pointer_size() {
+    let cast = |pointer_bytes: u32, source: Class, target: Class| {
+        pointer_module(pointer_bytes, |builder, _| {
+            let value = builder.integer(source, 0);
+            builder.unary(Opcode::Bitcast, Type::class(target), value);
+        })
+    };
+    let narrow = [Class::U32, Class::S32];
+    let wide = [Class::U64, Class::S64];
+    for (pointer_bytes, fitting, others) in [(4, narrow, wide), (8, wide, narrow)] {
+        for (source, target) in fitting.into_iter().flat_map(|bits| [(bits, Class::Pointer), (Class::Pointer, bits)]) {
+            assert_eq!(module_verify(&cast(pointer_bytes, source, target)), Ok(()), "{source:?} to {target:?}");
+        }
+        for (source, target) in others.into_iter().flat_map(|bits| [(bits, Class::Pointer), (Class::Pointer, bits)]) {
+            assert!(rule_broken(&cast(pointer_bytes, source, target)).contains("as many bits"));
+        }
+    }
+    assert!(rule_broken(&cast(4, Class::Pointer, Class::F32)).contains("an integer of its size"));
+}
+
+#[test]
+fn verifier_rejects_a_module_of_two_pointer_sizes() {
+    let mut module = pointer_module(4, |_, _| {});
+    let other = module.symbols.add(SymbolKind::Function, b"unit.other");
+    let mut builder = FunctionBuilder::new(other, &[], Type::VOID);
+    builder.return_value(None);
+    module.functions.push(builder.finish());
+    assert!(rule_broken(&module).contains("pointers of one size"));
+    module.functions[1].pointer_bytes = 4;
+    assert_eq!(module_verify(&module), Ok(()));
+    module.functions.iter_mut().for_each(|function| function.pointer_bytes = 3);
+    assert!(rule_broken(&module).contains("no target has"));
 }

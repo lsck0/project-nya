@@ -21,7 +21,8 @@
 //!
 //! `module_verify`, R-347, checks a module and stops at the first broken rule:
 //!
-//! 1. `module_name_verify`, `symbol_verify` and `symbol_kinds_verify`: the module's name and its symbols.
+//! 1. `module_name_verify`, `pointer_sizes_verify`, `symbol_verify` and `symbol_kinds_verify`: the module's name, the
+//!    one size of its functions' pointers, and its symbols.
 //! 2. `functions_by_name`, `entry_verify` and `c_symbols_verify`: each function is defined once, the entry is one of
 //!    them, and each function C calls has a C symbol of its own.
 //! 3. `function_verify`, once per function: its layouts, signature, blocks, frame, sites and cleanup scopes.
@@ -32,6 +33,10 @@
 //! it, its cleanup edges, enter a block that runs its deferred code, one expansion per exit, in the scope around it. A
 //! `return` and a `tail_call` stand in no cleanup scope, so a function's last cleanup edge is taken before either; a
 //! `trap` runs no `defer`.
+//!
+//! The size of a `ptr` is the target's, R-012. Each function holds it, `IrFunction::pointer_bytes`, since its sizes,
+//! its frame and its hash are read without its module. The functions of a module agree, and `Module::pointer_bytes` is
+//! the size they share.
 
 pub mod frame;
 pub mod opcode;
@@ -43,11 +48,19 @@ use frame::FrameScratch;
 use frontend::lang;
 use frontend::layout::FRAME_BYTES_MAX;
 use harness::log::Level;
-use nya_native::POINTER_BYTES;
+use nya_native::target::{POINTER_BYTES_MAX, TARGETS};
 use opcode::{AtomicOperation, MemoryOrdering, Opcode, TrapKind};
 use xxhash_rust::xxh3::Xxh3;
 
 // ------------------------------------------------------------------------------------------------------------ types
+
+/// The size of a pointer in a function whose builder is told no other. The dump and the hash's bytes say the size only
+/// where it is another.
+const POINTER_BYTES_USUAL: u32 = POINTER_BYTES_MAX;
+
+fn pointer_bytes_held(pointer_bytes: u32) -> u8 {
+    u8::try_from(pointer_bytes).expect("a pointer has fewer than 256 bytes")
+}
 
 /// A machine class, R-347: `b1` and `b8`, the integers, the floats and `ptr`. A vector is a `Type` over one. `f16`
 /// only moves and converts, R-199: no arithmetic and no compare takes it.
@@ -119,22 +132,34 @@ impl Class {
         }
     }
 
-    /// The value's width in bits: `b1` is one bit, `void` none.
+    /// The value's width in bits: `b1` is one bit, `void` none, and a `ptr` as wide as the widest target's. Whoever
+    /// needs a `ptr`'s own width asks `bits_in`.
     pub fn bits(self) -> u32 {
+        self.bits_in(POINTER_BYTES_USUAL)
+    }
+
+    /// `bits` where a pointer takes `pointer_bytes`.
+    pub fn bits_in(self, pointer_bytes: u32) -> u32 {
         match self {
             Self::Void => 0,
             Self::B1 => 1,
             Self::B8 | Self::U8 | Self::S8 => 8,
             Self::U16 | Self::S16 | Self::F16 => 16,
             Self::U32 | Self::S32 | Self::F32 => 32,
-            Self::U64 | Self::S64 | Self::F64 | Self::Pointer => 64,
+            Self::U64 | Self::S64 | Self::F64 => 64,
             Self::U128 | Self::S128 => 128,
+            Self::Pointer => 8 * pointer_bytes,
         }
     }
 
-    /// Bytes in memory, which is also the alignment: a `b1` takes a byte, R-294.
+    /// Bytes in memory, which is also the alignment: a `b1` takes a byte, R-294, and a `ptr` what `bits` says.
     pub fn bytes(self) -> u32 {
         self.bits().div_ceil(8)
+    }
+
+    /// `bytes` where a pointer takes `pointer_bytes`.
+    pub fn bytes_in(self, pointer_bytes: u32) -> u32 {
+        self.bits_in(pointer_bytes).div_ceil(8)
     }
 
     pub fn is_integer(self) -> bool {
@@ -398,9 +423,9 @@ pub struct Symbol {
 /// The word of a data record's relocation that names the record itself.
 const DATA_ITSELF: u32 = u32::MAX;
 
-/// An address in a block of data: the eight zero bytes at `offset` that hold it, and `addend` bytes past the start of
-/// what it names, an earlier block or a function, or the block itself where `symbol` is `None`. The address may lie
-/// outside its block, R-327.
+/// An address in a block of data: the zero bytes at `offset` that hold it, as many as a pointer has, and `addend` bytes
+/// past the start of what it names, an earlier block or a function, or the block itself where `symbol` is `None`. The
+/// address may lie outside its block, R-327.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub struct DataRelocation {
     pub offset: u32,
@@ -553,16 +578,17 @@ impl Symbols {
         }
     }
 
-    /// Whether a data symbol's record is one `data_record` writes: its relocations fill zeroed pointers of its bytes in
-    /// order, each naming the start of a function, or any distance from this block or an earlier one.
-    fn data_is_valid(&self, index: SymbolIndex) -> bool {
+    /// Whether a data symbol's record is one `data_record` writes: its relocations fill zeroed pointers of its bytes,
+    /// of `pointer_bytes` each, in order, each naming the start of a function, or any distance from this block or an
+    /// earlier one.
+    fn data_is_valid(&self, index: SymbolIndex, pointer_bytes: u32) -> bool {
         let Some(data) = self.data(index) else { return false };
         let mut end = 0;
         let relocations_valid = data.relocations().all(|relocation| {
             let start = u64::from(relocation.offset);
-            let slot = data.bytes.get(start as usize..start as usize + POINTER_BYTES as usize);
+            let slot = data.bytes.get(start as usize..start as usize + pointer_bytes as usize);
             let follows = start >= end && slot.is_some_and(|slot| slot.iter().all(|&byte| byte == 0));
-            end = start + u64::from(POINTER_BYTES);
+            end = start + u64::from(pointer_bytes);
             let Some(symbol) = relocation.symbol else { return follows };
             if symbol >= index {
                 return false;
@@ -634,6 +660,7 @@ pub struct IrFunction {
     /// Whether it is a closure's code, R-053: its first parameter is the address of the environment, which a
     /// `call_value` alone passes, and which code generation reads before anything else the function does.
     pub takes_environment: bool,
+    pub pointer_bytes: u8,
     pub lifetimes_start: u32,
 }
 
@@ -728,7 +755,8 @@ const _: () = assert!(size_of::<Layout>() == 24);
 const _: () = assert!(size_of::<Block>() == 24);
 const _: () = assert!(size_of::<Instruction>() == 16);
 const _: () = assert!(size_of::<Symbol>() == 12);
-// Seven arrays of 24 bytes, two words, `path` and `c_symbol` of 8 each, and `takes_environment`, padded to 8.
+// Six arrays of 24 bytes, three words, `path` and `c_symbol` of 8 each, and `takes_environment` and `pointer_bytes` of
+// one each, padded to 8.
 const _: () = assert!(size_of::<IrFunction>() == 176);
 const _: () = assert!(size_of::<Lifetime>() == 8);
 const _: () = assert!(size_of::<TrapSite>() == 16);
@@ -744,6 +772,11 @@ impl Module {
     pub fn function_name(&self, index: u32) -> &[u8] {
         let symbol = self.functions.get(index as usize).and_then(|function| self.symbols.get(function.symbol));
         symbol.map(|symbol| self.symbols.symbol_bytes(symbol)).unwrap_or_default()
+    }
+
+    /// The size of a pointer in the module, which all its functions share.
+    pub fn pointer_bytes(&self) -> u32 {
+        self.functions.first().map_or(POINTER_BYTES_USUAL, |function| function.pointer_bytes.into())
     }
 }
 
@@ -995,13 +1028,23 @@ impl IrFunction {
         Some(Constant { byte_count, words, relocations })
     }
 
+    /// The width in bits of a value of a class in this function.
+    pub fn class_bits(&self, class: Class) -> u32 {
+        class.bits_in(self.pointer_bytes.into())
+    }
+
+    /// The bytes in memory of a value of a class in this function, which are also its alignment.
+    pub fn class_bytes(&self, class: Class) -> u32 {
+        class.bytes_in(self.pointer_bytes.into())
+    }
+
     /// A type's size and alignment in bytes, a vector's both the size of its lanes, three counted as four, R-045.
     pub fn size_align(&self, value_type: Type) -> Option<(u64, u32)> {
         if let Some(layout) = self.layout(value_type) {
             return Some((layout.size, layout.align));
         }
         let (lane, lanes) = value_type.as_lanes()?;
-        let bytes = lane.bytes() * lanes.next_power_of_two();
+        let bytes = self.class_bytes(lane) * lanes.next_power_of_two();
         (lane != Class::Void).then_some((u64::from(bytes), bytes))
     }
 
@@ -1178,6 +1221,7 @@ impl FunctionBuilder {
                 path: None,
                 c_symbol: None,
                 takes_environment: false,
+                pointer_bytes: pointer_bytes_held(POINTER_BYTES_USUAL),
                 lifetimes_start: LIFETIMES_NONE,
             },
             labels: Vec::new(),
@@ -1200,6 +1244,11 @@ impl FunctionBuilder {
     /// Makes the function a closure's code, its first parameter the environment's address.
     pub fn environment_take(&mut self) {
         self.function.takes_environment = true;
+    }
+
+    /// Says the size of the target's pointers, before the first constant that holds one.
+    pub fn pointer_bytes_set(&mut self, pointer_bytes: u32) {
+        self.function.pointer_bytes = pointer_bytes_held(pointer_bytes);
     }
 
     /// Begins a block taking `arguments`; the instructions appended after it are its own.
@@ -1418,12 +1467,15 @@ impl FunctionBuilder {
     /// A `const` of a scalar class, from the low bytes of `value`.
     pub fn integer(&mut self, class: Class, value: u128) -> Value {
         let bytes = value.to_le_bytes();
-        self.constant(Type::class(class), &bytes[..class.bytes() as usize], &[])
+        let byte_count = self.function.class_bytes(class) as usize;
+        self.constant(Type::class(class), &bytes[..byte_count], &[])
     }
 
     /// A `ptr` constant holding the address of `symbol`.
     pub fn address(&mut self, symbol: SymbolIndex) -> Value {
-        self.constant(Type::class(Class::Pointer), &[0; 8], &[(0, symbol)])
+        let zeros = [0; POINTER_BYTES_MAX as usize];
+        let byte_count = usize::from(self.function.pointer_bytes);
+        self.constant(Type::class(Class::Pointer), &zeros[..byte_count], &[(0, symbol)])
     }
 
     /// A `const` vector of `lane`, from the low bytes of each of `values`; a third lane of three is followed by the
@@ -1753,6 +1805,7 @@ type Signatures<'module> = BTreeMap<&'module [u8], Signature>;
 /// Checks every rule of the module; the first broken one is the error.
 pub fn module_verify(module: &Module) -> Result<(), VerifyError> {
     module_name_verify(module)?;
+    pointer_sizes_verify(module)?;
     for index in 0..module.symbols.entries.len() {
         symbol_verify(module, SymbolIndex(index as u32))?;
     }
@@ -1796,6 +1849,18 @@ fn module_name_verify(module: &Module) -> Result<(), VerifyError> {
     Ok(())
 }
 
+/// The functions of a module have pointers of one size, some target's.
+fn pointer_sizes_verify(module: &Module) -> Result<(), VerifyError> {
+    let pointer_bytes = module.pointer_bytes();
+    if !TARGETS.iter().any(|target| target.pointer_bytes() == pointer_bytes) {
+        return Err(module_error(module, format!("no target has pointers of {pointer_bytes} bytes")));
+    }
+    if module.functions.iter().any(|function| u32::from(function.pointer_bytes) != pointer_bytes) {
+        return Err(module_error(module, "the functions of a module have pointers of one size"));
+    }
+    Ok(())
+}
+
 fn symbol_verify(module: &Module, index: SymbolIndex) -> Result<(), VerifyError> {
     let fail = |rule: &str| Err(module_error(module, rule));
     let symbol = module.symbols.entries[index.0 as usize];
@@ -1804,7 +1869,7 @@ fn symbol_verify(module: &Module, index: SymbolIndex) -> Result<(), VerifyError>
     }
     let bytes = module.symbols.symbol_bytes(symbol);
     if symbol.kind == SymbolKind::Data {
-        if module.symbols.data_is_valid(index) {
+        if module.symbols.data_is_valid(index, module.pointer_bytes()) {
             return Ok(());
         }
         let rule =
@@ -2506,15 +2571,16 @@ impl<'module> InstructionVerifier<'_, 'module> {
     }
 
     fn relocations_verify(&self, constant: &Constant<'_>) -> Result<(), VerifyError> {
+        let pointer_bytes = u32::from(self.function.pointer_bytes);
         let mut end = 0u32;
         for (offset, symbol) in constant.relocation_pairs() {
-            let is_inside = offset.checked_add(POINTER_BYTES).is_some_and(|slot_end| slot_end <= constant.byte_count);
-            let slot = offset as usize / 4..(offset as usize + POINTER_BYTES as usize) / 4;
+            let is_inside = offset.checked_add(pointer_bytes).is_some_and(|slot_end| slot_end <= constant.byte_count);
+            let slot = offset as usize / 4..(offset as usize + pointer_bytes as usize) / 4;
             let is_zeroed = is_inside && constant.words[slot].iter().all(|&word| word == 0);
-            if offset < end || offset % POINTER_BYTES != 0 || !is_zeroed {
+            if offset < end || offset % pointer_bytes != 0 || !is_zeroed {
                 return self.fail("each relocation fills its own aligned, zeroed pointer slot, in order");
             }
-            end = offset + POINTER_BYTES;
+            end = offset + pointer_bytes;
             if self.verifier.module.symbols.get(symbol).is_none() {
                 return self
                     .fail("a relocation names a string literal, a block of data, a C function or a nya function");
@@ -2706,17 +2772,18 @@ impl<'module> InstructionVerifier<'_, 'module> {
         let target_type = self.instruction.type_word;
         let bits = |value_type: Type| {
             let (lane, lanes) = value_type.as_lanes()?;
-            (!matches!(lane, Class::Void | Class::B1)).then(|| lane.bits() * lanes)
+            (!matches!(lane, Class::Void | Class::B1)).then(|| self.function.class_bits(lane) * lanes)
         };
         if unused != Value::NONE.0 || bits(source_type).is_none() || bits(source_type) != bits(target_type) {
             return self.fail("a bitcast is between scalars or vectors other than b1 of as many bits");
         }
         let is_address = |value_type: Type| value_type == Type::class(Class::Pointer);
+        // The other side has as many bits, so it is an integer of a pointer's size.
         let holds_address =
-            |value_type: Type| is_address(value_type) || matches!(value_type.as_class(), Some(Class::U64 | Class::S64));
+            |value_type: Type| is_address(value_type) || value_type.as_class().is_some_and(Class::is_integer);
         let casts_address = is_address(source_type) || is_address(target_type);
         if casts_address && !(holds_address(source_type) && holds_address(target_type)) {
-            return self.fail("a ptr's bits are a u64's or an s64's");
+            return self.fail("a ptr's bits are those of an integer of its size");
         }
         Ok(())
     }
@@ -2799,7 +2866,8 @@ impl<'module> InstructionVerifier<'_, 'module> {
         let is_each_ordered = ranges.iter().all(|(low, high)| low <= high);
         let is_apart = |pair: &[(u128, u128)]| matches!(pair, [(_, high), (next_low, _)] if high < next_low);
         let is_ordered = is_each_ordered && ranges.windows(2).all(is_apart);
-        let fits = ranges.last().is_some_and(|(_, high)| lane.bits() == 128 || high >> lane.bits() == 0);
+        let bits = self.function.class_bits(lane);
+        let fits = ranges.last().is_some_and(|(_, high)| bits == 128 || high >> bits == 0);
         let is_checked = lane.is_integer() || matches!(lane, Class::B8 | Class::Pointer);
         if !is_ordered || !fits || !is_checked {
             return self.fail("a validated load takes ranges of an integer's, a b8's or a ptr's bits, in order");
@@ -3249,6 +3317,10 @@ impl UsedLayouts {
 /// The word of a type, a symbol or an argument that names nothing, in IR the verifier rejects.
 const WORD_INVALID: u32 = u32::MAX - 1;
 
+/// Set in the first word of a stream that holds a pointer's size: every other stream begins with its count of layouts,
+/// which is smaller.
+pub const POINTER_BYTES_MARK: u32 = 1 << 31;
+
 impl IrFunction {
     /// The xxh3-128 of `stream`; meant for a function `module_verify` accepted, and total over any other.
     pub fn hash(&self, symbols: &Symbols) -> IrHash {
@@ -3257,9 +3329,9 @@ impl IrFunction {
         IrHash(state.digest128())
     }
 
-    /// The bytes the hash reads, which name the function and no other: every list follows its length, every operand is
-    /// written by its meaning, a block argument as its block and position, a symbol as its kind and bytes and a layout
-    /// as its contents, and a layout no type reaches is left out.
+    /// The bytes the hash reads, which name the function and no other: a pointer's size where it is not the usual,
+    /// every list follows its length, every operand is written by its meaning, a block argument as its block and
+    /// position, a symbol as its kind and bytes and a layout as its contents, and a layout no type reaches is left out.
     pub fn stream(&self, symbols: &Symbols) -> Vec<u8> {
         let mut bytes = Vec::new();
         self.stream_write(symbols, &mut bytes);
@@ -3269,6 +3341,9 @@ impl IrFunction {
     fn stream_write(&self, symbols: &Symbols, sink: &mut impl Sink) {
         let layouts = self.layouts_used();
         let mut writer = StreamWriter { function: self, symbols, layouts, sink };
+        if u32::from(self.pointer_bytes) != POINTER_BYTES_USUAL {
+            writer.word(POINTER_BYTES_MARK | u32::from(self.pointer_bytes));
+        }
         writer.layouts_write();
         writer.symbol(self.symbol);
         writer.type_word(self.result);
@@ -3689,7 +3764,8 @@ pub struct InstructionItem {
     /// The instruction as one line of text, `%3 = call_c s64 %2(%0, %1)`.
     pub text: String,
     /// What stands before the instruction: its block's arguments and cleanup scope at a block's first, and before the
-    /// function's first its parameters, result, layouts and cleanup scopes; empty for any other.
+    /// function's first its parameters, result, a pointer's size where it is not the usual, layouts and cleanup scopes;
+    /// empty for any other.
     pub header: String,
     /// The offset of its trap site in the function's declaration.
     pub offset: Option<u32>,
@@ -3879,6 +3955,9 @@ impl Dumper<'_> {
             let c_name = function.c_symbol.map(|symbol| format!(" by {}", self.symbol_text(symbol)));
             let parameters = parameters.unwrap_or_default();
             lines.push(format!("{name} := fn({parameters}) -> {result}{}", c_name.unwrap_or_default()));
+            if u32::from(function.pointer_bytes) != POINTER_BYTES_USUAL {
+                lines.push(format!("ptr: size {}", function.pointer_bytes));
+            }
             for (number, layout) in self.layouts.order.iter().enumerate() {
                 let layout = &function.layouts[*layout as usize];
                 let fields = (0..layout.field_count).map_while(|field| function.field(layout, field));

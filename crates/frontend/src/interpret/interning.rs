@@ -11,12 +11,12 @@ use std::collections::BTreeMap;
 
 use harness::intern::NameId;
 
-use super::memory::{Object, Pointer, Value};
+use super::memory::{Object, Pointer, Value, scalar_read};
 use super::{Cause, type_reaches};
 use crate::check::{Db, FieldSignature, Members, Type, TypeKey, VariantSignature, members_of};
 use crate::database::{Declaration, language_item, name_intern, name_text};
 use crate::lang::{Lanes, Scalar};
-use crate::layout::{FUNCTION_CODE_OFFSET, FUNCTION_ENVIRONMENT_OFFSET, LayoutKind, type_layout};
+use crate::layout::{LayoutKind, type_layout};
 
 /// A part of a path into a value: `.next` a field or a variant, `[3]` an element, `.*` what a pointer points to.
 #[derive(Clone, Copy)]
@@ -180,9 +180,9 @@ impl PartsCheck<'_> {
     /// Lets wait the environment of a function value, which is what its code's literal captures, R-053. A function that
     /// captures nothing has none; one of a literal ends with the call that made it.
     fn function_visit(&mut self, place: WaitingPlace) -> Result<(), Cause> {
-        let part = |offset: u64| WaitingPlace { offset: place.offset.wrapping_add(offset), ..place };
-        let Some(environment) = self.pointer_find(part(FUNCTION_ENVIRONMENT_OFFSET)) else { return Ok(()) };
-        let Some(code) = self.pointer_find(part(FUNCTION_CODE_OFFSET)) else { return Ok(()) };
+        let Some(code) = self.pointer_find(place) else { return Ok(()) };
+        let environment_place = WaitingPlace { offset: place.offset.wrapping_add(u64::from(code.bytes)), ..place };
+        let Some(environment) = self.pointer_find(environment_place) else { return Ok(()) };
         let Some(literal) = self.value.objects()[code.object as usize].function else { return Ok(()) };
         let captured = Type::known_function(self.db, literal);
         self.pointee_exists_check(environment, captured, place.path_step)?;
@@ -249,18 +249,18 @@ impl PartsCheck<'_> {
     }
 
     /// The `count` of a slice, zero where its storage does not hold one.
-    fn slice_count(&self, slice: WaitingPlace, count_offset: u64) -> u64 {
+    fn slice_count(&self, slice: WaitingPlace, count_offset: u64, count: Type) -> u64 {
         let start = slice.offset.wrapping_add(count_offset) as usize;
-        let bytes = self.object(slice).bytes.get(start..).and_then(|bytes| bytes.first_chunk());
-        bytes.map_or(0, |&bytes| u64::from_le_bytes(bytes))
+        let end = start.wrapping_add(type_layout(self.db, count).size as usize);
+        self.object(slice).bytes.get(start..end).map_or(0, |bytes| scalar_read(bytes) as u64)
     }
 
     /// Queues the elements of a `@lang(.slice)`, a start and a count. The start of an empty one may point to nothing,
     /// R-277.
     fn slice_visit(&mut self, place: WaitingPlace, fields: &[FieldSignature], offsets: &[u64]) -> Result<(), Cause> {
-        let Some(start) = fields.first() else { return Ok(()) };
+        let [start, count] = fields else { return Ok(()) };
         let &[start_offset, count_offset] = offsets else { return Ok(()) };
-        let count = self.slice_count(place, count_offset);
+        let count = self.slice_count(place, count_offset, count.field_type);
         if count == 0 {
             return Ok(());
         }

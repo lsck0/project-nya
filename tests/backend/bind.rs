@@ -10,10 +10,10 @@ use std::fmt::Write as _;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
-use backend::bind::{Binding, Interface, TARGETS, Target, WRAPPERS_EXTENSION, header_bind};
+use backend::bind::{Binding, Interface, TARGETS, WRAPPERS_EXTENSION, clang_arguments, header_bind};
 use frontend::diagnostic::{Code, FileId, Severity};
 use frontend::format::format;
-use frontend::lang::{C_NUMBERS, CNumber, LongDouble};
+use frontend::lang::{CNumber, LongDouble, c_number};
 use frontend::loader::LIBRARY_VARIABLE;
 use frontend::syntax::{TokenKind, parse};
 use fuzz::checkout::std_write;
@@ -25,6 +25,7 @@ use harness::sim::{
     Faults, Platform, Random, Seed, SeededTest, SimulatedConsole, SimulatedEnvironment, directory_copy, files_remove,
     seeded_run,
 };
+use harness::target::Target;
 
 /// Where the proofs over the real C library are written, under the build's own directory.
 const PROOF_DIRECTORY: &str = "target/bind_proofs";
@@ -272,17 +273,17 @@ fn wrappers_prove(name: &str, header: &str, binding: &Binding) -> Result<(), Str
         Arc::new(move |target: Target| {
             let clang = Path::new(CLANG);
             let mut words = vec!["-cc1".to_owned()];
-            words.extend(target.clang_arguments(".").into_iter().filter(|word| word != "-fsyntax-only"));
+            words.extend(clang_arguments(&target, ".").into_iter().filter(|word| word != "-fsyntax-only"));
             words.extend(["-emit-obj", "-o", "/dev/null", "proof.c"].map(str::to_owned));
             process_run(&platform, clang, &words, &directory)?
                 .succeeded(clang)
                 .map(drop)
-                .map_err(|problem| format!("{}: {problem}", target.pair))
+                .map_err(|problem| format!("{}: {problem}", target.name))
         })
     };
     for wrappers in binding.interfaces.iter().filter(is_wrappers) {
         write("proof.c", &wrappers.text);
-        let targets = TARGETS.iter().filter(|target| wrappers.text.contains(target.pair)).copied().collect();
+        let targets = TARGETS.iter().filter(|target| wrappers.text.contains(target.name)).copied().collect();
         for compiled in map(&ThreadExecutor::new(4), targets, compile.clone()) {
             compiled
                 .unwrap_or_else(|record| panic_resume(record))
@@ -778,13 +779,13 @@ fn r304_each_targets_c_number_types_are_as_clang_has_them() {
         );
     }
     let binding = bind_text("widths", &header);
-    let pairs: Vec<&str> = binding.targets.iter().map(|target| target.pair).collect();
-    let rows: Vec<&str> = C_NUMBERS.iter().map(|numbers| numbers.pair).collect();
-    assert_eq!(rows, pairs, "each target has a row");
-    for (target, numbers) in binding.targets.iter().zip(C_NUMBERS) {
+    let bound: Vec<&str> = binding.targets.iter().map(|target| target.name).collect();
+    let rows: Vec<&str> = TARGETS.iter().map(|target| target.name).collect();
+    assert_eq!(bound, rows, "clang read the header for each");
+    for (target, row) in binding.targets.iter().zip(TARGETS) {
         let text: String = target.items.iter().map(|item| target.text_of(item)).collect();
         for (c_type, name) in C_NUMBER_NAMES {
-            let number = numbers.number(c_type).unwrap_or_else(|| panic!("{}: no `{c_type}`", target.pair));
+            let number = c_number(row, c_type).unwrap_or_else(|| panic!("{}: no `{c_type}`", target.name));
             let (size, align, is_signed) = match number {
                 CNumber::Scalar(scalar) => {
                     let is_signed = scalar.is_signed() || scalar.is_float();
@@ -799,7 +800,7 @@ fn r304_each_targets_c_number_types_are_as_clang_has_them() {
                 format!("ALIGN_{name}: c_int = {align};"),
                 format!("SIGN_{name}: c_int = {};", u8::from(is_signed)),
             ] {
-                assert!(text.contains(&line), "{}: clang does not say `{line}`: {text}", target.pair);
+                assert!(text.contains(&line), "{}: clang does not say `{line}`: {text}", target.name);
             }
         }
     }
@@ -813,17 +814,17 @@ fn r304_each_target_has_its_own_char() {
                   enum Letter : char { FIRST = 97 };\nenum Whole : long { ONE = 1 };";
     for target in &bind_text("characters", header).targets {
         let text: String = target.items.iter().map(|item| target.text_of(item)).collect();
-        let is_arm = target.pair.starts_with("aarch64");
-        let is_unsigned = (is_arm || target.pair.starts_with("riscv64")) && !target.pair.ends_with("windows");
+        let is_arm = target.name.starts_with("aarch64");
+        let is_unsigned = (is_arm || target.name.starts_with("riscv64")) && !target.name.ends_with("windows");
         let octet = if is_unsigned { "OCTET: c_char = 200;" } else { "OCTET: c_char = -56;" };
-        assert!(text.contains(octet) && text.contains("UNSIGNED") == is_unsigned, "{}: {text}", target.pair);
+        assert!(text.contains(octet) && text.contains("UNSIGNED") == is_unsigned, "{}: {text}", target.name);
         let letter = if is_unsigned { "Letter := enum open u8 {" } else { "Letter := enum open s8 {" };
         let whole =
-            if target.pair.ends_with("windows") { "Whole := enum open s32 {" } else { "Whole := enum open s64 {" };
-        assert!(text.contains(letter), "{}: {text}", target.pair);
-        assert!(text.contains(whole), "{}: {text}", target.pair);
-        let has_vectors = is_arm || target.pair.starts_with("x86_64");
-        assert_eq!(text.contains("VECTORS"), has_vectors, "{}: {text}", target.pair);
+            if target.name.ends_with("windows") { "Whole := enum open s32 {" } else { "Whole := enum open s64 {" };
+        assert!(text.contains(letter), "{}: {text}", target.name);
+        assert!(text.contains(whole), "{}: {text}", target.name);
+        let has_vectors = is_arm || target.name.starts_with("x86_64");
+        assert_eq!(text.contains("VECTORS"), has_vectors, "{}: {text}", target.name);
     }
 }
 

@@ -9,6 +9,7 @@ use crate::NativeError;
 pub use crate::clang::NONE;
 use crate::clang::Slice;
 use crate::reserve::unanswered_take;
+use crate::target::Architecture;
 
 /// The largest type described, far past any C object and small enough that its bits count in a `u64`.
 const C_TYPE_BYTES_MAX: u64 = 1 << 48;
@@ -166,9 +167,12 @@ impl CCalls {
     }
 }
 
+/// What the shim reads. `abi` is null where the triple's own is meant, and the features stand each after a comma.
 #[repr(C)]
 struct Request {
     triple: *const c_char,
+    abi: *const c_char,
+    features: *const c_char,
     types: *const CType,
     types_count: usize,
     fields: *const CField,
@@ -194,6 +198,11 @@ struct Answer {
 unsafe extern "C" {
     fn nya_c_abi_classify(request: *const Request, slices: *mut Slices) -> *mut Answer;
     fn nya_c_abi_free(answer: *mut Answer);
+}
+
+/// A name of the target table as C reads it.
+fn c_text(name: &str) -> CString {
+    CString::new(name).expect("no name of the target table has a zero byte")
 }
 
 impl CSignatures {
@@ -271,8 +280,13 @@ impl CSignatures {
     pub fn classify(&self, triple: &str) -> Result<CCalls, NativeError> {
         self.check()?;
         let triple = CString::new(triple).map_err(|_| NativeError::new("a triple with a zero byte"))?;
+        let architecture = Architecture::of_triple(&triple.to_string_lossy());
+        let abi = architecture.and_then(Architecture::abi).map(c_text);
+        let features = c_text(architecture.map_or("", Architecture::features));
         let request = Request {
             triple: triple.as_ptr(),
+            abi: abi.as_ref().map_or(std::ptr::null(), |abi| abi.as_ptr()),
+            features: features.as_ptr(),
             types: self.types.as_ptr(),
             types_count: self.types.len(),
             fields: self.fields.as_ptr(),

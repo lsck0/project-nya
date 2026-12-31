@@ -22,6 +22,7 @@ use super::operators::operator_name_error;
 use super::scope_parameters::{ImportLiteral, arguments_seen, bare_import_error};
 use super::scopes::{self, constants_in_types, import_scope, statement_first, type_head};
 use super::shaders::{FunctionMarks, GpuMark, ShaderMark, ShaderSignature, ShaderStage};
+use super::types::count_type;
 use super::union_conversions::implicit_variants;
 use super::{
     C_LIBRARY, Db, Mark, Type, TypeKey, View, binding_spans, declaration_kind, declaration_name_span,
@@ -2268,7 +2269,8 @@ pub(super) fn signature_copy_read<'read>(
     };
     let attached = name_node.and_then(|name| attached_name(&reader.view, name));
     if let Some(primitive) = marks.primitive {
-        let kind = SignatureKind::Primitive(primitive);
+        let is_count = primitive == Primitive::Count;
+        let kind = if is_count { SignatureKind::Type(count_type(db)) } else { SignatureKind::Primitive(primitive) };
         return Signature { kind, diagnostics: reader.diagnostics, ..Signature::error() };
     }
     if let Some((owner, name)) = &attached {
@@ -2985,7 +2987,7 @@ impl SignatureReader<'_> {
             ("noreturn", SignatureKind::Union(variants)) => variants.is_empty(),
             ("string", SignatureKind::Struct(fields)) => {
                 let byte_pointer = Type::scalar(Scalar::U8).pointer_to(self.db, false);
-                let wanted = [("start", byte_pointer), ("count", Type::scalar(Scalar::U64))];
+                let wanted = [("start", byte_pointer), ("count", count_type(self.db))];
                 fields.len() == 2
                     && fields.iter().zip(wanted).all(|(field, (name, written))| {
                         name_text(self.db, field.name) == name && field.field_type == written
@@ -3001,7 +3003,7 @@ impl SignatureReader<'_> {
             }
             ("precedence", SignatureKind::Skipped) | ("literal_struct", SignatureKind::Hook) => true,
             ("slice", SignatureKind::Struct(fields)) => {
-                let wanted = [("start", Type::parameter(self.db, 0)), ("count", Type::scalar(Scalar::U64))];
+                let wanted = [("start", Type::parameter(self.db, 0)), ("count", count_type(self.db))];
                 self.parameters.len() == 1
                     && fields.len() == 2
                     && fields.iter().zip(wanted).all(|(field, (name, written))| {

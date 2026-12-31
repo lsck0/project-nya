@@ -577,9 +577,9 @@ impl Diagnostic {
             .with_help("defer less, or move deferred code that has a `defer` of its own into a function")
     }
 
-    /// N0025: a type named `written` past the largest size, `layout::SIZE_MAX`, at the name of the declaration.
-    pub fn type_too_large(span: Span, written: &str) -> Self {
-        let message = format!("`{written}` is larger than a type may be, {} bytes", crate::layout::SIZE_MAX);
+    /// N0025: a type named `written` past the target's largest size, `size_max`, at the name of the declaration.
+    pub fn type_too_large(span: Span, written: &str, size_max: u64) -> Self {
+        let message = format!("`{written}` is larger than a type may be, {size_max} bytes");
         Self::error(Code::TypeTooLarge, message).with_primary(span, "too large")
     }
 

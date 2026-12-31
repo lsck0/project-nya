@@ -13,3 +13,4 @@ pub use crash::{NotSupported, not_supported};
 pub use nya_native::memory;
 pub use nya_native::meter;
 pub use nya_native::reserve;
+pub use nya_native::target;

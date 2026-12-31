@@ -1,29 +1,18 @@
 //! `type_layout`, R-330: a type's size, alignment and the places of its parts, one answer for the lowering, the
 //! interpreter and `meta.type_info`. A plain struct or a tuple lies in declaration order at natural alignment with C's
 //! padding; a union is its tag, the smallest integer that numbers its variants, then one payload area at the largest
-//! alignment of its payloads. Every target of R-002 has 8-byte pointers and these scalar alignments, so the layout
-//! names no target until one differs.
+//! alignment of its payloads. The size of a pointer and the alignment of 8 bytes are the target's, R-012.
 
 use std::cell::{Cell, OnceCell};
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
 use harness::meter::{Owner, owner_enter};
+use harness::target::Target;
 
 use crate::check::{Db, EnumSignature, INSTANCE_DEPTH_MAX, Members, Type, TypeKey, TypeList, members_of};
-use crate::database::{Instance, declaration_layout, instance_index, needs_too_long};
+use crate::database::{Instance, declaration_layout, instance_index, needs_too_long, target};
 use crate::lang::{Lanes, Scalar};
-
-/// The size and alignment of a pointer, and the alignment of a function value, which holds two.
-const POINTER_BYTES: u32 = 8;
-
-/// Where a function value holds the address of its code, and of what a closure's code reads, null for any other's.
-pub const FUNCTION_CODE_OFFSET: u64 = 0;
-pub const FUNCTION_ENVIRONMENT_OFFSET: u64 = 8;
-pub const FUNCTION_BYTES: usize = 16;
-
-/// The largest size of a type, R-330: its bits still fit the 64-bit count LLVM measures a type with.
-pub const SIZE_MAX: u64 = (1 << 61) - 1;
 
 /// The most bytes of stack slots a function has, R-330: what a signed 32-bit displacement reaches from the stack
 /// pointer.
@@ -43,7 +32,8 @@ pub enum LayoutKind {
     Scalar(Scalar),
     /// A pointer, or a `?*T`, whose `none` is the null address, R-254.
     Pointer,
-    /// A function value, R-053: `FUNCTION_CODE_OFFSET` and `FUNCTION_ENVIRONMENT_OFFSET` hold its two addresses.
+    /// A function value, R-053: the address of its code at offset 0, and after it that of what a closure's code reads,
+    /// null for any other's.
     Function,
     /// Each field's offset, in declaration order.
     Struct {
@@ -61,7 +51,7 @@ pub enum LayoutKind {
     Storage,
     /// A type that holds itself by value, R-198, which has no size.
     Cyclic,
-    /// A type past `SIZE_MAX`, or one that holds such a type by value.
+    /// A type past `Target::type_bytes_max`, or one that holds such a type by value.
     TooLarge,
 }
 
@@ -91,8 +81,8 @@ impl TypeLayout {
 }
 
 /// The offsets, size and alignment of parts laid out in order, each a size and an alignment: C's rule. `None` when
-/// they end past `SIZE_MAX`.
-pub fn parts_place(parts: impl IntoIterator<Item = (u64, u32)>) -> Option<(Vec<u64>, u64, u32)> {
+/// they end past `size_max`.
+pub fn parts_place(parts: impl IntoIterator<Item = (u64, u32)>, size_max: u64) -> Option<(Vec<u64>, u64, u32)> {
     let (mut end, mut align) = (0u64, 1u32);
     let mut offsets = Vec::new();
     for (part_size, part_align) in parts {
@@ -101,7 +91,7 @@ pub fn parts_place(parts: impl IntoIterator<Item = (u64, u32)>) -> Option<(Vec<u
         align = align.max(part_align);
         offsets.push(offset);
     }
-    let size = end.checked_next_multiple_of(u64::from(align)).filter(|&size| size <= SIZE_MAX)?;
+    let size = end.checked_next_multiple_of(u64::from(align)).filter(|&size| size <= size_max)?;
     Some((offsets, size, align))
 }
 
@@ -116,12 +106,12 @@ pub fn tag_of(count: usize) -> Scalar {
 
 /// A union of `payloads`, one per variant, a variant without one `(0, 1)`: a struct of the tag and an area as large as
 /// the largest payload at the largest alignment.
-pub fn union_place(payloads: &[(u64, u32)]) -> TypeLayout {
+pub fn union_place(payloads: &[(u64, u32)], size_max: u64) -> TypeLayout {
     let tag = tag_of(payloads.len());
     let tag_bytes = tag.bits() / 8;
     let area_size = payloads.iter().map(|payload| payload.0).max().unwrap_or(0);
     let area_align = payloads.iter().map(|payload| payload.1).max().unwrap_or(1);
-    match parts_place([(u64::from(tag_bytes), tag_bytes), (area_size, area_align)]) {
+    match parts_place([(u64::from(tag_bytes), tag_bytes), (area_size, area_align)], size_max) {
         Some((offsets, size, align)) => {
             TypeLayout::of(size, align, LayoutKind::Union { tag, payload_offset: offsets[1] })
         }
@@ -130,10 +120,10 @@ pub fn union_place(payloads: &[(u64, u32)]) -> TypeLayout {
 }
 
 /// A C union of `members`, each a size and an alignment: as large as the largest at the largest alignment, C's rule.
-fn overlaid_place(members: &[(u64, u32)]) -> TypeLayout {
+fn overlaid_place(members: &[(u64, u32)], size_max: u64) -> TypeLayout {
     let largest = members.iter().map(|member| member.0).max().unwrap_or(0);
     let align = members.iter().map(|member| member.1).max().unwrap_or(1);
-    match largest.checked_next_multiple_of(u64::from(align)).filter(|&size| size <= SIZE_MAX) {
+    match largest.checked_next_multiple_of(u64::from(align)).filter(|&size| size <= size_max) {
         Some(size) => TypeLayout::of(size, align, LayoutKind::Overlaid),
         None => TypeLayout::too_large(),
     }
@@ -146,11 +136,11 @@ pub fn type_layout(db: Db<'_>, written: Type) -> Arc<TypeLayout> {
 }
 
 thread_local! {
-    /// The layouts of a pointer and of each scalar in the order of `Scalar::ALL`, each made for a thread that asks for
-    /// it, so that no two count their uses in one place.
-    static POINTER_LAYOUT: Arc<TypeLayout> = Arc::new(pointer_layout());
-    static SCALAR_LAYOUTS: [OnceCell<Arc<TypeLayout>>; Scalar::ALL.len()] =
-        const { [const { OnceCell::new() }; Scalar::ALL.len()] };
+    /// The layouts of a pointer of 4 and of 8 bytes, and of each scalar in the order of `Scalar::ALL` with 8 bytes
+    /// aligned to 4 and to 8, each made for a thread that asks for it, so that no two count their uses in one place.
+    static POINTER_LAYOUTS: [OnceCell<Arc<TypeLayout>>; 2] = const { [const { OnceCell::new() }; 2] };
+    static SCALAR_LAYOUTS: [[OnceCell<Arc<TypeLayout>>; Scalar::ALL.len()]; 2] =
+        const { [const { [const { OnceCell::new() }; Scalar::ALL.len()] }; 2] };
 }
 
 /// The layouts of the types without a declaration that one is written over, by the type's index: one that holds another
@@ -169,12 +159,16 @@ fn type_layout_among(db: Db<'_>, written: Type, within: &mut LayoutsWithin) -> A
         }
         // One bit a slot, in whole `u64` words, R-277.
         TypeKey::Storage { element, count } if element.as_scalar() == Some(Scalar::B1) => {
-            let bytes = count.as_value(db).unwrap_or(0).div_ceil(64).checked_mul(8).filter(|&bytes| bytes <= SIZE_MAX);
-            Arc::new(bytes.map_or_else(TypeLayout::too_large, |bytes| TypeLayout::of(bytes, 8, LayoutKind::Storage)))
+            let word = scalar_layout(target(db), Scalar::U64);
+            let words = count.as_value(db).unwrap_or(0).div_ceil(64);
+            let bytes = words.checked_mul(word.size).filter(|&bytes| bytes <= target(db).type_bytes_max());
+            let layout = |bytes| TypeLayout::of(bytes, word.align, LayoutKind::Storage);
+            Arc::new(bytes.map_or_else(TypeLayout::too_large, layout))
         }
         TypeKey::Storage { element, count } => {
             let element = type_layout_among(db, *element, within);
-            let size = element.size.checked_mul(count.as_value(db).unwrap_or(0)).filter(|&size| size <= SIZE_MAX);
+            let size_max = target(db).type_bytes_max();
+            let size = element.size.checked_mul(count.as_value(db).unwrap_or(0)).filter(|&size| size <= size_max);
             Arc::new(match (&element.kind, size) {
                 (LayoutKind::Cyclic, _) => TypeLayout::cyclic(),
                 (LayoutKind::TooLarge, _) | (_, None) => TypeLayout::too_large(),
@@ -193,15 +187,24 @@ fn type_layout_among(db: Db<'_>, written: Type, within: &mut LayoutsWithin) -> A
             Arc::new(members_layout(db, &members_of(db, written), within))
         }
         TypeKey::Scalar(scalar) => {
-            SCALAR_LAYOUTS.with(|layouts| layouts[*scalar as usize].get_or_init(|| scalar_layout(*scalar)).clone())
+            let target = target(db);
+            let kept = usize::from(target.align_of_8_bytes == 8);
+            let layout = || Arc::new(scalar_layout(target, *scalar));
+            SCALAR_LAYOUTS.with(|layouts| layouts[kept][*scalar as usize].get_or_init(layout).clone())
         }
         TypeKey::Lanes(lanes) => {
             let size = u64::from(lanes.bytes()) * u64::from(lanes.columns);
             Arc::new(TypeLayout::of(size, lanes.bytes(), LayoutKind::Lanes(*lanes)))
         }
-        TypeKey::Pointer { .. } | TypeKey::CFunction(_) => POINTER_LAYOUT.with(Arc::clone),
+        TypeKey::Pointer { .. } | TypeKey::CFunction(_) => {
+            let target = target(db);
+            let kept = usize::from(target.pointer_bytes() == 8);
+            POINTER_LAYOUTS.with(|layouts| layouts[kept].get_or_init(|| Arc::new(pointer_layout(target))).clone())
+        }
         TypeKey::Function { .. } => {
-            Arc::new(TypeLayout::of(FUNCTION_BYTES as u64, POINTER_BYTES, LayoutKind::Function))
+            let target = target(db);
+            let size = u64::from(target.function_bytes());
+            Arc::new(TypeLayout::of(size, target.pointer_bytes(), LayoutKind::Function))
         }
         TypeKey::ListEnd | TypeKey::List { .. } | TypeKey::Variant { .. } | TypeKey::VariantBare(_) => {
             panic!("a list's id is no type")
@@ -347,7 +350,7 @@ fn instance_members(db: Db<'_>, instance: Instance) -> Members {
 /// `declaration_layout`'s body.
 pub(crate) fn declaration_layout_build(db: Db<'_>, instance: Instance) -> TypeLayout {
     if Type::declared(db, instance.declaration(db), instance.arguments(db)).is_optional_pointer(db) {
-        return pointer_layout();
+        return pointer_layout(target(db));
     }
     let members = instance_members(db, instance);
     // Before what it holds is laid out, whose instances may have no end.
@@ -364,13 +367,15 @@ pub(crate) fn declaration_layout_build(db: Db<'_>, instance: Instance) -> TypeLa
     members_layout(db, &members, &mut BTreeMap::new())
 }
 
-fn scalar_layout(scalar: Scalar) -> Arc<TypeLayout> {
+fn scalar_layout(target: &Target, scalar: Scalar) -> TypeLayout {
     let bytes = scalar.bytes();
-    Arc::new(TypeLayout::of(u64::from(bytes), bytes, LayoutKind::Scalar(scalar)))
+    let align = if bytes == 8 { target.align_of_8_bytes } else { bytes };
+    TypeLayout::of(u64::from(bytes), align, LayoutKind::Scalar(scalar))
 }
 
-fn pointer_layout() -> TypeLayout {
-    TypeLayout::of(u64::from(POINTER_BYTES), POINTER_BYTES, LayoutKind::Pointer)
+fn pointer_layout(target: &Target) -> TypeLayout {
+    let bytes = target.pointer_bytes();
+    TypeLayout::of(u64::from(bytes), bytes, LayoutKind::Pointer)
 }
 
 /// The layout of a struct, a union or a tuple, which lies as a struct does. A part without a size leaves the whole
@@ -409,26 +414,25 @@ fn members_layout(db: Db<'_>, members: &Members, within: &mut LayoutsWithin) -> 
     }
     let parts: Vec<(u64, u32)> =
         layouts.iter().map(|part| part.as_ref().map_or((0, 1), |layout| (layout.size, layout.align))).collect();
+    let size_max = target(db).type_bytes_max();
     match members {
         Members::Fields(_) if parts.is_empty() => TypeLayout::of(0, 1, LayoutKind::Empty),
-        Members::Fields(_) => match parts_place(parts) {
+        Members::Fields(_) => match parts_place(parts, size_max) {
             Some((offsets, size, align)) => TypeLayout::of(size, align, LayoutKind::Struct { offsets }),
             None => TypeLayout::too_large(),
         },
-        Members::Variants(_) => union_place(&parts),
+        Members::Variants(_) => union_place(&parts, size_max),
         // A closed enum that names no value has none.
         Members::Values(signature) if signature.values.is_empty() && !signature.open => {
             TypeLayout::of(0, 1, LayoutKind::Never)
         }
-        Members::Values(EnumSignature { backing, .. }) => {
-            TypeLayout::of(u64::from(backing.bytes()), backing.bytes(), LayoutKind::Scalar(*backing))
-        }
-        Members::Overlaid(_) => overlaid_place(&parts),
+        Members::Values(EnumSignature { backing, .. }) => scalar_layout(target(db), *backing),
+        Members::Overlaid(_) => overlaid_place(&parts, size_max),
         Members::Error | Members::None => TypeLayout::of(0, 1, LayoutKind::Empty),
     }
 }
 
-/// Whether a declared type passes `SIZE_MAX` though no declaration it holds by value does: the one that reports it,
+/// Whether a declared type passes `Target::type_bytes_max` though no declaration it holds by value does: the one that reports it,
 /// R-330.
 pub(crate) fn declaration_passes_size_max(db: Db<'_>, instance: Instance) -> bool {
     declaration_layout(db, instance).kind == LayoutKind::TooLarge
@@ -438,7 +442,7 @@ pub(crate) fn declaration_passes_size_max(db: Db<'_>, instance: Instance) -> boo
             .all(|part| type_layout(db, part).kind != LayoutKind::TooLarge || type_passes_size_max(db, part))
 }
 
-/// Whether a type has no layout, since it passes `SIZE_MAX` or nests too deep, and no declaration reports it: an
+/// Whether a type has no layout, since it passes `Target::type_bytes_max` or nests too deep, and no declaration reports it: an
 /// instance, a tuple, a union written in place or a storage, which whatever names it first reports. An instance of a
 /// type constructor that passes over any argument is the constructor's own error.
 pub(crate) fn type_passes_size_max(db: Db<'_>, written: Type) -> bool {
@@ -451,7 +455,7 @@ pub(crate) fn type_passes_size_max(db: Db<'_>, written: Type) -> bool {
         TypeKey::Storage { element, count } => {
             if let Some(scalar) = element.as_scalar().filter(|&scalar| scalar != Scalar::B1) {
                 let bytes = u64::from(scalar.bytes()).checked_mul(count.as_value(db).unwrap_or(0));
-                return bytes.is_none_or(|bytes| bytes > SIZE_MAX);
+                return bytes.is_none_or(|bytes| bytes > target(db).type_bytes_max());
             }
         }
         _ => return false,
@@ -488,6 +492,8 @@ fn instance_passes_size_max(db: Db<'_>, written: Type) -> bool {
 mod tests {
     use super::*;
 
+    const SIZE_MAX: u64 = (1 << 61) - 1;
+
     /// Each struct beside the parts of its fields, as `repr(C)` lays it out.
     macro_rules! c_struct {
         ($($field:ident: $kind:ty),*) => {{
@@ -495,7 +501,7 @@ mod tests {
             struct Laid { $($field: $kind),* }
             let parts = [$((size_of::<$kind>() as u64, align_of::<$kind>() as u32)),*];
             let offsets = vec![$(std::mem::offset_of!(Laid, $field) as u64),*];
-            (parts_place(parts), Some((offsets, size_of::<Laid>() as u64, align_of::<Laid>() as u32)))
+            (parts_place(parts, SIZE_MAX), Some((offsets, size_of::<Laid>() as u64, align_of::<Laid>() as u32)))
         }};
     }
 
@@ -509,25 +515,29 @@ mod tests {
         ] {
             assert_eq!(ours, c);
         }
-        assert_eq!(parts_place([]), Some((Vec::new(), 0, 1)));
+        assert_eq!(parts_place([], SIZE_MAX), Some((Vec::new(), 0, 1)));
     }
 
     #[test]
     fn parts_past_the_largest_size_have_no_layout() {
-        assert_eq!(parts_place([(SIZE_MAX, 1)]), Some((vec![0], SIZE_MAX, 1)));
+        assert_eq!(parts_place([(SIZE_MAX, 1)], SIZE_MAX), Some((vec![0], SIZE_MAX, 1)));
         for second in [(1, 1), (0, 8), (u64::MAX, 1)] {
-            assert_eq!(parts_place([(SIZE_MAX, 1), second]), None, "{second:?}");
-            assert_eq!(parts_place([(u64::MAX, 1), second]), None, "{second:?}");
+            assert_eq!(parts_place([(SIZE_MAX, 1), second], SIZE_MAX), None, "{second:?}");
+            assert_eq!(parts_place([(u64::MAX, 1), second], SIZE_MAX), None, "{second:?}");
         }
-        assert_eq!(union_place(&[(SIZE_MAX, 1)]).kind, LayoutKind::TooLarge, "the tag takes the byte past it");
+        assert_eq!(
+            union_place(&[(SIZE_MAX, 1)], SIZE_MAX).kind,
+            LayoutKind::TooLarge,
+            "the tag takes the byte past it"
+        );
     }
 
     #[test]
     fn a_union_is_its_tag_then_one_area() {
-        let layout = union_place(&[(0, 1), (3, 1), (8, 4)]);
+        let layout = union_place(&[(0, 1), (3, 1), (8, 4)], SIZE_MAX);
         assert_eq!((layout.size, layout.align), (12, 4));
         assert_eq!(layout.kind, LayoutKind::Union { tag: Scalar::U8, payload_offset: 4 });
-        let bare = union_place(&[(0, 1), (0, 1)]);
+        let bare = union_place(&[(0, 1), (0, 1)], SIZE_MAX);
         assert_eq!((bare.size, bare.align), (1, 1));
     }
 

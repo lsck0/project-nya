@@ -5,7 +5,7 @@ use frontend::check::Shape;
 use frontend::constant::bytes_align;
 use frontend::lang::{Intrinsic, Operation, Scalar};
 
-use super::{Arithmetic, Lowerer, class_of};
+use super::{Arithmetic, Lowerer, TWO_WORDS_BYTES_MAX, class_of};
 use crate::ir::opcode::Opcode;
 use crate::ir::{Class, SymbolIndex, SymbolKind, Type, Value};
 
@@ -85,8 +85,6 @@ const fn wrapping_opcode_of(operation: Operation) -> Opcode {
 
 /// The most operands an intrinsic takes, those of `FloatMultiplyAdd`.
 const OPERANDS_MAX: usize = 3;
-/// The bytes of a slice, its start and its count.
-const SLICE_BYTES: usize = 16;
 
 impl Lowerer<'_, '_> {
     /// The row an operation is lowered to under the function's arithmetic.
@@ -167,14 +165,19 @@ impl Lowerer<'_, '_> {
     fn slice(&mut self, shape: Shape, symbol: SymbolIndex, count: u64) -> Value {
         let Shape::Aggregate(index) = shape else { panic!("a slice is an aggregate, not {shape:?}") };
         let layout = self.input.aggregates[index as usize];
-        assert_eq!(layout.size, SLICE_BYTES as u64, "a slice is its start and its count");
-        let mut constant = [0u8; SLICE_BYTES];
-        let (start_offset, count_offset) = match self.input.aggregate_parts(&layout) {
-            [(start, _), (count, _)] => (*start as u32, *count as usize),
-            _ => panic!("a slice has a start and a count"),
+        let &[(start_offset, Shape::Pointer), (count_offset, Shape::Scalar(count_scalar))] =
+            self.input.aggregate_parts(&layout)
+        else {
+            panic!("a slice is its start and its count")
         };
-        constant[count_offset..count_offset + 8].copy_from_slice(&count.to_le_bytes());
-        self.builder.constant(self.layouts[index as usize], &constant, &[(start_offset, symbol)])
+        let count_bytes = count.to_le_bytes();
+        let (written, past) = count_bytes.split_at(class_of(count_scalar).bytes() as usize);
+        assert!(past.iter().all(|&byte| byte == 0), "a count of {count} fits its type `{count_scalar}`");
+        let mut constant = [0u8; TWO_WORDS_BYTES_MAX];
+        let count_offset = count_offset as usize;
+        constant[count_offset..count_offset + written.len()].copy_from_slice(written);
+        let constant = &constant[..layout.size as usize];
+        self.builder.constant(self.layouts[index as usize], constant, &[(start_offset as u32, symbol)])
     }
 
     /// The address of a file's or a shader's bytes, a block of read-only data.

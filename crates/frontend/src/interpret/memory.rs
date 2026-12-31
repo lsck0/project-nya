@@ -3,8 +3,10 @@
 //!
 //! An allocation is its bytes, a bit per byte for initialization and its pointers' relocations. A pointer in a register
 //! or in memory is its host address beside the allocation it was derived from, so an access through one whose target
-//! ended or outside it is found, and no address is ever read as a number. A slot of the allocation table is used
-//! again after its allocation ends, under its next id, and never once its ids are used up.
+//! ended or outside it is found, and no address is ever read as a number. Where the target's pointers are 4 bytes, one
+//! in memory is its distance from its allocation's start instead, and no more of a distance ever counts, R-327. A slot
+//! of the allocation table is used again after its allocation ends, under its next id, and never once its ids are used
+//! up.
 
 use std::cell::RefCell;
 use std::collections::BTreeMap;
@@ -13,13 +15,13 @@ use std::panic::resume_unwind;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
+use harness::target::Target;
+
 use super::scalar::float_canonical;
 use super::{Budget, Cause};
 use crate::database::Instance;
 use crate::lang::{Scalar, TrapKind};
 
-/// The bytes a stored pointer takes on every target of R-002.
-pub(super) const POINTER_BYTES: u64 = 8;
 /// What an allocation, a frame and a register count toward the byte budget of R-080 beside an allocation's own bytes:
 /// fixed numbers, so a budget depends on the program alone.
 pub(super) const ALLOCATION_COST: u64 = 64;
@@ -51,6 +53,11 @@ impl Register {
 
     fn address(self) -> u64 {
         self.0 as u64
+    }
+
+    /// How far past the start of its allocation it points, wrapping.
+    fn distance_from(self, allocation: &Allocation) -> u64 {
+        self.address().wrapping_sub(address_of(&allocation.bytes))
     }
 
     fn handle(self) -> Handle {
@@ -138,8 +145,8 @@ pub enum Class {
     Nothing,
     /// The low bytes of the register.
     Scalar(u8),
-    /// A pointer or a function value.
-    Pointer,
+    /// A pointer or a function value, of the bytes one takes in memory.
+    Pointer(u32),
     /// An aggregate of this many bytes, the register pointing to them.
     Aggregate(u64),
 }
@@ -151,7 +158,7 @@ impl Class {
         match self {
             Self::Nothing => 0,
             Self::Scalar(size) => u64::from(size),
-            Self::Pointer => POINTER_BYTES,
+            Self::Pointer(size) => u64::from(size),
             Self::Aggregate(size) => size,
         }
     }
@@ -179,11 +186,12 @@ pub(super) struct Arena {
     pub live_max: u64,
     pub budget: u64,
     bytes_allowed: u64,
+    pointer_bytes: u32,
     large: Option<LargeHeld>,
 }
 
 impl Arena {
-    pub(super) fn new(budget: u64) -> Self {
+    pub(super) fn new(budget: u64, target: &Target) -> Self {
         Self {
             registers: Vec::new(),
             frames: Vec::new(),
@@ -197,6 +205,7 @@ impl Arena {
             live_max: 0,
             budget,
             bytes_allowed: budget.min(SHARED_BYTES_MAX),
+            pointer_bytes: target.pointer_bytes(),
             large: None,
         }
     }
@@ -326,12 +335,17 @@ impl Arena {
         let handle = pointer.handle();
         let found = self.allocations.get(handle.slot()).filter(|allocation| allocation.id == handle.id());
         let Some(allocation) = found.filter(|_| handle.id() != 0) else { return Err(Cause::Trap(TrapKind::Memory)) };
-        let start = pointer.address().wrapping_sub(address_of(&allocation.bytes)).wrapping_add(offset);
+        let start = pointer.distance_from(allocation).wrapping_add(offset) & self.distance_mask();
         let length = allocation.bytes.len() as u64;
         if start > length || size > length - start {
             return Err(Cause::Trap(TrapKind::Memory));
         }
         Ok((handle.slot(), start as usize))
+    }
+
+    /// The distances a pointer of the target tells apart.
+    fn distance_mask(&self) -> u64 {
+        u64::MAX >> (u64::BITS - 8 * self.pointer_bytes)
     }
 
     /// The bits of the `size` bytes of a scalar.
@@ -342,26 +356,22 @@ impl Arena {
         if !bits_all_set(&allocation.initialized, start, end) {
             return Err(Cause::Trap(TrapKind::Uninitialized));
         }
-        if !relocations_within(&allocation.relocations, start, end).is_empty() {
+        if !relocations_within(&allocation.relocations, start..end, self.pointer_bytes).is_empty() {
             return Err(Cause::Trap(TrapKind::Memory));
         }
         Ok(scalar_read(&allocation.bytes[start..end]))
     }
 
     pub(super) fn load_pointer(&self, pointer: Register, offset: u64) -> Result<Register, Cause> {
-        let (slot, start) = self.locate(pointer, offset, POINTER_BYTES)?;
+        let (slot, start) = self.locate(pointer, offset, u64::from(self.pointer_bytes))?;
         let allocation = &self.allocations[slot];
-        let end = start + POINTER_BYTES as usize;
+        let end = start + self.pointer_bytes as usize;
         if !bits_all_set(&allocation.initialized, start, end) {
             return Err(Cause::Trap(TrapKind::Uninitialized));
         }
-        match &allocation.relocations[relocations_within(&allocation.relocations, start, end)] {
-            [] if allocation.bytes[start..end] == [0; POINTER_BYTES as usize] => Ok(Register::NULL),
-            &[Relocation { offset, handle }] if offset == start as u64 => {
-                let mut bytes = [0; POINTER_BYTES as usize];
-                bytes.copy_from_slice(&allocation.bytes[start..end]);
-                Ok(Register::pointer(u64::from_le_bytes(bytes), handle))
-            }
+        match &allocation.relocations[relocations_within(&allocation.relocations, start..end, self.pointer_bytes)] {
+            [] if scalar_read(&allocation.bytes[start..end]) == 0 => Ok(Register::NULL),
+            &[relocation] if relocation.offset == start as u64 => Ok(self.pointer_stored(allocation, relocation)),
             _ => Err(Cause::Trap(TrapKind::Memory)),
         }
     }
@@ -370,22 +380,49 @@ impl Arena {
         let (slot, start) = self.locate(pointer, offset, size)?;
         let allocation = &mut self.allocations[slot];
         let end = start + size as usize;
-        relocations_drop(allocation, start, end);
+        relocations_drop(allocation, start..end, self.pointer_bytes);
         scalar_write(&mut allocation.bytes[start..end], bits);
         bits_write(&mut allocation.initialized, start, end, true);
         Ok(())
     }
 
     pub(super) fn store_pointer(&mut self, pointer: Register, offset: u64, value: Register) -> Result<(), Cause> {
-        self.store(pointer, offset, POINTER_BYTES, u128::from(value.address()))?;
+        let size = u64::from(self.pointer_bytes);
+        self.store(pointer, offset, size, u128::from(self.pointer_word(value)))?;
         if value == Register::NULL {
             return Ok(());
         }
-        let (slot, start) = self.locate(pointer, offset, POINTER_BYTES)?;
+        let (slot, start) = self.locate(pointer, offset, size)?;
         let relocations = &mut self.allocations[slot].relocations;
         let index = relocations.partition_point(|relocation| relocation.offset < start as u64);
         relocations.insert(index, Relocation { offset: start as u64, handle: value.handle() });
         Ok(())
+    }
+
+    /// What storage holds of a pointer: its host address, or, where that is too wide, how far past its allocation's
+    /// start it points.
+    fn pointer_word(&self, pointer: Register) -> u64 {
+        if self.pointer_bytes == 8 || pointer == Register::NULL {
+            return pointer.address();
+        }
+        pointer.distance_from(&self.allocations[pointer.handle().slot()])
+    }
+
+    /// The pointer whose word an allocation holds at a relocation, `pointer_word`'s counterpart.
+    fn pointer_stored(&self, allocation: &Allocation, relocation: Relocation) -> Register {
+        let start = relocation.offset as usize;
+        let word = scalar_read(&allocation.bytes[start..start + self.pointer_bytes as usize]) as u64;
+        if self.pointer_bytes == 8 {
+            return Register::pointer(word, relocation.handle);
+        }
+        let storage = address_of(&self.allocations[relocation.handle.slot()].bytes);
+        Register::pointer(storage.wrapping_add(self.distance_signed(word)), relocation.handle)
+    }
+
+    /// A distance as far as a pointer of the target holds it, one before the start negative.
+    fn distance_signed(&self, distance: u64) -> u64 {
+        let unheld_bits = u64::BITS - 8 * self.pointer_bytes;
+        ((distance << unheld_bits) as i64 >> unheld_bits) as u64
     }
 
     /// Copies bytes, their initialization and their pointers; the ranges may overlap.
@@ -402,7 +439,7 @@ impl Arena {
             written.bytes[to_start..to_start + length].copy_from_slice(&read.bytes[from_start..from_start + length]);
             bits_copy(&mut written.initialized, to_start, &read.initialized, from_start, length);
         }
-        relocations_replace(&mut self.allocations[to], to_start..to_start + length, &self.moved);
+        self.moved_pointers_place(to, to_start..to_start + length);
         Ok(())
     }
 
@@ -411,15 +448,36 @@ impl Arena {
     fn moved_pointers_read(&mut self, slot: usize, copied: Range<usize>, to_start: usize) -> Result<(), Cause> {
         self.moved.clear();
         let relocations = &self.allocations[slot].relocations;
-        for relocation in &relocations[relocations_within(relocations, copied.start, copied.end)] {
+        for relocation in &relocations[relocations_within(relocations, copied.clone(), self.pointer_bytes)] {
             let starts_before = relocation.offset < copied.start as u64;
-            if starts_before || relocation.offset + POINTER_BYTES > copied.end as u64 {
+            if starts_before || relocation.offset + u64::from(self.pointer_bytes) > copied.end as u64 {
                 return Err(Cause::Trap(TrapKind::Memory));
             }
             let offset = relocation.offset - copied.start as u64 + to_start as u64;
             self.moved.push(Relocation { offset, ..*relocation });
         }
         Ok(())
+    }
+
+    /// Puts `moved` in the place of the pointers that `written`, just copied to, overlaps. One that began before it or
+    /// ended past it leaves its other bytes unwritten, so no part of an address stays readable.
+    fn moved_pointers_place(&mut self, slot: usize, written: Range<usize>) {
+        let allocation = &mut self.allocations[slot];
+        if allocation.relocations.is_empty() && self.moved.is_empty() {
+            return;
+        }
+        let overlapped = relocations_within(&allocation.relocations, written.clone(), self.pointer_bytes);
+        for relocation in &allocation.relocations[overlapped.clone()] {
+            let start = relocation.offset as usize;
+            let end = start + self.pointer_bytes as usize;
+            if start < written.start {
+                bits_write(&mut allocation.initialized, start, written.start, false);
+            }
+            if end > written.end {
+                bits_write(&mut allocation.initialized, written.end, end, false);
+            }
+        }
+        allocation.relocations.splice(overlapped, self.moved.iter().copied());
     }
 
     // ----------------------------------------------------------------------------------------------------- values
@@ -441,7 +499,8 @@ impl Arena {
         let mut pointer_out = |offset: u64, pointer: Register, found: &mut Vec<Handle>| {
             let (handle, target) = match self.locate_target(pointer) {
                 Ok(slot) => {
-                    (pointer.handle(), pointer.address().wrapping_sub(address_of(&self.allocations[slot].bytes)))
+                    let distance = pointer.distance_from(&self.allocations[slot]);
+                    (pointer.handle(), self.distance_signed(distance))
                 }
                 Err(_) if ended => (Handle::default(), 0),
                 Err(cause) => return Err(cause),
@@ -450,7 +509,7 @@ impl Arena {
                 found.push(handle);
                 found.len() as u32
             });
-            Ok(Pointer { offset, target, object })
+            Ok(Pointer { offset, target, object, bytes: self.pointer_bytes })
         };
         let mut bytes = 0;
         for &(class, register) in parts {
@@ -469,8 +528,8 @@ impl Arena {
                     root.bytes[start..end].copy_from_slice(&register.0.to_le_bytes()[..usize::from(size)]);
                     bits_write(&mut root.initialized, start, end, true);
                 }
-                Class::Pointer if register == Register::NULL => bits_write(&mut root.initialized, start, end, true),
-                Class::Pointer => {
+                Class::Pointer(_) if register == Register::NULL => bits_write(&mut root.initialized, start, end, true),
+                Class::Pointer(_) => {
                     root.pointers.push(pointer_out(start as u64, register, &mut found)?);
                     bits_write(&mut root.initialized, start, end, true);
                 }
@@ -479,7 +538,8 @@ impl Arena {
                     let allocation = &self.allocations[slot];
                     root.bytes[start..end].copy_from_slice(&allocation.bytes[from..from + size as usize]);
                     bits_copy(&mut root.initialized, start, &allocation.initialized, from, size as usize);
-                    let within = relocations_within(&allocation.relocations, from, from + size as usize);
+                    let read = from..from + size as usize;
+                    let within = relocations_within(&allocation.relocations, read, self.pointer_bytes);
                     for relocation in &allocation.relocations[within] {
                         let offset = relocation.offset - from as u64 + start as u64;
                         let pointer = self.pointer_stored(allocation, *relocation);
@@ -517,13 +577,6 @@ impl Arena {
             objects.push(object);
         }
         Ok(Some(Value::new(objects)))
-    }
-
-    fn pointer_stored(&self, allocation: &Allocation, relocation: Relocation) -> Register {
-        let start = relocation.offset as usize;
-        let mut bytes = [0; POINTER_BYTES as usize];
-        bytes.copy_from_slice(&allocation.bytes[start..start + POINTER_BYTES as usize]);
-        Register::pointer(u64::from_le_bytes(bytes), relocation.handle)
     }
 
     /// The slot of the allocation a pointer of a final value names, R-290; where in it the pointer stands is not
@@ -574,7 +627,7 @@ impl Arena {
         let object = &value.objects[0];
         let (slot, start) = self.locate(destination, 0, object.bytes.len() as u64)?;
         let allocation = &mut self.allocations[slot];
-        relocations_drop(allocation, start, start + object.bytes.len());
+        relocations_drop(allocation, start..start + object.bytes.len(), self.pointer_bytes);
         allocation.bytes[start..start + object.bytes.len()].copy_from_slice(&object.bytes);
         bits_copy(&mut allocation.initialized, start, &object.initialized, 0, object.bytes.len());
         Ok(())
@@ -596,7 +649,7 @@ fn address_of(bytes: &[u8]) -> u64 {
 
 /// The bits of a scalar's bytes. The sizes a program reads most are copied as one word each, since every round of a
 /// loop comes here.
-fn scalar_read(bytes: &[u8]) -> u128 {
+pub(super) fn scalar_read(bytes: &[u8]) -> u128 {
     if let Ok(bytes) = bytes.try_into() {
         return u128::from(u64::from_le_bytes(bytes));
     }
@@ -624,51 +677,33 @@ fn scalar_write(bytes: &mut [u8], bits: u128) {
 
 // ------------------------------------------------------------------------------------------------ relocation ranges
 
-/// The relocations whose bytes overlap `start..end`.
-fn relocations_within(relocations: &[Relocation], start: usize, end: usize) -> Range<usize> {
-    if relocations.is_empty() || start == end {
+/// The relocations whose bytes overlap `bytes`.
+fn relocations_within(relocations: &[Relocation], bytes: Range<usize>, pointer_bytes: u32) -> Range<usize> {
+    if relocations.is_empty() || bytes.is_empty() {
         return 0..0;
     }
-    let first = relocations.partition_point(|relocation| relocation.offset + POINTER_BYTES <= start as u64);
-    let last = relocations.partition_point(|relocation| relocation.offset < end as u64);
+    let first =
+        relocations.partition_point(|relocation| relocation.offset + u64::from(pointer_bytes) <= bytes.start as u64);
+    let last = relocations.partition_point(|relocation| relocation.offset < bytes.end as u64);
     first..last.max(first)
 }
 
-/// Drops the pointers `start..end` overlaps, whole, so no part of an address stays readable. Most storage holds none,
+/// Drops the pointers `written` overlaps, whole, so no part of an address stays readable. Most storage holds none,
 /// so that check alone stands inline in a store, as the case of one word does in the bit ranges below.
 #[inline]
-fn relocations_drop(allocation: &mut Allocation, start: usize, end: usize) {
+fn relocations_drop(allocation: &mut Allocation, written: Range<usize>, pointer_bytes: u32) {
     if !allocation.relocations.is_empty() {
-        relocations_overlapping_drop(allocation, start, end);
+        relocations_overlapping_drop(allocation, written, pointer_bytes);
     }
 }
 
 #[inline(never)]
-fn relocations_overlapping_drop(allocation: &mut Allocation, start: usize, end: usize) {
-    for relocation in allocation.relocations.drain(relocations_within(&allocation.relocations, start, end)) {
+fn relocations_overlapping_drop(allocation: &mut Allocation, written: Range<usize>, pointer_bytes: u32) {
+    let overlapped = relocations_within(&allocation.relocations, written, pointer_bytes);
+    for relocation in allocation.relocations.drain(overlapped) {
         let offset = relocation.offset as usize;
-        bits_write(&mut allocation.initialized, offset, offset + POINTER_BYTES as usize, false);
+        bits_write(&mut allocation.initialized, offset, offset + pointer_bytes as usize, false);
     }
-}
-
-/// Puts `moved` in the place of the pointers that `written`, just copied to, overlaps. One that began before it or ended
-/// past it leaves its other bytes unwritten, so no part of an address stays readable.
-fn relocations_replace(allocation: &mut Allocation, written: Range<usize>, moved: &[Relocation]) {
-    if allocation.relocations.is_empty() && moved.is_empty() {
-        return;
-    }
-    let overlapped = relocations_within(&allocation.relocations, written.start, written.end);
-    for relocation in &allocation.relocations[overlapped.clone()] {
-        let start = relocation.offset as usize;
-        let end = start + POINTER_BYTES as usize;
-        if start < written.start {
-            bits_write(&mut allocation.initialized, start, written.start, false);
-        }
-        if end > written.end {
-            bits_write(&mut allocation.initialized, written.end, end, false);
-        }
-    }
-    allocation.relocations.splice(overlapped, moved.iter().copied());
 }
 
 // ------------------------------------------------------------------------------------------------------- bit ranges
@@ -781,12 +816,13 @@ pub struct Object {
     pub function: Option<Instance>,
 }
 
-/// A pointer at `offset` of its object, `target` bytes into another.
+/// A pointer of `bytes` bytes at `offset` of its object, `target` bytes into another.
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
 pub struct Pointer {
     pub offset: u64,
     pub target: u64,
     pub object: u32,
+    pub bytes: u32,
 }
 
 const _: () = assert!(size_of::<Object>() == 80);
@@ -844,7 +880,7 @@ impl Value {
             object.pointers.sort_by_key(|pointer| pointer.offset);
             for pointer in &object.pointers {
                 let start = pointer.offset as usize;
-                object.bytes[start..start + POINTER_BYTES as usize].fill(0);
+                object.bytes[start..start + pointer.bytes as usize].fill(0);
             }
             for (bytes, &written) in object.bytes.chunks_mut(u64::BITS as usize).zip(&object.initialized) {
                 if written != u64::MAX {
@@ -1064,7 +1100,11 @@ mod tests {
     const TRAP_UNINITIALIZED: Cause = Cause::Trap(TrapKind::Uninitialized);
 
     fn arena() -> Arena {
-        Arena::new(1 << 20)
+        arena_of("x86_64-linux")
+    }
+
+    fn arena_of(target: &str) -> Arena {
+        Arena::new(1 << 20, Target::find(target).expect("a target of R-012"))
     }
 
     fn no_function(_: u32) -> Instance {
@@ -1153,10 +1193,41 @@ mod tests {
         assert_eq!(arena.load_pointer(holder, 0), Err(TRAP_MEMORY), "a number is no pointer");
     }
 
+    /// A pointer of 4 bytes is its distance from its storage: one before the start stays before it, and one 4 GiB on is
+    /// the same pointer, R-327.
+    #[test]
+    fn a_pointer_of_four_bytes_wraps_at_four_gibibytes() {
+        let mut arena = arena_of("riscv32-none");
+        let target = arena.allocate(4).expect("within the budget");
+        let holder = arena.allocate(8).expect("within the budget");
+        assert_eq!(arena.store(target, 0, 4, 7), Ok(()));
+        let before = target.step(4u64.wrapping_neg());
+        assert_eq!(arena.store_pointer(holder, 0, before), Ok(()));
+        assert_eq!(arena.store_pointer(holder, 4, Register::NULL), Ok(()));
+        assert_eq!(arena.load_pointer(holder, 0), Ok(before));
+        assert_eq!(arena.load_pointer(holder, 4), Ok(Register::NULL));
+        assert_eq!(arena.load(before, 4, 4), Ok(7));
+        assert_eq!(arena.load(before, 0, 4), Err(TRAP_MEMORY));
+        assert_eq!(arena.load(target.step(1 << 32), 0, 4), Ok(7));
+        assert_eq!(arena.store_pointer(holder, 0, target.step(1 << 32)), Ok(()));
+        assert_eq!(arena.load_pointer(holder, 0), Ok(target));
+        assert_eq!(arena.load(target.step(1 << 31), 0, 4), Err(TRAP_MEMORY));
+        let value = arena.value_read(&[(Class::Pointer(4), before)], 1 << 10, false, no_function);
+        let value = value.expect("it reaches no ended storage").expect("within its bytes");
+        let pointer = Pointer { offset: 0, target: 4u64.wrapping_neg(), object: 1, bytes: 4 };
+        assert_eq!(value.objects()[0].pointers, [pointer]);
+    }
+
     /// The bytes, pointers and unwritten bytes of storage are what a model of one part per byte says, after any copies
     /// between two allocations or within one.
     #[test]
     fn a_copy_moves_whole_pointers_and_ends_those_it_cuts() {
+        for target in ["x86_64-linux", "riscv32-none"] {
+            copies_agree_with_the_model(target);
+        }
+    }
+
+    fn copies_agree_with_the_model(target: &str) {
         #[derive(Clone, Copy, PartialEq, Debug)]
         enum Part {
             Unwritten,
@@ -1171,7 +1242,8 @@ mod tests {
         const SIZE: usize = 40;
         let mut random = Random::from_seed(Seed(3));
         for _ in 0..300 {
-            let mut arena = arena();
+            let mut arena = arena_of(target);
+            let pointer_bytes = u64::from(arena.pointer_bytes);
             let target = arena.allocate(64).expect("within the budget");
             let storages = [(); 2].map(|()| arena.allocate(SIZE as u64).expect("within the budget"));
             let mut models = [[Part::Unwritten; SIZE]; 2];
@@ -1180,7 +1252,7 @@ mod tests {
                 for (at, part) in model.iter_mut().enumerate() {
                     let Part::Pointer { index, .. } = *part else { continue };
                     let first = at - index as usize;
-                    let is_cut = first < start + parts.len() && start < first + POINTER_BYTES as usize;
+                    let is_cut = first < start + parts.len() && start < first + pointer_bytes as usize;
                     if is_cut && !parts.is_empty() {
                         *part = Part::Unwritten;
                     }
@@ -1197,10 +1269,10 @@ mod tests {
                         write(&mut models[to], start, &[Part::Byte(byte)]);
                     }
                     1 => {
-                        let start = random.below(SIZE as u64 - POINTER_BYTES + 1);
+                        let start = random.below(SIZE as u64 - pointer_bytes + 1);
                         let step = random.below(64);
                         assert_eq!(arena.store_pointer(storages[to], start, target.step(step)), Ok(()));
-                        let parts: Vec<Part> = (0..POINTER_BYTES).map(|index| Part::Pointer { index, step }).collect();
+                        let parts: Vec<Part> = (0..pointer_bytes).map(|index| Part::Pointer { index, step }).collect();
                         write(&mut models[to], start as usize, &parts);
                     }
                     _ => {
@@ -1210,7 +1282,7 @@ mod tests {
                         let parts = models[from][from_start..from_start + length].to_vec();
                         let holds_a_part = parts.iter().enumerate().any(|(at, part)| {
                             let Part::Pointer { index, .. } = *part else { return false };
-                            (at as u64) < index || at as u64 - index + POINTER_BYTES > length as u64
+                            (at as u64) < index || at as u64 - index + pointer_bytes > length as u64
                         });
                         let copied = arena.copy(
                             storages[to].step(to_start as u64),
@@ -1242,7 +1314,7 @@ mod tests {
 
     #[test]
     fn live_bytes_come_back_and_stop_at_the_budget() {
-        let mut arena = Arena::new(4 * ALLOCATION_COST);
+        let mut arena = Arena::new(4 * ALLOCATION_COST, Target::assumed());
         arena.allocate_owned(ALLOCATION_COST).expect("within the budget");
         assert_eq!(arena.allocate(1).err(), None, "half of the budget is left for its cost and byte");
         assert_eq!(arena.allocate(ALLOCATION_COST).err(), Some(Cause::Exceeded(Budget::Bytes)));
@@ -1283,7 +1355,7 @@ mod tests {
             arena.store(first, 0, 1, 7).expect("inside");
             arena.store_pointer(first, 8, second.step(4)).expect("inside");
             arena.store_pointer(second, 0, first).expect("inside");
-            let parts = [(Class::Pointer, first), (Class::Scalar(2), Register(513))];
+            let parts = [(Class::Pointer(8), first), (Class::Scalar(2), Register(513))];
             arena.value_read(&parts, 1 << 10, false, no_function).expect("alive").expect("small")
         };
         let value = build(0, [0, 1]);
@@ -1307,16 +1379,16 @@ mod tests {
         arena.store_pointer(holder, 0, ended).expect("inside");
         arena.release(0, 1);
         assert_eq!(
-            arena.value_read(&[(Class::Pointer, holder)], 1 << 10, false, no_function),
+            arena.value_read(&[(Class::Pointer(8), holder)], 1 << 10, false, no_function),
             Err(Cause::Dangling(None))
         );
         assert_eq!(
-            arena.value_read(&[(Class::Pointer, ended)], 1 << 10, false, no_function),
+            arena.value_read(&[(Class::Pointer(8), ended)], 1 << 10, false, no_function),
             Err(Cause::Dangling(None))
         );
-        let nothing = Pointer { offset: 0, target: 0, object: 1 };
+        let nothing = Pointer { offset: 0, target: 0, object: 1, bytes: 8 };
         let expected = Object { pointers: vec![nothing], ..Object::written(vec![0; 8]) };
-        let read = arena.value_read(&[(Class::Pointer, ended)], 1 << 10, true, no_function);
+        let read = arena.value_read(&[(Class::Pointer(8), ended)], 1 << 10, true, no_function);
         assert_eq!(read, Ok(Some(Value::new(vec![expected, Object::default()]))));
     }
 
@@ -1329,7 +1401,7 @@ mod tests {
         let half = Value::new(vec![half]);
         assert_eq!(written.bytes(), half.bytes());
         assert_ne!(written.encode(symbol), half.encode(symbol), "an unwritten byte is not a zero one");
-        let pointer = |target| Pointer { offset: 0, target, object: 1 };
+        let pointer = |target| Pointer { offset: 0, target, object: 1, bytes: 8 };
         let holder = |target| Object { pointers: vec![pointer(target)], ..Object::written(vec![0; 8]) };
         let graph = |target| Value::new(vec![holder(target), Object::written(vec![1, 2])]).encode(symbol);
         assert_ne!(graph(0), graph(1));

@@ -20,6 +20,7 @@ use frontend::diagnostic::{FileId, LineIndex};
 use frontend::lang::{self, Scalar};
 use harness::log::Level;
 use harness::meter::{Owner, owner_enter};
+use harness::target::POINTER_BYTES_MAX;
 use xxhash_rust::xxh3::xxh3_64_with_seed;
 
 use crate::codegen_spirv::{BLOCK_NONE, Region, RegionKind};
@@ -262,6 +263,7 @@ pub fn c_signature_lower(input: &FunctionInput) -> IrFunction {
     });
     let parameters: Vec<Type> = input.parameters.iter().map(|&parameter| ir_type(parameter, &layouts)).collect();
     let mut builder = FunctionBuilder::new(symbol, &parameters, ir_type(input.result, &layouts));
+    builder.pointer_bytes_set(input.pointer_bytes);
     for layout in &layouts_own {
         layout.add_to(&mut builder);
     }
@@ -297,6 +299,7 @@ fn function_lower_with_regions(
     // A parameter of `void` is no parameter of the lowered function, as its argument is none of the call.
     let passed: Vec<Type> = parameters.iter().copied().filter(|parameter| !parameter.is_void()).collect();
     let mut builder = FunctionBuilder::new(symbol, &passed, ir_type(input.result, &layouts));
+    builder.pointer_bytes_set(input.pointer_bytes);
     builder.reserve(input.body.expressions.len());
     if input.takes_environment {
         builder.environment_take();
@@ -482,6 +485,9 @@ struct Lowerer<'input, 'function> {
     first_operand: Option<LoweredOperand>,
     deferred: control::DeferredRows,
 }
+
+/// The bytes of the largest value of two words any target has: a function value's or a slice's.
+const TWO_WORDS_BYTES_MAX: usize = 2 * POINTER_BYTES_MAX as usize;
 
 /// How many expressions wait for their first operand without a call to the allocator, more than nearly every chain has.
 const OUTER_EXPRESSIONS_NEAR: usize = 8;
