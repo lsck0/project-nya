@@ -1009,7 +1009,7 @@ tests = [
     { test = "tests/frontend/resolve.rs::r186_return_type_overload_resolves_from_the_annotation_and_errors_without", phase = "P6" },
     { test = "tests/frontend/resolve.rs::r186_name_as_value_resolves_from_the_function_type_it_must_have", phase = "P6" },
     { test = "tests/frontend/resolve.rs::r186_conversions_count_for_nothing_in_the_return_type_choice", phase = "P6" },
-    { test = "tests/frontend/resolve.rs::r186_return_type_overloads_carry_their_return_type_in_the_stable_symbol", phase = "P6" },
+    { test = "tests/frontend/resolve.rs::r186_return_type_overloads_carry_their_return_type_in_the_stable_symbol", phase = "P6", passed = true },
     { test = "tests/frontend/resolve.rs::r186_expected_type_picks_the_candidate_and_so_the_untyped_literals_type", phase = "P6" },
     { test = "tests/fuzz/targets.rs::r186_overload_target_reports_a_flipped_return_type_choice", phase = "P6" },
     { test = "tests/fuzz/oracle.rs::r186_resolver_answers_return_type_hand_cases", phase = "P6" },
@@ -1206,7 +1206,7 @@ tests = [
 tests = [
     { test = "tests/frontend/resolve.rs::r222_attachment_is_seen_by_its_visibility_and_the_declaring_scope_wins", phase = "P2", passed = true },
     { test = "tests/frontend/resolve.rs::r222_go_to_definition_lands_on_the_attachment", phase = "P2", passed = true },
-    { test = "tests/frontend/resolve.rs::r222_query_symbols_lists_every_attachment_of_a_type", phase = "P2" },
+    { test = "tests/frontend/resolve.rs::r222_query_symbols_lists_every_attachment_of_a_type", phase = "P2", passed = true },
 ]
 
 [R-223]
