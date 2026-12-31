@@ -3156,7 +3156,7 @@ impl Database {
             // The bodies found here may read more names, which the next round checks.
             held = self.declarations_held(&functions);
             let is_in_error = |held: &&PlacedDeclaration| {
-                let signature = supported(|| self.declaration_signature(held.declaration));
+                let signature = self.declaration_signature_or_phase(held.declaration);
                 signature.is_ok_and(|signature| signature.kind == SignatureKind::Error)
             };
             let held_in_error = held.iter().filter(is_in_error).map(|held| held.declaration);
@@ -3938,12 +3938,18 @@ impl Database {
     fn declaration_steps_run<Stop>(placed: PlacedDeclaration, step_run: StepRun<'_, Stop>) -> Result<(), Stop> {
         let PlacedDeclaration { declaration, start, is_bodiless, .. } = placed;
         let mut is_cyclic = false;
+        let mut is_refused = true;
         step_run(start, &mut |database| {
             let signature = database.declaration_signature(declaration);
+            is_refused = false;
             is_cyclic = signature.is_cyclic;
             let found = database.signature_diagnostics(declaration, &signature);
             found.iter().map(|found| database.diagnostic_moved(found, start)).collect()
         })?;
+        // Every other step reads the signature first, and would raise again what stopped it.
+        if is_refused {
+            return Ok(());
+        }
         step_run(start, &mut |database| {
             let clause = database.clause_diagnostics(declaration);
             clause.iter().map(|found| database.diagnostic_moved(found, start)).collect()
@@ -5448,6 +5454,26 @@ mod tests {
         let few = raised(2, 1);
         assert_eq!(raised(20, 1), few, "one more body raises none");
         assert_eq!(raised(2, 5), few, "one more ask raises none");
+    }
+
+    /// A signature that waits for a later phase is raised by its own step, and not once more by its clause, its body
+    /// and its entry. The check of the file's scope raises the first one again.
+    #[test]
+    fn the_check_of_a_file_raises_each_refused_signature_once() {
+        let raised = |functions: usize| {
+            let declared = |index| format!("\nconst refused_{index} := fn(values: ...u8) {{\n}};\n");
+            let source = format!("scope main;\n{}", (0..functions).map(declared).collect::<String>());
+            let paths = [MAIN, "/language/core.nl"].map(PathBuf::from);
+            let mut database = database();
+            database.apply_edit(&paths, vec![read(&source), read(OPERATORS_CORE)]);
+            let file = database.file(Path::new(MAIN)).expect("the edit loads the file");
+            let before = PHASES_RAISED.with(Cell::get);
+            let (diagnostics, forms) = database.file_check_alone(file);
+            assert_eq!(diagnostics, [], "a form of a later phase is no error");
+            assert!(forms.stopped.is_some(), "and stops the check");
+            PHASES_RAISED.with(Cell::get) - before
+        };
+        assert_eq!(raised(9) - raised(1), 8, "one for each signature");
     }
 
     const USER: &str = "scope main;\n\nconst tripled := fn(value: u8) -> u8 {\n    return twice(value) + value;\n};\n";
