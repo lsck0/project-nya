@@ -995,6 +995,7 @@ private:
         case clang::BuiltinType::Float16: return TypeKind::Float16;
         case clang::BuiltinType::Float: return TypeKind::Float;
         case clang::BuiltinType::Double: return TypeKind::Double;
+        case clang::BuiltinType::LongDouble: return TypeKind::LongDouble;
         default: return TypeKind::Unsupported;
         }
     }

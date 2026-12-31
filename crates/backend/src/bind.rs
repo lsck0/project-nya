@@ -11,7 +11,7 @@ use std::sync::{Arc, LazyLock, Mutex, PoisonError};
 
 use frontend::diagnostic::{Code, Diagnostic, FileId, Severity, Span};
 use frontend::format::tree_layout;
-use frontend::lang;
+use frontend::lang::{self, Scalar};
 use frontend::loader::{file_read, path_normalize};
 use frontend::outline::outline_read;
 use frontend::syntax::{TokenKind, parse};
@@ -708,34 +708,59 @@ fn fixed_type(name: &str) -> Option<&'static str> {
     })
 }
 
-/// A C scalar's type, R-304: the distinct types whose width or sign is the target's, else the fixed one.
+/// A C scalar's type, R-304: C's number types are `language/core`'s own.
 fn scalar_type(kind: TypeKind) -> Option<&'static str> {
     Some(match kind {
         TypeKind::Void => "void",
         TypeKind::Bool => "b8",
         TypeKind::Char => "c_char",
-        TypeKind::SignedChar => "s8",
-        TypeKind::UnsignedChar => "u8",
-        TypeKind::Short => "s16",
-        TypeKind::UnsignedShort => "u16",
+        TypeKind::SignedChar => "c_schar",
+        TypeKind::UnsignedChar => "c_uchar",
+        TypeKind::Short => "c_short",
+        TypeKind::UnsignedShort => "c_ushort",
         TypeKind::Int => "c_int",
-        TypeKind::UnsignedInt => "u32",
+        TypeKind::UnsignedInt => "c_uint",
         TypeKind::Long => "c_long",
         TypeKind::UnsignedLong => "c_ulong",
-        TypeKind::LongLong => "s64",
-        TypeKind::UnsignedLongLong => "u64",
+        TypeKind::LongLong => "c_longlong",
+        TypeKind::UnsignedLongLong => "c_ulonglong",
         TypeKind::Int128 => "s128",
         TypeKind::UnsignedInt128 => "u128",
         TypeKind::Float16 => "f16",
-        TypeKind::Float => "f32",
-        TypeKind::Double => "f64",
+        TypeKind::Float => "c_float",
+        TypeKind::Double => "c_double",
+        TypeKind::LongDouble => "c_longdouble",
         _ => return None,
     })
+}
+
+/// Whether an array of the type, or a pointer to it, is one of bytes, `u8`.
+fn is_byte(kind: TypeKind) -> bool {
+    matches!(kind, TypeKind::Char | TypeKind::UnsignedChar)
 }
 
 fn is_signed(kind: TypeKind) -> bool {
     use TypeKind::{Int, Int128, Long, LongLong, Short, SignedChar};
     matches!(kind, SignedChar | Short | Int | Long | LongLong | Int128)
+}
+
+/// The nya number of each C type that every target of R-012 gives the same width.
+const SHARED_TYPES: &[(TypeKind, &str)] = &[
+    (TypeKind::SignedChar, "s8"),
+    (TypeKind::UnsignedChar, "u8"),
+    (TypeKind::Short, "s16"),
+    (TypeKind::UnsignedShort, "u16"),
+    (TypeKind::Int, "s32"),
+    (TypeKind::UnsignedInt, "u32"),
+    (TypeKind::LongLong, "s64"),
+    (TypeKind::UnsignedLongLong, "u64"),
+    (TypeKind::Float16, "f16"),
+    (TypeKind::Float, "f32"),
+    (TypeKind::Double, "f64"),
+];
+
+fn shared_type(kind: TypeKind) -> Option<&'static str> {
+    SHARED_TYPES.iter().find_map(|&(shared, name)| (shared == kind).then_some(name))
 }
 
 /// The integer that backs an enum, `None` for one only declared. It is no C type of the target's, which backs no enum,
@@ -1246,16 +1271,16 @@ impl<'header> Writer<'header> {
                 }
                 let own = self.type_text(element)?;
                 // Bytes, as behind a pointer.
-                let element = if self.canonical(element).kind == TypeKind::Char { "u8".to_owned() } else { own };
+                let element = if is_byte(self.canonical(element).kind) { "u8".to_owned() } else { own };
                 Ok(if element.starts_with('?') { format!("({element}){sizes}") } else { element + &sizes })
             }
             TypeKind::Vector => {
                 let element = self.type_text(found.first)?;
-                let is_fixed = element.starts_with(['f', 's', 'u']) && element[1..].parse::<u32>().is_ok();
-                if is_fixed && matches!(found.count, 2 | 4 | 8 | 16) {
-                    Ok(format!("{element}x{}", found.count))
-                } else {
-                    Err(format!("it holds a vector of {} `{element}`", found.count))
+                // `int64_t` is a `long` on some targets, whose own text is the fixed type.
+                let fixed = Scalar::from_name(&element).map(Scalar::name);
+                match fixed.or_else(|| shared_type(self.canonical(found.first).kind)) {
+                    Some(lane) if matches!(found.count, 2 | 4 | 8 | 16) => Ok(format!("{lane}x{}", found.count)),
+                    _ => Err(format!("it holds a vector of {} `{element}`", found.count)),
                 }
             }
             TypeKind::Function => self.function_text(found, None),
@@ -1293,6 +1318,10 @@ impl<'header> Writer<'header> {
     /// does, `typedef uint8_t u8;`, is that type.
     fn alias_text(&self, alias: &clang::Alias) -> Result<(String, String), Unbound> {
         let name = self.header.text(alias.symbol.name);
+        // A header's own `typedef unsigned char u8;` means nya's `u8`.
+        if shared_type(self.canonical(alias.type_id).kind) == Some(name) {
+            return Ok((name.to_owned(), name.to_owned()));
+        }
         let target = self.type_text(alias.type_id)?;
         let is_type = target == name || !self.ordinary_names.contains_key(name);
         Ok(if is_type { (target.clone(), target) } else { (self.ordinary_name(name)?, target) })
@@ -1303,8 +1332,8 @@ impl<'header> Writer<'header> {
         record.symbol.file == NONE && self.header.text(record.symbol.name).starts_with("__va_list")
     }
 
-    /// C never says whether a pointer may be null, so each may, R-254. `void *` points to bytes, and so does `char *`,
-    /// as a string literal and a C string of `std/text` do, R-106, and an array of `char` holds.
+    /// C never says whether a pointer may be null, so each may, R-254. `void *` points to bytes, and so do `char *`,
+    /// as a string literal and a C string of `std/text` do, R-106, and `unsigned char *`; an array of either holds them.
     fn pointer_text(&self, pointee: u32) -> Result<String, Unbound> {
         let behind = self.canonical(pointee).kind;
         let flags = self.canonical_types[pointee as usize].1;
@@ -1315,7 +1344,7 @@ impl<'header> Writer<'header> {
         if behind == TypeKind::Function {
             return Ok(format!("?c_fn({own})"));
         }
-        let target = if matches!(behind, TypeKind::Void | TypeKind::Char) { "u8" } else { &own };
+        let target = if behind == TypeKind::Void || is_byte(behind) { "u8" } else { &own };
         Ok(format!("?*{}{target}", if flags & Type::CONST != 0 { "" } else { "mut " }))
     }
 
@@ -1463,7 +1492,7 @@ impl<'header> Writer<'header> {
                     let enumeration = &self.header.enums[element.first as usize];
                     enumeration.is_anonymous || self.enumerator_named(enumeration, 0).is_some()
                 }
-                _ => true,
+                element => element.kind != TypeKind::LongDouble,
             }
             .then(|| ".{}".to_owned()),
             TypeKind::Record => self.record_has_zero[found.first as usize].then(|| ".{}".to_owned()),
@@ -1474,6 +1503,8 @@ impl<'header> Writer<'header> {
                 }
                 self.enumerator_named(enumeration, 0).map(|name| format!(".{name}"))
             }
+            // nya has no literal of its format.
+            TypeKind::LongDouble => None,
             kind => scalar_type(kind).filter(|name| *name != "void").map(|_| "0".to_owned()),
         }
     }
@@ -1802,6 +1833,7 @@ impl<'header> Writer<'header> {
                 string_literal(self.header.bytes(found.text)).map(|literal| ("*u8".to_owned(), literal))
             }
             MacroKind::Integer => self.macro_integer(found),
+            MacroKind::Float if self.canonical(found.type_id).kind == TypeKind::LongDouble => None,
             MacroKind::Float => {
                 let number = f64::from_bits(found.bits);
                 // The shortest digits that read back as the value, in its own width.

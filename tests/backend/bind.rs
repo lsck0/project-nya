@@ -13,6 +13,7 @@ use std::sync::Arc;
 use backend::bind::{Binding, Interface, TARGETS, Target, WRAPPERS_EXTENSION, header_bind};
 use frontend::diagnostic::{Code, FileId, Severity};
 use frontend::format::format;
+use frontend::lang::{C_NUMBERS, CNumber, LongDouble};
 use frontend::loader::LIBRARY_VARIABLE;
 use frontend::syntax::{TokenKind, parse};
 use fuzz::checkout::std_write;
@@ -130,13 +131,13 @@ pub const FormsVector := struct {
 @c_union
 pub const FormsVector_anonymous_0 := union {
     @c_promoted anonymous_0_: FormsVector_anonymous_0_anonymous_0_;
-    v: f32[2];
+    v: c_float[2];
 };
 
 @c_layout
 pub const FormsVector_anonymous_0_anonymous_0_ := struct {
-    x: f32 = 0.0;
-    y: f32 = 0.0;
+    x: c_float = 0.0;
+    y: c_float = 0.0;
 };
 
 @c_layout
@@ -172,7 +173,7 @@ pub const forms_open: fn(path: ?*u8, in_: FormsFlags) -> ?*mut Opaque;
 pub const forms_print: fn(format: ?*u8) -> c_int;
 
 @c_import(.{ library = "forms", symbol = "nya_inline_forms_get" })
-pub const forms_get: fn(vector: ?*FormsVector, index: u64) -> f32;
+pub const forms_get: fn(vector: ?*FormsVector, index: u64) -> c_float;
 "#;
 
 #[test]
@@ -207,7 +208,7 @@ fn r303_a_wrapper_takes_what_its_import_passes() {
     let header = "static inline float half(x, y) float x; short y; { return x / y; }";
     let binding = bind_text("promoted", header);
     let interface = text_of(&binding, "promoted.ni");
-    assert!(interface.contains("pub const half: fn(x: f64, y: c_int) -> f32;"), "{interface}");
+    assert!(interface.contains("pub const half: fn(x: c_double, y: c_int) -> c_float;"), "{interface}");
     let wrappers = text_of(&binding, "promoted.inline.c");
     let half = "float nya_inline_half(double nya_a0, int nya_a1) { return (half)(nya_a0, nya_a1); }";
     assert!(wrappers.contains(half), "{wrappers}");
@@ -337,8 +338,8 @@ const EDGES: &[(&str, &[&str], &[&str])] = &[
         "struct Inner { _Alignas(16) long long a; long long b; };\n\
          struct __attribute__((aligned(16))) Outer { long long a, b; };",
         &[
-            "@c_layout\npub const Inner := struct {\n    @align(16) a: s64 = 0;\n    b: s64 = 0;\n};",
-            "@align(16)\n@c_layout\npub const Outer := struct {\n    a: s64 = 0;",
+            "@c_layout\npub const Inner := struct {\n    @align(16) a: c_longlong = 0;\n    b: c_longlong = 0;\n};",
+            "@align(16)\n@c_layout\npub const Outer := struct {\n    a: c_longlong = 0;",
         ],
         &[],
     ),
@@ -399,7 +400,7 @@ const EDGES: &[(&str, &[&str], &[&str])] = &[
     // What clang declares by itself for a body is no function of the library.
     (
         "static inline int zeros(unsigned x) { int y; return __builtin_add_overflow(x, 1, &y) + __builtin_clz(x); }",
-        &["pub const zeros: fn(x: u32) -> c_int;"],
+        &["pub const zeros: fn(x: c_uint) -> c_int;"],
         &[],
     ),
     // Every enum has a `from_value` of its own.
@@ -438,7 +439,7 @@ const EDGES: &[(&str, &[&str], &[&str])] = &[
     ),
     (
         "extern const volatile int hardware;\nvoid poke(volatile unsigned *at);",
-        &["pub const poke: fn(at: ?*mut u32);"],
+        &["pub const poke: fn(at: ?*mut c_uint);"],
         &["`hardware` is not bound", "`volatile`"],
     ),
     (
@@ -529,13 +530,16 @@ const EDGES: &[(&str, &[&str], &[&str])] = &[
     (
         "#define EACH __attribute__((overloadable))\nint EACH pick(int x);\nint EACH pick(int x);\nint EACH pick(float x);\n\
          static inline float EACH local(float x) { return x; }\nstatic inline int EACH local(int x) { return x; }",
-        &["symbol = \"_Z4picki\" })\npub const pick: fn(x: c_int) -> c_int;", "pub const local: fn(x: f32) -> f32;"],
+        &[
+            "symbol = \"_Z4picki\" })\npub const pick: fn(x: c_int) -> c_int;",
+            "pub const local: fn(x: c_float) -> c_float;",
+        ],
         &["`pick` is not bound", "`local` is not bound"],
     ),
     // One of them may go without the attribute, and has C's own symbol.
     (
         "float pick(float x) __attribute__((overloadable));\nint pick(int x);\nint pick(int x);",
-        &["symbol = \"_Z4pickf\" })\npub const pick: fn(x: f32) -> f32;"],
+        &["symbol = \"_Z4pickf\" })\npub const pick: fn(x: c_float) -> c_float;"],
         &["`pick` is not bound"],
     ),
     (
@@ -641,6 +645,12 @@ const EDGES: &[(&str, &[&str], &[&str])] = &[
         &["pub const s64_ := c_long;", "fn(a: u8) -> s64_;"],
         &[],
     ),
+    (
+        "#include <stdint.h>\ntypedef int64_t Pair __attribute__((vector_size(16)));\ntypedef float Four \
+         __attribute__((vector_size(16)));\nvoid lanes(Pair *pair, Four *four);",
+        &["pub const Pair := s64x2;", "pub const Four := f32x4;"],
+        &[],
+    ),
     ("void twice(int argument_1, int);", &["fn(argument_1: c_int, argument_1_: c_int)"], &[]),
 ];
 
@@ -660,6 +670,108 @@ fn r304_no_declaration_is_lost_or_misplaced() {
         interfaces_check("edges", &binding)
             .and_then(|()| wrappers_prove("edges", header, &binding))
             .unwrap_or_else(|problem| panic!("{header}\n{problem}"));
+    }
+}
+
+/// Each of C's number types by the name R-304 gives it.
+const C_NUMBER_NAMES: &[(&str, &str)] = &[
+    ("char", "c_char"),
+    ("signed char", "c_schar"),
+    ("unsigned char", "c_uchar"),
+    ("short", "c_short"),
+    ("unsigned short", "c_ushort"),
+    ("int", "c_int"),
+    ("unsigned int", "c_uint"),
+    ("long", "c_long"),
+    ("unsigned long", "c_ulong"),
+    ("long long", "c_longlong"),
+    ("unsigned long long", "c_ulonglong"),
+    ("float", "c_float"),
+    ("double", "c_double"),
+    ("long double", "c_longdouble"),
+];
+
+#[test]
+fn r304_every_c_number_type_binds_to_its_own() {
+    let mut header = String::from("struct Held {\n");
+    for (c_type, name) in C_NUMBER_NAMES {
+        let _ = writeln!(header, "    {c_type} held_{name};");
+    }
+    header.push_str("};\n");
+    for (c_type, name) in C_NUMBER_NAMES {
+        let _ = writeln!(header, "{c_type} turn_{name}({c_type} value, const {c_type} *others);");
+    }
+    header.push_str(
+        "typedef int Four __attribute__((vector_size(16)));\nvoid lanes(Four *lanes);\nstruct Bytes { unsigned char \
+         held[4]; long double wide[2]; };\n#define FLAG 4u\n#define WIDE 1.5L\n#define HALF 0.5f\n",
+    );
+    let binding = bind_text("numbers", &header);
+    let text = text_of(&binding, "numbers.ni");
+    for (_, name) in C_NUMBER_NAMES {
+        let zero = match *name {
+            "c_float" | "c_double" => " = 0.0",
+            "c_longdouble" => "",
+            _ => " = 0",
+        };
+        assert!(text.contains(&format!("    held_{name}: {name}{zero};\n")), "{name}: {text}");
+        let pointee = if matches!(*name, "c_char" | "c_uchar") { "u8" } else { name };
+        let turn = format!("turn_{name}: fn(value: {name}, others: ?*{pointee}) -> {name};");
+        assert!(text.contains(&turn), "`{turn}`: {text}");
+    }
+    let lines = [
+        "pub const Four := s32x4;",
+        "held: u8[4] = .{};",
+        "wide: c_longdouble[2];",
+        "FLAG: c_uint = 4;",
+        "HALF: c_float = 0.5;",
+    ];
+    for line in lines {
+        assert!(text.contains(line), "`{line}`: {text}");
+    }
+    let messages: Vec<&str> = binding.diagnostics.iter().map(|found| found.message.as_str()).collect();
+    assert!(
+        matches!(messages.as_slice(), [only] if only.contains("`WIDE`")),
+        "one constant has no literal: {messages:?}"
+    );
+    interfaces_check("numbers", &binding).expect("the binding checks");
+}
+
+/// The width, alignment and sign `language/core` gives each of C's number types on each target of R-012 are clang's.
+#[test]
+fn r304_each_targets_c_number_types_are_as_clang_has_them() {
+    let mut header = String::new();
+    for (c_type, name) in C_NUMBER_NAMES {
+        let _ = writeln!(
+            header,
+            "#define SIZE_{name} ((int)sizeof({c_type}))\n#define ALIGN_{name} ((int)_Alignof({c_type}))\n\
+             #define SIGN_{name} ((int)(({c_type})-1 < 0))"
+        );
+    }
+    let binding = bind_text("widths", &header);
+    let pairs: Vec<&str> = binding.targets.iter().map(|target| target.pair).collect();
+    let rows: Vec<&str> = C_NUMBERS.iter().map(|numbers| numbers.pair).collect();
+    assert_eq!(rows, pairs, "each target has a row");
+    for (target, numbers) in binding.targets.iter().zip(C_NUMBERS) {
+        let text: String = target.items.iter().map(|item| target.text_of(item)).collect();
+        for (c_type, name) in C_NUMBER_NAMES {
+            let number = numbers.number(c_type).unwrap_or_else(|| panic!("{}: no `{c_type}`", target.pair));
+            let (size, align, is_signed) = match number {
+                CNumber::Scalar(scalar) => {
+                    let is_signed = scalar.is_signed() || scalar.is_float();
+                    (u64::from(scalar.bytes()), scalar.bytes(), is_signed)
+                }
+                CNumber::LongDouble(LongDouble { unit, count }) => {
+                    (u64::from(unit.bytes()) * count, unit.bytes(), true)
+                }
+            };
+            for line in [
+                format!("SIZE_{name}: c_int = {size};"),
+                format!("ALIGN_{name}: c_int = {align};"),
+                format!("SIGN_{name}: c_int = {};", u8::from(is_signed)),
+            ] {
+                assert!(text.contains(&line), "{}: clang does not say `{line}`: {text}", target.pair);
+            }
+        }
     }
 }
 
@@ -726,10 +838,20 @@ fn scalar_c(name: &str) -> Option<&'static str> {
         "u64" => "unsigned long long",
         "f32" => "float",
         "f64" => "double",
+        "c_char" => "char",
+        "c_schar" => "signed char",
+        "c_uchar" => "unsigned char",
+        "c_short" => "short",
+        "c_ushort" => "unsigned short",
         "c_int" => "int",
+        "c_uint" => "unsigned int",
         "c_long" => "long",
         "c_ulong" => "unsigned long",
-        "c_char" => "char",
+        "c_longlong" => "long long",
+        "c_ulonglong" => "unsigned long long",
+        "c_float" => "float",
+        "c_double" => "double",
+        "c_longdouble" => "long double",
         _ => return None,
     })
 }

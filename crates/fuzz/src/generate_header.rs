@@ -22,6 +22,7 @@ const SCALARS: &[&str] = &[
     "unsigned long long",
     "float",
     "double",
+    "long double",
     "_Bool",
     "int8_t",
     "uint16_t",

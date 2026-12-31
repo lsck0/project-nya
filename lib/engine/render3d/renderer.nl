@@ -269,9 +269,9 @@ const Streams := struct {
     ground: Stream = .{ name = "render3d ground", usage = STORAGE };
 };
 
-const VERTEX := sdl.SDL_GPU_BUFFERUSAGE_VERTEX;
-const INDEX := sdl.SDL_GPU_BUFFERUSAGE_INDEX;
-const STORAGE := sdl.SDL_GPU_BUFFERUSAGE_GRAPHICS_STORAGE_READ;
+const VERTEX := u32.(sdl.SDL_GPU_BUFFERUSAGE_VERTEX);
+const INDEX := u32.(sdl.SDL_GPU_BUFFERUSAGE_INDEX);
+const STORAGE := u32.(sdl.SDL_GPU_BUFFERUSAGE_GRAPHICS_STORAGE_READ);
 
 const Streams.create := fn(device: *mut gpu.Device) -> Result(Streams, gpu.Error) {
     let mut streams := Streams.{};

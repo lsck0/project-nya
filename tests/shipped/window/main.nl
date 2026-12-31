@@ -7,7 +7,7 @@ const io := scope "std/io";
 const sdl := scope "sdl";
 
 const main := fn() {
-    if not sdl.SDL_Init(sdl.SDL_INIT_VIDEO) {
+    if not sdl.SDL_Init(u32.(sdl.SDL_INIT_VIDEO)) {
         io.println("SDL does not start");
         return;
     }

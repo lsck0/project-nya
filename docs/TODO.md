@@ -985,12 +985,6 @@ Designer's order of 2026-12-26:
   becomes `scope "language/meta"`, as the prelude is `language/core`. The `lib/std/` row of PROJECT_SPEC's library
   layout, the `language/` row of its File system structure, R-160, R-243, R-247 and the tests and tools that name the
   path change in the same commit.
-- [ ] `lib/language/core.nl` does not have all of C's types: `short` is missing. It holds `c_int`, `c_long`, `c_ulong`
-  and `c_char` only, and R-304 names the same four. Every integer and floating type C has binds to a distinct type
-  there, whose width and signedness are the target's: `c_short`, `c_ushort`, `c_uint`, `c_longlong`, `c_ulonglong`,
-  `c_schar`, `c_uchar`, `c_float`, `c_double` and `c_longdouble` besides the four, and what `nya bind` writes for a
-  `short` is `c_short`, never a fixed `s16`. R-304's list grows in the same change, with the test of each type's size
-  for each target of R-012.
 - [ ] A new `lib/wrappers/` beside `lib/bindings/`: the convenient ways of what `bindings/` binds raw, written by hand
   in nya, one module per library (`scope "wrappers/sdl"`). `bindings/` stays raw and untouched. The change adds its row
   to PROJECT_SPEC's File system structure, its import rule beside R-403 and R-021, and a Decisions entry; it also
@@ -1332,7 +1326,7 @@ Lowering, code generation and linking:
 
 - C signatures, R-303: `@c_import` takes and gives structs, C unions and callbacks by value and calls variadic
   functions. Missing: `@c_export` in the checker, for which `tests/c_abi/aggregate.rs` waits; a checker error for `f16`
-  where C has none; the widths of `c_int` and its kin on targets other than `x86_64` Linux.
+  where C has none.
 - Two imports of one C function that disagree, R-057, `N0045`: every import of a file read whole is compared, and of a
   binding or a file of `std/` read by its outline those the program names. Decided: it stays so, since reading each
   import of a binding would parse all of it in every check, and a test reads each shipped binding whole. Left: that

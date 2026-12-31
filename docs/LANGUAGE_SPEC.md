@@ -403,20 +403,20 @@ const main := fn() {
       `void`, `noreturn`, R-060, R-115, `Option`, `Result`, `Branch := union(T: type, R: type) { proceed: T; stop: R;
       }`, `Order := enum u8 { less; equal; greater; }` with its values, `String`, `char`, R-108, `Array`, `Slice`,
       `Range`, `RangeInclusive`, `RangeFrom` and `RangeFull`, R-278, `SliceWalk` and `RangeInclusiveWalk`, what a `for`
-      walks a slice and an inclusive range with, and `OneOf`, R-120, R-277; `c_int`, `c_long`, `c_ulong` and `c_char`,
-      R-304; `literal`, R-310; the shapes `Equatable`, `Ordered`, `Hashable`, `Fallible`, `Addable`, `Numeric`,
-      `Integer`, `Signed`, `Unsigned`, `Float`, `IntegerLiteral`, `FloatLiteral`, `Vector`, `Enumeration`, `Structure`,
-      `Sized(bytes)`, `Sendable`, `Formattable`, `Parseable`, `Defaultable` and `Plain`, R-223, R-237, R-331, while
-      `Propagating` is `std/error`'s and `Serializable` `std/serde`'s; the shorthands `?T`, `T[N]` and `T[]`, the last
-      naming `std/list`'s `DynamicArray` without an import; `f"..."`, R-281, and `widen`, the one implicit conversion,
-      R-279; the scalar operators and the precedence groups, R-269; the tags `test`, `bench`, `invariant`, `traps`,
-      `pure`, R-391, and `realtime`, R-433, and the scopes `tag`, `resource` and `program` of `#tag.Key`,
-      `#resource.Release`, R-318, `#program.Startup` and `#program.Shutdown`, R-206, R-064, R-073, so a constant named
-      `tag` is the shadowing error below, while a local may be named so; the attachments that give `?`, `!`, `..`,
-      `..=`, indexing and `for`, R-036, R-059, R-236, R-278; the free `(_ in _)` over a slice, which requires
-      `Equatable`, R-192; and the free `(_ |> _)` macro, R-218. `std` is imported: `std/list`, `std/bits`,
-      `std/hash`, `std/random`, `std/slice`'s algorithms and the other data structures. The list is `language/core`'s
-      `pub` declarations, the loader knowing only the path, `nya doc` documents it, and no library adds to it. What
+      walks a slice and an inclusive range with, and `OneOf`, R-120, R-277; C's number types, `c_char` to
+      `c_longdouble`, R-304; `literal`, R-310; the shapes `Equatable`, `Ordered`, `Hashable`, `Fallible`, `Addable`,
+      `Numeric`, `Integer`, `Signed`, `Unsigned`, `Float`, `IntegerLiteral`, `FloatLiteral`, `Vector`, `Enumeration`,
+      `Structure`, `Sized(bytes)`, `Sendable`, `Formattable`, `Parseable`, `Defaultable` and `Plain`, R-223, R-237,
+      R-331, while `Propagating` is `std/error`'s and `Serializable` `std/serde`'s; the shorthands `?T`, `T[N]` and
+      `T[]`, the last naming `std/list`'s `DynamicArray` without an import; `f"..."`, R-281, and `widen`, the one
+      implicit conversion, R-279; the scalar operators and the precedence groups, R-269; the tags `test`, `bench`,
+      `invariant`, `traps`, `pure`, R-391, and `realtime`, R-433, and the scopes `tag`, `resource` and `program` of
+      `#tag.Key`, `#resource.Release`, R-318, `#program.Startup` and `#program.Shutdown`, R-206, R-064, R-073, so a
+      constant named `tag` is the shadowing error below, while a local may be named so; the attachments that give `?`,
+      `!`, `..`, `..=`, indexing and `for`, R-036, R-059, R-236, R-278; the free `(_ in _)` over a slice, which requires
+      `Equatable`, R-192; and the free `(_ |> _)` macro, R-218. `std` is imported: `std/list`, `std/bits`, `std/hash`,
+      `std/random`, `std/slice`'s algorithms and the other data structures. The list is `language/core`'s `pub`
+      declarations, the loader knowing only the path, `nya doc` documents it, and no library adds to it. What
       `language/core` imports costs a program nothing it does not use: an import in a file of `language/` or `std/` is
       loaded once a declaration that the program reaches there names it, and one whose scope declares free operators,
       foreign attachments, `@implicit` conversions or literal functions is loaded with the file that states it, until a
@@ -4100,41 +4100,49 @@ pub const version_get := fn() -> Version {
       so a struct by value, a `u128` and a vector cross exactly as clang passes them on each target. Once LLVM's own ABI
       library covers every target of R-012 in the pinned release, the lowering moves to it, R-069. A variadic C call is
       allowed only to a function declared `variadic = true`, R-057, its arguments promoted as C promotes, `f32` to `f64`
-      and integers narrower than `c_int` to `c_int`; nya has no variadic functions of its own. A program's own C sources
-      are data in the options `build.add_executable` takes, `.{ name, root, c_sources = .{ "src/helpers.c" } }`, R-288.
-      `f32x4` crosses as clang lowers `float __attribute__((vector_size(16)))`; `f16` crosses as `_Float16` only on
-      targets where clang defines it, and elsewhere is an error, R-199; a struct aligned over 16 bytes passed by value
-      is an error, since Win64 and SysV both pass it by reference but differ in who copies; a `@c_export` function may
-      return a struct, declared in the header of R-227. By value cross the types C has: a number, a `b8`, an enum as its
-      integer, a pointer, `?*T`, a `c_fn` and `?c_fn(...)`, a vector of numbers, a `distinct` type over one of them, and
-      a `@c_layout` struct or a `@c_union` of such types and arrays of them. Any other type, a struct without
-      `@c_layout`, a `String`, an array by itself, a `b1`, a tuple, a union or a function of nya, is an error at the
-      parameter or result of the signature, or at the call through a `c_fn` of it, and passes behind a pointer. A `u128`
-      parameter is ABI-safe only with clang-built C, since gcc passes `__int128` on the stack differently, and the `.ni`
-      says so.
+      and integers narrower than `c_int` to `c_int`, a `c_float` as an `f32`; nya has no variadic functions of its own.
+      A program's own C sources are data in the options `build.add_executable` takes, `.{ name, root, c_sources = .{
+      "src/helpers.c" } }`, R-288. `f32x4` crosses as clang lowers `float __attribute__((vector_size(16)))`; `f16`
+      crosses as `_Float16` only on targets where clang defines it, and elsewhere is an error, R-199; a struct aligned
+      over 16 bytes passed by value is an error, since Win64 and SysV both pass it by reference but differ in who
+      copies; a `@c_export` function may return a struct, declared in the header of R-227. By value cross the types C
+      has: a number, a `c_longdouble`, a `b8`, an enum as its integer, a pointer, `?*T`, a `c_fn` and `?c_fn(...)`, a
+      vector of numbers, a `distinct` type over one of them, and a `@c_layout` struct or a `@c_union` of such types and
+      arrays of them. Any other type, a struct without `@c_layout`, a `String`, an array by itself, a `b1`, a tuple, a
+      union or a function of nya, is an error at the parameter or result of the signature, or at the call through a
+      `c_fn` of it, and passes behind a pointer. A `u128` parameter is ABI-safe only with clang-built C, since gcc
+      passes `__int128` on the stack differently, and the `.ni` says so.
 - [ ] **R-304** `nya bind` runs clang's preprocessor and record layout once per target of R-012 and writes one `.ni`
       when every target agrees, or `<stem>.ni` holding the binding most targets share and one `<stem>.<arch>-<os>.ni`
       for each target that differs, `sdl.x86_64-windows.ni` beside `sdl.ni`, the import `scope "sdl"` resolving to the
       file matching `build.target`, R-197, since `#ifdef _WIN32`, calling convention macros and bit-field layout differ.
-      Field offsets, bit-fields and `@c_union` layouts are clang's for the target, never computed by nya. C's `int`,
-      `long`, `unsigned long` and `char` bind to the distinct types `c_int`, `c_long`, `c_ulong` and `c_char` of
-      `language/core`, beside `c_fn`, R-201, whose width and signedness are the target's: `c_long` is 32-bit on Windows,
-      `c_char` is unsigned on `aarch64` and `riscv64` Linux and Android, never a fixed `s64` or `u8`. An enum's names
-      stay whole, `.SDL_GPU_FILLMODE_FILL`, never cut by a common prefix, so C's documentation and a search find them;
-      one that is a word of nya's or `from_value`, R-037, gets a trailing `_`, and one that is then taken gets another.
-      A variadic function binds with `variadic = true`, R-057; one that takes a `va_list`, and a parameter or a field
-      that points to a variadic function, is skipped with the `warning` below. Where C gives one value of an enum a
-      second name, the enum keeps the first in C's order, and the other stands behind it as a constant, `pub const
-      Kind.OTHER: Kind = .FIRST;`: `.OTHER` is a value wherever a `Kind` is expected, and as a `case` of a `switch` an
-      error that names `.FIRST`, since the two are one arm. An object-like macro binds as a constant when clang
-      evaluates it; a function-like macro is not bound, and the binder reports each one it skipped as a `warning`
-      diagnostic on standard error, R-336. Each field of a struct it writes has its zero as its default, so
-      `.{ target_unit_meters = 1.0 }` builds a struct of sixty fields as C's designated initializers do, and `.{}` is
-      C's `= {0}`, R-117. The default is a literal: `0` for an integer or a bit-field, `0.0`, `false`, `.none` for an
-      optional pointer, the name an enum gives zero, and `.{}` for a struct and for an array of any length, R-280. A
-      field whose zero has no such literal has no default, so a literal names it, R-049: a `@c_union`, an enum that
-      names no zero, and a struct or an array that holds one of these; `meta.zero(T)` gives such a struct whole, R-117.
-      The fields of a `@c_union` have no defaults.
+      Field offsets, bit-fields and `@c_union` layouts are clang's for the target, never computed by nya. Every integer
+      and floating type of C binds to a distinct type of `language/core`, beside `c_fn`, R-201: `char`, `signed char`
+      and `unsigned char` to `c_char`, `c_schar` and `c_uchar`, `short`, `int`, `long` and `long long` to `c_short`,
+      `c_int`, `c_long` and `c_longlong`, their unsigned twins to `c_ushort`, `c_uint`, `c_ulong` and `c_ulonglong`,
+      `float` and `double` to `c_float` and `c_double`, and `long double` to `c_longdouble`. Their width, alignment and
+      signedness are the target's, one row of one table for each target, which a test holds to clang: `c_long` is 32-bit
+      on Windows, `c_char` is unsigned on `aarch64` and `riscv64` Linux and Android, never a fixed `s64` or `u8`. Each
+      but `c_longdouble` is `pub distinct` over the nya number it is there, R-044, so it takes a literal and converts by
+      name. `long double` has 80 bits on `x86_64` but for Android, 64 on `aarch64` Windows and 128 elsewhere, formats
+      nya has no number for, R-030, so `c_longdouble` is a type of C's size and alignment that crosses to C and back by
+      value, R-303, lies in a `@c_layout` struct, a `@c_union` and an array, and is zero by `meta.zero`, R-117. It has
+      no operator, no literal and no conversion, each an error, on every target alike. An enum's names stay whole,
+      `.SDL_GPU_FILLMODE_FILL`, never cut by a common prefix, so C's documentation and a search find them; one that is a
+      word of nya's or `from_value`, R-037, gets a trailing `_`, and one that is then taken gets another. A variadic
+      function binds with `variadic = true`, R-057; one that takes a `va_list`, and a parameter or a field that points
+      to a variadic function, is skipped with the `warning` below. Where C gives one value of an enum a second name, the
+      enum keeps the first in C's order, and the other stands behind it as a constant, `pub const Kind.OTHER: Kind =
+      .FIRST;`: `.OTHER` is a value wherever a `Kind` is expected, and as a `case` of a `switch` an error that names
+      `.FIRST`, since the two are one arm. An object-like macro binds as a constant when clang evaluates it; a
+      function-like macro is not bound, and the binder reports each one it skipped as a `warning` diagnostic on standard
+      error, R-336. Each field of a struct it writes has its zero as its default, so `.{ target_unit_meters = 1.0 }`
+      builds a struct of sixty fields as C's designated initializers do, and `.{}` is C's `= {0}`, R-117. The default is
+      a literal: `0` for an integer or a bit-field, `0.0`, `false`, `.none` for an optional pointer, the name an enum
+      gives zero, and `.{}` for a struct and for an array of any length, R-280. A field whose zero has no such literal
+      has no default, so a literal names it, R-049: a `@c_union`, an enum that names no zero, a `c_longdouble`, and a
+      struct or an array that holds one of these; `meta.zero(T)` gives such a struct whole, R-117. The fields of a
+      `@c_union` have no defaults.
 
       The files are written under `vendor/`, R-227, named by the header's file stem in lowercase, R-306, so `SDL.h`
       gives `vendor/sdl.ni`. `nya bind my-lib.h -name my_lib` gives `vendor/my_lib.ni`, since a stem with a `-` or a
@@ -4155,50 +4163,49 @@ pub const version_get := fn() -> Version {
       still taken gets one more `_`, settled before anything is written, so every reference means the declaration it
       names, and is a `warning` at the C name it no longer has. The library of each `@c_import` is the header's stem.
       A pointer is `?*mut T`, and `?*T` to `const`, since C never says whether it may be null, R-254. `void *` is `?*mut
-      u8`, `const void *` is `?*u8`, and `char *` and an array of `char` are bytes in the same way, `?*mut u8` and
-      `u8[16]`, as a string literal is, R-106; a `char` by itself is a `c_char`. A list is what C declares, a pointer
-      beside its count, `data: ?*mut ?*mut ufbx_node; count: u64;`, never a `Slice`, since no header says which field
-      counts which. A function pointer is `?c_fn(fn(...) -> R)`.
-      `int32_t`, `uint8_t`, `size_t` and the C library's other fixed typedefs are the nya type of that width, `unsigned
-      int` is `u32` and `long long` is `s64`; a typedef the header declares is an alias, `pub const SDL_WindowFlags :=
-      Uint64;`.
-      An enum is open over clang's integer type, R-037, `enum open u32 { ... }`, or the matching signed one, `u8` for
-      C's `_Bool`, each value written out. The names of an enum without one are constants, and an enum only declared is
-      `@opaque`. One that names a value of more than 64 bits is left out with a `warning`, as such a macro is.
-      A struct is `@c_layout`, `@align(n)` before it where C aligns it whole and before a field C aligns by itself, by
-      an attribute or a typedef's, a union is `@c_union`, and a type without a body is `@opaque`. An anonymous member is
-      a field `anonymous_<position>` marked `@c_promoted`, and its type, like that of a member of an unnamed type, is
-      named after its owner and field, `ufbx_vec3_anonymous_0`; its own name and those of all members found through it,
-      at any depth, are distinct. `bits(n)` is C's `unsigned int` bit-field of `n` bits. A struct whose fields these
-      rules would not put where clang does, packed or with a bit-field of another type or aligned below its type, keeps
-      its size and alignment as one field, `bytes: u8[size]`, and an array without a length is left out, each with a
+      u8`, `const void *` is `?*u8`, and `char *`, `unsigned char *` and an array of either are bytes in the same way,
+      `?*mut u8` and `u8[16]`, as a string literal is, R-106; a `char` by itself is a `c_char`. A list is what C
+      declares, a pointer beside its count, `data: ?*mut ?*mut ufbx_node; count: u64;`, never a `Slice`, since no header
+      says which field counts which. A function pointer is `?c_fn(fn(...) -> R)`. `int32_t`, `uint8_t`, `size_t` and the
+      C library's other fixed typedefs are the nya type of that width, and so is a header's own typedef named as the nya
+      number it is on every target, `typedef unsigned char u8;`. The lanes of a vector are nya numbers too, `f32x4`. Any
+      other typedef the header declares is an alias, `pub const SDL_WindowFlags := Uint64;`. An enum is open over
+      clang's integer type, R-037, `enum open u32 { ... }`, or the matching signed one, `u8` for C's `_Bool`, each value
+      written out. The names of an enum without one are constants, and an enum only declared is `@opaque`. One that
+      names a value of more than 64 bits is left out with a `warning`, as such a macro is. A struct is `@c_layout`,
+      `@align(n)` before it where C aligns it whole and before a field C aligns by itself, by an attribute or a
+      typedef's, a union is `@c_union`, and a type without a body is `@opaque`. An anonymous member is a field
+      `anonymous_<position>` marked `@c_promoted`, and its type, like that of a member of an unnamed type, is named
+      after its owner and field, `ufbx_vec3_anonymous_0`; its own name and those of all members found through it, at any
+      depth, are distinct. `bits(n)` is C's `unsigned int` bit-field of `n` bits. A struct whose fields these rules
+      would not put where clang does, packed or with a bit-field of another type or aligned below its type, keeps its
+      size and alignment as one field, `bytes: u8[size]`, and an array without a length is left out, each with a
       `warning`. A function that takes or gives such bytes by value is left out too, since C passes a struct by what its
       fields are, R-303. So is one that takes or gives by value what C passes otherwise than a struct of the same
       offsets: a struct that is `packed` or has an array without elements or an unnamed bit-field, a
       `transparent_union`, and whatever holds one of these. A function that takes a pointer to any of them is bound. A
-      pointer to data aligned below its type has no form.
-      An object-like macro is a constant of the type C gives it, a value written through `INT64_C` or `UINT64_C` being
-      `s64` or `u64` on every target and a string a `*u8`; a cast and another macro's name in it are clang's to
-      evaluate, so `CURL_SOCKET_BAD` binds as `-1`. A macro that expands to `__LINE__`, `__FILE__` or another value of
-      the place it is used at is no constant. One whose value has no literal, a pointer, an infinity, a wide string or
-      128 bits, is left out with a `warning`, and so is one that takes more than 65,536 tokens to expand, or as many
-      bytes of text that `#` and `##` spell, counted as they are made, those of each step and each argument among them,
-      or that nests calls more than 1,000 deep. All macros of a header together have 4,194,304 tokens and 67,108,864
-      bytes of text, which those its own lines use take first and then each constant in the order clang holds them, a
-      file's own before those of the files it includes: a header whose own lines pass either, or nest calls deeper, or
-      spell more than 65,536 bytes with one `#` or `##`, is an error there, and one whose constants do loses the last
-      ones of that order. An `extern const` variable is an `@c_import` of its type; a variable C may write is left out
-      with a `warning`.
-      A function whose body the header holds, `static inline`, is in no library, so the bind writes `<stem>.inline.c`
-      beside the `.ni`, one definition for each, `nya_inline_<name>`, that calls it, never a macro of its name, and the
-      `.ni` imports that symbol under the function's own name. The library's build compiles the file with its own
-      sources, as the shipped libraries' does, R-404. An inline function that is variadic, or that takes or gives a type
-      no second declaration can write, a struct without a name or one its parameters declare, or whose call C refuses,
-      since it is `unavailable`, or is inlined or takes a vector for a processor the target is not, is left out with a
-      `warning`. So is what no import names or reaches: a symbol R-057 refuses, C's `main` among them, a `static`
-      function without a body, an `extern const` variable each thread has its own of, a name that is `_` alone, and
-      every `overloadable` function but the first of its name, which is imported by its mangled symbol. A `void`
-      function C marks as never returning gives `noreturn`, R-060, and any other one its own type and a `warning`.
+      pointer to data aligned below its type has no form. An object-like macro is a constant of the type C gives it, a
+      value written through `INT64_C` or `UINT64_C` being `s64` or `u64` on every target and a string a `*u8`; a cast
+      and another macro's name in it are clang's to evaluate, so `CURL_SOCKET_BAD` binds as `-1`. A macro that expands
+      to `__LINE__`, `__FILE__` or another value of the place it is used at is no constant. One whose value has no
+      literal, a pointer, a `long double`, an infinity, a wide string or 128 bits, is left out with a `warning`, and so
+      is one that takes more than 65,536 tokens to expand, or as many bytes of text that `#` and `##` spell, counted as
+      they are made, those of each step and each argument among them, or that nests calls more than 1,000 deep. All
+      macros of a header together have 4,194,304 tokens and 67,108,864 bytes of text, which those its own lines use take
+      first and then each constant in the order clang holds them, a file's own before those of the files it includes: a
+      header whose own lines pass either, or nest calls deeper, or spell more than 65,536 bytes with one `#` or `##`, is
+      an error there, and one whose constants do loses the last ones of that order. An `extern const` variable is an
+      `@c_import` of its type; a variable C may write is left out with a `warning`. A function whose body the header
+      holds, `static inline`, is in no library, so the bind writes `<stem>.inline.c` beside the `.ni`, one definition
+      for each, `nya_inline_<name>`, that calls it, never a macro of its name, and the `.ni` imports that symbol under
+      the function's own name. The library's build compiles the file with its own sources, as the shipped libraries'
+      does, R-404. An inline function that is variadic, or that takes or gives a type no second declaration can write, a
+      struct without a name or one its parameters declare, or whose call C refuses, since it is `unavailable`, or is
+      inlined or takes a vector for a processor the target is not, is left out with a `warning`. So is what no import
+      names or reaches: a symbol R-057 refuses, C's `main` among them, a `static` function without a body, an `extern
+      const` variable each thread has its own of, a name that is `_` alone, and every `overloadable` function but the
+      first of its name, which is imported by its mangled symbol. A `void` function C marks as never returning gives
+      `noreturn`, R-060, and any other one its own type and a `warning`.
 
 ### Library configuration and privacy
 

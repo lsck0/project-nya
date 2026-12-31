@@ -7,67 +7,67 @@ pub const RAYLIB_VERSION_MAJOR: c_int = 6;
 pub const RAYLIB_VERSION_MINOR: c_int = 2;
 pub const RAYLIB_VERSION_PATCH: c_int = 0;
 pub const RAYLIB_VERSION: *u8 = "6.2";
-pub const PI: f32 = 3.1415927;
-pub const DEG2RAD: f32 = 0.017453292;
-pub const RAD2DEG: f32 = 57.295776;
+pub const PI: c_float = 3.1415927;
+pub const DEG2RAD: c_float = 0.017453292;
+pub const RAD2DEG: c_float = 57.295776;
 
 @c_layout
 pub const Vector2 := struct {
-    x: f32 = 0.0;
-    y: f32 = 0.0;
+    x: c_float = 0.0;
+    y: c_float = 0.0;
 };
 
 @c_layout
 pub const Vector3 := struct {
-    x: f32 = 0.0;
-    y: f32 = 0.0;
-    z: f32 = 0.0;
+    x: c_float = 0.0;
+    y: c_float = 0.0;
+    z: c_float = 0.0;
 };
 
 @c_layout
 pub const Vector4 := struct {
-    x: f32 = 0.0;
-    y: f32 = 0.0;
-    z: f32 = 0.0;
-    w: f32 = 0.0;
+    x: c_float = 0.0;
+    y: c_float = 0.0;
+    z: c_float = 0.0;
+    w: c_float = 0.0;
 };
 
 pub const Quaternion := Vector4;
 
 @c_layout
 pub const Matrix := struct {
-    m0: f32 = 0.0;
-    m4: f32 = 0.0;
-    m8: f32 = 0.0;
-    m12: f32 = 0.0;
-    m1: f32 = 0.0;
-    m5: f32 = 0.0;
-    m9: f32 = 0.0;
-    m13: f32 = 0.0;
-    m2: f32 = 0.0;
-    m6: f32 = 0.0;
-    m10: f32 = 0.0;
-    m14: f32 = 0.0;
-    m3: f32 = 0.0;
-    m7: f32 = 0.0;
-    m11: f32 = 0.0;
-    m15: f32 = 0.0;
+    m0: c_float = 0.0;
+    m4: c_float = 0.0;
+    m8: c_float = 0.0;
+    m12: c_float = 0.0;
+    m1: c_float = 0.0;
+    m5: c_float = 0.0;
+    m9: c_float = 0.0;
+    m13: c_float = 0.0;
+    m2: c_float = 0.0;
+    m6: c_float = 0.0;
+    m10: c_float = 0.0;
+    m14: c_float = 0.0;
+    m3: c_float = 0.0;
+    m7: c_float = 0.0;
+    m11: c_float = 0.0;
+    m15: c_float = 0.0;
 };
 
 @c_layout
 pub const Color := struct {
-    r: u8 = 0;
-    g: u8 = 0;
-    b: u8 = 0;
-    a: u8 = 0;
+    r: c_uchar = 0;
+    g: c_uchar = 0;
+    b: c_uchar = 0;
+    a: c_uchar = 0;
 };
 
 @c_layout
 pub const Rectangle := struct {
-    x: f32 = 0.0;
-    y: f32 = 0.0;
-    width: f32 = 0.0;
-    height: f32 = 0.0;
+    x: c_float = 0.0;
+    y: c_float = 0.0;
+    width: c_float = 0.0;
+    height: c_float = 0.0;
 };
 
 @c_layout
@@ -81,7 +81,7 @@ pub const Image := struct {
 
 @c_layout
 pub const Texture := struct {
-    id: u32 = 0;
+    id: c_uint = 0;
     width: c_int = 0;
     height: c_int = 0;
     mipmaps: c_int = 0;
@@ -93,7 +93,7 @@ pub const TextureCubemap := Texture;
 
 @c_layout
 pub const RenderTexture := struct {
-    id: u32 = 0;
+    id: c_uint = 0;
     texture: Texture = .{};
     depth: Texture = .{};
 };
@@ -134,7 +134,7 @@ pub const Camera3D := struct {
     position: Vector3 = .{};
     target: Vector3 = .{};
     up: Vector3 = .{};
-    fovy: f32 = 0.0;
+    fovy: c_float = 0.0;
     projection: c_int = 0;
 };
 
@@ -144,33 +144,33 @@ pub const Camera := Camera3D;
 pub const Camera2D := struct {
     offset: Vector2 = .{};
     target: Vector2 = .{};
-    rotation: f32 = 0.0;
-    zoom: f32 = 0.0;
+    rotation: c_float = 0.0;
+    zoom: c_float = 0.0;
 };
 
 @c_layout
 pub const Mesh := struct {
     vertexCount: c_int = 0;
     triangleCount: c_int = 0;
-    vertices: ?*mut f32 = .none;
-    texcoords: ?*mut f32 = .none;
-    texcoords2: ?*mut f32 = .none;
-    normals: ?*mut f32 = .none;
-    tangents: ?*mut f32 = .none;
+    vertices: ?*mut c_float = .none;
+    texcoords: ?*mut c_float = .none;
+    texcoords2: ?*mut c_float = .none;
+    normals: ?*mut c_float = .none;
+    tangents: ?*mut c_float = .none;
     colors: ?*mut u8 = .none;
-    indices: ?*mut u16 = .none;
+    indices: ?*mut c_ushort = .none;
     boneCount: c_int = 0;
     boneIndices: ?*mut u8 = .none;
-    boneWeights: ?*mut f32 = .none;
-    animVertices: ?*mut f32 = .none;
-    animNormals: ?*mut f32 = .none;
-    vaoId: u32 = 0;
-    vboId: ?*mut u32 = .none;
+    boneWeights: ?*mut c_float = .none;
+    animVertices: ?*mut c_float = .none;
+    animNormals: ?*mut c_float = .none;
+    vaoId: c_uint = 0;
+    vboId: ?*mut c_uint = .none;
 };
 
 @c_layout
 pub const Shader := struct {
-    id: u32 = 0;
+    id: c_uint = 0;
     locs: ?*mut c_int = .none;
 };
 
@@ -178,14 +178,14 @@ pub const Shader := struct {
 pub const MaterialMap := struct {
     texture: Texture2D = .{};
     color: Color = .{};
-    value: f32 = 0.0;
+    value: c_float = 0.0;
 };
 
 @c_layout
 pub const Material := struct {
     shader: Shader = .{};
     maps: ?*mut MaterialMap = .none;
-    params: f32[4] = .{};
+    params: c_float[4] = .{};
 };
 
 @c_layout
@@ -205,7 +205,7 @@ pub const BoneInfo := struct {
 
 @c_layout
 pub const ModelSkeleton := struct {
-    boneCount: u32 = 0;
+    boneCount: c_uint = 0;
     bones: ?*mut BoneInfo = .none;
     bindPose: ModelAnimPose = .none;
 };
@@ -226,7 +226,7 @@ pub const Model := struct {
 @c_layout
 pub const ModelAnimation := struct {
     name: u8[32] = .{};
-    boneCount: u32 = 0;
+    boneCount: c_uint = 0;
     keyframeCount: c_int = 0;
     keyframePoses: ?*mut ModelAnimPose = .none;
 };
@@ -240,7 +240,7 @@ pub const Ray := struct {
 @c_layout
 pub const RayCollision := struct {
     hit: b8 = false;
-    distance: f32 = 0.0;
+    distance: c_float = 0.0;
     point: Vector3 = .{};
     normal: Vector3 = .{};
 };
@@ -253,10 +253,10 @@ pub const BoundingBox := struct {
 
 @c_layout
 pub const Wave := struct {
-    frameCount: u32 = 0;
-    sampleRate: u32 = 0;
-    sampleSize: u32 = 0;
-    channels: u32 = 0;
+    frameCount: c_uint = 0;
+    sampleRate: c_uint = 0;
+    sampleSize: c_uint = 0;
+    channels: c_uint = 0;
     data: ?*mut u8 = .none;
 };
 
@@ -270,21 +270,21 @@ pub const rAudioProcessor := struct {};
 pub const AudioStream := struct {
     buffer: ?*mut rAudioBuffer = .none;
     processor: ?*mut rAudioProcessor = .none;
-    sampleRate: u32 = 0;
-    sampleSize: u32 = 0;
-    channels: u32 = 0;
+    sampleRate: c_uint = 0;
+    sampleSize: c_uint = 0;
+    channels: c_uint = 0;
 };
 
 @c_layout
 pub const Sound := struct {
     stream: AudioStream = .{};
-    frameCount: u32 = 0;
+    frameCount: c_uint = 0;
 };
 
 @c_layout
 pub const Music := struct {
     stream: AudioStream = .{};
-    frameCount: u32 = 0;
+    frameCount: c_uint = 0;
     looping: b8 = false;
     ctxType: c_int = 0;
     ctxData: ?*mut u8 = .none;
@@ -294,44 +294,44 @@ pub const Music := struct {
 pub const VrDeviceInfo := struct {
     hResolution: c_int = 0;
     vResolution: c_int = 0;
-    hScreenSize: f32 = 0.0;
-    vScreenSize: f32 = 0.0;
-    eyeToScreenDistance: f32 = 0.0;
-    lensSeparationDistance: f32 = 0.0;
-    interpupillaryDistance: f32 = 0.0;
-    lensDistortionValues: f32[4] = .{};
-    chromaAbCorrection: f32[4] = .{};
+    hScreenSize: c_float = 0.0;
+    vScreenSize: c_float = 0.0;
+    eyeToScreenDistance: c_float = 0.0;
+    lensSeparationDistance: c_float = 0.0;
+    interpupillaryDistance: c_float = 0.0;
+    lensDistortionValues: c_float[4] = .{};
+    chromaAbCorrection: c_float[4] = .{};
 };
 
 @c_layout
 pub const VrStereoConfig := struct {
     projection: Matrix[2] = .{};
     viewOffset: Matrix[2] = .{};
-    leftLensCenter: f32[2] = .{};
-    rightLensCenter: f32[2] = .{};
-    leftScreenCenter: f32[2] = .{};
-    rightScreenCenter: f32[2] = .{};
-    scale: f32[2] = .{};
-    scaleIn: f32[2] = .{};
+    leftLensCenter: c_float[2] = .{};
+    rightLensCenter: c_float[2] = .{};
+    leftScreenCenter: c_float[2] = .{};
+    rightScreenCenter: c_float[2] = .{};
+    scale: c_float[2] = .{};
+    scaleIn: c_float[2] = .{};
 };
 
 @c_layout
 pub const FilePathList := struct {
-    count: u32 = 0;
+    count: c_uint = 0;
     paths: ?*mut ?*mut u8 = .none;
 };
 
 @c_layout
 pub const AutomationEvent := struct {
-    frame: u32 = 0;
-    type: u32 = 0;
+    frame: c_uint = 0;
+    type: c_uint = 0;
     params: c_int[4] = .{};
 };
 
 @c_layout
 pub const AutomationEventList := struct {
-    capacity: u32 = 0;
-    count: u32 = 0;
+    capacity: c_uint = 0;
+    count: c_uint = 0;
     events: ?*mut AutomationEvent = .none;
 };
 
@@ -749,13 +749,13 @@ pub const IsWindowFocused: fn() -> b8;
 pub const IsWindowResized: fn() -> b8;
 
 @c_import(.{ library = "raylib" })
-pub const IsWindowState: fn(flag: u32) -> b8;
+pub const IsWindowState: fn(flag: c_uint) -> b8;
 
 @c_import(.{ library = "raylib" })
-pub const SetWindowState: fn(flags: u32);
+pub const SetWindowState: fn(flags: c_uint);
 
 @c_import(.{ library = "raylib" })
-pub const ClearWindowState: fn(flags: u32);
+pub const ClearWindowState: fn(flags: c_uint);
 
 @c_import(.{ library = "raylib" })
 pub const ToggleFullscreen: fn();
@@ -797,7 +797,7 @@ pub const SetWindowMaxSize: fn(width: c_int, height: c_int);
 pub const SetWindowSize: fn(width: c_int, height: c_int);
 
 @c_import(.{ library = "raylib" })
-pub const SetWindowOpacity: fn(opacity: f32);
+pub const SetWindowOpacity: fn(opacity: c_float);
 
 @c_import(.{ library = "raylib" })
 pub const SetWindowFocused: fn();
@@ -998,10 +998,10 @@ pub const GetCameraMatrix2D: fn(camera: Camera2D) -> Matrix;
 pub const SetTargetFPS: fn(fps: c_int);
 
 @c_import(.{ library = "raylib" })
-pub const GetFrameTime: fn() -> f32;
+pub const GetFrameTime: fn() -> c_float;
 
 @c_import(.{ library = "raylib" })
-pub const GetTime: fn() -> f64;
+pub const GetTime: fn() -> c_double;
 
 @c_import(.{ library = "raylib" })
 pub const GetFPS: fn() -> c_int;
@@ -1013,16 +1013,16 @@ pub const SwapScreenBuffer: fn();
 pub const PollInputEvents: fn();
 
 @c_import(.{ library = "raylib" })
-pub const WaitTime: fn(seconds: f64);
+pub const WaitTime: fn(seconds: c_double);
 
 @c_import(.{ library = "raylib" })
-pub const SetRandomSeed: fn(seed: u32);
+pub const SetRandomSeed: fn(seed: c_uint);
 
 @c_import(.{ library = "raylib" })
 pub const GetRandomValue: fn(min: c_int, max: c_int) -> c_int;
 
 @c_import(.{ library = "raylib" })
-pub const LoadRandomSequence: fn(count: u32, min: c_int, max: c_int) -> ?*mut c_int;
+pub const LoadRandomSequence: fn(count: c_uint, min: c_int, max: c_int) -> ?*mut c_int;
 
 @c_import(.{ library = "raylib" })
 pub const UnloadRandomSequence: fn(sequence: ?*mut c_int);
@@ -1031,7 +1031,7 @@ pub const UnloadRandomSequence: fn(sequence: ?*mut c_int);
 pub const TakeScreenshot: fn(fileName: ?*u8);
 
 @c_import(.{ library = "raylib" })
-pub const SetConfigFlags: fn(flags: u32);
+pub const SetConfigFlags: fn(flags: c_uint);
 
 @c_import(.{ library = "raylib" })
 pub const OpenURL: fn(url: ?*u8);
@@ -1043,10 +1043,10 @@ pub const SetTraceLogLevel: fn(logLevel: c_int);
 pub const TraceLog: fn(logLevel: c_int, text: ?*u8);
 
 @c_import(.{ library = "raylib" })
-pub const MemAlloc: fn(size: u32) -> ?*mut u8;
+pub const MemAlloc: fn(size: c_uint) -> ?*mut u8;
 
 @c_import(.{ library = "raylib" })
-pub const MemRealloc: fn(ptr: ?*mut u8, size: u32) -> ?*mut u8;
+pub const MemRealloc: fn(ptr: ?*mut u8, size: c_uint) -> ?*mut u8;
 
 @c_import(.{ library = "raylib" })
 pub const MemFree: fn(ptr: ?*mut u8);
@@ -1178,10 +1178,10 @@ pub const LoadDroppedFiles: fn() -> FilePathList;
 pub const UnloadDroppedFiles: fn(files: FilePathList);
 
 @c_import(.{ library = "raylib" })
-pub const GetDirectoryFileCount: fn(dirPath: ?*u8) -> u32;
+pub const GetDirectoryFileCount: fn(dirPath: ?*u8) -> c_uint;
 
 @c_import(.{ library = "raylib" })
-pub const GetDirectoryFileCountEx: fn(basePath: ?*u8, filter: ?*u8, scanSubdirs: b8) -> u32;
+pub const GetDirectoryFileCountEx: fn(basePath: ?*u8, filter: ?*u8, scanSubdirs: b8) -> c_uint;
 
 @c_import(.{ library = "raylib" })
 pub const CompressData: fn(data: ?*u8, dataSize: c_int, compDataSize: ?*mut c_int) -> ?*mut u8;
@@ -1196,16 +1196,16 @@ pub const EncodeDataBase64: fn(data: ?*u8, dataSize: c_int, outputSize: ?*mut c_
 pub const DecodeDataBase64: fn(text: ?*u8, outputSize: ?*mut c_int) -> ?*mut u8;
 
 @c_import(.{ library = "raylib" })
-pub const ComputeCRC32: fn(data: ?*u8, dataSize: c_int) -> u32;
+pub const ComputeCRC32: fn(data: ?*u8, dataSize: c_int) -> c_uint;
 
 @c_import(.{ library = "raylib" })
-pub const ComputeMD5: fn(data: ?*u8, dataSize: c_int) -> ?*mut u32;
+pub const ComputeMD5: fn(data: ?*u8, dataSize: c_int) -> ?*mut c_uint;
 
 @c_import(.{ library = "raylib" })
-pub const ComputeSHA1: fn(data: ?*u8, dataSize: c_int) -> ?*mut u32;
+pub const ComputeSHA1: fn(data: ?*u8, dataSize: c_int) -> ?*mut c_uint;
 
 @c_import(.{ library = "raylib" })
-pub const ComputeSHA256: fn(data: ?*u8, dataSize: c_int) -> ?*mut u32;
+pub const ComputeSHA256: fn(data: ?*u8, dataSize: c_int) -> ?*mut c_uint;
 
 @c_import(.{ library = "raylib" })
 pub const LoadAutomationEventList: fn(fileName: ?*u8) -> AutomationEventList;
@@ -1283,13 +1283,13 @@ pub const GetGamepadButtonPressed: fn() -> c_int;
 pub const GetGamepadAxisCount: fn(gamepad: c_int) -> c_int;
 
 @c_import(.{ library = "raylib" })
-pub const GetGamepadAxisMovement: fn(gamepad: c_int, axis: c_int) -> f32;
+pub const GetGamepadAxisMovement: fn(gamepad: c_int, axis: c_int) -> c_float;
 
 @c_import(.{ library = "raylib" })
 pub const SetGamepadMappings: fn(mappings: ?*u8) -> c_int;
 
 @c_import(.{ library = "raylib" })
-pub const SetGamepadVibration: fn(gamepad: c_int, leftMotor: f32, rightMotor: f32, duration: f32);
+pub const SetGamepadVibration: fn(gamepad: c_int, leftMotor: c_float, rightMotor: c_float, duration: c_float);
 
 @c_import(.{ library = "raylib" })
 pub const IsMouseButtonPressed: fn(button: c_int) -> b8;
@@ -1322,10 +1322,10 @@ pub const SetMousePosition: fn(x: c_int, y: c_int);
 pub const SetMouseOffset: fn(offsetX: c_int, offsetY: c_int);
 
 @c_import(.{ library = "raylib" })
-pub const SetMouseScale: fn(scaleX: f32, scaleY: f32);
+pub const SetMouseScale: fn(scaleX: c_float, scaleY: c_float);
 
 @c_import(.{ library = "raylib" })
-pub const GetMouseWheelMove: fn() -> f32;
+pub const GetMouseWheelMove: fn() -> c_float;
 
 @c_import(.{ library = "raylib" })
 pub const GetMouseWheelMoveV: fn() -> Vector2;
@@ -1349,34 +1349,34 @@ pub const GetTouchPointId: fn(index: c_int) -> c_int;
 pub const GetTouchPointCount: fn() -> c_int;
 
 @c_import(.{ library = "raylib" })
-pub const SetGesturesEnabled: fn(flags: u32);
+pub const SetGesturesEnabled: fn(flags: c_uint);
 
 @c_import(.{ library = "raylib" })
-pub const IsGestureDetected: fn(gesture: u32) -> b8;
+pub const IsGestureDetected: fn(gesture: c_uint) -> b8;
 
 @c_import(.{ library = "raylib" })
 pub const GetGestureDetected: fn() -> c_int;
 
 @c_import(.{ library = "raylib" })
-pub const GetGestureHoldDuration: fn() -> f32;
+pub const GetGestureHoldDuration: fn() -> c_float;
 
 @c_import(.{ library = "raylib" })
 pub const GetGestureDragVector: fn() -> Vector2;
 
 @c_import(.{ library = "raylib" })
-pub const GetGestureDragAngle: fn() -> f32;
+pub const GetGestureDragAngle: fn() -> c_float;
 
 @c_import(.{ library = "raylib" })
 pub const GetGesturePinchVector: fn() -> Vector2;
 
 @c_import(.{ library = "raylib" })
-pub const GetGesturePinchAngle: fn() -> f32;
+pub const GetGesturePinchAngle: fn() -> c_float;
 
 @c_import(.{ library = "raylib" })
 pub const UpdateCamera: fn(camera: ?*mut Camera, mode: c_int);
 
 @c_import(.{ library = "raylib" })
-pub const UpdateCameraPro: fn(camera: ?*mut Camera, movement: Vector3, rotation: Vector3, zoom: f32);
+pub const UpdateCameraPro: fn(camera: ?*mut Camera, movement: Vector3, rotation: Vector3, zoom: c_float);
 
 @c_import(.{ library = "raylib" })
 pub const SetShapesTexture: fn(texture: Texture2D, rec: Rectangle);
@@ -1400,13 +1400,13 @@ pub const DrawLine: fn(startPosX: c_int, startPosY: c_int, endPosX: c_int, endPo
 pub const DrawLineV: fn(startPos: Vector2, endPos: Vector2, color: Color);
 
 @c_import(.{ library = "raylib" })
-pub const DrawLineEx: fn(startPos: Vector2, endPos: Vector2, thick: f32, color: Color);
+pub const DrawLineEx: fn(startPos: Vector2, endPos: Vector2, thick: c_float, color: Color);
 
 @c_import(.{ library = "raylib" })
 pub const DrawLineStrip: fn(points: ?*Vector2, pointCount: c_int, color: Color);
 
 @c_import(.{ library = "raylib" })
-pub const DrawLineBezier: fn(startPos: Vector2, endPos: Vector2, thick: f32, color: Color);
+pub const DrawLineBezier: fn(startPos: Vector2, endPos: Vector2, thick: c_float, color: Color);
 
 @c_import(.{ library = "raylib" })
 pub const DrawLineDashed: fn(startPos: Vector2, endPos: Vector2, dashSize: c_int, spaceSize: c_int, color: Color);
@@ -1421,7 +1421,7 @@ pub const DrawTriangleGradient: fn(v1: Vector2, v2: Vector2, v3: Vector2, c1: Co
 pub const DrawTriangleLines: fn(v1: Vector2, v2: Vector2, v3: Vector2, color: Color);
 
 @c_import(.{ library = "raylib" })
-pub const DrawTriangleLinesEx: fn(v1: Vector2, v2: Vector2, v3: Vector2, thick: f32, color: Color);
+pub const DrawTriangleLinesEx: fn(v1: Vector2, v2: Vector2, v3: Vector2, thick: c_float, color: Color);
 
 @c_import(.{ library = "raylib" })
 pub const DrawTriangleFan: fn(points: ?*Vector2, pointCount: c_int, color: Color);
@@ -1439,7 +1439,7 @@ pub const DrawRectangleV: fn(position: Vector2, size: Vector2, color: Color);
 pub const DrawRectangleRec: fn(rec: Rectangle, color: Color);
 
 @c_import(.{ library = "raylib" })
-pub const DrawRectanglePro: fn(rec: Rectangle, origin: Vector2, rotation: f32, color: Color);
+pub const DrawRectanglePro: fn(rec: Rectangle, origin: Vector2, rotation: c_float, color: Color);
 
 @c_import(.{ library = "raylib" })
 pub const DrawRectangleGradientV: fn(posX: c_int, posY: c_int, width: c_int, height: c_int, top: Color, bottom: Color);
@@ -1454,41 +1454,54 @@ pub const DrawRectangleGradientEx: fn(rec: Rectangle, col1: Color, col2: Color, 
 pub const DrawRectangleLines: fn(posX: c_int, posY: c_int, width: c_int, height: c_int, color: Color);
 
 @c_import(.{ library = "raylib" })
-pub const DrawRectangleLinesEx: fn(rec: Rectangle, thick: f32, color: Color);
+pub const DrawRectangleLinesEx: fn(rec: Rectangle, thick: c_float, color: Color);
 
 @c_import(.{ library = "raylib" })
-pub const DrawRectangleRounded: fn(rec: Rectangle, roundness: f32, segments: c_int, color: Color);
+pub const DrawRectangleRounded: fn(rec: Rectangle, roundness: c_float, segments: c_int, color: Color);
 
 @c_import(.{ library = "raylib" })
-pub const DrawRectangleRoundedLines: fn(rec: Rectangle, roundness: f32, segments: c_int, color: Color);
+pub const DrawRectangleRoundedLines: fn(rec: Rectangle, roundness: c_float, segments: c_int, color: Color);
 
 @c_import(.{ library = "raylib" })
-pub const DrawRectangleRoundedLinesEx: fn(rec: Rectangle, roundness: f32, segments: c_int, thick: f32, color: Color);
+pub const DrawRectangleRoundedLinesEx: fn(
+    rec: Rectangle,
+    roundness: c_float,
+    segments: c_int,
+    thick: c_float,
+    color: Color,
+);
 
 @c_import(.{ library = "raylib" })
-pub const DrawPoly: fn(center: Vector2, sides: c_int, radius: f32, rotation: f32, color: Color);
+pub const DrawPoly: fn(center: Vector2, sides: c_int, radius: c_float, rotation: c_float, color: Color);
 
 @c_import(.{ library = "raylib" })
-pub const DrawPolyLines: fn(center: Vector2, sides: c_int, radius: f32, rotation: f32, color: Color);
+pub const DrawPolyLines: fn(center: Vector2, sides: c_int, radius: c_float, rotation: c_float, color: Color);
 
 @c_import(.{ library = "raylib" })
-pub const DrawPolyLinesEx: fn(center: Vector2, sides: c_int, radius: f32, rotation: f32, thick: f32, color: Color);
+pub const DrawPolyLinesEx: fn(
+    center: Vector2,
+    sides: c_int,
+    radius: c_float,
+    rotation: c_float,
+    thick: c_float,
+    color: Color,
+);
 
 @c_import(.{ library = "raylib" })
-pub const DrawCircle: fn(centerX: c_int, centerY: c_int, radius: f32, color: Color);
+pub const DrawCircle: fn(centerX: c_int, centerY: c_int, radius: c_float, color: Color);
 
 @c_import(.{ library = "raylib" })
-pub const DrawCircleV: fn(center: Vector2, radius: f32, color: Color);
+pub const DrawCircleV: fn(center: Vector2, radius: c_float, color: Color);
 
 @c_import(.{ library = "raylib" })
-pub const DrawCircleGradient: fn(center: Vector2, radius: f32, inner: Color, outer: Color);
+pub const DrawCircleGradient: fn(center: Vector2, radius: c_float, inner: Color, outer: Color);
 
 @c_import(.{ library = "raylib" })
 pub const DrawCircleSector: fn(
     center: Vector2,
-    radius: f32,
-    startAngle: f32,
-    endAngle: f32,
+    radius: c_float,
+    startAngle: c_float,
+    endAngle: c_float,
     segments: c_int,
     color: Color,
 );
@@ -1496,9 +1509,9 @@ pub const DrawCircleSector: fn(
 @c_import(.{ library = "raylib" })
 pub const DrawCircleSectorLines: fn(
     center: Vector2,
-    radius: f32,
-    startAngle: f32,
-    endAngle: f32,
+    radius: c_float,
+    startAngle: c_float,
+    endAngle: c_float,
     segments: c_int,
     color: Color,
 );
@@ -1506,45 +1519,45 @@ pub const DrawCircleSectorLines: fn(
 @c_import(.{ library = "raylib" })
 pub const DrawCircleSectorLinesEx: fn(
     center: Vector2,
-    radius: f32,
-    startAngle: f32,
-    endAngle: f32,
+    radius: c_float,
+    startAngle: c_float,
+    endAngle: c_float,
     segments: c_int,
-    thick: f32,
+    thick: c_float,
     color: Color,
 );
 
 @c_import(.{ library = "raylib" })
-pub const DrawCircleLines: fn(centerX: c_int, centerY: c_int, radius: f32, color: Color);
+pub const DrawCircleLines: fn(centerX: c_int, centerY: c_int, radius: c_float, color: Color);
 
 @c_import(.{ library = "raylib" })
-pub const DrawCircleLinesV: fn(center: Vector2, radius: f32, color: Color);
+pub const DrawCircleLinesV: fn(center: Vector2, radius: c_float, color: Color);
 
 @c_import(.{ library = "raylib" })
-pub const DrawCircleLinesEx: fn(center: Vector2, radius: f32, thick: f32, color: Color);
+pub const DrawCircleLinesEx: fn(center: Vector2, radius: c_float, thick: c_float, color: Color);
 
 @c_import(.{ library = "raylib" })
-pub const DrawEllipse: fn(centerX: c_int, centerY: c_int, radiusH: f32, radiusV: f32, color: Color);
+pub const DrawEllipse: fn(centerX: c_int, centerY: c_int, radiusH: c_float, radiusV: c_float, color: Color);
 
 @c_import(.{ library = "raylib" })
-pub const DrawEllipseV: fn(center: Vector2, radiusH: f32, radiusV: f32, color: Color);
+pub const DrawEllipseV: fn(center: Vector2, radiusH: c_float, radiusV: c_float, color: Color);
 
 @c_import(.{ library = "raylib" })
-pub const DrawEllipseLines: fn(centerX: c_int, centerY: c_int, radiusH: f32, radiusV: f32, color: Color);
+pub const DrawEllipseLines: fn(centerX: c_int, centerY: c_int, radiusH: c_float, radiusV: c_float, color: Color);
 
 @c_import(.{ library = "raylib" })
-pub const DrawEllipseLinesV: fn(center: Vector2, radiusH: f32, radiusV: f32, color: Color);
+pub const DrawEllipseLinesV: fn(center: Vector2, radiusH: c_float, radiusV: c_float, color: Color);
 
 @c_import(.{ library = "raylib" })
-pub const DrawEllipseLinesEx: fn(center: Vector2, radiusH: f32, radiusV: f32, thick: f32, color: Color);
+pub const DrawEllipseLinesEx: fn(center: Vector2, radiusH: c_float, radiusV: c_float, thick: c_float, color: Color);
 
 @c_import(.{ library = "raylib" })
 pub const DrawRing: fn(
     center: Vector2,
-    innerRadius: f32,
-    outerRadius: f32,
-    startAngle: f32,
-    endAngle: f32,
+    innerRadius: c_float,
+    outerRadius: c_float,
+    startAngle: c_float,
+    endAngle: c_float,
     segments: c_int,
     color: Color,
 );
@@ -1552,10 +1565,10 @@ pub const DrawRing: fn(
 @c_import(.{ library = "raylib" })
 pub const DrawRingLines: fn(
     center: Vector2,
-    innerRadius: f32,
-    outerRadius: f32,
-    startAngle: f32,
-    endAngle: f32,
+    innerRadius: c_float,
+    outerRadius: c_float,
+    startAngle: c_float,
+    endAngle: c_float,
     segments: c_int,
     color: Color,
 );
@@ -1563,41 +1576,48 @@ pub const DrawRingLines: fn(
 @c_import(.{ library = "raylib" })
 pub const DrawRingLinesEx: fn(
     center: Vector2,
-    innerRadius: f32,
-    outerRadius: f32,
-    startAngle: f32,
-    endAngle: f32,
+    innerRadius: c_float,
+    outerRadius: c_float,
+    startAngle: c_float,
+    endAngle: c_float,
     segments: c_int,
-    thick: f32,
+    thick: c_float,
     color: Color,
 );
 
 @c_import(.{ library = "raylib" })
-pub const DrawSplineLinear: fn(points: ?*Vector2, pointCount: c_int, thick: f32, color: Color);
+pub const DrawSplineLinear: fn(points: ?*Vector2, pointCount: c_int, thick: c_float, color: Color);
 
 @c_import(.{ library = "raylib" })
-pub const DrawSplineBasis: fn(points: ?*Vector2, pointCount: c_int, thick: f32, color: Color);
+pub const DrawSplineBasis: fn(points: ?*Vector2, pointCount: c_int, thick: c_float, color: Color);
 
 @c_import(.{ library = "raylib" })
-pub const DrawSplineCatmullRom: fn(points: ?*Vector2, pointCount: c_int, thick: f32, color: Color);
+pub const DrawSplineCatmullRom: fn(points: ?*Vector2, pointCount: c_int, thick: c_float, color: Color);
 
 @c_import(.{ library = "raylib" })
-pub const DrawSplineBezierQuadratic: fn(points: ?*Vector2, pointCount: c_int, thick: f32, color: Color);
+pub const DrawSplineBezierQuadratic: fn(points: ?*Vector2, pointCount: c_int, thick: c_float, color: Color);
 
 @c_import(.{ library = "raylib" })
-pub const DrawSplineBezierCubic: fn(points: ?*Vector2, pointCount: c_int, thick: f32, color: Color);
+pub const DrawSplineBezierCubic: fn(points: ?*Vector2, pointCount: c_int, thick: c_float, color: Color);
 
 @c_import(.{ library = "raylib" })
-pub const DrawSplineSegmentLinear: fn(p1: Vector2, p2: Vector2, thick: f32, color: Color);
+pub const DrawSplineSegmentLinear: fn(p1: Vector2, p2: Vector2, thick: c_float, color: Color);
 
 @c_import(.{ library = "raylib" })
-pub const DrawSplineSegmentBasis: fn(p1: Vector2, p2: Vector2, p3: Vector2, p4: Vector2, thick: f32, color: Color);
+pub const DrawSplineSegmentBasis: fn(p1: Vector2, p2: Vector2, p3: Vector2, p4: Vector2, thick: c_float, color: Color);
 
 @c_import(.{ library = "raylib" })
-pub const DrawSplineSegmentCatmullRom: fn(p1: Vector2, p2: Vector2, p3: Vector2, p4: Vector2, thick: f32, color: Color);
+pub const DrawSplineSegmentCatmullRom: fn(
+    p1: Vector2,
+    p2: Vector2,
+    p3: Vector2,
+    p4: Vector2,
+    thick: c_float,
+    color: Color,
+);
 
 @c_import(.{ library = "raylib" })
-pub const DrawSplineSegmentBezierQuadratic: fn(p1: Vector2, c2: Vector2, p3: Vector2, thick: f32, color: Color);
+pub const DrawSplineSegmentBezierQuadratic: fn(p1: Vector2, c2: Vector2, p3: Vector2, thick: c_float, color: Color);
 
 @c_import(.{ library = "raylib" })
 pub const DrawSplineSegmentBezierCubic: fn(
@@ -1605,42 +1625,42 @@ pub const DrawSplineSegmentBezierCubic: fn(
     c2: Vector2,
     c3: Vector2,
     p4: Vector2,
-    thick: f32,
+    thick: c_float,
     color: Color,
 );
 
 @c_import(.{ library = "raylib" })
-pub const GetSplinePointLinear: fn(startPos: Vector2, endPos: Vector2, t: f32) -> Vector2;
+pub const GetSplinePointLinear: fn(startPos: Vector2, endPos: Vector2, t: c_float) -> Vector2;
 
 @c_import(.{ library = "raylib" })
-pub const GetSplinePointBasis: fn(p1: Vector2, p2: Vector2, p3: Vector2, p4: Vector2, t: f32) -> Vector2;
+pub const GetSplinePointBasis: fn(p1: Vector2, p2: Vector2, p3: Vector2, p4: Vector2, t: c_float) -> Vector2;
 
 @c_import(.{ library = "raylib" })
-pub const GetSplinePointCatmullRom: fn(p1: Vector2, p2: Vector2, p3: Vector2, p4: Vector2, t: f32) -> Vector2;
+pub const GetSplinePointCatmullRom: fn(p1: Vector2, p2: Vector2, p3: Vector2, p4: Vector2, t: c_float) -> Vector2;
 
 @c_import(.{ library = "raylib" })
-pub const GetSplinePointBezierQuadratic: fn(p1: Vector2, c2: Vector2, p3: Vector2, t: f32) -> Vector2;
+pub const GetSplinePointBezierQuadratic: fn(p1: Vector2, c2: Vector2, p3: Vector2, t: c_float) -> Vector2;
 
 @c_import(.{ library = "raylib" })
-pub const GetSplinePointBezierCubic: fn(p1: Vector2, c2: Vector2, c3: Vector2, p4: Vector2, t: f32) -> Vector2;
+pub const GetSplinePointBezierCubic: fn(p1: Vector2, c2: Vector2, c3: Vector2, p4: Vector2, t: c_float) -> Vector2;
 
 @c_import(.{ library = "raylib" })
 pub const CheckCollisionRecs: fn(rec1: Rectangle, rec2: Rectangle) -> b8;
 
 @c_import(.{ library = "raylib" })
-pub const CheckCollisionCircles: fn(center1: Vector2, radius1: f32, center2: Vector2, radius2: f32) -> b8;
+pub const CheckCollisionCircles: fn(center1: Vector2, radius1: c_float, center2: Vector2, radius2: c_float) -> b8;
 
 @c_import(.{ library = "raylib" })
-pub const CheckCollisionCircleRec: fn(center: Vector2, radius: f32, rec: Rectangle) -> b8;
+pub const CheckCollisionCircleRec: fn(center: Vector2, radius: c_float, rec: Rectangle) -> b8;
 
 @c_import(.{ library = "raylib" })
-pub const CheckCollisionCircleLine: fn(center: Vector2, radius: f32, p1: Vector2, p2: Vector2) -> b8;
+pub const CheckCollisionCircleLine: fn(center: Vector2, radius: c_float, p1: Vector2, p2: Vector2) -> b8;
 
 @c_import(.{ library = "raylib" })
 pub const CheckCollisionPointRec: fn(point: Vector2, rec: Rectangle) -> b8;
 
 @c_import(.{ library = "raylib" })
-pub const CheckCollisionPointCircle: fn(point: Vector2, center: Vector2, radius: f32) -> b8;
+pub const CheckCollisionPointCircle: fn(point: Vector2, center: Vector2, radius: c_float) -> b8;
 
 @c_import(.{ library = "raylib" })
 pub const CheckCollisionPointTriangle: fn(point: Vector2, p1: Vector2, p2: Vector2, p3: Vector2) -> b8;
@@ -1706,10 +1726,22 @@ pub const GenImageColor: fn(width: c_int, height: c_int, color: Color) -> Image;
 pub const GenImageGradientLinear: fn(width: c_int, height: c_int, direction: c_int, start: Color, end: Color) -> Image;
 
 @c_import(.{ library = "raylib" })
-pub const GenImageGradientRadial: fn(width: c_int, height: c_int, density: f32, inner: Color, outer: Color) -> Image;
+pub const GenImageGradientRadial: fn(
+    width: c_int,
+    height: c_int,
+    density: c_float,
+    inner: Color,
+    outer: Color,
+) -> Image;
 
 @c_import(.{ library = "raylib" })
-pub const GenImageGradientSquare: fn(width: c_int, height: c_int, density: f32, inner: Color, outer: Color) -> Image;
+pub const GenImageGradientSquare: fn(
+    width: c_int,
+    height: c_int,
+    density: c_float,
+    inner: Color,
+    outer: Color,
+) -> Image;
 
 @c_import(.{ library = "raylib" })
 pub const GenImageChecked: fn(
@@ -1722,10 +1754,10 @@ pub const GenImageChecked: fn(
 ) -> Image;
 
 @c_import(.{ library = "raylib" })
-pub const GenImageWhiteNoise: fn(width: c_int, height: c_int, factor: f32) -> Image;
+pub const GenImageWhiteNoise: fn(width: c_int, height: c_int, factor: c_float) -> Image;
 
 @c_import(.{ library = "raylib" })
-pub const GenImagePerlinNoise: fn(width: c_int, height: c_int, offsetX: c_int, offsetY: c_int, scale: f32) -> Image;
+pub const GenImagePerlinNoise: fn(width: c_int, height: c_int, offsetX: c_int, offsetY: c_int, scale: c_float) -> Image;
 
 @c_import(.{ library = "raylib" })
 pub const GenImageCellular: fn(width: c_int, height: c_int, tileSize: c_int) -> Image;
@@ -1746,7 +1778,7 @@ pub const ImageFromChannel: fn(image: Image, selectedChannel: c_int) -> Image;
 pub const ImageText: fn(text: ?*u8, fontSize: c_int, color: Color) -> Image;
 
 @c_import(.{ library = "raylib" })
-pub const ImageTextEx: fn(font: Font, text: ?*u8, fontSize: f32, spacing: f32, tint: Color) -> Image;
+pub const ImageTextEx: fn(font: Font, text: ?*u8, fontSize: c_float, spacing: c_float, tint: Color) -> Image;
 
 @c_import(.{ library = "raylib" })
 pub const ImageFormat: fn(image: ?*mut Image, newFormat: c_int);
@@ -1758,10 +1790,10 @@ pub const ImageToPOT: fn(image: ?*mut Image, fill: Color);
 pub const ImageCrop: fn(image: ?*mut Image, crop: Rectangle);
 
 @c_import(.{ library = "raylib" })
-pub const ImageAlphaCrop: fn(image: ?*mut Image, threshold: f32);
+pub const ImageAlphaCrop: fn(image: ?*mut Image, threshold: c_float);
 
 @c_import(.{ library = "raylib" })
-pub const ImageAlphaClear: fn(image: ?*mut Image, color: Color, threshold: f32);
+pub const ImageAlphaClear: fn(image: ?*mut Image, color: Color, threshold: c_float);
 
 @c_import(.{ library = "raylib" })
 pub const ImageAlphaMask: fn(image: ?*mut Image, alphaMask: Image);
@@ -1773,7 +1805,7 @@ pub const ImageAlphaPremultiply: fn(image: ?*mut Image);
 pub const ImageBlurGaussian: fn(image: ?*mut Image, blurSize: c_int);
 
 @c_import(.{ library = "raylib" })
-pub const ImageKernelConvolution: fn(image: ?*mut Image, kernel: ?*f32, kernelSize: c_int);
+pub const ImageKernelConvolution: fn(image: ?*mut Image, kernel: ?*c_float, kernelSize: c_int);
 
 @c_import(.{ library = "raylib" })
 pub const ImageResize: fn(image: ?*mut Image, newWidth: c_int, newHeight: c_int);
@@ -1843,7 +1875,7 @@ pub const UnloadImageColors: fn(colors: ?*mut Color);
 pub const UnloadImagePalette: fn(colors: ?*mut Color);
 
 @c_import(.{ library = "raylib" })
-pub const GetImageAlphaBorder: fn(image: Image, threshold: f32) -> Rectangle;
+pub const GetImageAlphaBorder: fn(image: Image, threshold: c_float) -> Rectangle;
 
 @c_import(.{ library = "raylib" })
 pub const GetImageColor: fn(image: Image, x: c_int, y: c_int) -> Color;
@@ -1909,7 +1941,7 @@ pub const ImageDrawRectangleV: fn(dst: ?*mut Image, position: Vector2, size: Vec
 pub const ImageDrawRectangleRec: fn(dst: ?*mut Image, rec: Rectangle, color: Color);
 
 @c_import(.{ library = "raylib" })
-pub const ImageDrawRectanglePro: fn(dst: ?*mut Image, rec: Rectangle, origin: Vector2, rotation: f32, color: Color);
+pub const ImageDrawRectanglePro: fn(dst: ?*mut Image, rec: Rectangle, origin: Vector2, rotation: c_float, color: Color);
 
 @c_import(.{ library = "raylib" })
 pub const ImageDrawRectangleLines: fn(
@@ -1947,13 +1979,20 @@ pub const ImageDrawCircleLines: fn(dst: ?*mut Image, centerX: c_int, centerY: c_
 pub const ImageDrawCircleLinesV: fn(dst: ?*mut Image, center: Vector2, radius: c_int, color: Color);
 
 @c_import(.{ library = "raylib" })
-pub const ImageDrawCircleGradient: fn(dst: ?*mut Image, center: Vector2, radius: f32, inner: Color, outer: Color);
+pub const ImageDrawCircleGradient: fn(dst: ?*mut Image, center: Vector2, radius: c_float, inner: Color, outer: Color);
 
 @c_import(.{ library = "raylib" })
 pub const ImageDrawImage: fn(dst: ?*mut Image, src: Image, posX: c_int, posY: c_int, tint: Color);
 
 @c_import(.{ library = "raylib" })
-pub const ImageDrawImageEx: fn(dst: ?*mut Image, src: Image, position: Vector2, rotation: f32, scale: f32, tint: Color);
+pub const ImageDrawImageEx: fn(
+    dst: ?*mut Image,
+    src: Image,
+    position: Vector2,
+    rotation: c_float,
+    scale: c_float,
+    tint: Color,
+);
 
 @c_import(.{ library = "raylib" })
 pub const ImageDrawImageRec: fn(dst: ?*mut Image, src: Image, srcRec: Rectangle, position: Vector2, tint: Color);
@@ -1965,7 +2004,7 @@ pub const ImageDrawImagePro: fn(
     srcRec: Rectangle,
     dstRec: Rectangle,
     origin: Vector2,
-    rotation: f32,
+    rotation: c_float,
     tint: Color,
 );
 
@@ -1978,8 +2017,8 @@ pub const ImageDrawTextEx: fn(
     font: Font,
     text: ?*u8,
     position: Vector2,
-    fontSize: f32,
-    spacing: f32,
+    fontSize: c_float,
+    spacing: c_float,
     tint: Color,
 );
 
@@ -1990,9 +2029,9 @@ pub const ImageDrawTextPro: fn(
     text: ?*u8,
     position: Vector2,
     origin: Vector2,
-    rotation: f32,
-    fontSize: f32,
-    spacing: f32,
+    rotation: c_float,
+    fontSize: c_float,
+    spacing: c_float,
     tint: Color,
 );
 
@@ -2045,7 +2084,7 @@ pub const DrawTexture: fn(texture: Texture2D, posX: c_int, posY: c_int, tint: Co
 pub const DrawTextureV: fn(texture: Texture2D, position: Vector2, tint: Color);
 
 @c_import(.{ library = "raylib" })
-pub const DrawTextureEx: fn(texture: Texture2D, position: Vector2, rotation: f32, scale: f32, tint: Color);
+pub const DrawTextureEx: fn(texture: Texture2D, position: Vector2, rotation: c_float, scale: c_float, tint: Color);
 
 @c_import(.{ library = "raylib" })
 pub const DrawTextureRec: fn(texture: Texture2D, rec: Rectangle, position: Vector2, tint: Color);
@@ -2056,7 +2095,7 @@ pub const DrawTexturePro: fn(
     srcrec: Rectangle,
     dstrec: Rectangle,
     origin: Vector2,
-    rotation: f32,
+    rotation: c_float,
     tint: Color,
 );
 
@@ -2066,7 +2105,7 @@ pub const DrawTextureNPatch: fn(
     nPatchInfo: NPatchInfo,
     dstrec: Rectangle,
     origin: Vector2,
-    rotation: f32,
+    rotation: c_float,
     tint: Color,
 );
 
@@ -2074,7 +2113,7 @@ pub const DrawTextureNPatch: fn(
 pub const ColorIsEqual: fn(col1: Color, col2: Color) -> b8;
 
 @c_import(.{ library = "raylib" })
-pub const Fade: fn(color: Color, alpha: f32) -> Color;
+pub const Fade: fn(color: Color, alpha: c_float) -> Color;
 
 @c_import(.{ library = "raylib" })
 pub const ColorToInt: fn(color: Color) -> c_int;
@@ -2089,28 +2128,28 @@ pub const ColorFromNormalized: fn(normalized: Vector4) -> Color;
 pub const ColorToHSV: fn(color: Color) -> Vector3;
 
 @c_import(.{ library = "raylib" })
-pub const ColorFromHSV: fn(hue: f32, saturation: f32, value: f32) -> Color;
+pub const ColorFromHSV: fn(hue: c_float, saturation: c_float, value: c_float) -> Color;
 
 @c_import(.{ library = "raylib" })
 pub const ColorTint: fn(color: Color, tint: Color) -> Color;
 
 @c_import(.{ library = "raylib" })
-pub const ColorBrightness: fn(color: Color, factor: f32) -> Color;
+pub const ColorBrightness: fn(color: Color, factor: c_float) -> Color;
 
 @c_import(.{ library = "raylib" })
-pub const ColorContrast: fn(color: Color, contrast: f32) -> Color;
+pub const ColorContrast: fn(color: Color, contrast: c_float) -> Color;
 
 @c_import(.{ library = "raylib" })
-pub const ColorAlpha: fn(color: Color, alpha: f32) -> Color;
+pub const ColorAlpha: fn(color: Color, alpha: c_float) -> Color;
 
 @c_import(.{ library = "raylib" })
 pub const ColorAlphaBlend: fn(dst: Color, src: Color, tint: Color) -> Color;
 
 @c_import(.{ library = "raylib" })
-pub const ColorLerp: fn(color1: Color, color2: Color, factor: f32) -> Color;
+pub const ColorLerp: fn(color1: Color, color2: Color, factor: c_float) -> Color;
 
 @c_import(.{ library = "raylib" })
-pub const GetColor: fn(hexValue: u32) -> Color;
+pub const GetColor: fn(hexValue: c_uint) -> Color;
 
 @c_import(.{ library = "raylib" })
 pub const GetPixelColor: fn(srcPtr: ?*u8, format: c_int) -> Color;
@@ -2183,7 +2222,7 @@ pub const DrawFPS: fn(posX: c_int, posY: c_int);
 pub const DrawText: fn(text: ?*u8, posX: c_int, posY: c_int, fontSize: c_int, color: Color);
 
 @c_import(.{ library = "raylib" })
-pub const DrawTextEx: fn(font: Font, text: ?*u8, position: Vector2, fontSize: f32, spacing: f32, tint: Color);
+pub const DrawTextEx: fn(font: Font, text: ?*u8, position: Vector2, fontSize: c_float, spacing: c_float, tint: Color);
 
 @c_import(.{ library = "raylib" })
 pub const DrawTextPro: fn(
@@ -2191,14 +2230,14 @@ pub const DrawTextPro: fn(
     text: ?*u8,
     position: Vector2,
     origin: Vector2,
-    rotation: f32,
-    fontSize: f32,
-    spacing: f32,
+    rotation: c_float,
+    fontSize: c_float,
+    spacing: c_float,
     tint: Color,
 );
 
 @c_import(.{ library = "raylib" })
-pub const DrawTextCodepoint: fn(font: Font, codepoint: c_int, position: Vector2, fontSize: f32, tint: Color);
+pub const DrawTextCodepoint: fn(font: Font, codepoint: c_int, position: Vector2, fontSize: c_float, tint: Color);
 
 @c_import(.{ library = "raylib" })
 pub const DrawTextCodepoints: fn(
@@ -2206,8 +2245,8 @@ pub const DrawTextCodepoints: fn(
     codepoints: ?*c_int,
     codepointCount: c_int,
     position: Vector2,
-    fontSize: f32,
-    spacing: f32,
+    fontSize: c_float,
+    spacing: c_float,
     tint: Color,
 );
 
@@ -2218,15 +2257,15 @@ pub const SetTextLineSpacing: fn(spacing: c_int);
 pub const MeasureText: fn(text: ?*u8, fontSize: c_int) -> c_int;
 
 @c_import(.{ library = "raylib" })
-pub const MeasureTextEx: fn(font: Font, text: ?*u8, fontSize: f32, spacing: f32) -> Vector2;
+pub const MeasureTextEx: fn(font: Font, text: ?*u8, fontSize: c_float, spacing: c_float) -> Vector2;
 
 @c_import(.{ library = "raylib" })
 pub const MeasureTextCodepoints: fn(
     font: Font,
     codepoints: ?*c_int,
     length: c_int,
-    fontSize: f32,
-    spacing: f32,
+    fontSize: c_float,
+    spacing: c_float,
 ) -> Vector2;
 
 @c_import(.{ library = "raylib" })
@@ -2278,7 +2317,7 @@ pub const TextCopy: fn(dst: ?*mut u8, src: ?*u8) -> c_int;
 pub const TextIsEqual: fn(text1: ?*u8, text2: ?*u8) -> b8;
 
 @c_import(.{ library = "raylib" })
-pub const TextLength: fn(text: ?*u8) -> u32;
+pub const TextLength: fn(text: ?*u8) -> c_uint;
 
 @c_import(.{ library = "raylib", variadic = true })
 pub const TextFormat: fn(text: ?*u8) -> ?*u8;
@@ -2341,7 +2380,7 @@ pub const TextToCamel: fn(text: ?*u8) -> ?*mut u8;
 pub const TextToInteger: fn(text: ?*u8) -> c_int;
 
 @c_import(.{ library = "raylib" })
-pub const TextToFloat: fn(text: ?*u8) -> f32;
+pub const TextToFloat: fn(text: ?*u8) -> c_float;
 
 @c_import(.{ library = "raylib" })
 pub const DrawLine3D: fn(startPos: Vector3, endPos: Vector3, color: Color);
@@ -2350,7 +2389,13 @@ pub const DrawLine3D: fn(startPos: Vector3, endPos: Vector3, color: Color);
 pub const DrawPoint3D: fn(position: Vector3, color: Color);
 
 @c_import(.{ library = "raylib" })
-pub const DrawCircle3D: fn(center: Vector3, radius: f32, rotationAxis: Vector3, rotationAngle: f32, color: Color);
+pub const DrawCircle3D: fn(
+    center: Vector3,
+    radius: c_float,
+    rotationAxis: Vector3,
+    rotationAngle: c_float,
+    color: Color,
+);
 
 @c_import(.{ library = "raylib" })
 pub const DrawTriangle3D: fn(v1: Vector3, v2: Vector3, v3: Vector3, color: Color);
@@ -2359,32 +2404,32 @@ pub const DrawTriangle3D: fn(v1: Vector3, v2: Vector3, v3: Vector3, color: Color
 pub const DrawTriangleStrip3D: fn(points: ?*Vector3, pointCount: c_int, color: Color);
 
 @c_import(.{ library = "raylib" })
-pub const DrawCube: fn(position: Vector3, width: f32, height: f32, length: f32, color: Color);
+pub const DrawCube: fn(position: Vector3, width: c_float, height: c_float, length: c_float, color: Color);
 
 @c_import(.{ library = "raylib" })
 pub const DrawCubeV: fn(position: Vector3, size: Vector3, color: Color);
 
 @c_import(.{ library = "raylib" })
-pub const DrawCubeWires: fn(position: Vector3, width: f32, height: f32, length: f32, color: Color);
+pub const DrawCubeWires: fn(position: Vector3, width: c_float, height: c_float, length: c_float, color: Color);
 
 @c_import(.{ library = "raylib" })
 pub const DrawCubeWiresV: fn(position: Vector3, size: Vector3, color: Color);
 
 @c_import(.{ library = "raylib" })
-pub const DrawSphere: fn(centerPos: Vector3, radius: f32, color: Color);
+pub const DrawSphere: fn(centerPos: Vector3, radius: c_float, color: Color);
 
 @c_import(.{ library = "raylib" })
-pub const DrawSphereEx: fn(centerPos: Vector3, radius: f32, rings: c_int, slices: c_int, color: Color);
+pub const DrawSphereEx: fn(centerPos: Vector3, radius: c_float, rings: c_int, slices: c_int, color: Color);
 
 @c_import(.{ library = "raylib" })
-pub const DrawSphereWires: fn(centerPos: Vector3, radius: f32, rings: c_int, slices: c_int, color: Color);
+pub const DrawSphereWires: fn(centerPos: Vector3, radius: c_float, rings: c_int, slices: c_int, color: Color);
 
 @c_import(.{ library = "raylib" })
 pub const DrawCylinder: fn(
     position: Vector3,
-    radiusTop: f32,
-    radiusBottom: f32,
-    height: f32,
+    radiusTop: c_float,
+    radiusBottom: c_float,
+    height: c_float,
     sides: c_int,
     color: Color,
 );
@@ -2393,8 +2438,8 @@ pub const DrawCylinder: fn(
 pub const DrawCylinderEx: fn(
     startPos: Vector3,
     endPos: Vector3,
-    startRadius: f32,
-    endRadius: f32,
+    startRadius: c_float,
+    endRadius: c_float,
     sides: c_int,
     color: Color,
 );
@@ -2402,9 +2447,9 @@ pub const DrawCylinderEx: fn(
 @c_import(.{ library = "raylib" })
 pub const DrawCylinderWires: fn(
     position: Vector3,
-    radiusTop: f32,
-    radiusBottom: f32,
-    height: f32,
+    radiusTop: c_float,
+    radiusBottom: c_float,
+    height: c_float,
     sides: c_int,
     color: Color,
 );
@@ -2413,20 +2458,27 @@ pub const DrawCylinderWires: fn(
 pub const DrawCylinderWiresEx: fn(
     startPos: Vector3,
     endPos: Vector3,
-    startRadius: f32,
-    endRadius: f32,
+    startRadius: c_float,
+    endRadius: c_float,
     sides: c_int,
     color: Color,
 );
 
 @c_import(.{ library = "raylib" })
-pub const DrawCapsule: fn(startPos: Vector3, endPos: Vector3, radius: f32, rings: c_int, slices: c_int, color: Color);
+pub const DrawCapsule: fn(
+    startPos: Vector3,
+    endPos: Vector3,
+    radius: c_float,
+    rings: c_int,
+    slices: c_int,
+    color: Color,
+);
 
 @c_import(.{ library = "raylib" })
 pub const DrawCapsuleWires: fn(
     startPos: Vector3,
     endPos: Vector3,
-    radius: f32,
+    radius: c_float,
     rings: c_int,
     slices: c_int,
     color: Color,
@@ -2439,7 +2491,7 @@ pub const DrawPlane: fn(centerPos: Vector3, size: Vector2, color: Color);
 pub const DrawRay: fn(ray: Ray, color: Color);
 
 @c_import(.{ library = "raylib" })
-pub const DrawGrid: fn(slices: c_int, spacing: f32);
+pub const DrawGrid: fn(slices: c_int, spacing: c_float);
 
 @c_import(.{ library = "raylib" })
 pub const LoadModel: fn(fileName: ?*u8) -> Model;
@@ -2457,27 +2509,27 @@ pub const UnloadModel: fn(model: Model);
 pub const GetModelBoundingBox: fn(model: Model) -> BoundingBox;
 
 @c_import(.{ library = "raylib" })
-pub const DrawModel: fn(model: Model, position: Vector3, scale: f32, tint: Color);
+pub const DrawModel: fn(model: Model, position: Vector3, scale: c_float, tint: Color);
 
 @c_import(.{ library = "raylib" })
 pub const DrawModelEx: fn(
     model: Model,
     position: Vector3,
     rotationAxis: Vector3,
-    rotationAngle: f32,
+    rotationAngle: c_float,
     scale: Vector3,
     tint: Color,
 );
 
 @c_import(.{ library = "raylib" })
-pub const DrawModelWires: fn(model: Model, position: Vector3, scale: f32, tint: Color);
+pub const DrawModelWires: fn(model: Model, position: Vector3, scale: c_float, tint: Color);
 
 @c_import(.{ library = "raylib" })
 pub const DrawModelWiresEx: fn(
     model: Model,
     position: Vector3,
     rotationAxis: Vector3,
-    rotationAngle: f32,
+    rotationAngle: c_float,
     scale: Vector3,
     tint: Color,
 );
@@ -2486,7 +2538,7 @@ pub const DrawModelWiresEx: fn(
 pub const DrawBoundingBox: fn(box: BoundingBox, color: Color);
 
 @c_import(.{ library = "raylib" })
-pub const DrawBillboard: fn(camera: Camera, texture: Texture2D, position: Vector3, scale: f32, tint: Color);
+pub const DrawBillboard: fn(camera: Camera, texture: Texture2D, position: Vector3, scale: c_float, tint: Color);
 
 @c_import(.{ library = "raylib" })
 pub const DrawBillboardRec: fn(
@@ -2507,7 +2559,7 @@ pub const DrawBillboardPro: fn(
     up: Vector3,
     size: Vector2,
     origin: Vector2,
-    rotation: f32,
+    rotation: c_float,
     tint: Color,
 );
 
@@ -2539,31 +2591,31 @@ pub const ExportMesh: fn(mesh: Mesh, fileName: ?*u8) -> b8;
 pub const ExportMeshAsCode: fn(mesh: Mesh, fileName: ?*u8) -> b8;
 
 @c_import(.{ library = "raylib" })
-pub const GenMeshPoly: fn(sides: c_int, radius: f32) -> Mesh;
+pub const GenMeshPoly: fn(sides: c_int, radius: c_float) -> Mesh;
 
 @c_import(.{ library = "raylib" })
-pub const GenMeshPlane: fn(width: f32, length: f32, resX: c_int, resZ: c_int) -> Mesh;
+pub const GenMeshPlane: fn(width: c_float, length: c_float, resX: c_int, resZ: c_int) -> Mesh;
 
 @c_import(.{ library = "raylib" })
-pub const GenMeshCube: fn(width: f32, height: f32, length: f32) -> Mesh;
+pub const GenMeshCube: fn(width: c_float, height: c_float, length: c_float) -> Mesh;
 
 @c_import(.{ library = "raylib" })
-pub const GenMeshSphere: fn(radius: f32, rings: c_int, slices: c_int) -> Mesh;
+pub const GenMeshSphere: fn(radius: c_float, rings: c_int, slices: c_int) -> Mesh;
 
 @c_import(.{ library = "raylib" })
-pub const GenMeshHemiSphere: fn(radius: f32, rings: c_int, slices: c_int) -> Mesh;
+pub const GenMeshHemiSphere: fn(radius: c_float, rings: c_int, slices: c_int) -> Mesh;
 
 @c_import(.{ library = "raylib" })
-pub const GenMeshCylinder: fn(radius: f32, height: f32, slices: c_int) -> Mesh;
+pub const GenMeshCylinder: fn(radius: c_float, height: c_float, slices: c_int) -> Mesh;
 
 @c_import(.{ library = "raylib" })
-pub const GenMeshCone: fn(radius: f32, height: f32, slices: c_int) -> Mesh;
+pub const GenMeshCone: fn(radius: c_float, height: c_float, slices: c_int) -> Mesh;
 
 @c_import(.{ library = "raylib" })
-pub const GenMeshTorus: fn(radius: f32, size: f32, radSeg: c_int, sides: c_int) -> Mesh;
+pub const GenMeshTorus: fn(radius: c_float, size: c_float, radSeg: c_int, sides: c_int) -> Mesh;
 
 @c_import(.{ library = "raylib" })
-pub const GenMeshKnot: fn(radius: f32, size: f32, radSeg: c_int, sides: c_int) -> Mesh;
+pub const GenMeshKnot: fn(radius: c_float, size: c_float, radSeg: c_int, sides: c_int) -> Mesh;
 
 @c_import(.{ library = "raylib" })
 pub const GenMeshHeightmap: fn(heightmap: Image, size: Vector3) -> Mesh;
@@ -2593,16 +2645,16 @@ pub const SetModelMeshMaterial: fn(model: ?*mut Model, meshId: c_int, materialId
 pub const LoadModelAnimations: fn(fileName: ?*u8, animCount: ?*mut c_int) -> ?*mut ModelAnimation;
 
 @c_import(.{ library = "raylib" })
-pub const UpdateModelAnimation: fn(model: Model, anim: ModelAnimation, frame: f32);
+pub const UpdateModelAnimation: fn(model: Model, anim: ModelAnimation, frame: c_float);
 
 @c_import(.{ library = "raylib" })
 pub const UpdateModelAnimationEx: fn(
     model: Model,
     animA: ModelAnimation,
-    frameA: f32,
+    frameA: c_float,
     animB: ModelAnimation,
-    frameB: f32,
-    blend: f32,
+    frameB: c_float,
+    blend: c_float,
 );
 
 @c_import(.{ library = "raylib" })
@@ -2612,16 +2664,16 @@ pub const UnloadModelAnimations: fn(animations: ?*mut ModelAnimation, animCount:
 pub const IsModelAnimationValid: fn(model: Model, anim: ModelAnimation) -> b8;
 
 @c_import(.{ library = "raylib" })
-pub const CheckCollisionSpheres: fn(center1: Vector3, radius1: f32, center2: Vector3, radius2: f32) -> b8;
+pub const CheckCollisionSpheres: fn(center1: Vector3, radius1: c_float, center2: Vector3, radius2: c_float) -> b8;
 
 @c_import(.{ library = "raylib" })
 pub const CheckCollisionBoxes: fn(box1: BoundingBox, box2: BoundingBox) -> b8;
 
 @c_import(.{ library = "raylib" })
-pub const CheckCollisionBoxSphere: fn(box: BoundingBox, center: Vector3, radius: f32) -> b8;
+pub const CheckCollisionBoxSphere: fn(box: BoundingBox, center: Vector3, radius: c_float) -> b8;
 
 @c_import(.{ library = "raylib" })
-pub const GetRayCollisionSphere: fn(ray: Ray, center: Vector3, radius: f32) -> RayCollision;
+pub const GetRayCollisionSphere: fn(ray: Ray, center: Vector3, radius: c_float) -> RayCollision;
 
 @c_import(.{ library = "raylib" })
 pub const GetRayCollisionBox: fn(ray: Ray, box: BoundingBox) -> RayCollision;
@@ -2635,7 +2687,7 @@ pub const GetRayCollisionTriangle: fn(ray: Ray, p1: Vector3, p2: Vector3, p3: Ve
 @c_import(.{ library = "raylib" })
 pub const GetRayCollisionQuad: fn(ray: Ray, p1: Vector3, p2: Vector3, p3: Vector3, p4: Vector3) -> RayCollision;
 
-pub const AudioCallback := ?c_fn(fn(argument_0: ?*mut u8, argument_1: u32));
+pub const AudioCallback := ?c_fn(fn(argument_0: ?*mut u8, argument_1: c_uint));
 
 @c_import(.{ library = "raylib" })
 pub const InitAudioDevice: fn();
@@ -2647,10 +2699,10 @@ pub const CloseAudioDevice: fn();
 pub const IsAudioDeviceReady: fn() -> b8;
 
 @c_import(.{ library = "raylib" })
-pub const SetMasterVolume: fn(volume: f32);
+pub const SetMasterVolume: fn(volume: c_float);
 
 @c_import(.{ library = "raylib" })
-pub const GetMasterVolume: fn() -> f32;
+pub const GetMasterVolume: fn() -> c_float;
 
 @c_import(.{ library = "raylib" })
 pub const LoadWave: fn(fileName: ?*u8) -> Wave;
@@ -2707,13 +2759,13 @@ pub const ResumeSound: fn(sound: Sound);
 pub const IsSoundPlaying: fn(sound: Sound) -> b8;
 
 @c_import(.{ library = "raylib" })
-pub const SetSoundVolume: fn(sound: Sound, volume: f32);
+pub const SetSoundVolume: fn(sound: Sound, volume: c_float);
 
 @c_import(.{ library = "raylib" })
-pub const SetSoundPitch: fn(sound: Sound, pitch: f32);
+pub const SetSoundPitch: fn(sound: Sound, pitch: c_float);
 
 @c_import(.{ library = "raylib" })
-pub const SetSoundPan: fn(sound: Sound, pan: f32);
+pub const SetSoundPan: fn(sound: Sound, pan: c_float);
 
 @c_import(.{ library = "raylib" })
 pub const WaveCopy: fn(wave: Wave) -> Wave;
@@ -2725,10 +2777,10 @@ pub const WaveCrop: fn(wave: ?*mut Wave, initFrame: c_int, finalFrame: c_int);
 pub const WaveFormat: fn(wave: ?*mut Wave, sampleRate: c_int, sampleSize: c_int, channels: c_int);
 
 @c_import(.{ library = "raylib" })
-pub const LoadWaveSamples: fn(wave: Wave) -> ?*mut f32;
+pub const LoadWaveSamples: fn(wave: Wave) -> ?*mut c_float;
 
 @c_import(.{ library = "raylib" })
-pub const UnloadWaveSamples: fn(samples: ?*mut f32);
+pub const UnloadWaveSamples: fn(samples: ?*mut c_float);
 
 @c_import(.{ library = "raylib" })
 pub const LoadMusicStream: fn(fileName: ?*u8) -> Music;
@@ -2761,25 +2813,25 @@ pub const PauseMusicStream: fn(music: Music);
 pub const ResumeMusicStream: fn(music: Music);
 
 @c_import(.{ library = "raylib" })
-pub const SeekMusicStream: fn(music: Music, position: f32);
+pub const SeekMusicStream: fn(music: Music, position: c_float);
 
 @c_import(.{ library = "raylib" })
-pub const SetMusicVolume: fn(music: Music, volume: f32);
+pub const SetMusicVolume: fn(music: Music, volume: c_float);
 
 @c_import(.{ library = "raylib" })
-pub const SetMusicPitch: fn(music: Music, pitch: f32);
+pub const SetMusicPitch: fn(music: Music, pitch: c_float);
 
 @c_import(.{ library = "raylib" })
-pub const SetMusicPan: fn(music: Music, pan: f32);
+pub const SetMusicPan: fn(music: Music, pan: c_float);
 
 @c_import(.{ library = "raylib" })
-pub const GetMusicTimeLength: fn(music: Music) -> f32;
+pub const GetMusicTimeLength: fn(music: Music) -> c_float;
 
 @c_import(.{ library = "raylib" })
-pub const GetMusicTimePlayed: fn(music: Music) -> f32;
+pub const GetMusicTimePlayed: fn(music: Music) -> c_float;
 
 @c_import(.{ library = "raylib" })
-pub const LoadAudioStream: fn(sampleRate: u32, sampleSize: u32, channels: u32) -> AudioStream;
+pub const LoadAudioStream: fn(sampleRate: c_uint, sampleSize: c_uint, channels: c_uint) -> AudioStream;
 
 @c_import(.{ library = "raylib" })
 pub const IsAudioStreamValid: fn(stream: AudioStream) -> b8;
@@ -2809,13 +2861,13 @@ pub const IsAudioStreamPlaying: fn(stream: AudioStream) -> b8;
 pub const StopAudioStream: fn(stream: AudioStream);
 
 @c_import(.{ library = "raylib" })
-pub const SetAudioStreamVolume: fn(stream: AudioStream, volume: f32);
+pub const SetAudioStreamVolume: fn(stream: AudioStream, volume: c_float);
 
 @c_import(.{ library = "raylib" })
-pub const SetAudioStreamPitch: fn(stream: AudioStream, pitch: f32);
+pub const SetAudioStreamPitch: fn(stream: AudioStream, pitch: c_float);
 
 @c_import(.{ library = "raylib" })
-pub const SetAudioStreamPan: fn(stream: AudioStream, pan: f32);
+pub const SetAudioStreamPan: fn(stream: AudioStream, pan: c_float);
 
 @c_import(.{ library = "raylib" })
 pub const SetAudioStreamBufferSizeDefault: fn(size: c_int);

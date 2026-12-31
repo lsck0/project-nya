@@ -77,6 +77,7 @@ pub enum TypeKind {
     Float16,
     Float,
     Double,
+    LongDouble,
     /// To the type `first`.
     Pointer,
     /// `count` elements of the type `first`.
