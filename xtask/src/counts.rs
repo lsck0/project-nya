@@ -21,7 +21,8 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 
 use xxhash_rust::xxh3::{Xxh3, xxh3_128};
 
-use crate::{BENCH_PACKAGE, RowBench, cargo_stdout, target_directory};
+use crate::bench::{BENCH_PACKAGE, RowBench};
+use crate::{cargo_stdout, target_directory};
 
 /// The kept counts, one JSON object of bench id to its key and count.
 const KEPT_FILE: &str = "bench_counts.json";

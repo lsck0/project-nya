@@ -20,7 +20,7 @@ use syn::visit::{self, Visit};
 
 use crate::change::{Change, NOTHING_LINE, git};
 use crate::counts::{jobs_at_once, parallel_map};
-use crate::trace::line_print;
+use crate::traceability::line_print;
 use crate::{Failures, arguments_end, file_read, toml_parse};
 
 const STEP: &str = "style";

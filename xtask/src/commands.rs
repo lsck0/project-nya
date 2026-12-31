@@ -6,10 +6,10 @@
 
 use std::process::ExitCode;
 
-use crate::trace::line_print;
+use crate::traceability::line_print;
 use crate::{
-    Failures, archives, arguments_end, bench_run, change, ci, commits, documents, fuzz_smoke, hash_run, hook, lines,
-    parent, same, scaling, structure_run, style, trace,
+    Failures, archives, arguments_end, bench, change, ci, commits, documents, fuzz_smoke, hash, hook, lines, parent,
+    same, scaling, structure, style, traceability,
 };
 
 /// `forms` is what may follow the name, one line of usage each.
@@ -60,7 +60,7 @@ const COMMANDS: &[XtaskCommand] = &[
             },
             CommandFlag { name: "--budgets", summary: "compare with this file, which is never written" },
         ],
-        run: |arguments| succeeded(bench_run(arguments)),
+        run: |arguments| succeeded(bench::bench_run(arguments)),
     },
     XtaskCommand {
         name: "budgets",
@@ -137,7 +137,7 @@ const COMMANDS: &[XtaskCommand] = &[
             CommandFlag { name: "--write", summary: "freeze them in benches/budgets.toml" },
             PARENT_FLAG,
         ],
-        run: |arguments| succeeded(hash_run(arguments)),
+        run: |arguments| succeeded(hash::hash_run(arguments)),
     },
     XtaskCommand {
         name: "hook",
@@ -191,7 +191,7 @@ const COMMANDS: &[XtaskCommand] = &[
         forms: &[""],
         summary: "hold every file to the layout and the sources to the rules of their crate",
         flags: &[],
-        run: |arguments| succeeded(structure_run(arguments)),
+        run: |arguments| succeeded(structure::structure_run(arguments)),
     },
     XtaskCommand {
         name: "style",
@@ -212,7 +212,7 @@ const COMMANDS: &[XtaskCommand] = &[
         forms: &["--mode <fast|full> [--failing <id>...] [--failing-release <id>...]"],
         summary: "trace each requirement to its tests, and each tick to their passing",
         flags: &[MODE_FLAG, FAILING_FLAG, FAILING_RELEASE_FLAG],
-        run: |arguments| succeeded(trace::trace_run(arguments)),
+        run: |arguments| succeeded(traceability::trace_run(arguments)),
     },
     XtaskCommand {
         name: "typos",

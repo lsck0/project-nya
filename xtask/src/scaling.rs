@@ -8,7 +8,7 @@
 
 use std::fs;
 
-use crate::trace::line_print;
+use crate::traceability::line_print;
 use crate::{BUDGETS_PATH, Failures, arguments_end, cargo_run, file_read, section_end, section_value_set};
 
 /// The tests that stay red until a stage has no row left.

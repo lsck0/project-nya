@@ -36,7 +36,7 @@ use crate::ci::{
     ALONE_LIMIT, SHUTTLE_FLAGS, TOGETHER_LIMIT, environment_enter, nya_build_arguments, stderr_lines_last,
     tests_packages,
 };
-use crate::trace::{
+use crate::traceability::{
     FailingTests, Mode, TestFunction, TestTarget, arguments_parse, line_print, listed_function, manifest_names,
     rust_files, target_is_full, target_runs_in_release, test_paths, test_targets, test_targets_parse, tests_found,
 };
@@ -807,7 +807,7 @@ mod tests {
     use super::*;
     use crate::PassMark;
     use crate::change::scratch::{Scratch, directory_create, git_in, write};
-    use crate::trace::Tier;
+    use crate::traceability::Tier;
 
     fn failed(id: &str, name: &str) -> FailedTest {
         FailedTest { id: id.to_owned(), function: function("cli", name), in_release: false }

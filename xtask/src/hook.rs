@@ -14,7 +14,7 @@ use std::process::{Command, ExitCode, Output, Stdio};
 use crate::change::{LANDED_REF, REMOTE_MISSING_LINE, commit_resolve};
 use crate::ci::{MANIFEST_PATH, environment_enter};
 use crate::commands::command_usage;
-use crate::trace::line_print;
+use crate::traceability::line_print;
 use crate::{Failures, arguments_end, toml_parse};
 
 const HOOK_STEP: &str = "hook";

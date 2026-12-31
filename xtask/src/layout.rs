@@ -11,7 +11,8 @@ use std::path::Path;
 
 use crate::change::git;
 use crate::lines::glob_matches;
-use crate::{Failures, PROJECT_SPEC_PATH, TEST_DIRECTORY_OWNERS, file_read, phase_index};
+use crate::structure::TEST_DIRECTORY_OWNERS;
+use crate::{Failures, PROJECT_SPEC_PATH, file_read, phase_index};
 
 const STEP: &str = "structure";
 const REPOSITORY_HEADING: &str = "## The toolchain repository";

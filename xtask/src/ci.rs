@@ -44,7 +44,7 @@ use crate::passes::{
     requirements_mark,
 };
 use crate::queue::{POLL, Queue, Ticket};
-use crate::trace::{
+use crate::traceability::{
     FailingTests, Mode, TestFunction, TestTarget, line_print, listed_function, manifest_names, table_row_cells,
     target_is_full, test_targets_parse,
 };
@@ -1935,7 +1935,7 @@ mod tests {
 
     use super::*;
     use crate::change::scratch::{Scratch, program_write, write};
-    use crate::trace::Tier;
+    use crate::traceability::Tier;
 
     /// A run over a scratch tree, its `cargo` and `xtask` shell scripts that append their arguments to `cargo.log` and
     /// `xtask.log` before their body.

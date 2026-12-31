@@ -84,7 +84,7 @@
 "xtask/src/ci.rs" = 3
 "xtask/src/compiler_cache.rs" = 1
 "xtask/src/fuzz_smoke.rs" = 1
-"xtask/src/main.rs" = 1
+"xtask/src/hash.rs" = 1
 "xtask/src/parent.rs" = 3
 
 [enum_wildcards]
@@ -188,9 +188,10 @@
 "tests/properties.rs" = 1
 "tests/session.rs" = 1
 "tests/simulation/session.rs" = 2
+"xtask/src/hash.rs" = 1
 "xtask/src/lines.rs" = 2
-"xtask/src/main.rs" = 3
-"xtask/src/trace.rs" = 1
+"xtask/src/structure.rs" = 2
+"xtask/src/traceability.rs" = 1
 
 [inline_bounds]
 "crates/backend/src/codegen_llvm.rs" = 3
@@ -273,13 +274,14 @@
 "tests/lsp/completion.rs" = 1
 "tests/lsp/language_server.rs" = 4
 "tests/shipped/main.rs" = 1
+"xtask/src/bench.rs" = 1
 "xtask/src/change.rs" = 3
 "xtask/src/ci.rs" = 7
 "xtask/src/compiler_cache.rs" = 1
 "xtask/src/counts.rs" = 4
 "xtask/src/fuzz_smoke.rs" = 2
+"xtask/src/hash.rs" = 2
 "xtask/src/lines.rs" = 1
-"xtask/src/main.rs" = 3
 "xtask/src/parent.rs" = 2
 "xtask/src/queue.rs" = 1
 
@@ -407,16 +409,17 @@
 "tests/simulation/main.rs" = 5
 "tests/simulation/session.rs" = 3
 "xtask/src/archives.rs" = 8
+"xtask/src/bench.rs" = 5
 "xtask/src/change.rs" = 6
 "xtask/src/ci.rs" = 19
 "xtask/src/compiler_cache.rs" = 1
 "xtask/src/counts.rs" = 3
 "xtask/src/fuzz_smoke.rs" = 4
 "xtask/src/lines.rs" = 8
-"xtask/src/main.rs" = 7
+"xtask/src/main.rs" = 2
 "xtask/src/parent.rs" = 10
 "xtask/src/queue.rs" = 2
-"xtask/src/trace.rs" = 2
+"xtask/src/traceability.rs" = 2
 
 [narrowing_casts]
 "benches/compile_frontend.rs" = 1
@@ -706,15 +709,17 @@
 "tests/shipped/main.rs" = 2
 "tests/simulation/main.rs" = 4
 "xtask/src/archives.rs" = 2
+"xtask/src/bench.rs" = 5
 "xtask/src/change.rs" = 6
 "xtask/src/ci.rs" = 5
 "xtask/src/compiler_cache.rs" = 1
 "xtask/src/counts.rs" = 2
 "xtask/src/fuzz_smoke.rs" = 3
+"xtask/src/hash.rs" = 2
 "xtask/src/lines.rs" = 4
-"xtask/src/main.rs" = 8
+"xtask/src/main.rs" = 1
 "xtask/src/parent.rs" = 8
-"xtask/src/trace.rs" = 2
+"xtask/src/traceability.rs" = 2
 
 [requirement_ids]
 "crates/backend/src/codegen_spirv/body.rs" = 1

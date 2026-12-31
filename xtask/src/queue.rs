@@ -115,7 +115,7 @@ mod tests {
     use std::sync::mpsc::{Receiver, RecvTimeoutError, channel};
 
     use super::*;
-    use crate::trace::line_print;
+    use crate::traceability::line_print;
 
     /// Names the queue's directory to this test's own executable, started again as a run.
     const RUN_VARIABLE: &str = "NYA_TEST_QUEUE_RUN";

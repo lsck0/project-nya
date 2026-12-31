@@ -45,7 +45,7 @@ use crate::change::Change;
 use crate::ci::environment_enter;
 use crate::counts::files_list;
 use crate::parent::{changed_paths, nya_pair_build};
-use crate::trace::line_print;
+use crate::traceability::line_print;
 use crate::{Failures, arguments_end, file_read, target_directory};
 
 const STEP: &str = "same";

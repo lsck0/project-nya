@@ -131,6 +131,7 @@ xtask/                      every project command, cargo xtask <command>, outsid
   src/ci.rs                 the gate, Development: `cargo xtask ci fast` before every commit, `cargo xtask ci full` at a
                             finished feature and each gate
   src/change.rs             the change the gate judges: its parent commit, its dated decisions, the budgets it loosens
+  src/bench.rs              cargo xtask bench: the wall times and the budgets of the rows of benches/budgets.toml
   src/compiler_cache.rs     the devenv's `compiler-cache`, which every worktree shares and devenv.nix compiles
   src/commands.rs           the table of every command, its summary and flags, and the help and usage made from it
   src/commits.rs            the form of every commit origin/master does not hold, and of a message before its commit
@@ -138,6 +139,7 @@ xtask/                      every project command, cargo xtask <command>, outsid
   src/counts.rs             the instruction counts of cargo xtask bench: counted side by side and kept under target/
   src/archives.rs           the shipped C archives from vendor/<name>/SOURCE, built, hashed and compared, R-404
   src/hook.rs               the spelling and the secrets of a change, for the gate and for git's pre-commit hook
+  src/hash.rs               the frozen gate tests: their hashes, written and compared with the tests and the parent's
   src/layout.rs             the tracked files against the trees of this section, both ways
   src/lines.rs              the line counter against the budgets of Line budgets, R-378's sources globs
   src/passes.rs             the listed tests a run saw pass, marked in tests/requirements.toml, and those still open
@@ -145,8 +147,9 @@ xtask/                      every project command, cargo xtask <command>, outsid
   src/scaling.rs            the rows of `[scaling]` in benches/budgets.toml that fell, written back, R-378
   src/queue.rs              the slots of cargo xtask ci: how many runs of a user work at once on a machine
   src/style.rs              the rules of code style the sources still break, counted by file against benches/style.toml
+  src/structure.rs          every source held to the layout: its tests, LLVM in one crate, disallowed lists, exact pins
   src/same.rs               cargo xtask same: the bytes the parent's nya and the change's give over one corpus
-  src/trace.rs              traceability through tests/requirements.toml, the test targets and their tiers
+  src/traceability.rs       traceability through tests/requirements.toml, the test targets and their tiers
   src/documents.rs          the width, the characters and the limits of the documents, and what an entry rejected
   src/tree_writes.rs        whether a test wrote into the tracked tree, by the time and the size of each file
   src/fuzz_smoke.rs         cargo xtask fuzz, one wrapper by hand, and fuzz-smoke, every fuzz/fuzz_targets/ wrapper at

@@ -17,7 +17,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
 use std::process::{Command, Output};
 
-use crate::trace::line_print;
+use crate::traceability::line_print;
 use crate::{BUDGETS_PATH, Failures, PROJECT_SPEC_PATH, arguments_end, toml_parse};
 
 /// What `--parent` says for a change whose commit has no parent.

@@ -9,7 +9,7 @@
 use std::path::Path;
 
 use crate::change::{LANDED_REF, REMOTE_MISSING_LINE, commit_resolve, git};
-use crate::trace::line_print;
+use crate::traceability::line_print;
 use crate::{Failures, arguments_end, file_read, phase_index};
 
 const STEP: &str = "commits";
