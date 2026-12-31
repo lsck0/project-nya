@@ -389,18 +389,27 @@ fn the_function_yield_calls_stays_external_for_the_modules_that_yield() {
     }
 }
 
+/// A mode that links functions as internal reads the linkages from the whole program, so a schedule could show in them.
+fn objects_are_the_same_at_any_schedule(name: &str, mode: &CodegenOptions) {
+    let one = steps_objects(name, &ThreadExecutor::new(1), mode.clone());
+    assert!(one.len() >= 2, "the program has a module per file");
+    assert_eq!(linkage(&one, "main", "main.main("), "internal", "a linkage the whole program decides");
+    for threads in [2, 3, 8, 16] {
+        assert_eq!(one, steps_objects(name, &ThreadExecutor::new(threads), mode.clone()), "{threads} threads");
+    }
+    for seed in 0..8 {
+        assert_eq!(one, steps_objects(name, &SimulatedExecutor::new(Seed(seed)), mode.clone()), "schedule {seed}");
+    }
+}
+
+#[test]
+fn dev_objects_are_the_same_at_any_thread_count_and_schedule() {
+    objects_are_the_same_at_any_schedule("dev_threads", &CodegenOptions::dev());
+}
+
 #[test]
 fn release_objects_are_the_same_at_any_thread_count_and_schedule() {
-    let one = steps_objects("release_threads", &ThreadExecutor::new(1), CodegenOptions::release());
-    assert!(one.len() >= 2, "the program has a module per file");
-    assert_eq!(one, steps_objects("release_threads", &ThreadExecutor::new(8), CodegenOptions::release()));
-    for seed in 0..8 {
-        assert_eq!(
-            one,
-            steps_objects("release_threads", &SimulatedExecutor::new(Seed(seed)), CodegenOptions::release()),
-            "schedule {seed}"
-        );
-    }
+    objects_are_the_same_at_any_schedule("release_threads", &CodegenOptions::release());
 }
 
 /// No path that goes on runs a trap's call, so the checks of a small function never keep it from inlining.
