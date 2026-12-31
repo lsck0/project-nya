@@ -448,7 +448,10 @@ tests/
   diagnostics.rs
   golden/language.md        the golden document: every feature and use case of nya as cases, each its files and its
                             expected outcome, in LANGUAGE_SPEC's order, Decisions, 2026-12-22, the golden document
-  golden.rs                 its runner: the cases of TODO.md's phase and earlier run and compare, later ones counted
+  golden/passing.txt        the cases that pass, each with the hash of its text, written by the gate: none of them may
+                            fail again
+  golden.rs                 its runner: the cases of TODO.md's phase and earlier run and compare, later ones counted,
+                            and every case beside that against golden/passing.txt
   checklist.rs              R-378: every stage has its layout asserts, bench, tests, fuzz target, spans, log, view
   lines.rs                  line_of, a needle's line in a test program, included by frontend/ and backend/, no target
   requirements.toml         each R-id to the tests that hold it; a tick is valid only when they all pass

@@ -944,6 +944,7 @@ tests = [
 tests = [
     { test = "tests/diagnostics.rs::r145_runner_reads_every_golden", phase = "P0" },
     { test = "tests/golden.rs::golden_document_cases_of_the_phase_pass", phase = "P0" },
+    { test = "tests/golden.rs::golden_document_cases_that_passed_once_still_pass", phase = "P0" },
     { test = "tests/diagnostics.rs::r145_every_code_has_golden", phase = "P2" },
     { test = "tests/diagnostics.rs::r145_every_golden_renders_its_expected_with_std", phase = "P2" },
 ]

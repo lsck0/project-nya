@@ -1,6 +1,6 @@
 //! The golden language document, `tests/golden/language.md`: every case of `TODO.md`'s current phase and earlier
 //! runs and compares exactly, the cases of later phases are counted, PROJECT_SPEC, Decisions, 2026-12-22, the golden
-//! document. A run case spawns `NYA_BIN`, so this target is the full tier.
+//! document. Beside that every case runs whatever its phase, and those `tests/golden/passing.txt` names have to pass.
 
 #[path = "process.rs"]
 #[allow(dead_code, reason = "this target starts its processes itself, not through `cli::run`")]
@@ -11,14 +11,25 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use fuzz::checkout::std_write;
+use harness::jobs::{ThreadExecutor, map};
 use harness::sim::{
     Console, Faults, FileSystem, Platform, ProcessCommand, Processes, RealConsole, RealFileSystem, RealProcesses, Seed,
     SimulatedConsole, SimulatedEnvironment,
 };
 use regex::Regex;
 use serde_json::Value;
+use xxhash_rust::xxh3::xxh3_64;
 
 const DOCUMENT_PATH: &str = "tests/golden/language.md";
+/// The cases that pass, `<id> <hash of its text>` a line, which the gate writes from what `CASE_PASSES` marks.
+const PASSING_PATH: &str = "tests/golden/passing.txt";
+/// What the gate reads before the id of a case that passes and is not listed.
+const CASE_PASSES: &str = "ci: golden passes ";
+/// What the gate reads to know that every case ran, before how many they are.
+const CASES_RAN: &str = "ci: golden ran ";
+/// What the compiler says of a command or a form of a later phase, in its own words. It often ends with the exit code
+/// that a case of a refused command expects, and proves nothing of the case.
+const NOT_SUPPORTED: &str = "not supported yet: P";
 const TODO_PATH: &str = "docs/TODO.md";
 const LIBRARY_DIRECTORY: &str = "lib";
 const PHASES: [&str; 15] =
@@ -168,6 +179,7 @@ struct Case {
     expected: Expected,
     /// The metadata line's number, from 1.
     line: usize,
+    hash: String,
 }
 
 #[derive(PartialEq, Eq, Debug)]
@@ -312,7 +324,8 @@ fn case_parse(lines: &[&str], start: usize) -> Result<(Case, usize), ParseError>
                 return parse_error(opening, format!("the case {id} has no source block before its expected block"));
             }
             let expected = expected_parse(body, opening + 1, kind)?;
-            let case = Case { id, requires, phase, kind, files, setup, expected, line: start + 1 };
+            let hash = case_hash(&lines[start..index]);
+            let case = Case { id, requires, phase, kind, files, setup, expected, line: start + 1, hash };
             return Ok((case, index));
         }
         if fence == GIT_CONFIG_FENCE {
@@ -664,7 +677,20 @@ fn output_render(expected: &[OutputLine]) -> String {
     format!("{lines:?}")
 }
 
-/// One `golden: FAIL <case> <field> expected <x> got <y>` line per field that differs.
+/// The hash of a case's lines without what no run of it reads, its requirements and its phase.
+fn case_hash(lines: &[&str]) -> String {
+    let mut text = String::new();
+    for field in lines[0].split(" | ").filter(|field| !field.starts_with("requires: ") && !field.starts_with("phase: "))
+    {
+        text.push_str(field);
+        text.push('\n');
+    }
+    text.push_str(&block_text(&lines[1..]));
+    format!("{:016x}", xxh3_64(text.as_bytes()))
+}
+
+/// One `golden: FAIL <case> <field> expected <x> got <y>` line per field that differs, and one for what a later phase
+/// brings.
 fn compare(case: &Case, observed: &Observed) -> Vec<String> {
     let mut failures = Vec::new();
     let mut fail = |field: &str, expected: String, got: String| {
@@ -718,7 +744,19 @@ fn compare(case: &Case, observed: &Observed) -> Vec<String> {
             fail("diagnostics", format!("{wanted:?}"), format!("{got:?}"));
         }
     }
+    if let Some(text) = observed.not_supported() {
+        failures.push(format!("golden: FAIL {} phase expected an answer got {text:?}", case.id));
+    }
     failures
+}
+
+impl Observed {
+    /// The first line in which the compiler said that a later phase brings what the case asks for.
+    fn not_supported(&self) -> Option<&str> {
+        let printed = self.stdout.lines().chain(self.stderr.lines());
+        let messages = self.diagnostics.iter().filter_map(|line| line.message.as_deref());
+        printed.chain(messages).find(|text| text.contains(NOT_SUPPORTED))
+    }
 }
 
 /// The arguments with `-format json` added before any `--`, unless they name a format.
@@ -854,10 +892,10 @@ fn files_clear(files: &RealFileSystem, directory: &Path) {
     }
 }
 
-/// `$NYA_BIN run [main.nl] -format json` in `target/tmp/golden/<case>`, holding the case's files, std from the checkout.
-fn native_run(case: &Case, nya: &Path) -> Observed {
+/// `$NYA_BIN run [main.nl] -format json` in `<directory>/<case>`, holding the case's files, std from the checkout.
+fn native_run(case: &Case, nya: &Path, directory: &Path) -> Observed {
     let files = RealFileSystem::new();
-    let directory = Path::new(env!("CARGO_TARGET_TMPDIR")).join("golden").join(&case.id);
+    let directory = directory.join(&case.id);
     let mut observed = Observed::default();
     files_clear(&files, &directory);
     for file in case.local_files() {
@@ -895,6 +933,11 @@ fn command_with_target(case: &Case, command: &str) -> Vec<String> {
 }
 
 fn case_run(case: &Case, nya: Option<&Path>) -> Vec<String> {
+    case_run_in(case, nya, &Path::new(env!("CARGO_TARGET_TMPDIR")).join("golden"))
+}
+
+/// Runs the case and compares it, a native one below `directory`.
+fn case_run_in(case: &Case, nya: Option<&Path>, directory: &Path) -> Vec<String> {
     let missing = case.setup_missing();
     if !missing.is_empty() {
         return missing
@@ -904,7 +947,7 @@ fn case_run(case: &Case, nya: Option<&Path>) -> Vec<String> {
     }
     let observed = match case.kind {
         Kind::Run => match nya {
-            Some(nya) => native_run(case, nya),
+            Some(nya) => native_run(case, nya, directory),
             None => return vec![format!("golden: FAIL {} nya_bin expected a path got unset", case.id)],
         },
         Kind::Check | Kind::Error => simulated_run(case, &json_arguments(command_with_target(case, "check")), true),
@@ -969,6 +1012,116 @@ fn golden_document_cases_of_the_phase_pass() {
         due.len(),
         PHASES[current]
     );
+}
+
+/// How a case of the document ended.
+struct CaseResult {
+    id: String,
+    hash: String,
+    failures: Vec<String>,
+}
+
+/// Every case runs, whatever its phase, each worker taking the next one.
+fn cases_run() -> Vec<CaseResult> {
+    let real = Platform::real();
+    let nya = real.environment.variable("NYA_BIN").map(PathBuf::from);
+    let directory = Path::new(env!("CARGO_TARGET_TMPDIR")).join("golden-every");
+    let cases = document_cases();
+    let names: Vec<(String, String)> = cases.iter().map(|case| (case.id.clone(), case.hash.clone())).collect();
+    let run = move |case: Case| case_run_in(&case, nya.as_deref(), &directory);
+    let ended = map(&ThreadExecutor::new(real.environment.thread_count()), cases, Arc::new(run));
+    let mut results = Vec::new();
+    for ((id, hash), ended) in names.into_iter().zip(ended) {
+        let failures = ended.unwrap_or_else(|panic| vec![format!("golden: FAIL {id} panicked: {}", panic.message)]);
+        results.push(CaseResult { id, hash, failures });
+    }
+    results
+}
+
+/// The hash of each case a `passing.txt` lists, by id.
+fn passing_parse(text: &str) -> BTreeMap<&str, &str> {
+    let lines = text.lines().filter(|line| !line.is_empty() && !line.starts_with('#'));
+    lines.map(|line| line.split_once(' ').unwrap_or((line, ""))).collect()
+}
+
+/// The results against the cases that passed once; `first_passes` are the lines that name those not listed.
+#[derive(Default, PartialEq, Eq, Debug)]
+struct PassesJudged {
+    first_passes: Vec<String>,
+    failures: Vec<String>,
+}
+
+/// A listed case fails where its run does, where its text is another than the one that passed, and where the document
+/// holds it no longer.
+fn passes_judge(mut passing: BTreeMap<&str, &str>, results: &[CaseResult]) -> PassesJudged {
+    let mut judged = PassesJudged::default();
+    for CaseResult { id, hash, failures } in results {
+        let Some(passed_hash) = passing.remove(id.as_str()) else {
+            if failures.is_empty() {
+                judged.first_passes.push(format!("{CASE_PASSES}{id} {hash}\n"));
+            }
+            continue;
+        };
+        judged.failures.extend_from_slice(failures);
+        if passed_hash != hash {
+            let change = "a case that passed changes only with a dated decision, which writes its new hash";
+            judged.failures.push(format!("golden: FAIL {id} hash expected {passed_hash} got {hash}, {change}"));
+        }
+    }
+    judged.failures.extend(passing.keys().map(|id| format!("golden: FAIL {id} is no case of {DOCUMENT_PATH}")));
+    judged
+}
+
+#[test]
+fn golden_document_cases_that_passed_once_still_pass() {
+    let results = cases_run();
+    let judged = passes_judge(passing_parse(&manifest_text(PASSING_PATH)), &results);
+    let console = RealConsole::new();
+    console.output_write(judged.first_passes.concat().as_bytes());
+    console.output_write(format!("{CASES_RAN}{} cases\n", results.len()).as_bytes());
+    assert!(judged.failures.is_empty(), "cases of {PASSING_PATH} fail:\n{}", judged.failures.join("\n"));
+}
+
+#[test]
+fn passes_judge_fails_a_listed_case_that_broke_changed_or_went() {
+    let result = |id: &str, failure: &str| CaseResult {
+        id: id.to_owned(),
+        hash: "aa".to_owned(),
+        failures: if failure.is_empty() { Vec::new() } else { vec![failure.to_owned()] },
+    };
+    let results = [result("holds", ""), result("broke", "it broke"), result("new", ""), result("open", "it is open")];
+    let judged = passes_judge(passing_parse("# Cases.\n\nholds aa\nbroke aa\n"), &results);
+    assert_eq!(judged.first_passes, ["ci: golden passes new aa\n"]);
+    assert_eq!(judged.failures, ["it broke"]);
+    let judged = passes_judge(passing_parse("holds bb\ngone aa\n"), &results[..1]);
+    assert_eq!(judged.failures.len(), 2, "{judged:?}");
+    assert!(judged.failures[0].starts_with("golden: FAIL holds hash expected bb got aa"), "{judged:?}");
+    assert!(judged.failures[1].starts_with("golden: FAIL gone is no case"), "{judged:?}");
+}
+
+#[test]
+fn case_hash_changes_with_what_a_run_reads_alone() {
+    let hash = |text: &str| document_parse(text).expect("the sample parses").remove(1).hash;
+    let tagged_anew = SAMPLE.replace("requires: R-010 | phase: P0", "requires: R-010, R-001 | phase: P9");
+    assert_ne!(tagged_anew, SAMPLE);
+    assert_eq!(hash(&tagged_anew), hash(SAMPLE));
+    for (text, other) in [("kind: command", "kind: build"), ("exit: 1", "exit: 2"), (".{ 1 }", ".{ 2 }")] {
+        assert_ne!(hash(&SAMPLE.replace(text, other)), hash(SAMPLE), "{text}");
+    }
+}
+
+#[test]
+fn compare_fails_what_a_later_phase_brings_though_every_field_agrees() {
+    let mut case = document_parse(SAMPLE).expect("the sample parses").remove(1);
+    case.expected.diagnostics = None;
+    let refused = "nya crash: not supported yet: P10";
+    let line = DiagnosticLine { message: Some(refused.to_owned()), ..DiagnosticLine::default() };
+    let on_stderr = Observed { exit: Some(1), stderr: format!("{refused}\n"), ..Observed::default() };
+    let in_diagnostic = Observed { exit: Some(1), diagnostics: vec![line], ..Observed::default() };
+    for observed in [on_stderr, in_diagnostic] {
+        let expected = format!("golden: FAIL version_runs phase expected an answer got {refused:?}");
+        assert_eq!(compare(&case, &observed), [expected]);
+    }
 }
 
 #[test]
