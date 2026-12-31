@@ -7,10 +7,11 @@ designer_days: 0
 ## Now
 
 Phase P0, timebox 28 days. Weeks 1 to 4 of the first four weeks are on `master`, and parts of P1a, P1b, P2, P3, P5, P6,
-P8 and P10 landed ahead of their phases. Every branch that was parked has landed, the resolver last, and `master` is the
-only branch, here and on `origin`. No agent works on the compiler. On 2026-12-26 the whole compiler, every spec, the
-book, the tests and the tooling were read and tried in 19 areas; this file is what came of it, and the raw reports with
-their programs are in `.git/findings-2026-12-26/`, one file an area, on this machine alone.
+P8 and P10 landed ahead of their phases. Every branch that was parked has landed, the short forms of `case` and `if`,
+padded names and scope parameters last, on 2026-12-30 and 2026-12-31. Five branches are open, see Open branches. On
+2026-12-26 the whole compiler, every spec, the book, the tests and the tooling were read and tried in 19 areas; this
+file is what came of it, and the raw reports with their programs are in `.git/findings-2026-12-26/`, one file an area,
+on this machine alone.
 
 The designer's orders in force, in their own words, and the order of work they give:
 
@@ -136,7 +137,15 @@ marked for a later phase, and beside it one small file for each thing that canno
 
 ### Open branches
 
-`master` is the only branch, here and on `origin`. Unfinished compiler work is kept under `refs/parked/1225/`, on this
+Each in a worktree under `.claude/worktrees/`, on this machine alone until it lands; an entry goes when its branch does:
+
+- `test/exposition`: the test that reads `tests/syntax/exposition.nl` and the files beside it.
+- `fix/circle-edits`: what `nya lsp` shows after an edit that makes a circle, and what scope parameters left under Bugs.
+- `fix/option-order`: `Option` declares `none` first, R-034, and the red tests of P1a and P1b.
+- `fix/argument-judging`: step 2 of Order of work, one design for how an argument is judged.
+- `fix/gate-truth`: step 3, a gate that says what is true, the tests of `tests/cli` in the fast gate first.
+
+On `origin` `master` is the only branch. Unfinished compiler work is kept under `refs/parked/1225/`, on this
 machine alone, each with its name, and `.git/branch-backup-2026-12-25/` holds a bundle. `git log master..<ref>` says
 what one holds.
 
@@ -1867,7 +1876,5 @@ For the designer. Each has a recommendation, and work that does not depend on on
 
 ## Last stop
 
-2026-12-30, at work. `cargo xtask ci full` ran on `892e8f5c0`, 63 minutes beside other work: one failure, a stale test
-of `tests/cli`, repaired since. Its wall-time clauses did not run. Step 1 of Order of work has landed but for the order
-of `Option` and the red tests; the short `if` stands on `feat/short-case-if`, in a worktree under `.claude/worktrees/`.
-An entry under Bugs goes when its branch lands.
+2026-12-31, at work. `cargo xtask ci full` passed on `1e31186cc`, 60 minutes beside other work, without its wall-time
+clauses, `nya-sim` and the mutants. `cargo xtask ci fast` passed on `0161fe315`.
