@@ -12361,9 +12361,9 @@ Requirement ids point to where the rule lives now.
   waits. The helper of `r111_string_switch_is_one_lookup_built_at_compile_time` finds the functions named `rank` by
   `rank(`: it looked for symbols that end in `rank`, while those of R-025 end in the result's type, so it found none.
   Rejected: the tests deleted, which hold how a later phase is reported.
-- 2026-12-31, `component.type_checker` raised from 26,700 to 27,400 lines and `component.linking` lowered from 7,701 to
-  7,001, the total unchanged, decided by the agent as COMPILER_SPEC, Line budgets, allows. Character literals, the
-  `switch` over a string and `@niche` bring the checker to 27,315 lines. Rejected: a raise of the total.
+- 2026-12-31, `component.type_checker` raised from 26,700 to 27,600 lines and `component.linking` lowered from 7,701 to
+  6,801, the total unchanged, decided by the agent as COMPILER_SPEC, Line budgets, allows. Character literals, the
+  `switch` over a string and `@niche` bring the checker to 27,474 lines. Rejected: a raise of the total.
 - 2026-12-31, `stage.check` `instructions` raised from 6,356,040 to 6,905,639 and `stage.query` `instructions_per_byte`
   from 653 to 735, decided by the agent, under R-378. Both inputs read all of `language/core`, which grew by 190 lines.
   Every check reads the signature of each language item, R-401, and `char` and `string_switch` are two more beside
@@ -12374,7 +12374,7 @@ Requirement ids point to where the rule lives now.
 - 2026-12-31, `scaling.salsa` raised, `captures` from 24,425 to 24,440, `errors` from 16,455 to 16,460, `functions` from
   46,640 to 46,650, `held_generics` from 22,405 to 22,425, `nested_counts` from 80,740 to 80,755, `references` from
   41,470 to 41,510, `renames` from 41,460 to 41,500, `shaders` from 19,560 to 19,680, decided by the agent, under R-378.
-  No item of these axes makes a call more: the rows of all other owners stand, and the difference is under 0.2 calls for
-  each item. What rose was not traced; most likely it is the query engine's tables, which hold the prelude's new
-  declarations beside the items and so grow at other counts of them. Rejected: rows that are red with every declaration
-  `language/core` gains.
+  No item of these axes makes a call more: the rows of all other owners stand or fall, and the difference is under 0.2
+  calls for each item. What rose was not traced; most likely it is the query engine's tables, which hold the prelude's
+  new declarations beside the items and so grow at other counts of them. Rejected: rows that are red with every
+  declaration `language/core` gains.
