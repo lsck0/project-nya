@@ -12025,3 +12025,14 @@ Requirement ids point to where the rule lives now.
   7,671, the total unchanged, decided by the agent as COMPILER_SPEC, Line budgets, allows: the type checker measures
   26,725, with the scope path of a file made in one allocation and the chains folded ahead of the checker. Rejected: a
   raise of the total.
+- 2026-12-31, one design for how an argument is judged, decided by the agent, under the principles of R-186, R-278, R-279
+  and R-282: an argument is typed, open or postponed, an open one answers whether it takes a type and what its default
+  is, and a candidate is judged in one order, COMPILER_SPEC, Overload and return-type resolution. It replaces a rule for
+  each form of argument, a third of whose fixes repaired another fix. An argument whose parameter writes a bound `T`
+  widens into the bound type, as R-279 says, so `an_argument_never_widens_into_a_type_another_one_binds` of
+  `tests/frontend/check/calls.rs`, which refused it for `fn(left: $T, right: T)`, now holds for two `$T` alone, which
+  R-120 keeps an error. An index whose place takes either view reads, by R-278's "anything else reads", where R-282 asks
+  for an error of any other pair. Rejected: types with holes that one candidate's binding fills in another's, since
+  each would then be unified with every parameter of every candidate above it, where a question by a whole type is
+  answered once; and dropping the writing view before the place is known, which refused every function that writes
+  through `values[..]`.

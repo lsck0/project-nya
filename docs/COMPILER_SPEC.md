@@ -1586,6 +1586,35 @@ Ada's does, R-282, and never backtracks.
   `types.subtype`, so `Slice(*$T)` binds a `Slice(*mut u32)` with `T` as `u32`, then through a union's implicit payload,
   outer first, and never through `types.converts`, which is checked once `$T` is bound, R-120. Set intersection on
   sorted arrays is linear.
+- How an argument is judged is one design, and no form of argument has a rule of its own. An argument is one of three:
+  - Typed: it has one type, or the several that a use gives, a reading and writing pair among them, R-278. The types of
+    all arguments of a use lie in one flat list, a range for each argument, with no limit on their count.
+  - Open: its own literals leave its type to its place: a number, a string, `true`, `.none`, `.{ ... }`, a shift of a
+    number, R-116, a tuple with such a part, an `if`, a `switch`, a `loop` or a labelled block all of whose values are
+    such, R-061, and a call whose result names a compile time parameter that only such an argument or nothing binds,
+    `id(3)` and `none()`. Its typed parts are checked once, before the choice, and only what is open waits.
+  - Postponed: a function's name or a literal without parameter types, R-313, which takes no part.
+- An open argument answers two questions, and nothing else is asked of it: whether it takes a type, and how, exactly or
+  by a conversion; and its default type, R-261. A literal answers by its number, a tuple by each part, a join by each
+  value, a call by its own candidates under that type as what its place wants. An answer of a call is kept by its use
+  and the type asked, so a nest of calls is asked once for each type and never once for each path to it.
+- A candidate is judged in this order, R-084, and drops out at the first that fails: the count of its parameters; the
+  typed arguments, left to right, each binding the `$T` it meets first; what the place wants, for what the result
+  names; the open arguments, left to right, each a `$T` still free by its default; the postponed ones; that nothing is
+  left unbound, else it is a misfit as any other, never a stop; that each open argument takes its parameter's type; the
+  clauses. A parameter that writes `$T` again binds by equality alone, so `fn(a: $T, b: $T)` never widens. One that
+  writes the bound `T` is judged as the type it is bound to, by the conversions of the second tier too, R-279.
+- An index over a range gives a reading and a writing view, and both stay as types of the argument where the receiver
+  can be written. Pass two takes the writing one only where the place takes no other: "anything else reads". That is a
+  default of the reading view, taken over the whole expression after the places have dropped what they do not take and
+  before a literal takes its default. Where the receiver cannot be written the fit is the one that is unwritable, and
+  the error names the receiver, "`values` must be `let mut`".
+- An operator that no declaration writes is a candidate as one that a program declares: the operators that a distinct
+  type inherits, R-033, with that type in the place of its base, and the language's own over vectors and matrices,
+  R-045, each over the types its operands may have. So a use whose operands wait is decided in one place.
+- What a choice costs: each candidate reads each argument's types once, so a use costs the candidates times the types
+  its arguments may have, and an open call costs that once for each type it is asked for. All lists are on loan from the
+  worker's pools, R-378, so a use calls the allocator only where a body holds more at once than any before it.
 - A node's fit is tried in tiers, each only when the one before left no candidate: exactly, an argument read through one
   pointer and a receiver passed by its address included, R-283, R-185; an operator's operands joined; the conversions.
   Each node that nothing fits is an error of its own, in evaluation order, and a use over an operand already in error
