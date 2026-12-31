@@ -85,7 +85,7 @@ place and its test. Steps 1 to 4 are small changes and make the refactor safe; s
    the messages: names of types, candidates and foreign spellings, no harmful edit, all cases of a `switch`, and a
    golden for each code.
 9. **P2**: parameter defaults, R-063; unused imports, R-124; `@implicit`, R-279; the small prelude, prefix `-`, `~`, `/`
-   and `%` with their named functions. Then P3: `+%`, `release` whole, `char`, the walk of a `String`, `tail`, the
+   and `%` with their named functions. Then P3: `+%`, `release` whole, `tail`, the
    interpreter over all of it.
 10. **P4**: the spike of ORC with `std/hot` first, then the caches, hot reload, and the server under its limits, see The
     language server.
@@ -141,7 +141,7 @@ A branch whose content landed, was replaced or waits for a later phase is a ref 
 local. `git for-each-ref refs/parked` lists them, and `.git/findings-2026-12-25/branches.md` holds the verdict on each.
 What is worth taking:
 
-- First after the refactor: `wip/prelude-char` 810f15f00, `char`, R-108; then `wip/prelude-scalars`, its commit
+- First after the refactor: `wip/prelude-scalars`, its commit
   b131aafaf; then the four commits of `wip/prelude-format`, once files of `std/` load by need, R-258.
 - `wip/editors` 898c198ea, Emacs and VSCodium, after the refactor: a first review, `properties grammar`, determinism,
   checklist, clippy. R-441, new on that branch, may be taken twice, and its VSCodium test adds about two minutes to a
@@ -249,9 +249,19 @@ Found by writing `tests/syntax/exposition.nl`, LANGUAGE-1, section 7:
 
 - [ ] A range `a .. b` or `a ..= b` in a file that imports `std`, `std/sql`, `std/iter`, `std/gpu` or `std/text` is
   refused with "not supported yet: P5" at `lib/std/index/index.nl:14:20`, and works without the import.
-- [ ] The checker refuses the `\` that joins two lines of a string, R-106, as an unknown escape; overloads of `T.(_)`,
-  `(_ in _)`, `+%` and prefix `~`; a scope's own precedence groups, R-269; and `@niche` as an unknown mark. Each is
-  built or told as a form of its phase.
+- [ ] The checker refuses overloads of `T.(_)`, `(_ in _)`, `+%` and prefix `~`; and a scope's own precedence groups,
+  R-269. Each is built or told as a form of its phase.
+- [ ] Characters and strings, what waits for library code, since the work was on the compiler alone:
+  - `Order`, `char.compare`, `String.compare` and `meta.same`, R-110:
+    `r110_strings_compare_by_bytes_pointers_by_pointee_and_nan_unequal` and
+    `r110_equality_over_strings_pointers_and_floats_and_none_over_slices`.
+  - `String.view`, `String.copy` and the functions of `std/text`, R-107: `r107_text_views_at_run_time`.
+  - `text.join` and the arena it writes into, R-112:
+    `r112_strings_have_no_concatenation_operator_and_join_into_an_arena`.
+- [ ] A `char` or another type with a `@niche` that a C function gives, or a load through a pointer from C, is not checked
+  against its niche, R-329, R-330.
+- [ ] A string inside another pattern, `.name("a")`, and a constant of a string that the interpreter gives its value are
+  no `case` yet, R-212, P6; a `switch` over a string takes both kinds of literal constants.
 - [ ] `nya format` leaves a `T.{ ... }` where `T` is expected anyway, `return Size.{ ... }` in a function that gives a
   `Size`, where R-102 has it write `.{ ... }`: fields and arguments need their types, which the formatter does not have,
   R-004. `r102_format_writes_the_placed_literal_and_the_short_field_form` holds it, P3.
@@ -1852,7 +1862,6 @@ of each form:
 
 Open, whether the file, `std` or the compiler is to change:
 
-- `serde/json.nl:481`: a `String` is sliced by a range, and `String` has no `(_[_])`.
 - `sim/disk.nl:404`: `!` on a result whose error is `s32`, where `Result.(_!)` requires a union.
 - `os/windows/random.nl:11`: the C library `bcrypt`, which is neither the platform's `c` nor one built here.
 
