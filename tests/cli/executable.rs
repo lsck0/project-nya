@@ -588,7 +588,7 @@ fn a_pipe_that_the_program_names_is_not_read() {
                   printf 'scope main;\\nconst file := scope \"std/file\";\\nconst K := file.embed(\"pipe.nl\");\\n\
                   const main := fn() {};\\n' > embeds.nl\n\
                   for name in main embeds; do timeout 20 \"$0\" check $name.nl; echo \"code $?\" >&2; done\n\
-                  echo 'scope main; const main := fn() {};' > pipe.nl & timeout 20 \"$0\" check pipe.nl; echo \"code $?\" >&2\n\
+                  timeout 20 sh -c 'echo \"scope main; const main := fn() {};\" > pipe.nl' & timeout 20 \"$0\" check pipe.nl; echo \"code $?\" >&2\n\
                   rm -f pipe.nl";
     let platform = Platform::real();
     let directory = Path::new(PROGRAM_DIRECTORY).join("pipe");
