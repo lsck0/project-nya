@@ -173,7 +173,7 @@ impl BodyChecker<'_> {
         root: FoldRef,
         written: OperatorWritten<'_>,
     ) -> Option<Operand> {
-        if !CORE_SYMBOLS.contains(&written.name) || is_shift(written.name) {
+        if !CORE_SYMBOLS.contains(&written.name) {
             return None;
         }
         let has_branches = operands.iter().any(|read| matches!(read.operand, Operand::Group { .. }));
@@ -360,7 +360,11 @@ impl BodyChecker<'_> {
                     let found = found.or_else(|| self.defaults_join(self.group_parts(group)));
                     found.map(|found| self.branches_type(found, values))
                 }
-                OpenGroup::Operator { .. } => self.defaults_join(self.group_parts(group)),
+                // A count takes the type of the number that it shifts, R-116.
+                OpenGroup::Operator { operator, .. } => {
+                    let told_by = if is_shift(self.view.token_text(operator)) { 1 } else { 2 };
+                    self.defaults_join(self.group_parts(group).take(told_by))
+                }
                 OpenGroup::Tuple { parts } => {
                     let defaults: Option<Vec<Type>> =
                         self.parts(parts).iter().map(|&part| self.open_default(part)).collect();
@@ -371,15 +375,32 @@ impl BodyChecker<'_> {
         }
     }
 
-    /// Whether an open value has a call or a typed value in it, and is no untyped literal through and through.
-    pub(super) fn holds_call(&self, part: OpenPart) -> bool {
-        self.holds(part, |held| matches!(held, Argument::Value(_) | Argument::Use(_) | Argument::Asked(_)))
+    /// The types that branches with a waiting call in them may have, as the call alone would have them: those that it
+    /// gives and that every other branch takes. None where no branch waits so, where a `.name` may make them a `?T`,
+    /// R-120, and for what is no branches.
+    pub(super) fn branches_types(&self, group: u32) -> Scratch<Type> {
+        let OpenGroup::Branches(OpenBranches { values, is_logic: false, .. }) = self.open_values.groups[group as usize]
+        else {
+            return Scratch::new();
+        };
+        let types_of = |part: OpenPart| {
+            if let Argument::Use(waiting) = part.argument {
+                return self.uses[waiting as usize].results();
+            }
+            if let Argument::Group(below) = part.argument { self.branches_types(below) } else { Scratch::new() }
+        };
+        let mut types = self.group_parts(group).map(types_of).find(|types| !types.is_empty()).unwrap_or_default();
+        if !types.is_empty() && self.bare_variant_find(values, &|_| true).is_some() {
+            types.clear();
+        }
+        types.retain(|&given| self.group_parts(group).all(|part| self.open_takes(part, given, true)));
+        types
     }
 
     /// Whether an open value, or one of the values in it, `is_sought`.
-    pub(super) fn holds(&self, part: OpenPart, is_sought: fn(Argument) -> bool) -> bool {
-        let Argument::Group(group) = part.argument else { return is_sought(part.argument) };
-        self.group_parts(group).any(|part| self.holds(part, is_sought))
+    pub(super) fn holds(&self, argument: Argument, is_sought: &dyn Fn(Argument) -> bool) -> bool {
+        let Argument::Group(group) = argument else { return is_sought(argument) };
+        self.group_parts(group).any(|part| self.holds(part.argument, is_sought))
     }
 
     /// The type of untyped values of which one is wanted: `f64` for whole numbers beside one that is not, else the first

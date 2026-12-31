@@ -590,8 +590,10 @@ impl BodyChecker<'_> {
         let part = |position: usize| OpenPart { node: checked.nodes[position], argument: checked.arguments[position] };
         // What a call gives says a `$T` before a literal does, R-084.
         let positions = 0..function.parameters.len();
-        let calls = positions.clone().filter(|&position| self.holds_call(part(position)));
-        let ordered = calls.chain(positions.filter(|&position| !self.holds_call(part(position))));
+        let is_typed = |held| matches!(held, Argument::Value(_) | Argument::Use(_) | Argument::Asked(_));
+        let holds_call = |&position: &usize| self.holds(checked.arguments[position], &is_typed);
+        let calls = positions.clone().filter(holds_call);
+        let ordered = calls.chain(positions.filter(|position| !holds_call(position)));
         for position in ordered.clone() {
             let parameter = function.parameters[position];
             if !given[position].is_empty() && !given[position][0].is_never(self.db)

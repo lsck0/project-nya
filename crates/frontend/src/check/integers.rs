@@ -495,20 +495,10 @@ impl<'checker> BodyChecker<'checker> {
         if is_boolean(target) && self.view.kind(self.unwrapped(value)) == NodeKind::Boolean {
             return self.expression_check(value, Some(target));
         }
-        let checked = match self.waiting_check(value, None) {
-            // The one result of a value that waits that the target converts from is what it takes, R-282.
-            Operand::Use(waiting) => {
-                let source = self.conversion_source(waiting, target);
-                self.use_decide(waiting, source)
-            }
-            operand @ (Operand::Checked(_)
-            | Operand::Node(_)
-            | Operand::Literal(_)
-            | Operand::Negated { .. }
-            | Operand::Folded(_)
-            | Operand::Open(_)
-            | Operand::Group { .. }) => self.operand_place(operand, None),
-        };
+        // The one result of a value that waits that the target converts from is what it takes, R-282.
+        let operand = self.waiting_check(value, None);
+        let source = self.conversion_source(operand, target);
+        let checked = self.operand_place(operand, source);
         let source = self.type_of(checked);
         if target.is_error() || source.is_error() {
             return self.error_expression();
@@ -568,12 +558,17 @@ impl<'checker> BodyChecker<'checker> {
     }
 
     /// The one type that a value which waits may have and `target` converts from, `None` for none or several.
-    fn conversion_source(&self, waiting: u32, target: Type) -> Option<Type> {
+    fn conversion_source(&self, waiting: Operand, target: Type) -> Option<Type> {
         let converts = |&source: &Type| {
             operators_find(self.db, "", target, source).0.count > 0
                 || self.operand_reads(source).any(|read| operators_find(self.db, "", target, read).0.count > 0)
         };
-        let results = self.uses[waiting as usize].results();
+        let results = if let Operand::Use(waiting) = waiting {
+            self.uses[waiting as usize].results()
+        } else {
+            let Operand::Group { group, .. } = waiting else { return None };
+            self.branches_types(group)
+        };
         let mut taken = results.iter().copied().filter(converts);
         taken.next().filter(|_| taken.next().is_none())
     }
@@ -667,19 +662,12 @@ impl<'checker> BodyChecker<'checker> {
 
     /// A tree of a folded chain, the whole of it or what stands after its `=`, checked as `expression_check` does.
     pub(super) fn fold_check(&mut self, root: FoldRef, expected: Option<Type>) -> u32 {
-        match self.fold_waiting_check(root, expected) {
-            Operand::Checked(checked) => checked,
-            operand @ (Operand::Node(_)
-            | Operand::Literal(_)
-            | Operand::Negated { .. }
-            | Operand::Folded(_)
-            | Operand::Open(_)
-            | Operand::Group { .. }
-            | Operand::Use(_)) => {
-                let checked = self.operand_place(operand, expected);
-                self.value_place(checked, self.fold_span(root), expected)
-            }
+        let operand = self.fold_waiting_check(root, expected);
+        let checked = self.operand_place(operand, expected);
+        if matches!(operand, Operand::Checked(_)) {
+            return checked;
         }
+        self.value_place(checked, self.fold_span(root), expected)
     }
 
     /// `fold_check` of a tree whose root may wait for its place, R-282, and is then no value yet; every other operand
@@ -721,19 +709,12 @@ impl<'checker> BodyChecker<'checker> {
         } else {
             return Operand::Checked(self.expression_check(node, expected));
         };
-        match operand {
-            Operand::Use(waiting) => {
-                self.uses[waiting as usize].node = Some(inner);
-                return operand;
-            }
-            Operand::Open(_) | Operand::Group { .. } if expected.is_none() => return operand,
-            Operand::Open(_)
-            | Operand::Checked(_)
-            | Operand::Node(_)
-            | Operand::Literal(_)
-            | Operand::Negated { .. }
-            | Operand::Group { .. }
-            | Operand::Folded(_) => {}
+        if let Operand::Use(waiting) = operand {
+            self.uses[waiting as usize].node = Some(inner);
+            return operand;
+        }
+        if expected.is_none() && matches!(operand, Operand::Open(_) | Operand::Group { .. }) {
+            return operand;
         }
         let checked = match self.folded.root(inner).filter(|_| self.view.kind(inner) == NodeKind::Chain) {
             Some(root) => self.chain_operand_check(operand, root, expected),
@@ -983,7 +964,8 @@ impl<'checker> BodyChecker<'checker> {
 
     /// Whether an operand is untyped, R-261: a literal, such branches, or an operator over untyped operands alone.
     pub(super) fn is_untyped_operand(&self, operand: Operand) -> bool {
-        matches!(operand, Operand::Literal(_) | Operand::Negated { .. } | Operand::Folded(_) | Operand::Group { .. })
+        matches!(operand, Operand::Literal(_) | Operand::Negated { .. } | Operand::Folded(_))
+            || matches!(operand, Operand::Group { group, .. } if self.branches_types(group).is_empty())
     }
 
     /// The two types that `T == void` or `T != *u32` compares, each as `written_type_nodes` gives it, R-160; `None` for

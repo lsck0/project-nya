@@ -786,7 +786,8 @@ impl BodyChecker<'_> {
                 Argument::Value(value) => given.argument_add([self.type_of(value)]),
                 Argument::Place(receiver) => given.argument_add([self.receiver_type(receiver)]),
                 Argument::Untyped => given.argument_add(self.known_function_type(node)),
-                Argument::Open(_) | Argument::Asked(_) | Argument::Group(_) => given.argument_add([]),
+                Argument::Open(_) | Argument::Asked(_) => given.argument_add([]),
+                Argument::Group(group) => given.argument_add(self.branches_types(group).iter().copied()),
                 Argument::Use(index) => {
                     given.argument_add(self.uses[index as usize].results_of(with_unwritable).iter().copied());
                 }
@@ -1111,10 +1112,8 @@ impl BodyChecker<'_> {
 
     /// Whether the types that an argument may have convert as one does, `Use::is_of_one_type`.
     pub(super) fn is_of_one_type(&self, argument: Argument, types: &[Type]) -> bool {
-        if let Argument::Use(waiting) = argument {
-            return self.uses[waiting as usize].is_of_one_type(self.db, types);
-        }
-        types.len() == 1
+        let converts_as_one = |held: Argument| matches!(held, Argument::Use(waiting) if self.uses[waiting as usize].is_of_one_type(self.db, types));
+        types.len() == 1 || self.holds(argument, &converts_as_one)
     }
 
     /// The type of a use that gives several where nothing says one, R-261, R-278; `None` where the defaults leave
@@ -1135,15 +1134,8 @@ impl BodyChecker<'_> {
         let mut next = 0;
         while let Some(&index) = tree.get(next) {
             let arguments = &self.uses[index as usize].arguments;
-            tree.extend(arguments.iter().filter_map(|argument| match argument {
-                Argument::Use(below) => Some(*below),
-                Argument::Value(_)
-                | Argument::Place(_)
-                | Argument::Untyped
-                | Argument::Open(_)
-                | Argument::Asked(_)
-                | Argument::Group(_) => None,
-            }));
+            let used = |&argument: &Argument| if let Argument::Use(below) = argument { Some(below) } else { None };
+            tree.extend(arguments.iter().filter_map(used));
             next += 1;
         }
         tree.sort_unstable();
@@ -1286,7 +1278,12 @@ impl BodyChecker<'_> {
                     }
                 }
                 Argument::Asked(_) | Argument::Group(_) => {
-                    let value = self.open_value_build(OpenPart { node, argument }, Some(parameter));
+                    let wanted = if is_place { self.pointee_or_self(parameter) } else { parameter };
+                    let value = self.open_value_build(OpenPart { node, argument }, Some(wanted));
+                    if is_place {
+                        passed.push(self.use_place_value(value, node, parameter));
+                        continue;
+                    }
                     let declaration = candidate.declaration;
                     self.argument_coerce(Coerced { value, node, parameter, declaration, position });
                     value

@@ -79,23 +79,8 @@ pub(super) struct OperatorWritten<'name> {
 
 impl BodyChecker<'_> {
     /// `left symbol right` over operands already reached, which waits where they leave several operators.
-    pub(super) fn binary_symbol_operand(
-        &mut self,
-        mut read: [OperandRead; 2],
-        written: OperatorWritten<'_>,
-    ) -> Operand {
+    pub(super) fn binary_symbol_operand(&mut self, read: [OperandRead; 2], written: OperatorWritten<'_>) -> Operand {
         let OperatorWritten { name: symbol, operator } = written;
-        // Branches with a call in them have a type of their own where they do not take the one beside them.
-        for position in 0..2 {
-            if let Operand::Group { node, group } = read[position].operand
-                && let Operand::Checked(beside) = read[1 - position].operand
-                && let part = OpenPart::group(node, group)
-                && self.holds_call(part)
-                && self.open_passes(part, self.pointee_or_self(self.type_of(beside)), false).is_none()
-            {
-                read[position].operand = Operand::Checked(self.open_value(part, None));
-            }
-        }
         let [left, right] = read.map(|read| read.operand);
         if let (Operand::Checked(left), Operand::Checked(right)) = (left, right)
             && [left, right].into_iter().all(|value| self.type_of(value).is_never(self.db))
@@ -164,7 +149,7 @@ impl BodyChecker<'_> {
             return Some(Operand::Checked(self.error_expression()));
         }
         let given = self.arguments_given(&checked);
-        let waits = checked.arguments.iter().any(|argument| matches!(argument, Argument::Use(_)));
+        let waits = operands.iter().any(|read| self.is_waiting(read.operand));
         let is_fitting = || !self.fits_find(&checked, &given, None).is_empty();
         if !checked.candidates.is_empty() || waits && is_fitting() {
             return Some(self.use_check(checked, None));
@@ -177,6 +162,12 @@ impl BodyChecker<'_> {
         }
         self.operands_refused_report(&checked, &given);
         Some(Operand::Checked(self.error_expression()))
+    }
+
+    /// Whether an operand may have one of several types, a call or branches with one in them.
+    fn is_waiting(&self, operand: Operand) -> bool {
+        matches!(operand, Operand::Use(_))
+            || matches!(operand, Operand::Group { group, .. } if !self.branches_types(group).is_empty())
     }
 
     fn is_operand_in_error(&self, operand: Operand) -> bool {
@@ -298,10 +289,9 @@ impl BodyChecker<'_> {
             return self.operand_close(reached);
         }
         let part = OpenPart { node: node.into(), argument: self.argument_read(node.into()) };
-        // A pointer is read as an operand's own is, R-283, and a call that only its place tells has its default, R-278.
+        // A call that only its place tells has its default, R-278.
         if let Argument::Group(group) = part.argument
-            && !self.holds(part, |held| matches!(held, Argument::Asked(_)))
-            && !self.open_default(part).is_some_and(|default| default.is_pointer(self.db))
+            && !self.holds(part.argument, &|held| matches!(held, Argument::Asked(_)))
         {
             return Operand::Group { node: node.into(), group };
         }
@@ -316,7 +306,7 @@ impl BodyChecker<'_> {
         if operands.iter().any(|read| self.is_operand_in_error(read.operand)) {
             return false;
         }
-        if !is_core || operands.iter().any(|read| matches!(read.operand, Operand::Use(_))) {
+        if !is_core || operands.iter().any(|read| self.is_waiting(read.operand)) {
             return true;
         }
         if self.is_of_lanes(symbol, operands) {
@@ -324,18 +314,7 @@ impl BodyChecker<'_> {
         }
         let [mut scalars, mut distincts] = [[None; 2]; 2];
         for (position, read) in operands.iter().enumerate() {
-            let value = match read.operand {
-                Operand::Checked(value) => value,
-                Operand::Use(_)
-                | Operand::Node(_)
-                | Operand::Literal(_)
-                | Operand::Negated { .. }
-                | Operand::Folded(_)
-                | Operand::Group { .. }
-                | Operand::Open(_) => {
-                    continue;
-                }
-            };
+            let Operand::Checked(value) = read.operand else { continue };
             let written = self.type_of(value);
             if let Some(scalar) = self.scalar_read(written) {
                 scalars[position] = Some(scalar);
@@ -534,7 +513,11 @@ impl BodyChecker<'_> {
                 Argument::Use(waiting) | Argument::Asked(waiting) => {
                     types.extend_from_slice(&self.uses[waiting as usize].results());
                 }
-                Argument::Group(_) => types.extend(self.open_default(OpenPart { node, argument })),
+                Argument::Group(group) => {
+                    let several = self.branches_types(group);
+                    let default = || self.open_default(OpenPart { node, argument });
+                    types.extend(if several.is_empty() { default().into_iter().collect() } else { several }.iter());
+                }
             }
         }
         self.operators_over(name, &types, self.scope_at(operator).file)

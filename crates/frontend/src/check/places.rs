@@ -424,15 +424,10 @@ impl BodyChecker<'_> {
 
     /// The place that the pointer an index chose points to, or the use that is to choose it.
     fn index_result(&mut self, called: Operand) -> Indexed {
-        match called {
-            Operand::Use(waiting) => Indexed::Waiting(waiting),
-            called @ (Operand::Checked(_)
-            | Operand::Node(_)
-            | Operand::Literal(_)
-            | Operand::Negated { .. }
-            | Operand::Folded(_)
-            | Operand::Open(_)
-            | Operand::Group { .. }) => Indexed::Place(self.index_called(called)),
+        if let Operand::Use(waiting) = called {
+            Indexed::Waiting(waiting)
+        } else {
+            Indexed::Place(self.index_called(called))
         }
     }
 
