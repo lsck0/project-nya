@@ -649,8 +649,13 @@ parentheses, a 50 MB string and 5,000 imports in a row. The whole table with pla
   takes half more than its budget of 1 GB, as its registers double (QUERIES-6). An edit copies the precedence of every
   file, `database.rs:3629` (QUERIES-8).
 - [ ] `build release` misses its ceiling at 32 threads: the module of `main` takes a copy of every small function it
-  calls, one job of 0.9 s in a build of 1.06 s. Count copies toward the split of a module or bound them,
-  `codegen_llvm/sharing.rs:86` (PERFORMANCE-5).
+  calls, one job of 0.9 s in a build of 1.06 s (PERFORMANCE-5). R-069 says which functions a module copies, so a bound
+  is a change of COMPILER_SPEC there, on a branch of its own: a part copies at most 256 functions of other modules in
+  the order it reaches them and calls the rest, `part_reach` in `codegen_llvm/sharing.rs`, and `debug` and `dev`, which
+  copy `std` alone, have no bound. Tried on 72,520 lines at 16 threads: the longest job falls from 765 ms to under 111,
+  the build from 988 to 750 ms, and the program runs 1.8% fewer instructions. The patch is
+  `.git/findings-2026-12-31/performance/copies-bounded-per-part.patch`. That `main` calls everything, which is harsher
+  than a real program.
 - [ ] Two local steps that end most allocator calls now, wave 1: `function_substitute` gives back a borrow where there
   are no arguments, `check/generics.rs:116`; symbols written into one buffer, `check/input.rs:185` (PERFORMANCE-1).
 - [ ] A build of 3,000 files with 63,000 small functions, 135,000 lines, takes 1.07 GB, six times the memory a line of
