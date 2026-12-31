@@ -1510,20 +1510,19 @@ long run the removed nightly mode held. `cargo xtask ci fast` ignores the line.
 A test target's tier is read, never judged: the `[[test]]` targets of the root `Cargo.toml` that `[package.metadata.ci]
 full` names are the full tier, which only `cargo xtask ci full` runs, in release: the simulation tier,
 `tests/simulation/` and `tests/determinism.rs`, the fuzz tier, `tests/fuzz/`, and the targets holding a test that spawns
-`NYA_BIN` or `nya-sim`, `tests/golden.rs` among them, whose run cases spawn `NYA_BIN`. A target that
-`[package.metadata.ci] both` names spawns `NYA_BIN` too and is quick enough for every landing: `tests/cli/`, which both
-modes run on the development build, with the `nya` built for it, and `cargo xtask ci full` in release beside that. Every
-other target and every crate's unit tests are the fast tier, unit, property and golden tests, which both modes run on
-the development build. The tier check, part of `cargo xtask trace`, fails a name in those lists that is no target or
-stands in both, and a file under `tests/` naming `NYA_BIN` or `nya-sim` whose target never runs in release; a new target
-is fast unless its change adds it to a list. `[package.metadata.ci] alone` names the targets whose listed tests run one
-at a time, never together. A listed test that exists only under `--cfg shuttle` is named in `[package.metadata.ci]
-shuttle`: both tiers leave it out, and `cargo xtask ci full` builds its target in release with `RUSTFLAGS="--cfg
-shuttle"` into `target/shuttle/` and runs it there. `cargo xtask ci` passes its mode to every test as `NYA_CI`, `fast`
-or `full`, a test run without it, as the weeks' commands run, reading `fast`: a seeded test runs its fixed seed budget
-and a fuzz test its fixed input budget in either mode, in a gate's run a hundred times the seeds and ten times the
-inputs, and a wall-time clause runs only under `full` with `NYA_REFERENCE=1`, printing `ci: skip <test> wall time`
-otherwise, which `cargo xtask ci` relays.
+`NYA_BIN` or `nya-sim`. A target that `[package.metadata.ci] both` names spawns `NYA_BIN` too and is quick enough for
+every landing: `tests/cli/`, and `tests/golden.rs`, whose run cases spawn it, which both modes run on the development
+build, with the `nya` built for it, and `cargo xtask ci full` in release beside that. Every other target and every
+crate's unit tests are the fast tier, unit, property and golden tests, which both modes run on the development build.
+The tier check, part of `cargo xtask trace`, fails a name in those lists that is no target or stands in both, and a file
+under `tests/` naming `NYA_BIN` or `nya-sim` whose target never runs in release; a new target is fast unless its change
+adds it to a list. `[package.metadata.ci] alone` names the targets whose listed tests run one at a time, never together.
+A listed test that exists only under `--cfg shuttle` is named in `[package.metadata.ci] shuttle`: both tiers leave it
+out, and `cargo xtask ci full` builds its target in release with `RUSTFLAGS="--cfg shuttle"` into `target/shuttle/` and
+runs it there. `cargo xtask ci` passes its mode to every test as `NYA_CI`, `fast` or `full`, a test run without it, as
+the weeks' commands run, reading `fast`: a seeded test runs its fixed seed budget and a fuzz test its fixed input budget
+in either mode, in a gate's run a hundred times the seeds and ten times the inputs, and a wall-time clause runs only
+under `full` with `NYA_REFERENCE=1`, printing `ci: skip <test> wall time` otherwise, which `cargo xtask ci` relays.
 
 Red on the parent, `cargo xtask parent`, runs in a worktree at `target/parent`, built with the trunk's
 `CARGO_TARGET_DIR` so dependencies are not rebuilt. The change is everything `origin/master` does not hold, committed or
@@ -1776,6 +1775,13 @@ test affected`, `nya watch test` and `testing.main`'s `input` across runs, R-009
 and `wasm64-web`, R-287's target tests, R-207; a broken pipe's exit 141, a failed write's exit 74 and `terminal.color`
 under `NO_COLOR`, `FORCE_COLOR` and a terminal, R-317's tests over the simulated `FileSystem` with faults; and the
 language server's mark on every `@allocates` use, the LSP suite, R-193.
+
+A case that passes is held whatever its phase. `tests/golden/passing.txt` lists the ids of those that pass, and
+`golden_document_cases_that_passed_once_still_pass` runs every case of the document on all threads, fails where a
+listed one fails or is no case, and prints `ci: golden passes <case>` for one that passes and is not listed. `cargo
+xtask ci` adds those to the list as its last change, under `full` where both builds pass them, and says `ci: passed <n>
+golden cases more`; the list is committed with the change that made them pass. `cargo xtask hash --check` fails a
+change that takes a case off the list without a dated Decisions entry naming it.
 
 Five rules keep agent-written code honest, `AGENTS.md` pointing to them, each checked by `cargo xtask ci`:
 
@@ -11804,3 +11810,10 @@ Requirement ids point to where the rule lives now.
   row, so that a conflict of two branches shows it beside its test, and in no file of its own, which a renamed test
   would leave behind. Rejected: a mark written by hand, which says what somebody believes; and a mark for a test whose
   wall-time clause did not run, which has not passed whole.
+- 2026-12-31, the golden cases that pass are held whatever their phase, decided by the agent, under the principle of the
+  golden document that every use case is one that runs: `tests/golden/passing.txt` lists them, 826 of 3,207 cases, each
+  run of the gate adds what passes for the first time, and one that fails again is a failure. Two cases of P0 ran before
+  and the others guarded nothing. The target `golden` runs in both modes, since all cases take 28 to 45 s on the
+  threads of the reference machine, 28 s of them the one case that uses up its budget of steps. Rejected: the phase of
+  each such case moved to P0, which would say that P0 delivers it; and cases that report a later phase or fail kept as a
+  list of their own, since a list of what is wrong has to be mended with every change.

@@ -80,9 +80,9 @@ path = "tests/backend/main.rs"
 # `NYA_BIN` but those under `both`; every other target is fast, PROJECT_SPEC, Development.
 
 [package.metadata.ci]
-full = ["determinism", "editors", "fuzz", "golden", "lsp", "shaders", "shipped", "simulation"]
+full = ["determinism", "editors", "fuzz", "lsp", "shaders", "shipped", "simulation"]
 # The targets that both modes run on the development build, and `cargo xtask ci full` in release beside that.
-both = ["cli"]
+both = ["cli", "golden"]
 # The listed tests that exist only under `--cfg shuttle`, which `cargo xtask ci full`'s shuttle step alone builds and
 # runs.
 shuttle = ["tests/harness/jobs.rs::r015_shuttle_explores_the_pool_and_replays_a_failing_schedule_from_its_seed"]

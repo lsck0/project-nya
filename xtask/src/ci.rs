@@ -17,7 +17,8 @@
 //!    bench`, `mutants_check`.
 //! 6. Judge the change by the listed tests that failed: `failing_tests_judge` with `cargo xtask trace` and `cargo xtask
 //!    parent`, then `loosened_rules_check` once more.
-//! 7. Keep what the run saw of the listed tests: `passes_mark`, `open_tests_list`.
+//! 7. Keep what the run saw of the listed tests and the golden cases: `passes_mark`, `golden_passes_mark`,
+//!    `open_tests_list`.
 //! 8. Say how the phase stands and what the run took: `timebox_check`, `part_times_print`, `tests_left_out_print`.
 //!
 //! A step the Plan brings later prints `ci: skip <step>`; one that cannot run fails.
@@ -34,7 +35,10 @@ use crate::change::{
 };
 use crate::commands::command_usage;
 use crate::failed_tests::{FailedTest, failed_tests_read, output_keep, reason_lines};
-use crate::passes::{OpenTest, open_tests_line, open_tests_write, requirements_mark};
+use crate::passes::{
+    GOLDEN_PASSING_PATH, OpenTest, golden_mark, golden_passes_read, open_tests_line, open_tests_write,
+    requirements_mark,
+};
 use crate::queue::{POLL, Queue, Ticket};
 use crate::trace::{
     Mode, TestFunction, TestTarget, line_print, listed_function, manifest_names, table_row_cells, target_is_full,
@@ -141,6 +145,7 @@ const TARGET_RUNNER: &str = concat!(
 pub const TARGET_LINE: &str = "ci: ran ";
 /// The package of the `[[test]]` targets.
 const TESTS_PACKAGE: &str = "nya-tests";
+const GOLDEN_TARGET: &str = "golden";
 /// How many of a command's last lines a failure shows, and how many characters of each.
 const STDERR_LINES_MAX: usize = 12;
 const STDERR_LINE_LENGTH_MAX: usize = 300;
@@ -321,7 +326,8 @@ fn checkout_root() -> Result<PathBuf, Failures> {
 
 // ----------------------------------------------------------------------------------------------------------------- run
 
-/// `passing` holds the listed tests that passed in one build at least, by id. `clauses_skipped` and `scaling_said` hold
+/// `passing` holds the listed tests that passed in one build at least, by id, and `golden_passing` the unlisted cases of
+/// the golden document that passed in every build that ran them. `clauses_skipped` and `scaling_said` hold
 /// the `ci: skip <test> wall time` and `ci: scaling` lines printed, each once.
 struct Ci {
     root: PathBuf,
@@ -336,6 +342,7 @@ struct Ci {
     /// The listed tests that ran and failed, by id.
     failing: Vec<String>,
     passing: BTreeSet<String>,
+    golden_passing: Option<BTreeSet<String>>,
     open: Vec<OpenTest>,
     /// The slow tests that run beside the steps after they began, until `tests_beside_await`.
     beside: Vec<BesideRun>,
@@ -495,6 +502,7 @@ impl Ci {
             failures: 0,
             failing: Vec::new(),
             passing: BTreeSet::new(),
+            golden_passing: None,
             open: Vec::new(),
             beside: Vec::new(),
             clauses_skipped: BTreeSet::new(),
@@ -585,6 +593,7 @@ impl Ci {
         self.part_end("parent");
 
         self.passes_mark(&inputs)?;
+        self.golden_passes_mark()?;
         self.open_tests_list();
         let today = self.program_run("date", &["+%Y-%m-%d"]).stdout;
         self.timebox_check(&phase.name, &phase.header, today.trim());
@@ -868,6 +877,9 @@ impl Ci {
         let outcome = self.cargo_outcome(&unlisted_arguments(run));
         self.skipped_wall_time_print(&outcome.stdout);
         self.scaling_lines_print(&outcome.stdout);
+        if run.targets.iter().any(|target| target.name == GOLDEN_TARGET) {
+            self.golden_passes_keep(golden_passes_read(&outcome.stdout));
+        }
         let started = targets_started(&outcome.stdout);
         let failed = if outcome.succeeded() { Vec::new() } else { failed_tests_read(&outcome.stdout) };
         for test in &failed {
@@ -884,6 +896,13 @@ impl Ci {
             self.fail_with_stderr(run.step, "workspace", format!("{command} failed to build or run"), &outcome.stderr);
         }
         self.failures_add(failures);
+    }
+
+    fn golden_passes_keep(&mut self, passes: BTreeSet<String>) {
+        self.golden_passing = Some(match self.golden_passing.take() {
+            None => passes,
+            Some(before) => &before & &passes,
+        });
     }
 
     /// The verdict of each listed test of a target, in order; one that does not build fails its own tests only. Those
@@ -1275,6 +1294,18 @@ impl Ci {
         for test in first_passes {
             self.print(&format!("ci: passed {test}, marked in {REQUIREMENTS_PATH}"));
         }
+        Ok(())
+    }
+
+    fn golden_passes_mark(&mut self) -> Result<(), Failures> {
+        let passing = self.golden_passing.take().unwrap_or_default();
+        if passing.is_empty() {
+            return Ok(());
+        }
+        let listed = golden_mark(&self.file_read(GOLDEN_PASSING_PATH)?, &passing);
+        fs::write(self.root.join(GOLDEN_PASSING_PATH), listed)
+            .map_err(|error| Failures::one("passed", GOLDEN_PASSING_PATH, error))?;
+        self.print(&format!("ci: passed {} golden cases more, listed in {GOLDEN_PASSING_PATH}", passing.len()));
         Ok(())
     }
 
@@ -2199,6 +2230,28 @@ mod tests {
         let failed: Vec<&String> = ci.printed.iter().filter(|line| line.starts_with("ci: FAIL")).collect();
         assert_eq!(failed, [&format!("ci: FAIL test tests/t.rs::later {once}")]);
         assert_eq!(ci.file_read(REQUIREMENTS_PATH).ok(), Some(requirements(", passed = true")));
+    }
+
+    /// `full` runs the document on two builds: a case counts as passing where both say so.
+    #[test]
+    fn golden_cases_that_pass_on_every_build_are_listed() {
+        let body = "case \"$*\" in\n*--release*) ;;\n*) echo 'ci: golden passes s02_debug' ;;\nesac\n\
+            echo 'ci: ran nya-tests golden-0'\necho 'ci: golden passes s03_both'\necho 'test result: ok. 1 passed'";
+        for (modes, listed) in
+            [(&[false][..], "s01_old\ns02_debug\ns03_both\n"), (&[false, true], "s01_old\ns03_both\n")]
+        {
+            let (_scratch, mut ci) = stand_in("ci-golden", Mode::Full, body, "");
+            write(&ci.root, GOLDEN_PASSING_PATH, "# Cases.\ns01_old\n");
+            let golden = TestTarget { name: GOLDEN_TARGET.to_owned(), path: String::new(), tier: Tier::Both };
+            for release in modes {
+                let targets = vec![&golden];
+                let run = TestRun { step: "test", release: *release, units: false, targets, listed: &[], skipped: &[] };
+                ci.tests_unlisted_run(&run);
+            }
+            assert!(ci.golden_passes_mark().is_ok());
+            assert_eq!(ci.file_read(GOLDEN_PASSING_PATH).ok(), Some(format!("# Cases.\n{listed}")));
+            assert_eq!(ci.failures, 0, "{:?}", ci.printed);
+        }
     }
 
     /// The slow test waits for a file that a test after it writes, so it passes only where both run at once.

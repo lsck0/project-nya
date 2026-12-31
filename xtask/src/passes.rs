@@ -1,8 +1,9 @@
 //! What a run leaves behind of the listed tests, so that nobody keeps a list of them by hand.
 //!
 //! 1. `requirements_mark` marks the rows of the tests it saw pass for the first time in `tests/requirements.toml`.
-//! 2. `open_tests_write` writes the open ones, each with why it failed, to a file under `target/`.
-//! 3. `open_tests_line` counts them by phase.
+//! 2. `golden_mark` adds the cases of the golden document it saw pass to `tests/golden/passing.txt`.
+//! 3. `open_tests_write` writes the open ones, each with why it failed, to a file under `target/`.
+//! 4. `open_tests_line` counts them by phase.
 
 use std::collections::BTreeSet;
 use std::fs;
@@ -10,6 +11,9 @@ use std::path::Path;
 
 use crate::PHASES;
 
+pub const GOLDEN_PASSING_PATH: &str = "tests/golden/passing.txt";
+/// What `tests/golden.rs` prints before the id of a case that passes and is not listed.
+const GOLDEN_PASSES: &str = "ci: golden passes ";
 const OPEN_PATH: &str = "target/ci-open.txt";
 const TEST_KEY: &str = "test = \"";
 
@@ -58,6 +62,31 @@ fn row_find(line: &str) -> Option<Row<'_>> {
     Some(Row { test, end: start + row.len(), is_marked: row.contains("passed = ") })
 }
 
+/// The ids that a `passing.txt` lists.
+pub fn golden_listed(text: &str) -> BTreeSet<&str> {
+    text.lines().filter(|line| !line.is_empty() && !line.starts_with('#')).collect()
+}
+
+/// The cases that the golden document's runner says pass and are not listed.
+pub fn golden_passes_read(stdout: &str) -> BTreeSet<String> {
+    let mut passes = BTreeSet::new();
+    for line in stdout.lines() {
+        // libtest may have started it on the line of the test's name.
+        if let Some((_, case)) = line.split_once(GOLDEN_PASSES) {
+            passes.insert(case.to_owned());
+        }
+    }
+    passes
+}
+
+/// `text`, a `passing.txt`, with the cases added, its comment first and the ids sorted.
+pub fn golden_mark(text: &str, cases: &BTreeSet<String>) -> String {
+    let mut listed = golden_listed(text);
+    listed.extend(cases.iter().map(String::as_str));
+    let comment = text.lines().filter(|line| line.starts_with('#'));
+    comment.chain(listed).map(|line| format!("{line}\n")).collect()
+}
+
 /// Writes the open tests by phase and gives the path of the file from the root.
 pub fn open_tests_write(root: &Path, open: &[OpenTest]) -> std::io::Result<&'static str> {
     let mut text = String::new();
@@ -104,6 +133,17 @@ mod tests {
         assert_eq!(requirements_mark(text, &tests), expected);
         assert_eq!(requirements_mark(expected, &tests), expected);
         assert_eq!(requirements_mark(text, &BTreeSet::new()), text);
+    }
+
+    #[test]
+    fn golden_mark_adds_the_cases_the_runner_named() {
+        let stdout = "test golden_a ... ci: golden passes s02_two\nci: golden passes s01_one\nok\n";
+        let cases = golden_passes_read(stdout);
+        assert_eq!(
+            golden_mark("# Cases.\ns01_two\ns02_one\n", &cases),
+            "# Cases.\ns01_one\ns01_two\ns02_one\ns02_two\n"
+        );
+        assert_eq!(golden_mark("# Cases.\ns01_one\n", &BTreeSet::new()), "# Cases.\ns01_one\n");
     }
 
     #[test]

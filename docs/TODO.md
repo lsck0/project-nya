@@ -504,11 +504,9 @@ The gate says less than it seems:
   `xtask/src/ci.rs:1042`. In a gate run it has to fail (GATES-2).
 - [ ] The listed tests of the full tier hold no `passed = true` yet: the next `cargo xtask ci full` writes them, to be
   committed. Until then one of them that breaks is found by `cargo xtask parent --tier full` alone.
-- [ ] The golden document runs 2 of its 3,207 cases, A19. All of them against `master` took five minutes: 825 pass,
-  1,471 report a later phase, 498 valid ones fail, mostly for want of `std`, 257 give another diagnostic, 55 are
-  accepted and should not be; no crash, no hang, no wrong output. So 823 passing cases guard nothing. A kept list,
-  `tests/golden/passing.txt`: what it names runs whatever its phase, a new pass is listed, a failure is red; 60 lines
-  and 30 s (TEST-STRATEGY-1, GATES-1).
+- [ ] 2,381 of the 3,207 golden cases do not pass and are in no list, A19: on 2026-12-26 1,471 reported a later phase,
+  498 valid ones failed, mostly for want of `std`, 257 gave another diagnostic and 55 were accepted and should not be.
+  The last two groups are faults to judge (TEST-STRATEGY-1).
 - [ ] Sixteen cases of P1a and P1b contradict the compiler, most by the place of an error: decide each
   (TEST-STRATEGY-4). `s15_call_by_name_does_not_join` goes, by the decision of 2026-12-26.
 - [ ] The differential targets `interpret`, `hygiene`, `expansion` and `implicit_relations`, and `codegen_planted`, are

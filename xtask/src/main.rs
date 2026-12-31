@@ -269,7 +269,7 @@ fn phase_index(phase: &str) -> Option<usize> {
 
 // ---------------------------------------------------------------------------------------------------------------- hash
 
-const FROZEN_PATHS: &[&str] = &[REQUIREMENTS_PATH, BUDGETS_PATH];
+const FROZEN_PATHS: &[&str] = &[REQUIREMENTS_PATH, BUDGETS_PATH, passes::GOLDEN_PASSING_PATH];
 
 /// `hash` prints each listed test's hash, `hash --check [--parent <sha|none>]` compares them with the frozen ones in
 /// `benches/budgets.toml` and those across the change, `hash --write` stores them there.
@@ -296,7 +296,8 @@ fn hashes_print(tests: &[ListedTest]) -> Result<(), Failures> {
 }
 
 fn hash_check(tests: Vec<ListedTest>, change: &Change) -> Result<(), Failures> {
-    let now = FrozenGate { tests, budgets: toml_parse(BUDGETS_PATH, &file_read(BUDGETS_PATH)?)? };
+    let budgets = toml_parse(BUDGETS_PATH, &file_read(BUDGETS_PATH)?)?;
+    let now = FrozenGate { tests, budgets, golden_passing: String::new() };
     let mut sources = TestSources::default();
     let mut failures = frozen_check(&now, |test| sources.hash(test));
     let judged = change.check(Path::new("."), FROZEN_PATHS, |before, after, decides| {
@@ -310,16 +311,21 @@ fn hash_check(tests: Vec<ListedTest>, change: &Change) -> Result<(), Failures> {
     failures.into_result()
 }
 
-/// A `requirements.toml`'s tests with the `budgets.toml` freezing them.
+/// A `requirements.toml`'s tests with the `budgets.toml` freezing them, and the text of a `passing.txt`.
 struct FrozenGate {
     tests: Vec<ListedTest>,
     budgets: toml::Table,
+    golden_passing: String,
 }
 
 impl FrozenGate {
     /// The gate two files' texts hold, `FROZEN_PATHS`' order.
     fn parse(texts: &[String]) -> Result<Self, Failures> {
-        Ok(Self { tests: listed_tests_parse(&texts[0])?, budgets: toml_parse(BUDGETS_PATH, &texts[1])? })
+        Ok(Self {
+            tests: listed_tests_parse(&texts[0])?,
+            budgets: toml_parse(BUDGETS_PATH, &texts[1])?,
+            golden_passing: texts[2].clone(),
+        })
     }
 }
 
@@ -367,7 +373,8 @@ fn unlisted_hashes_push(now: &FrozenGate, failures: &mut Failures) {
     }
 }
 
-/// A test of `parent` that `now` drops, retags, rehashes or no longer marks passed carries a dated decision naming it.
+/// A test of `parent` that `now` drops, retags, rehashes or no longer marks passed carries a dated decision naming it,
+/// and so does a golden case it no longer lists.
 fn frozen_change_check(parent: &FrozenGate, now: &FrozenGate, decides: impl Fn(&str) -> bool) -> Failures {
     let mut failures = Failures::default();
     let listed: BTreeMap<&str, &ListedTest> = now.tests.iter().map(|test| (test.id.as_str(), test)).collect();
@@ -377,6 +384,13 @@ fn frozen_change_check(parent: &FrozenGate, now: &FrozenGate, decides: impl Fn(&
             && !decides(&before.function)
         {
             failures.push("frozen", &before.id, format!("{change} without a dated Decisions entry naming it"));
+        }
+    }
+    let passing = passes::golden_listed(&now.golden_passing);
+    for case in passes::golden_listed(&parent.golden_passing).difference(&passing) {
+        if !decides(case) {
+            let path = passes::GOLDEN_PASSING_PATH;
+            failures.push("frozen", case, format!("dropped from {path} without a dated Decisions entry naming it"));
         }
     }
     failures
@@ -1290,7 +1304,7 @@ mod tests {
         let Ok(tests) = listed_tests_parse(&listed) else { panic!("the rows parse") };
         let text =
             rows.iter().fold(String::new(), |text, (id, phase, hash)| budgets_text_hash_set(&text, phase, id, hash));
-        FrozenGate { tests, budgets: text.parse().expect("the hashes parse") }
+        FrozenGate { tests, budgets: text.parse().expect("the hashes parse"), golden_passing: String::new() }
     }
 
     /// The failures of `now`, its sources hashing as its budgets say, against `parent`, without their common prefix.
@@ -1341,6 +1355,16 @@ mod tests {
         let renamed = gate(&[("tests/a.rs::uno", "P0", "1"), ("tests/a.rs::two", "P2", "2")]);
         let dropped = "tests/a.rs::one dropped without a dated Decisions entry naming it";
         assert_eq!(frozen_lines(&renamed, &marked(&["one"]), ""), [dropped]);
+    }
+
+    #[test]
+    fn frozen_check_needs_a_decision_for_a_golden_case_no_longer_listed() {
+        let listing = |text: &str| FrozenGate { golden_passing: text.to_owned(), ..gate(&[]) };
+        let parent = listing("# Cases.\ns01_one\ns02_two\n");
+        assert!(frozen_lines(&listing("s01_one\ns02_two\ns03_three\n"), &parent, "").is_empty());
+        let dropped = "s02_two dropped from tests/golden/passing.txt without a dated Decisions entry naming it";
+        assert_eq!(frozen_lines(&listing("s01_one\n"), &parent, ""), [dropped]);
+        assert!(frozen_lines(&listing("s01_one\n"), &parent, "s02_two").is_empty());
     }
 
     #[test]
