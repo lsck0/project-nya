@@ -25,13 +25,16 @@ fn an_integer_type_or_a_struct_that_starts_with_one_takes_a_niche() {
 
 #[test]
 fn a_niche_that_no_value_can_hold_is_refused() {
-    for declarations in [
-        "@niche(256) const Slot := distinct u8;",
-        "@niche(0) const Ratio := distinct f32;",
-        "@niche(0) const Named := struct { name: String; };",
-        "@niche(3) const Slot := distinct u8;\n\nconst BAD: Slot = 3;",
+    let unfit_type = "`@niche` marks a distinct integer or a struct whose first field is an integer";
+    for (declarations, expected) in [
+        ("@niche(256) const Slot := distinct u8;", "the niche 256 is out of the range of `u8`, 0 to 255"),
+        ("@niche(0) const Ratio := distinct f32;", unfit_type),
+        ("@niche(0) const Named := struct { name: String; };", unfit_type),
+        (
+            "@niche(3) const Slot := distinct u8;\n\nconst BAD: Slot = 3;",
+            "3 is the `@niche` of `Slot` and no value of it",
+        ),
     ] {
-        let (code, messages) = declarations_run(declarations);
-        assert_eq!((code, messages.len()), (1, 1), "{declarations}: {messages:?}");
+        assert_eq!(declarations_run(declarations), (1, vec![expected.to_owned()]), "{declarations}");
     }
 }
