@@ -6436,10 +6436,10 @@ the same LLVM IR once its trial passes, R-294; release builds go through LLVM in
       ceilings hold beside it, and a ceiling is no target, since nya aims to be well under each: a `release` program
       takes at most 1.5 times the run time of the same program in C under `clang -O2`, the price of its safety checks; a
       `debug` program at most twice that of a C debug build; and a build at most 1.5 times what `clang` takes for the C
-      twin in the same mode. They are gates from the refactor of R-378 on, on wall time on the reference machine, that
-      of a `debug` program reported alone until the designer answers what becomes of the programs that break it,
-      `TODO.md`, Questions. The stage and memory budgets under Compiler architecture, in `COMPILER_SPEC.md`, are targets
-      from P0 and gates from P4.
+      twin in the same mode. They are gates from the refactor of R-378 on, on wall time on the reference machine, but
+      for the `debug` programs that broke theirs on 2026-12-31, each of which is reported with its measured value, which
+      may only fall. The stage and memory budgets under Compiler architecture, in `COMPILER_SPEC.md`, are targets from
+      P0 and gates from P4.
 - R-015, parallel parsing, checking and code generation, is in `COMPILER_SPEC.md`.
 - R-017, the machine code and compile time cache under `out/cache/`, is in `COMPILER_SPEC.md`.
 - R-069, LLVM IR as the one lowering for the CPU and LLVM's pinning, is in `COMPILER_SPEC.md`.

@@ -15,8 +15,9 @@ on this machine alone.
 
 The designer's orders in force, in their own words, and the order of work they give:
 
-- The refactor of R-378 comes next, and no new feature before its wave 5 ends. "ignore the library so far. We only
-  focus on the compiler." Work on `lib/`, the examples, the ports and shaders is listed below and waits.
+- The refactor of R-378 comes next, and features go on beside it: each of its steps reserves its files for at most two
+  days, features continue in all others, by the designer, 2026-12-31. "ignore the library so far. We only focus on the
+  compiler." Work on `lib/`, the examples, the ports and shaders is listed below and waits.
 - "let's set a limit of 5 feature branches at once that can be open. And ideally, before doing anything, merge
   everything, of course." With five open, all work goes into reviewing and merging them.
 - Crashes "are unacceptable and they need to be fixed": one is fixed before any other work.
@@ -64,9 +65,9 @@ place and its test. Steps 1 to 4 are small changes and make the refactor safe; s
    the order of `Option`; then the red tests.
 2. **Correct programs refused.** One design for how an argument is judged stands in COMPILER_SPEC, Overload and
    return-type resolution, and is built; what is left of the group stands under Bugs.
-3. **A gate that says what is true.** What is left: the hooks installed; the generated programs run three ways and
-   compared; the `interpret` target; the growth gate; then the first `cargo xtask ci full` on `master`, which marks the
-   full tier's passes.
+3. **A gate that says what is true.** What is left: the gate of the ceiling of `debug`, the next open work, under Tests
+   and gates; the hooks installed; the generated programs run three ways and compared; the `interpret` target; the
+   growth gate; then the first `cargo xtask ci full` on `master`, which marks the full tier's passes.
 4. **One sweep of the syntax**, a single branch, the one feature that comes before the refactor, since it touches 400
    files that its lanes would then share:
    - `case pattern: statement;`, `case pattern: { ... };` and `case name @ pattern:`, R-046, R-212, are done. Of the
@@ -462,6 +463,12 @@ failed in a fresh clone, most likely for want of `cargo xtask archives`: a missi
 
 The gate says less than it seems:
 
+- [ ] The next open work: a gate for the ceiling of `debug`, R-014, in the words the designer agreed to on 2026-12-31:
+  "The ceiling of 2.0 times C for `debug` holds for each program. The six above it are reported without failing the
+  gate, each with its measured value, which may only fall; the other 13 are held at 2.0 at once." Nothing measures it
+  today: `benches/runtime_release` counts instructions and holds no program to a number, and no step of `cargo xtask ci
+  full` runs it. It takes the wall time of each program against its C twin at `-O0` on the reference machine, and a row
+  in `benches/budgets.toml` for each of the six, whose first values are measured there on a quiet machine.
 - [ ] `cargo xtask ci full` has not run on `master` since eight branches landed on `fast`. It, and `cargo xtask parent
   --tier full`, come before the refactor goes on, so that the waves measure against a green base (WORKFLOW-9).
 - [ ] The listed tests of the full tier hold no `passed = true` yet: the next `cargo xtask ci full` writes them, to be
@@ -625,7 +632,8 @@ parentheses, a 50 MB string and 5,000 imports in a row. The whole table with pla
   of C at `-O0`, R-014, each program for itself. Measured 2026-12-31 on a loaded machine, in brackets C with the same
   checks for overflow and division: `scan` 3.09 (2.01), `sieve` 2.50 (1.74), `sum` 2.42 (1.73), `bodies` 2.07 (1.65),
   `sort` 2.06 (1.76), `collatz` 2.05 (1.65). The checked C of `hash` takes 2.33, where nya takes 1.71. The ceiling is
-  reported and fails nothing until the designer answers question 4. First measure them on the quiet reference machine.
+  2.0 for each program, and these six are reported with their value, which may only fall. First measure them on the
+  quiet reference machine.
 - [ ] About a dozen of these limits stand in no spec: one table in COMPILER_SPEC, and a test that compares it with the
   constants.
 - [ ] The corpus reaches 843 of 2,689 functions, where COMPILER_SPEC says all, so every number of a build on it leaves
@@ -789,12 +797,13 @@ the queries keep, Parallelism, One lowering in a build, and Gates of memory and 
 `master`. A measurement is named after the wave it ends.
 
 Rules. The waves are the order by default and no wall, but for wave 3: a lane that is done goes on with steps that touch
-no border. No feature lands between wave 0 and the end of wave 5. At most three `cargo xtask ci` run at once, and the
-agent that lands tests candidates on top of each other, since two lanes at 6% each pass alone and fail together; it
-alone writes the counts of `benches/budgets.toml`. Every step passes `cargo xtask same --parent` and keeps the seeds,
-fuzz targets and golden tests; one that changes what a seed draws lands alone. A visible order gets its golden test
-before its map goes. A speed step may be dropped if no gate falls, a step against an allocation never. Threads cost at
-most 3% at one thread, or it is a finding. A difference at 8 threads is a bug of the step, never a flaky test.
+no border. Each step reserves its files for at most two days, and features continue in all others. At most three `cargo
+xtask ci` run at once, and the agent that lands tests candidates on top of each other, since two lanes at 6% each pass
+alone and fail together; it alone writes the counts of `benches/budgets.toml`. Every step passes `cargo xtask same
+--parent` and keeps the seeds, fuzz targets and golden tests; one that changes what a seed draws lands alone. A visible
+order gets its golden test before its map goes. A speed step may be dropped if no gate falls, a step against an
+allocation never. Threads cost at most 3% at one thread, or it is a finding. A difference at 8 threads is a bug of the
+step, never a flaky test.
 
 Lanes, each with files of its own: harness, syntax, names, which owns `database.rs`, fold, check, constants, lowering,
 code generation, and driver.
@@ -1477,8 +1486,8 @@ Language server:
 
 Left by the audit pass of 2026-12-25 over `lib/std` and `lib/engine`, whose summary, `~/projects/AUDIT_SUMMARY.md`
 outside the repository, gives each with its options. The recommended option is taken, by "take the defaults", and enters
-the specs with the change that builds it. Each is new to the language or its intrinsics, so none starts before the
-refactor's wave 5 ends.
+the specs with the change that builds it. Each is new to the language or its intrinsics, so each is a feature of its
+own, which waits only for files that a step of the refactor has reserved.
 
 - The interpreter does `memory.copy`, `move` and `fill`, `hash.word_read` and `Arena.grow` itself, as intrinsics of
   R-247: they reach the C library and `meta.address`, which R-077 and R-327 bar at compile time. Not taken: a
@@ -1828,17 +1837,7 @@ For the designer. Each has a recommendation, and work that does not depend on on
    is; a write through a `mut` capture checks the variable's clause as any write does; the own scope's attachment wins
    over a new one of the prelude, with a warning; a table of the three brackets after a type in the spec; and as they
    are, the options of a scope and of a type, `@c_import` on each function, `b1` beside `b8`.
-3. nya writes no debug information of its own before P10. May `debug` on Linux go through TPDE until then, R-294? As nya
-   writes its IR today, TPDE refuses the modules that hold 94% of the instructions, so it would bring next to nothing.
-   With trap records of another form, code generation was 9 to 16 times as fast, measured with the addresses of the
-   records removed, and that would save at most 30 to 43% of a build's CPU time. Recommended: no, since P10 would take
-   it away again.
-4. Your ceiling of 2.0 times the run time of C for a `debug` program, R-014, stands for each program, and 6 of the 19 of
-   `benches/runtime_release` break it: `scan` 3.09, `sieve` 2.50, `sum` 2.42, `bodies` 2.07, `sort` 2.06 and `collatz`
-   2.05, measured on 2026-12-31 on a loaded machine. `scan` may not be able to meet it, since C with the same checks
-   takes 2.01. May the six stay reported without failing the gate until they are fixed? Recommended: yes, each named
-   with its measured value, which may only fall, while every other program is held at 2.0.
-5. `#define N 5ll` binds untyped, `pub const N := 5;`, R-304, as every macro of number literals does, so that
+3. `#define N 5ll` binds untyped, `pub const N := 5;`, R-304, as every macro of number literals does, so that
    `SDL_Init(SDL_INIT_VIDEO)` checks for `u32` and `c_uint` alike. Where nothing gives `N` a type it is an `s32`, R-261:
    `printf("%lld", N)` compiles, and the variadic C function reads eight bytes where four were passed. R-304 asks the
    caller for `c_longlong.(N)`, and no error says so where it is missing. May a macro whose literals have the suffix `l`

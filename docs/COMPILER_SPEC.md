@@ -2822,10 +2822,11 @@ lands and by the arena's counters after that, and clang's over n and 2n distinct
 bound and not ratcheted, since the refactor adds a fixed number of calls by design, a handle and a state for each
 worker, and an exact number would refuse the steps that remove the growth.
 
-The ceiling of a `debug` program against C, 2.0 for each program, is reported and fails nothing until the designer
-answers what becomes of the 6 of 19 programs that broke it on 2026-12-31, `TODO.md`, Questions. `debug` was measured at
-2.58 in instructions on 2026-12-24 and at 2.09 on 2026-12-31, and then at 1.57 in run time on a loaded machine, all
-three geometric means.
+The ceiling of a `debug` program against C, 2.0 for each program, holds for 13 of the 19 programs at once. The 6 that
+broke it on 2026-12-31 are reported without failing the gate, each with its measured value in `benches/budgets.toml`,
+which may only fall, and one that comes under 2.0 is held there from then on. `debug` was measured at 2.58 in
+instructions on 2026-12-24 and at 2.09 on 2026-12-31, and then at 1.57 in run time on a loaded machine, all three
+geometric means.
 
 `cargo xtask same --parent` compares a change with the commit before it, in output, exit codes, dumps, objects and
 interface files, at 1, 8 and 32 threads. Every step of the refactor passes it. It lands before the first step that needs

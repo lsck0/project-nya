@@ -529,9 +529,8 @@ benches/                    harness = false benchmarks, one per pipeline stage a
                             tests/backend/hot.rs call
   runtime_release.rs        benches/runtime_release of R-069: nya programs beside their C twins under callgrind, at
                             `-O0` and `-O2`, printing one table each; from R-378's refactor on its wall times hold
-                            R-014's ceilings, 1.5 for `release` and 2 for `debug`, that of `debug`
-                            reported alone until the designer answers what becomes of the
-                            programs that break it, `TODO.md`, Questions
+                            R-014's ceilings, 1.5 for `release` and 2 for `debug`, those of
+                            `debug` above it reported with a value that only falls
 
   compile_twins.rs          [P0] the build of each pair of runtime_release/ by nya and by clang, R-014's ceiling, from
                             the refactor of R-378 on
@@ -9906,9 +9905,9 @@ Requirement ids point to where the rule lives now.
     ceiling is likely broken today. Neither run times nor the build against `clang` are measured yet. That the ceilings
     are gates from P4, by wall time on the reference machine, is the agent's. Since 2026-12-25: they are gates from the
     refactor of R-378 on, at P0, that of `debug` reported alone until the trial of TPDE has an answer. Since 2026-12-31:
-    that trial failed, 6 of 19 programs break the ceiling of `debug`, and it is reported until the designer answers what
-    becomes of them, `TODO.md`, Questions. The 10% margin on the compiler's own instruction budgets stays, a guard
-    against regressions.
+    that trial failed, 6 of 19 programs break the ceiling of `debug`, which are reported, each with a value that may
+    only fall, while the other 13 are held to it. The 10% margin on the compiler's own instruction budgets stays, a
+    guard against regressions.
   - TPDE compiles `debug` on Linux, R-294, "because that's the platform I develop anyway", no longer only the fallback
     of a missed P4 gate, which reverses the entry of 2026-12-20 that made it one. LLVM stays for `release`, for every
     other target and for each module TPDE refuses. That it becomes the default only once its trial shows debug
@@ -10175,8 +10174,8 @@ Requirement ids point to where the rule lives now.
     on the reference machine, each program for itself. The gate design planned instruction counts under callgrind and a
     geometric mean; the designer's rule of 2026-12-24 wins. `debug` was measured at 2.58 on 2026-12-24, in instructions,
     so its ceiling is reported and fails nothing until the trial of TPDE, R-294, has an answer. Since 2026-12-31: that
-    trial failed, and the ceiling stays 2.0 for each program. 6 of 19 break it, and it is reported until the designer
-    answers what becomes of them, `TODO.md`, Questions.
+    trial failed, and the ceiling stays 2.0 for each program. 6 of 19 break it and are reported, each with a value
+    that may only fall, while the other 13 are held to it.
   - 11. The new gate tests belong to R-378 and stand under P0. They stay open until the refactor's last step is done,
     and P0's exit with them; P2 loses the clauses on memory and batches. The checks and the lowering on all threads move
     from P2 to P0 with it, and the constants by level from P3, R-015. Reason: R-378 is P0's requirement and holds from
@@ -11832,8 +11831,9 @@ Requirement ids point to where the rule lives now.
     build`, which also loads, checks, lowers and links. How much of the difference each part makes is not measured.
   - The ceiling of a `debug` program, R-014, stays 2.0 for each program. The trial is over, and 6 programs are above it.
     Whether they may stay reported without failing the gate until they are fixed is an exception that only the designer
-    can give, so it is asked in `TODO.md`, Questions, and the ceiling is reported until the answer. Rejected: a mean,
-    which the entry of 2026-12-25 already turned down.
+    can give, so it is asked in `TODO.md`, Questions, and the ceiling is reported until the answer. The answer came the
+    same day, the entry on the designer's four answers below. Rejected: a mean, which the entry of 2026-12-25 already
+    turned down.
   - Not tried: running its `aarch64` objects, and giving LLVM a module that TPDE refused halfway, which its
     documentation says it may have changed.
   - Rejected: TPDE off by default behind LLVM, a shim, two encoders and a build step that serve nobody; a patch of our
@@ -12271,3 +12271,20 @@ Requirement ids point to where the rule lives now.
   measured before them, so the raise of 191,341 is their cost and no room. No one function holds it. The allocation rows
   count the calls of 1,000 more items, and four other rows of `scaling.salsa` fell by 15 to 60, which fits salsa's
   tables growing at other sizes. Rejected: the types in a file a program imports, which R-304 places in `language/core`.
+- 2026-12-31, four recommendations of the agent, to which the designer answered "Agree":
+  - Features go on during the refactor of R-378: each step of it reserves its files for at most two days, features
+    continue in all others. This reverses "No feature lands between wave 0 and the end of wave 5" of `docs/TODO.md`,
+    which had not held: 32 commits of features landed beside 26 of the refactor since 2026-12-25. Rejected: the freeze.
+  - On a target with 32-bit pointers `.count` and an index are `u32`, and other targets keep `u64`, R-012. Measured with
+    the pinned clang for `riscv32` at `-Os`, four functions over a slice take 146 bytes with `u32` and 278 with `u64`,
+    and at `-O2` the loop that sums bytes 4 instructions an element against 10, which would probably break R-014's
+    ceiling for `release`. Rejected: `u64` on every target, for that reason; and a type of its own, as Rust's `usize`,
+    which every count in every library would have to name.
+  - TPDE stays out until it writes debug information, then a second trial, R-294. nya writes none itself before P10, and
+    TPDE until then would bring next to nothing, since it refuses modules with 94% of the instructions, and P10 would
+    take it away again.
+  - The ceiling of 2.0 times C for `debug`, R-014, holds for each program. The six above it, `scan` 3.09, `sieve` 2.50,
+    `sum` 2.42, `bodies` 2.07, `sort` 2.06 and `collatz` 2.05, are reported without failing the gate, each with its
+    measured value, which may only fall. The other 13 are held at 2.0 at once. The gate for it is not built yet,
+    `docs/TODO.md`. Rejected: the six failing the gate, which nothing would pass until all of them are fixed, and a
+    mean.
