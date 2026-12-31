@@ -710,13 +710,13 @@
 "tests/simulation/main.rs" = 4
 "xtask/src/archives.rs" = 2
 "xtask/src/change.rs" = 6
-"xtask/src/ci.rs" = 6
+"xtask/src/ci.rs" = 5
 "xtask/src/compiler_cache.rs" = 1
 "xtask/src/counts.rs" = 2
 "xtask/src/fuzz_smoke.rs" = 3
 "xtask/src/lines.rs" = 4
 "xtask/src/main.rs" = 8
-"xtask/src/parent.rs" = 9
+"xtask/src/parent.rs" = 8
 "xtask/src/trace.rs" = 2
 
 [requirement_ids]

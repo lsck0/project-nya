@@ -351,7 +351,8 @@ fn checkout_root() -> Result<PathBuf, Failures> {
 // ----------------------------------------------------------------------------------------------------------------- run
 
 /// `passing` holds the listed tests that passed in one build at least, by id, and `golden_passing` the cases of the
-/// golden document off its list that passed in every run of them, `None` before the first. `clauses_skipped` and `scaling_said` hold
+/// golden document off its list that passed in every run of them, `None` before the first; `golden_runs` counts those.
+/// `clauses_skipped` and `scaling_said` hold
 /// the `ci: skip <test> wall time` and `ci: scaling` lines printed, each once. `prints_open` is whether each open test has
 /// a line of its own beside the file that lists them.
 struct Ci {
@@ -368,7 +369,6 @@ struct Ci {
     failing: FailingTests,
     passing: BTreeSet<String>,
     golden_passing: Option<BTreeSet<String>>,
-    /// How many processes ran every case of the golden document.
     golden_runs: usize,
     open: Vec<OpenTest>,
     prints_open: bool,
@@ -468,13 +468,15 @@ struct TestRun<'a> {
     skipped: &'a [GateTest],
 }
 
-/// The step and the build that a verdict comes from.
+/// The step and the build that a verdict comes from, and the phase it is judged in.
 #[derive(Clone, Copy)]
 struct VerdictOf<'a> {
     step: &'a str,
     release: bool,
+    current: usize,
 }
 
+/// How a listed test ended. One of `ClauseFailed` passes without its clause of wall time and printed `output` with it.
 #[derive(Clone, PartialEq, Eq, Debug)]
 enum Verdict {
     Passed,
@@ -482,7 +484,6 @@ enum Verdict {
         /// What the test printed, empty where it did not build.
         output: String,
     },
-    /// It passes without its clause of wall time, and `output` is what it printed with it.
     ClauseFailed {
         output: String,
     },
@@ -941,8 +942,8 @@ impl Ci {
                 self.fail(run.step, GOLDEN_TARGET, "did not say that it ran every case, `ci: golden ran <n> cases`");
             }
             for (test, verdict) in listed.iter().zip(verdicts) {
-                let run = VerdictOf { step: run.step, release: run.release };
-                self.verdict_report(run, test, verdict, plan.current);
+                let run = VerdictOf { step: run.step, release: run.release, current: plan.current };
+                self.verdict_report(run, test, verdict);
             }
             self.part_end(&format!("{} {}", run.step, target.name));
         }
@@ -980,8 +981,8 @@ impl Ci {
             let ended = beside.process.and_then(Child::wait_with_output);
             let outcome = Outcome::from_ended(Path::new("timeout"), ended);
             self.skipped_wall_time_print(&outcome.stdout);
-            let run = VerdictOf { step: &beside.step, release: false };
-            self.verdict_report(run, &beside.test, alone_verdict(&outcome), current);
+            let run = VerdictOf { step: &beside.step, release: false, current };
+            self.verdict_report(run, &beside.test, alone_verdict(&outcome));
         }
     }
 
@@ -1185,8 +1186,8 @@ impl Ci {
     /// Fails a listed test that is missing, or that fails though its phase or it has passed, or in the gate's run of its
     /// phase; any other is open.
     /// One that failed on the development build is not said again for the release.
-    fn verdict_report(&mut self, run: VerdictOf, test: &GateTest, verdict: Verdict, current: usize) {
-        let VerdictOf { step, release } = run;
+    fn verdict_report(&mut self, run: VerdictOf, test: &GateTest, verdict: Verdict) {
+        let VerdictOf { step, release, .. } = run;
         let was_said = self.failing.contains(&test.id);
         if matches!(verdict, Verdict::Stopped | Verdict::Failed { .. } | Verdict::ClauseFailed { .. }) {
             let failing = if release { &mut self.failing.in_release } else { &mut self.failing.in_debug };
@@ -1208,13 +1209,14 @@ impl Ci {
             Verdict::Missing => self.fail(step, &test.id, "is listed but does not exist"),
             Verdict::ClauseFailed { output } => {
                 let unheld = GateTest { passed: PassMark::Nothing, ..test.clone() };
-                self.failure_report(step, &unheld, output, current);
+                self.failure_report(run, &unheld, output);
             }
-            Verdict::Failed { output } => self.failure_report(step, test, output, current),
+            Verdict::Failed { output } => self.failure_report(run, test, output),
         }
     }
 
-    fn failure_report(&mut self, step: &str, test: &GateTest, output: String, current: usize) {
+    fn failure_report(&mut self, run: VerdictOf, test: &GateTest, output: String) {
+        let VerdictOf { step, current, .. } = run;
         let TestFunction { target, name } = test.function.clone();
         let failed = FailedTest { target, name, output };
         let is_gate = self.environment_holds("NYA_GATE");
@@ -2464,8 +2466,8 @@ mod tests {
             ci.gate_budgets_select(&phase(gate));
             for (name, listed_phase) in [("now", "P1a"), ("later", "P1b")] {
                 let verdict = Verdict::Failed { output: String::new() };
-                let run = VerdictOf { step: "test", release: false };
-                ci.verdict_report(run, &gate_test(name, listed_phase), verdict, 1);
+                let run = VerdictOf { step: "test", release: false, current: 1 };
+                ci.verdict_report(run, &gate_test(name, listed_phase), verdict);
             }
             ci.printed.retain(|line| !line.starts_with("ci: gate "));
             ci.printed

@@ -48,8 +48,7 @@ YYYY-MM-DD`. Read it first, update it before you stop.
    gate test is written ahead of the current phase.
 3. Implement: public API, then bodies.
 4. Verify: `cargo xtask ci fast`; `cargo xtask ci full` once a feature is finished. A run is passed only when it ran and
-   passed; say "not run" otherwise. Commit the marks a run writes into `tests/requirements.toml` and
-   `tests/golden/passing.txt` with the change that made them pass.
+   passed; say "not run" otherwise. The marks of passes a run writes into `tests/` are committed with the change.
 5. A fresh reviewer agent answers `PASS` or `FAIL`, each finding a `file:line` and the rule it breaks. Its brief is the
    diff, the R-ids with their text, this file and `l-persona-reviewer`, never the author's reasoning. Fix every FAIL.
 6. Commit on the trunk, tick the requirements, update `TODO.md`. When a phase's exit criteria all pass, report it there

@@ -1828,10 +1828,10 @@ Five rules keep agent-written code honest, `AGENTS.md` pointing to them, each ch
   full` runs every test `tests/requirements.toml` lists, `cargo xtask ci fast` those of the fast tier, and `cargo xtask
   ci` reads each listed test's result from its own result line, a pass counting only from a test process that exited 0;
   a failing one fails the run where its phase has passed, where its row says that a run saw it pass, whatever its phase,
-  and in the run of its phase's gate, and any other is `ci: open` and does not fail the run. A listed test of any phase that passes on the parent commit and
-  fails on the change fails the run unless a dated Decisions entry the change adds names it, checked in the parent
-  worktree the red-on-parent check builds. A phase writes all its gate tests in that commit, P0's hello at 1, 2 and the
-  host's thread count of week 4 among them.
+  and in the run of its phase's gate, and any other is `ci: open` and does not fail the run. A listed test of any phase
+  that passes on the parent commit and fails on the change fails the run unless a dated Decisions entry the change adds
+  names it, checked in the parent worktree the red-on-parent check builds. A phase writes all its gate tests in that
+  commit, P0's hello at 1, 2 and the host's thread count of week 4 among them.
 - A change adding a test for a fix or feature runs that test against the parent commit; one that passes there is
   vacuous, and fails the run when the change also touches sources outside `tests/`, a fix or feature whose test never
   failed, while a change of tests alone, a test tier or a characterization test over code that already works, has it

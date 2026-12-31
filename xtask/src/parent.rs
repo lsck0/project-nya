@@ -286,15 +286,16 @@ impl ParentComparison<'_> {
         on_parent: Cargo,
         failures: &mut Failures,
     ) -> Result<Vec<String>, Failures> {
-        let regressions = regressions.iter().filter(|test| test.in_release == on_parent.in_release);
+        let of_build = |test: &&FailedTest| test.in_release == on_parent.in_release;
+        let regressions: Vec<&FailedTest> = regressions.iter().filter(of_build).collect();
         let mut passed = BTreeSet::new();
         for shuttle in [false, true] {
-            let candidates = regressions.clone().filter(|test| self.shuttle.contains(&test.id) == shuttle);
+            let candidates = regressions.iter().filter(|test| self.shuttle.contains(&test.id) == shuttle);
             let functions: Vec<&TestFunction> = candidates.map(|test| &test.function).collect();
             passed.extend(Cargo { shuttle, ..on_parent }.tests_run(&functions, false, failures)?);
         }
         let decisions = Decisions::between("parent", self.root, parent, None)?;
-        Ok(regressions_report(commit_short(parent), regressions, &passed, |name| decisions.names(name), failures))
+        Ok(regressions_report(commit_short(parent), &regressions, &passed, |name| decisions.names(name), failures))
     }
 
     /// The added tests of one build that pass over the parent's code.
@@ -562,15 +563,15 @@ fn path_failure(path: &Path, error: &std::io::Error) -> Failures {
 // ------------------------------------------------------------------------------------------------------------ verdicts
 
 /// Fails each regression, a candidate that passed on the parent, giving its report line where a decision names it.
-pub fn regressions_report<'tests>(
+pub fn regressions_report(
     parent: &str,
-    regressions: impl Iterator<Item = &'tests FailedTest>,
+    regressions: &[&FailedTest],
     passed: &BTreeSet<TestFunction>,
     decides: impl Fn(&str) -> bool,
     failures: &mut Failures,
 ) -> Vec<String> {
     let mut decided = Vec::new();
-    for test in regressions.filter(|test| passed.contains(&test.function)) {
+    for test in regressions.iter().filter(|test| passed.contains(&test.function)) {
         let id = &test.id;
         let build = if test.in_release { " in release" } else { "" };
         let how = format!("passes on the parent {parent} and fails on the change{build}");
@@ -966,7 +967,8 @@ mod tests {
             .map(|name| failed(&format!("tests/cli/commands.rs::{name}"), &format!("commands::{name}")));
         let passed = BTreeSet::from([function("cli", "commands::r010_a"), function("cli", "commands::r010_c")]);
         let mut failures = Failures::default();
-        let decided = regressions_report("abc123", regressions.iter(), &passed, |name| name == "r010_c", &mut failures);
+        let decided =
+            regressions_report("abc123", &regressions.each_ref(), &passed, |name| name == "r010_c", &mut failures);
         let how = "passes on the parent abc123 and fails on the change";
         assert_eq!(
             failures.lines,

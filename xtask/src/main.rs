@@ -150,12 +150,12 @@ struct ListedTest {
     passed: PassMark,
 }
 
-/// What of a listed test a run saw pass. A row with a mark holds the test from then on, whatever its phase.
+/// What of a listed test a run saw pass. A row with a mark holds the test from then on, whatever its phase. The clause of
+/// wall time is measured by a release on the idle reference machine alone.
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Debug, Default)]
 enum PassMark {
     #[default]
     Nothing,
-    /// All but the clause of wall time, which only a release on the idle reference machine measures.
     AllButWallTime,
     Whole,
 }
