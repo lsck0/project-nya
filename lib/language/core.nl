@@ -744,8 +744,8 @@ pub const (not _) := fn(value: b8) -> meta.Code {
 /// A value or none, R-034, which `?T` names.
 @lang(.option)
 pub const Option := union(T: type) {
-    none;
     @implicit some: T;
+    none;
 };
 
 /// A value or the error that stands in its place, R-035.

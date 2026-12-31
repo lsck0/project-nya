@@ -463,12 +463,12 @@ fn a_pointer_that_may_be_absent_is_null_or_its_payload() {
         let optional = U32.pointer_to(&database, false);
         let held = rows.local(optional, true);
         rows.body.locals[held as usize] = Local { local_type: optional, mutable: true, addressed: true };
-        let none = rows.push(Expression::Variant { index: 0, payload: None }, optional);
+        let none = rows.push(Expression::Variant { index: 1, payload: None }, optional);
         let (n, zero) = (rows.read_local(0), rows.integer(Scalar::U32, 0));
         let is_some = rows.operate(Operation::NotEqual, Scalar::U32, n, zero);
         let payload = rows.address_local(&database, 0);
         rows.convert(payload, optional);
-        let some = rows.push(Expression::Variant { index: 1, payload: Some(payload) }, optional);
+        let some = rows.push(Expression::Variant { index: 0, payload: Some(payload) }, optional);
         let place = rows.place_local(held);
         let then = rows.block(&[Statement::Assign { place, value: some }], None);
         let otherwise = rows.block(&[], None);
@@ -482,8 +482,8 @@ fn a_pointer_that_may_be_absent_is_null_or_its_payload() {
         let missing = rows.block(&[], Some(absent));
         let scrutinee = rows.read_local(held);
         let arms: [(&[Pattern], _, _); 2] = [
-            (&[Pattern::Variant { index: 1, payload: None }], Some(bound), found),
-            (&[Pattern::Variant { index: 0, payload: None }], None, missing),
+            (&[Pattern::Variant { index: 0, payload: None }], Some(bound), found),
+            (&[Pattern::Variant { index: 1, payload: None }], None, missing),
         ];
         let result = rows.switch(scrutinee, &arms, U32);
         vec![Statement::Let { local: held, value: none }, filled, Statement::Return(Some(result))]

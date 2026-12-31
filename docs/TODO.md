@@ -206,9 +206,6 @@ Wrong code or wrong results, before anything else but a crash:
   `{-x}` reads an infix `-`, `is_spaced_left` and `is_spaced_right` in `syntax.rs`, and `is_blank_before` in
   `crates/fuzz/src/grammar.rs`.
 - [ ] `if a return b: c;`, where the `:` stands too late, gives two errors for one slip, R-142.
-- [ ] `Option` declares `none` first, `lib/language/core.nl` and `crates/frontend/src/lang.rs`, where R-034 gives `some`
-  the first place and tag 0. It moves the tag of each optional in every object and golden, so it comes before more
-  goldens are written (COMPILER-SPEC-2).
 
 Correct programs refused:
 

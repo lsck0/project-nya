@@ -530,12 +530,12 @@ impl Lowerer<'_, '_> {
 
     /// A union's tag, the variant a `?*T` holds, or the value itself.
     fn tested_value_load(&mut self, subject: Subject) -> TestedValue {
-        // The null address is `none`, variant 0 of a `?*T`, and every other one `some`, R-254.
+        // The null address is `none`, variant 1 of a `?*T`, and every other one `some`, variant 0, R-254.
         if subject.shape == Shape::Pointer {
             let pointer = self.subject_value(subject);
             let null = self.zero(subject.shape);
-            let is_some = self.builder.compare(Opcode::NotEqual, pointer, null);
-            let value = self.builder.unary(Opcode::Convert, Type::class(Class::B8), is_some);
+            let is_none = self.builder.compare(Opcode::Equal, pointer, null);
+            let value = self.builder.unary(Opcode::Convert, Type::class(Class::B8), is_none);
             return TestedValue { value, class: Class::B8 };
         }
         let Shape::Aggregate(_) = subject.shape else {

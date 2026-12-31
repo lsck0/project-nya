@@ -697,7 +697,7 @@ shaders = 43000
 [scaling.codegen]
 functions = 32805
 files = 49460
-instances = 45035
+instances = 44035
 held_types = 10
 captures = 3425
 signature_constants = 4370
@@ -1016,7 +1016,7 @@ rename_candidate_rate = 0.0
 "tests/frontend/expand.rs::r276_guard_conditions_join_with_and_left_to_right_and_short_circuit" = "3f67cb89799b4e4f4f33e5ade1b4a3d8"
 "tests/frontend/format.rs::r257_format_spaces_every_infix_operator_on_both_sides" = "38574fe759e0a501b3076a60408ce910"
 "tests/frontend/lang.rs::r401_literal_struct_item_is_checked_against_its_row_and_missing_where_first_needed" = "3543714809fa9370dd988260c6456e56"
-"tests/frontend/lang.rs::r401_option_item_is_checked_against_its_row_and_missing_where_first_needed" = "43cdc3c319b13b4fe6129e6ab644363a"
+"tests/frontend/lang.rs::r401_option_item_is_checked_against_its_row_and_missing_where_first_needed" = "b456f1cc99ffd36b1a2e28e8f67e3e71"
 "tests/frontend/lang.rs::r401_slice_item_is_checked_against_its_row" = "d65fe5f2208aaf17db752d47ba03cbac"
 "tests/frontend/meta.rs::r280_storage_literal_builds_named_fields_or_a_storage_from_a_list" = "050daca838bbaae6406c5ee114c17d85"
 "tests/frontend/precedence.rs::r101_mixing_and_with_or_needs_parentheses" = "3b4f62c3b2aedf96d1f872b715ea1bd9"

@@ -74,3 +74,50 @@ fn zeros_defaults_and_bytes_hold_what_their_types_say() {
     let expected = [&first[..], &["empty text", "empty slices"]].concat();
     assert_eq!((run.code, lines), (0, expected), "{}", run.stderr);
 }
+
+const TAGS: &str = r#"scope main;
+
+const io := scope "std/io";
+const meta := scope "std/meta";
+
+const NUMBER: u32 = 5;
+const PRESENT: ?u32 = 7;
+const ABSENT: ?u32 = .none;
+const POINTED: ?*u32 = &NUMBER;
+const LOST: ?*u32 = .none;
+
+const show := fn(holds: b8, name: String) {
+    if not holds { io.println("WRONG"); }
+    io.println(name);
+};
+
+@c_import const memcmp: fn(left: *?u32, right: *u8, count: u64) -> c_int;
+
+const has_tag := fn(value: *?u32, tag: u8) -> b8 { return memcmp(value, &tag, 1) == 0; };
+
+const reads := fn(value: ?*u32) -> u32 {
+    return switch value {
+        case .none: { 0 };
+        case .some(pointer): { *pointer };
+    };
+};
+
+const READ: u32 = reads(&NUMBER) + 10 * reads(.none);
+
+const main := fn() {
+    let present: ?u32 = .some(7);
+    let absent: ?u32 = .none;
+    show(has_tag(&present, 0) and has_tag(&absent, 1), "built");
+    show(has_tag(&PRESENT, 0) and has_tag(&ABSENT, 1), "constant");
+    show(meta.size_of(?*u32) == 8 and reads(POINTED) == 5 and reads(LOST) == 0, "a pointer");
+    show(READ == 5, "a pointer while compiling");
+};
+"#;
+
+/// `some` stands first and has tag 0, so zero bytes never read as `.none`, and the null address of a `?*T` is `none`.
+#[test]
+fn some_has_tag_zero_and_the_null_address_is_none() {
+    let run = source_run("option_tags", TAGS.as_bytes());
+    let expected = "built\nconstant\na pointer\na pointer while compiling\n";
+    assert_eq!((run.code, run.stdout.as_str()), (0, expected), "{}", run.stderr);
+}

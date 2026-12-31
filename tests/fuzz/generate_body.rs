@@ -81,7 +81,7 @@ fn programs_repeat_from_their_seed_and_end_in_every_way() {
         Opcode::Step,
         Opcode::CallValue,
         Opcode::TailCall,
-        Opcode::Present,
+        Opcode::Absent,
         Opcode::Lanes,
         Opcode::LaneIndex,
         Opcode::BitNot,

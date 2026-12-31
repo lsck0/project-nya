@@ -812,7 +812,7 @@ impl<'run> Interpreter<'run> {
                     register!(a) = Register(self.scalar_load(scalar, register!(b), u64::from(c))?);
                 }
                 Opcode::LoadPointer => register!(a) = self.arena.load_pointer(register!(b), u64::from(c))?,
-                Opcode::Present => register!(a) = Register(u128::from(!register!(b).is_null())),
+                Opcode::Absent => register!(a) = Register(u128::from(register!(b).is_null())),
                 Opcode::Store => {
                     let (pointer, value) = (register!(a), register!(b));
                     self.arena.store(pointer, u64::from(c), u64::from(scalar.bytes()), value.0)?;

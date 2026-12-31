@@ -86,8 +86,8 @@ pub enum Opcode {
     /// `a =` the scalar `c` bytes past the pointer `b`, a `tag` trap on a `b8` that is neither value, R-329.
     Load,
     LoadPointer,
-    /// `a =` whether the pointer `b` is an address, the variant of a `?*T` it stands for, R-254.
-    Present,
+    /// `a =` whether the pointer `b` is the null address, the variant of a `?*T` it stands for, R-254.
+    Absent,
     /// Writes `b` to `c` bytes past the pointer `a`.
     Store,
     StorePointer,
@@ -2175,7 +2175,7 @@ impl Compiler<'_> {
             }
             (Location::Register(register), Shape::Pointer) => {
                 let variant = self.temporary_register();
-                self.emit_plain(Opcode::Present, variant, register, 0);
+                self.emit_plain(Opcode::Absent, variant, register, 0);
                 Some(variant)
             }
             (Location::Register(register), _) => Some(register),
@@ -2241,7 +2241,7 @@ impl Compiler<'_> {
 struct Scrutinee {
     location: Location,
     shape: Shape,
-    /// The register that tells the patterns apart, a union's tag, whether an optional pointer is present, or the value
+    /// The register that tells the patterns apart, a union's tag, whether an optional pointer is absent, or the value
     /// itself; `None` for a value without bytes.
     selector: Option<u32>,
 }

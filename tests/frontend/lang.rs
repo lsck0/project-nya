@@ -223,15 +223,15 @@ fn r401_option_item_is_checked_against_its_row_and_missing_where_first_needed() 
     let mark = "@lang(.option)";
     let mistyped = "@lang(.option) pub const Absent := struct(T: type) {\n    some: T;\n};\n";
     item_error_at_appended_declaration(mark, true, mistyped, "option", "an `option` that is a struct");
-    let duplicate = "@lang(.option) pub const Maybe := union(T: type) {\n    none;\n    @implicit some: T;\n};\n";
+    let duplicate = "@lang(.option) pub const Maybe := union(T: type) {\n    @implicit some: T;\n    none;\n};\n";
     item_error_at_appended_declaration(mark, false, duplicate, "option", "a second `option`");
     missing_item_error_at_first_need(mark, OPTION_USE, 3, uses_option, "option");
 }
 
 #[test]
-fn an_option_item_names_none_before_some() {
-    let reordered = "@lang(.option) pub const Swapped := union(T: type) {\n    @implicit some: T;\n    none;\n};\n";
-    item_error_at_appended_declaration("@lang(.option)", true, reordered, "option", "an `option` with `some` first");
+fn an_option_item_names_some_before_none() {
+    let reordered = "@lang(.option) pub const Swapped := union(T: type) {\n    none;\n    @implicit some: T;\n};\n";
+    item_error_at_appended_declaration("@lang(.option)", true, reordered, "option", "an `option` with `none` first");
 }
 
 #[test]

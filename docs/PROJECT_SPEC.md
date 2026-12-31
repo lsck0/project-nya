@@ -11668,3 +11668,7 @@ Requirement ids point to where the rule lives now.
   and `component.linking` lowered from 10,298 to 8,278, the total unchanged, decided by the agent as COMPILER_SPEC, Line
   budgets, allows. Scope parameters bring the checker to 26,495 lines and the queries to 4,219. Linking measures 969 and
   has the most room. Rejected: a raise of the total.
+- 2026-12-31, `Option` declares `some` first in `language/core` too, as R-034 has said since 2026-12-24, so `.some` has
+  tag 0 and `.none` tag 1, and the null address of a `?*T` is variant 1 for the interpreter and the lowering alike.
+  `r401_option_item_is_checked_against_its_row_and_missing_where_first_needed` writes its second `Option` in that order,
+  asks what it asked and is hashed again.

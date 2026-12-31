@@ -64,7 +64,7 @@ fn an_optional_pointer_no_constant_may_hold_names_its_path_in_every_holder() {
     ));
     assert_eq!(reported(&absent), []);
     assert_eq!(value(&absent, "lone").bytes(), [0; 8]);
-    assert_eq!(value(&absent, "nested").bytes()[0], 1, "`.some(.none)` keeps its tag");
+    assert_eq!(value(&absent, "nested").bytes()[0], 0, "`.some(.none)` keeps its tag");
     assert_eq!(value(&absent, "choice").bytes()[0], 1);
 
     let holders = [

@@ -2963,9 +2963,9 @@ impl SignatureReader<'_> {
                         name_text(self.db, field.name) == name && field.field_type == written
                     })
             }
-            // In this order: the null address of a `?*T` is variant 0, R-254.
+            // In this order: zero bytes never read as `none`, R-034, and the null address of a `?*T` is variant 1.
             ("option", SignatureKind::Union(variants)) => {
-                let wanted = [("none", None, false), ("some", Some(Type::parameter(self.db, 0)), true)];
+                let wanted = [("some", Some(Type::parameter(self.db, 0)), true), ("none", None, false)];
                 self.parameters.len() == 1
                     && variants.len() == 2
                     && variants.iter().zip(wanted).all(|(variant, (name, payload, implicit))| {
