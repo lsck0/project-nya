@@ -15,7 +15,7 @@
 "crates/frontend/src/precedence.rs" = 2
 "crates/frontend/src/syntax.rs" = 2
 "crates/lsp/src/language_server.rs" = 1
-"crates/nya_native/src/lib.rs" = 1
+"crates/nya_native/src/llvm.rs" = 1
 "tests/backend/bind.rs" = 3
 "tests/backend/c_import.rs" = 1
 "tests/backend/codegen_llvm.rs" = 8
@@ -158,7 +158,7 @@
 "crates/harness/src/sim.rs" = 1
 "crates/lsp/src/language_server.rs" = 3
 "crates/nya_native/src/c_abi.rs" = 1
-"crates/nya_native/src/lib.rs" = 7
+"crates/nya_native/src/llvm.rs" = 7
 "tests/backend/codegen_llvm.rs" = 3
 "tests/backend/codegen_llvm/c_call.rs" = 1
 "tests/backend/codegen_llvm/number.rs" = 2
@@ -253,7 +253,7 @@
 "crates/lsp/src/language_server.rs" = 10
 "crates/lsp/src/public_names.rs" = 1
 "crates/nya_native/src/clang.rs" = 1
-"crates/nya_native/src/lib.rs" = 5
+"crates/nya_native/src/llvm.rs" = 5
 "tests/backend/c_import.rs" = 2
 "tests/backend/codegen_llvm.rs" = 2
 "tests/backend/codegen_llvm/sharing.rs" = 1
@@ -383,7 +383,7 @@
 "crates/lsp/src/public_names.rs" = 3
 "crates/nya_native/src/c_abi.rs" = 19
 "crates/nya_native/src/clang.rs" = 35
-"crates/nya_native/src/lib.rs" = 22
+"crates/nya_native/src/llvm.rs" = 22
 "tests/backend/bind.rs" = 2
 "tests/backend/codegen_llvm.rs" = 7
 "tests/backend/hot.rs" = 1
@@ -515,7 +515,7 @@
 "crates/lsp/src/completion.rs" = 2
 "crates/lsp/src/document.rs" = 9
 "crates/lsp/src/language_server.rs" = 15
-"crates/nya_native/src/lib.rs" = 4
+"crates/nya_native/src/llvm.rs" = 4
 "tests/backend/c_abi.rs" = 1
 "tests/backend/c_import.rs" = 2
 "tests/backend/codegen_llvm.rs" = 1
@@ -653,7 +653,7 @@
 "crates/lsp/src/hints.rs" = 2
 "crates/lsp/src/language_server.rs" = 7
 "crates/nya_native/src/clang.rs" = 2
-"crates/nya_native/src/lib.rs" = 6
+"crates/nya_native/src/llvm.rs" = 6
 "tests/backend/bind.rs" = 2
 "tests/backend/c_abi.rs" = 1
 "tests/backend/codegen_llvm.rs" = 10
@@ -727,7 +727,7 @@
 "crates/backend/src/ir/opcode.rs" = 10
 "crates/cli/src/lib.rs" = 1
 "crates/frontend/src/lang.rs" = 3
-"crates/nya_native/src/lib.rs" = 2
+"crates/nya_native/src/llvm.rs" = 2
 
 [vague_names]
 "crates/backend/src/codegen_spirv/body.rs" = 1

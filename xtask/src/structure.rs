@@ -83,6 +83,17 @@ pub struct TestDirectoryOwner {
 pub const TEST_DIRECTORY_OWNERS: &[TestDirectoryOwner] =
     &[TestDirectoryOwner { crate_name: "nya_native", owner: "backend" }];
 
+/// A source without a test file of its own name, tested through what calls it, PROJECT_SPEC, File system structure.
+struct SourceTestedByCaller {
+    source: &'static str,
+    tests: &'static str,
+}
+
+const SOURCES_TESTED_BY_CALLERS: &[SourceTestedByCaller] = &[
+    SourceTestedByCaller { source: "crates/nya_native/src/llvm.rs", tests: "tests/backend/codegen_llvm.rs" },
+    SourceTestedByCaller { source: "crates/nya_native/src/signal.rs", tests: "tests/cli/executable.rs" },
+];
+
 fn test_mirror_check(path: &str, failures: &mut Failures) {
     if let Some(mirror) = test_mirror(path)
         && !Path::new(&mirror).exists()
@@ -91,12 +102,15 @@ fn test_mirror_check(path: &str, failures: &mut Failures) {
     }
 }
 
-/// The test file a source of `crates/<crate>/src/` needs, `tests/<crate>/<part>.rs`; none for a crate root or a file
-/// under `bin/`.
+/// The test file a source of `crates/<crate>/src/` needs, `tests/<crate>/<part>.rs` or its caller's; none for a crate
+/// root or a file under `bin/`.
 fn test_mirror(path: &str) -> Option<String> {
     let (crate_name, part) = path.strip_prefix("crates/")?.split_once("/src/")?;
     if matches!(part, "lib.rs" | "main.rs") || part.starts_with("bin/") {
         return None;
+    }
+    if let Some(by_caller) = SOURCES_TESTED_BY_CALLERS.iter().find(|by_caller| by_caller.source == path) {
+        return Some(by_caller.tests.to_owned());
     }
     let moved = TEST_DIRECTORY_OWNERS.iter().find(|moved| moved.crate_name == crate_name);
     let directory = moved.map_or(crate_name, |moved| moved.owner);
@@ -293,6 +307,7 @@ mod tests {
         assert_eq!(test_mirror("crates/harness/src/sim.rs").as_deref(), Some("tests/harness/sim.rs"));
         assert_eq!(test_mirror("crates/frontend/src/syntax.rs").as_deref(), Some("tests/frontend/syntax.rs"));
         assert_eq!(test_mirror("crates/nya_native/src/facade.rs").as_deref(), Some("tests/backend/facade.rs"));
+        assert_eq!(test_mirror("crates/nya_native/src/signal.rs").as_deref(), Some("tests/cli/executable.rs"));
         for skipped in [
             "crates/cli/src/lib.rs",
             "crates/nya/src/main.rs",

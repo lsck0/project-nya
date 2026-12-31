@@ -4467,7 +4467,7 @@ const RUN_MODE_LEVELS: &[(&str, u64)] = &[("debug", 0), ("dev", 1)];
 const EXAMPLES_REQUIRED: &[&str] = &["examples/hello", "examples/first_light", "examples/algebraic"];
 const EXAMPLES_DIRECTORY: &str = "examples";
 /// The facade's source, which never calls inkwell's inbounds GEP builders, R-348.
-const FACADE_SOURCE: &str = "crates/nya_native/src/lib.rs";
+const FACADE_SOURCE: &str = "crates/nya_native/src/llvm.rs";
 const FACADE_GEPS_FORBIDDEN: &[&str] = &["build_struct_gep", "build_in_bounds_gep"];
 /// The parameter attributes that imply an unaliased pointer, R-087.
 const UNALIASED_ATTRIBUTES: &[&str] = &["noalias", "nocapture", "captures(none)"];

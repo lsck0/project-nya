@@ -77,8 +77,9 @@ through the parts that call them, `cli::run` in `tests/cli/commands.rs`, and `cr
 the LLVM facade, `memory.rs` and the meter through `tests/backend/`, `memory.rs` also through unit tests that Miri runs,
 LLVM's arena and the reserves through unit tests of their own, `tests/backend/` for a binary without them and the real
 `nya` in `tests/determinism.rs`, `tests/cli/executable.rs` and `tests/lsp/language_server.rs`, the signal handler
-through `tests/cli/executable.rs` and the grammar's parser through `tests/fuzz/grammar.rs`. Unit tests of private items
-stay in a `#[cfg(test)] mod tests` beside the code; each `tests/<crate>/` is one integration target,
+through `tests/cli/executable.rs` and the grammar's parser through `tests/fuzz/grammar.rs`. So two of its files have no
+test file of their name: `llvm.rs`, held by `tests/backend/codegen_llvm.rs`, and `signal.rs`. Unit tests of private
+items stay in a `#[cfg(test)] mod tests` beside the code; each `tests/<crate>/` is one integration target,
 `tests/<crate>/main.rs` holding `mod <part>;`, and the root package sets `autotests = false` and declares every target,
 each named for its path: `tests/<name>.rs` is the target `<name>`, and `tests/<dir>/main.rs` the target `<dir>`, whose
 test `<function>` in `tests/<dir>/<part>.rs` is `<part>::<function>`; a listed test's id
@@ -353,7 +354,9 @@ crates/
   nya_native/               the one crate allowing unsafe code: the safe LLVM facade, C++ shims, clang, signal handler,
                             the tree-sitter grammar's loader behind `tree_sitter`, R-007, OrcTargetProcess mapping and
                             relocating for std/hot until P10, marked temporary
-    src/signal.c            behind `signal`, the crash funnel's signal handler, COMPILER_SPEC, Failure modes 9, which
+    src/llvm.rs             behind `llvm`, the safe LLVM facade, the one file that names an LLVM type, COMPILER_SPEC,
+                            Source layout
+    src/signal.rs signal.c  behind `signal`, the crash funnel's signal handler, COMPILER_SPEC, Failure modes 9, which
                             hands a fatal signal to the thread that reports it
     src/meter.rs            the counter of allocator calls and its owners, `harness::meter`, installed by
                             tests/scaling/ and tests/frontend/, R-378
@@ -12518,3 +12521,8 @@ Requirement ids point to where the rule lives now.
   `(exit(1))(1)` ended in an internal error, and are now `N0017` at the callee. The arguments are checked as those of
   any callee that is no function. Rejected: the call as `noreturn`, whose arguments no parameter gives a type, so each
   would need rules of its own for a call that never happens.
+- 2026-12-31, the LLVM facade and the signal handler of `crates/nya_native` stand in `llvm.rs` and `signal.rs`, decided
+  by the agent, under the rule that every file has one place and one job. Both were modules inside the crate's `lib.rs`.
+  Their tests stay where they were, so `cargo xtask structure` asks for the file that holds them,
+  `tests/backend/codegen_llvm.rs` and `tests/cli/executable.rs`. Rejected: a file of each name in `tests/backend/` that
+  holds no test.
