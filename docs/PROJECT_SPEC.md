@@ -1990,8 +1990,8 @@ Requirement ids point to where the rule lives now.
 - 2026-12-18: most code runs at compile time as well as at run time, as in Jai.
 - 2026-12-18: targets are trivial to add, and executables are statically linked. A program with a window or the GPU
   loads the system's own shared libraries, since GPU drivers ship only as shared libraries; CLI and server programs stay
-  fully static, R-011 (proposed by the agent, adopted in R-011). Targets are 64-bit only. Rejected: fully static
-  everywhere (no GPU on Linux), bundling SDL as a shared library (a file beside the program).
+  fully static, R-011 (proposed by the agent, adopted in R-011). Targets are 64-bit only, until 2026-12-31. Rejected:
+  fully static everywhere (no GPU on Linux), bundling SDL as a shared library (a file beside the program).
 - 2026-12-18: a program is one file, or a directory with `build.nl`. Since 2026-12-24: a directory without one is built
   by the `std/build/default.nl` that nya ships, P5, R-440, the entry on a default build program. Rejected: a directory
   building its `main.nl` (a third entry form).
@@ -12288,3 +12288,23 @@ Requirement ids point to where the rule lives now.
     measured value, which may only fall. The other 13 are held at 2.0 at once. The gate for it is not built yet,
     `docs/TODO.md`. Rejected: the six failing the gate, which nothing would pass until all of them are fixed, and a
     mean.
+- 2026-12-31, a target has pointers of 32 or 64 bits, the designer: "Make sure i can program embedded devices like esp32
+  with this", "C3", "Shouldn't 32bit riscv code gen be enough? Flushing the code works through other tooling" and "Gan
+  we just generally target 32bit?" (can we). Reverses "Targets are 64-bit only" of 2026-12-18 and the reason given since
+  for leaving out `wasm32`, the `u64` of R-012. What follows is decided by the agent, under the principles of one place
+  for each fact, and of a target that is trivial to add:
+  - `riscv32-none` is the first, R-012: base `rv32imc` and the ABI `ilp32`, which every ESP32 with a RISC-V core runs,
+    rather than one target for each chip.
+  - To follow, each a row and its tests, COMPILER_SPEC, Backends, linking and targets: `x86-linux`, `arm-linux`,
+    `thumb-none` and `wasm32-web`. `x86-linux` stands before the others since its programs run on the development host
+    without an emulator, and since it alone aligns 8 bytes to 4, so it finds what assumes otherwise.
+  - Rejected: `x86-windows`. Windows 11 exists for 64-bit processors alone and runs their programs, so no user needs it,
+    and it takes the `stdcall` convention, decorated names and an exception handling of its own, which no other target
+    shares. A big-endian target, since every layout, constant and file format would need a second form, for processors
+    nothing here is written for. Pointers of 16 bits, and those of 32 bits on a 64-bit processor, as `x32`.
+  - The type of a count has a name, `meta.Count`, and is `u32` or `u64` itself. Rejected: `u32` or `u64` written into
+    the prelude twice, by a condition on the target, since every function over a count would stand there twice.
+  - A type of a target with 32-bit pointers is at most 2^31 - 1 bytes, R-330. Rejected: 2^32 - 1, since a distance
+    within a type is signed, in LLVM and in C.
+  - `meta.size_of` stays `u64`, so a program computes sizes alike on every target. Rejected: `meta.Count`, which would
+    make each product of sizes one that may trap on a small target only.

@@ -31,8 +31,9 @@ that runs at compile time.
 Code is plain and straightforward, verified by simulation testing, fuzzing and benchmarks rather than by proofs.
 Rattle makes the same bet on machine-checked evidence with proofs; nya makes it with runs, and What a passing run
 guarantees says what a green run means. Any function tagged `#test` is a test, and nothing more is needed to run it.
-An operating system, a web browser or a web application running in one, written in nya, is technically possible,
-R-180 to R-182, R-285, but none is a goal yet. Targets are 64-bit only.
+An operating system, a web browser or a web application running in one, written in nya, is technically possible, R-180
+to R-182, R-285, but none is a goal yet. A target has pointers of 32 or 64 bits, R-012, so a microcontroller such as the
+ESP32-C3 is one.
 
 The end state is one project. The compiler is written and nyangine is ported to it, the port's modules written ahead of
 the compiler since 2026-12-23 and counted as ported only at their phases, How a module moves. The engine already holds
@@ -124,7 +125,7 @@ The language moves bug classes up the layer table of the nyangine language page.
 - No objects, no inheritance, no virtual calls, and no state attached to a function.
 - No proofs: no refinement types, no SMT solver, no ghost code, no loop invariant syntax, no per-function effect
   attributes such as `#total`, and no `ensures` keyword: an entry naming the return is a `requires` entry, R-319.
-- No 32-bit target, and no macOS or iOS target.
+- No macOS or iOS target, no big-endian one, and none whose pointers are neither 32 nor 64 bits, R-012.
 - No access control on fields: every field of a struct is visible where its layout is, all of it but an `@opaque`
   struct outside its own scope, R-133.
 - No borrow checker, no lifetime tracking, and no compile time destroy, move or alias checks: the leak checker and
@@ -2294,7 +2295,7 @@ pub const Array := struct(T: type, count: u64) {
 
 pub const Slice := struct(P: type) {
     start: P = meta.dangling(P);
-    count: u64 = 0;
+    count: meta.Count = 0;
 };
 
 // Any integer indexes; a negative one fails the bound like one past the end.
@@ -2345,32 +2346,32 @@ requires T: Addable
       check with `meta.trap(.bounds, ...)`, never `assert`, so the check survives `checks = .off`, R-121; and
       `meta.dangling(P)` is an aligned pointer that is never read. A type's parameters read as fields, so `fixed.count`
       is an array's length, and a field named like one of its type's parameters is a compile error. `Slice(P)`,
-      `requires meta.kind(P) is .pointer`, holds `start: P = meta.dangling(P)` and `count: u64 = 0`, and its pointer
-      type says whether it writes: `Slice(*T)` reads, `Slice(*mut T)` writes, R-047, and its default `.{}` is the empty
-      slice. `std/slice` declares `of_one(value)`, a slice of count 1 over one pointer, reading or writing as that
-      pointer: `of_one(value: *$T) -> Slice(*T)` and `of_one(value: *mut $T) -> Slice(*mut T)`. `list.DynamicArray(T)`,
-      in imported `std/list`, holds the allocator it was created with, `allocator: ?*mut arena.Arena`: `.create(memory)`
-      names it, and `.{}` captures `context.allocator` at its first growth, never `context.temporary`, R-200, so a push
-      under another allocator still grows from the first; every `std` container holds its allocator the same way, R-193.
-      A push returns a `Result` the caller unwraps, R-035, `push` giving `Result(Index(T), E)`, R-379. `list.Fixed(T,
-      N)` holds up to `N` values inline with no allocator; `push` returns `Result(void, union { full; })` and `pop` a
-      `?T`. `list.Fixed` holds `count: u64`, the values held, and a `DynamicArray` reads its count as `.items.count`: a
-      container whose count is stored reads it as a field, as a slice does, and only a count that is computed is a call,
-      a `flags(E)` set's `count()`, R-204, and `iter.count()`. Every `std/list` container attaches `walk`, yielding
-      `*T`, or `*mut T` over a `*mut` container, R-194, and a container changed during its own walk traps with kind
-      `assert` at the walk's `for`, R-121. Three type shorthands are prefix and postfix operators on types,
-      `language/core`'s, R-034: `?T` is `Option(T)`, `T[N]` is `Array(T, N)`, `T[_]` taking `N` from its literal, and
-      `T[]` is `list.DynamicArray(T)` without the import. `_` infers a length only in a type; `xs[_]` in a body is a
-      compile error saying so, whose help offers `todo`, the one hole, R-216. A postfix operator binds tighter than a
-      prefix one, in types as in values, beside the fixity rule of R-257 and the groups of R-269: `*Entity[8]` points to
-      an `Entity[8]`, `(*Entity)[8]` is eight pointers and `?Entity[]` an optional dynamic array. Composite names,
-      R-270, nest sizes in index order up to four: `u8[3][4]` is three rows of four, read `grid[row][column]`, and
-      `(u8[3])[4]` four rows of `u8[3]`; a fifth index is an error. `meta.storage(b1, count)` is packed, one bit a slot
-      from bit 0 of its first `u64` word, and has no `meta.storage_start`; `language/core` reads and writes it through
-      the primitives `meta.storage_bit(storage: *meta.storage(b1, $count), index: u64) -> b1` and
-      `meta.storage_bit_set(storage: *mut meta.storage(b1, $count), index: u64, value: b1)`, called as
-      `meta.storage_start` is, `meta.storage_bit(&flags.items, 3)`, so `Array(b1, N)` attaches a reading `(_[_])`
-      returning `b1` and the assignment `(_[_] = _)`, R-278, and has no `Slice`, R-239.
+      `requires meta.kind(P) is .pointer`, holds `start: P = meta.dangling(P)` and `count: meta.Count = 0`, R-012, and
+      its pointer type says whether it writes: `Slice(*T)` reads, `Slice(*mut T)` writes, R-047, and its default `.{}`
+      is the empty slice. `std/slice` declares `of_one(value)`, a slice of count 1 over one pointer, reading or writing
+      as that pointer: `of_one(value: *$T) -> Slice(*T)` and `of_one(value: *mut $T) -> Slice(*mut T)`.
+      `list.DynamicArray(T)`, in imported `std/list`, holds the allocator it was created with, `allocator: ?*mut
+      arena.Arena`: `.create(memory)` names it, and `.{}` captures `context.allocator` at its first growth, never
+      `context.temporary`, R-200, so a push under another allocator still grows from the first; every `std` container
+      holds its allocator the same way, R-193. A push returns a `Result` the caller unwraps, R-035, `push` giving
+      `Result(Index(T), E)`, R-379. `list.Fixed(T, N)` holds up to `N` values inline with no allocator; `push` returns
+      `Result(void, union { full; })` and `pop` a `?T`. `list.Fixed` holds `count: u64`, the values held, and a
+      `DynamicArray` reads its count as `.items.count`: a container whose count is stored reads it as a field, as a
+      slice does, and only a count that is computed is a call, a `flags(E)` set's `count()`, R-204, and `iter.count()`.
+      Every `std/list` container attaches `walk`, yielding `*T`, or `*mut T` over a `*mut` container, R-194, and a
+      container changed during its own walk traps with kind `assert` at the walk's `for`, R-121. Three type shorthands
+      are prefix and postfix operators on types, `language/core`'s, R-034: `?T` is `Option(T)`, `T[N]` is `Array(T, N)`,
+      `T[_]` taking `N` from its literal, and `T[]` is `list.DynamicArray(T)` without the import. `_` infers a length
+      only in a type; `xs[_]` in a body is a compile error saying so, whose help offers `todo`, the one hole, R-216. A
+      postfix operator binds tighter than a prefix one, in types as in values, beside the fixity rule of R-257 and the
+      groups of R-269: `*Entity[8]` points to an `Entity[8]`, `(*Entity)[8]` is eight pointers and `?Entity[]` an
+      optional dynamic array. Composite names, R-270, nest sizes in index order up to four: `u8[3][4]` is three rows of
+      four, read `grid[row][column]`, and `(u8[3])[4]` four rows of `u8[3]`; a fifth index is an error.
+      `meta.storage(b1, count)` is packed, one bit a slot from bit 0 of its first `u64` word, and has no
+      `meta.storage_start`; `language/core` reads and writes it through the primitives `meta.storage_bit(storage:
+      *meta.storage(b1, $count), index: u64) -> b1` and `meta.storage_bit_set(storage: *mut meta.storage(b1, $count),
+      index: u64, value: b1)`, called as `meta.storage_start` is, `meta.storage_bit(&flags.items, 3)`, so `Array(b1, N)`
+      attaches a reading `(_[_])` returning `b1` and the assignment `(_[_] = _)`, R-278, and has no `Slice`, R-239.
 - [ ] **R-278** Indexing is a place, as a field is, wherever `(_[_])` returns a pointer: `xs[i]` is the place
       `*(_[_])(xs, i)`, of type `T`, so `let x := xs[i];` copies the element, `&xs[i]` and `&mut xs[i]` give the
       pointer, and writing needs a `mut` place, `grid[row][column] = tile`. `language/core`'s `(_[_])` returns `*T` or
@@ -2387,19 +2388,19 @@ requires T: Addable
       `language/core`'s index operators take any integer type, `$I: Integer`: the bound `0 <= i and i < count` lowers to
       one unsigned compare after a sign extension, and a negative index fails it as one past the end does, which a test
       reads from `-compiler_dump llvm` in `release`, so `for i in 0 .. 4 { xs[i] }` and `grid[y][x]` over `s32`
-      coordinates need no conversion. A hole as an index, `values[_]`, is a `u64`. `language/core` declares `(_ .. _) :=
-      fn(start: $T, end: T) -> Range(T) requires T: Addable`, the open forms `(_ ..)`, a `RangeFrom(T)`, which holds a
-      start alone and walks until its type has no next value, an `overflow` trap, `(.. _)`, a `Range(T)` from 0 and so
-      over an `Integer` alone, and `(..)`, a `RangeFull`, which indexes and does not walk, and `(_ ..= _)`, a
-      `RangeInclusive(T)` whose end is in it, so `0 ..= 255` fits a `u8`, all in the `range` group, R-269; float and
-      vector ranges are bounds, `math.remap(x, 0 .. 1, -60 .. 0)`, and slicing is indexing with a range of an integer
-      type, R-236. Start, end and range share one `T`, and bare literals are `s32`, R-261, only when nothing else
-      decides, so `0 .. fixed.count` is a `Range(u64)` and `0 .. 4` a `Range(s32)`. `values[..]`, `values[1..]`,
-      `values[..3]` and `values[1 .. 3]` are ordinary index calls, bounds checked, R-121. A range whose start is past
-      its end traps with kind `bounds` when it indexes, `values[3 .. 2]` and `values[3 ..= 2]` alike, and gives nothing
-      when it is walked. `values[0 ..= -1]` is such a range; an empty run is `values[start .. start]`. `Range(T)` and
-      `RangeInclusive(T)` take any `T`; the operators that build them state what they need, so a library builds a range
-      of its own type with its own `(_ .. _)`, R-379.
+      coordinates need no conversion. A hole as an index, `values[_]`, is a `meta.Count`, R-012. `language/core`
+      declares `(_ .. _) := fn(start: $T, end: T) -> Range(T) requires T: Addable`, the open forms `(_ ..)`, a
+      `RangeFrom(T)`, which holds a start alone and walks until its type has no next value, an `overflow` trap, `(..
+      _)`, a `Range(T)` from 0 and so over an `Integer` alone, and `(..)`, a `RangeFull`, which indexes and does not
+      walk, and `(_ ..= _)`, a `RangeInclusive(T)` whose end is in it, so `0 ..= 255` fits a `u8`, all in the `range`
+      group, R-269; float and vector ranges are bounds, `math.remap(x, 0 .. 1, -60 .. 0)`, and slicing is indexing with
+      a range of an integer type, R-236. Start, end and range share one `T`, and bare literals are `s32`, R-261, only
+      when nothing else decides, so `0 .. fixed.count` is a `Range(u64)` and `0 .. 4` a `Range(s32)`. `values[..]`,
+      `values[1..]`, `values[..3]` and `values[1 .. 3]` are ordinary index calls, bounds checked, R-121. A range whose
+      start is past its end traps with kind `bounds` when it indexes, `values[3 .. 2]` and `values[3 ..= 2]` alike, and
+      gives nothing when it is walked. `values[0 ..= -1]` is such a range; an empty run is `values[start .. start]`.
+      `Range(T)` and `RangeInclusive(T)` take any `T`; the operators that build them state what they need, so a library
+      builds a range of its own type with its own `(_ .. _)`, R-379.
 
 ### Loops, iterators and pipelines
 
@@ -2792,33 +2793,33 @@ let line := text.join(memory, parts);
       text as this literal does, these two rules among them, and a `"` inside one of its holes belongs to the hole,
       R-281; any other prefixed literal gets it raw, R-195. `nya format` changes nothing between the quotes, R-004, and
       the grammar of R-007 needs no new token.
-- [ ] **R-107** `String` is the one text type, a read-only view of bytes that are always valid UTF-8; it holds
-      `start: *u8` and `count: u64`, the byte count. A literal is a `String` in read-only memory. Text is built in a
-      `text.Buffer`, which writes a whole `char` at a time, never by index, so the encoding holds, and whose `view()` is
-      a `String`: `text.Buffer.create(memory)` makes one and `write(part)` appends a `String` or a `char`. Bytes become
-      a `String` only through `text.from_utf8(bytes)`, which validates, returning
-      `Result(String, union { invalid_utf8: u64; })`, the payload the first bad byte's offset, or
-      `text.from_utf8_lossy(memory, bytes)`, which replaces each invalid sequence with U+FFFD. `language/core` attaches
-      what reads a `String`'s representation, `String.bytes`, `line.bytes()`, a `Slice(*u8)`, `view` and `copy`, and
-      `std/text` is free functions, the separator's type picking the overload: `text.split`, `text.fields` and
-      `text.lines` are walks, `text.trim` a view, and `text.cut` returns `?(String, String)`. `text.fields` splits at
-      runs of ASCII whitespace and never yields an empty part, while `text.split` yields the part between every two
-      separators, empty ones included, so `text.split("a..b", '.')` yields `a`, an empty part and `b`, as Go's
-      `strings.Fields` and `strings.Split` do. `std/text` also gives `text.find(haystack, needle) -> ?u64`, `contains`,
-      `starts_with`, `ends_with`, `strip_prefix -> ?String`, `strip_suffix` and `find_with(haystack, needle, .{
-      ignore_ascii_case, from })`, comparing bytes, so none traps off a boundary; each also takes `Slice(*u8)`.
-      `text.c_string(memory, value)` copies a `String` with a zero byte after it for C, and `text.from_c(pointer)`
-      validates a zero-terminated `*u8` into a `String` view, returning the same `Result` over the bytes before the zero
-      byte. None of these allocate: each item is a `String` view into the source's bytes, a pointer and a length, and a
-      walk's state is its position, so `for part in text.split(source, '.')` copies nothing. A view lives as long as the
-      source's storage, a literal forever, a `text.Buffer` until it grows or is reset, an arena push until the arena
-      resets; nothing checks this at compile time, Purpose and principles, and a view read after its storage is gone
-      traps with kind `memory` in the builds R-188 instruments. Keeping parts past the source takes `part.copy(memory)`;
-      every call that may grow an arena returns `Result(T, arena.OutOfMemory)` and fails as an arena push does, R-188,
-      `copy`, `text.from_utf8_lossy`, `text.c_string`, `text.join` and `iter.collect` included, so it reads
-      `part.copy(memory)!`; `text.split(source, '.') |> iter.collect(memory)` copies the views, not the bytes. A
-      `String` slices by byte range, `line[2 .. 5]`, trapping with kind `bounds` off a character boundary, and has no
-      integer index: `line[2]` is an error whose fix writes `line.bytes()[2]`.
+- [ ] **R-107** `String` is the one text type, a read-only view of bytes that are always valid UTF-8; it holds `start:
+      *u8` and `count: meta.Count`, R-012, the byte count. A literal is a `String` in read-only memory. Text is built in
+      a `text.Buffer`, which writes a whole `char` at a time, never by index, so the encoding holds, and whose `view()`
+      is a `String`: `text.Buffer.create(memory)` makes one and `write(part)` appends a `String` or a `char`. Bytes
+      become a `String` only through `text.from_utf8(bytes)`, which validates, returning `Result(String, union {
+      invalid_utf8: u64; })`, the payload the first bad byte's offset, or `text.from_utf8_lossy(memory, bytes)`, which
+      replaces each invalid sequence with U+FFFD. `language/core` attaches what reads a `String`'s representation,
+      `String.bytes`, `line.bytes()`, a `Slice(*u8)`, `view` and `copy`, and `std/text` is free functions, the
+      separator's type picking the overload: `text.split`, `text.fields` and `text.lines` are walks, `text.trim` a view,
+      and `text.cut` returns `?(String, String)`. `text.fields` splits at runs of ASCII whitespace and never yields an
+      empty part, while `text.split` yields the part between every two separators, empty ones included, so
+      `text.split("a..b", '.')` yields `a`, an empty part and `b`, as Go's `strings.Fields` and `strings.Split` do.
+      `std/text` also gives `text.find(haystack, needle) -> ?u64`, `contains`, `starts_with`, `ends_with`, `strip_prefix
+      -> ?String`, `strip_suffix` and `find_with(haystack, needle, .{ ignore_ascii_case, from })`, comparing bytes, so
+      none traps off a boundary; each also takes `Slice(*u8)`. `text.c_string(memory, value)` copies a `String` with a
+      zero byte after it for C, and `text.from_c(pointer)` validates a zero-terminated `*u8` into a `String` view,
+      returning the same `Result` over the bytes before the zero byte. None of these allocate: each item is a `String`
+      view into the source's bytes, a pointer and a length, and a walk's state is its position, so `for part in
+      text.split(source, '.')` copies nothing. A view lives as long as the source's storage, a literal forever, a
+      `text.Buffer` until it grows or is reset, an arena push until the arena resets; nothing checks this at compile
+      time, Purpose and principles, and a view read after its storage is gone traps with kind `memory` in the builds
+      R-188 instruments. Keeping parts past the source takes `part.copy(memory)`; every call that may grow an arena
+      returns `Result(T, arena.OutOfMemory)` and fails as an arena push does, R-188, `copy`, `text.from_utf8_lossy`,
+      `text.c_string`, `text.join` and `iter.collect` included, so it reads `part.copy(memory)!`; `text.split(source,
+      '.') |> iter.collect(memory)` copies the views, not the bytes. A `String` slices by byte range, `line[2 .. 5]`,
+      trapping with kind `bounds` off a character boundary, and has no integer index: `line[2]` is an error whose fix
+      writes `line.bytes()[2]`.
 - [ ] **R-108** `char` is a Unicode scalar value, `language/core`'s struct of one `u32` field, `@niche(0x110000)`,
       R-330, so `?char` is four bytes. It is `Equatable`, `Hashable` and `Ordered` by its value and has no arithmetic:
       `char.value()` gives the `u32`, `char.from(value: u32) -> ?char` checks a value, and `'a' ..= 'z'` builds a
@@ -3807,17 +3808,17 @@ const Permissions := flags(Permission);
       implicit, which sorts the fields stably by alignment, largest first, declaration order among equals, the `b1`
       fields packed into one word placed as a field of that word's alignment, so `meta.type_info`, R-225, gives the same
       offsets on every executor and target. Padding has no value: nothing reads it but a byte copy, and a copy of a
-      value moves its padding bytes as they are. A type is at most 2^61 - 1 bytes on every target, so its bits fit a
-      `u64`; a larger one is one error at the name of the first declaration whose parts each have a size, never at a
-      type that holds it. An instance of a type constructor has no declaration of its own, so the function that holds
-      one, or that reads a part of one behind a pointer or steps over one, has the error, and a pointer to one that is
-      only passed on is none. Where the arguments of a generic function are such a type or lead to one, through
-      pointers, `?`, tuples, arrays, slices, the types of a function value, what a literal captures or what a type
-      constructor holds of its arguments, each function that names that instance has the error in its place, whether it
-      calls it or passes it as a value. An argument that a type constructor never holds leads nowhere, and what a
-      declaration writes behind a pointer of its own is the error of each function that reads it. The values one
-      function keeps on its stack take at most 2^31 - 1 bytes on every target, an error at its name past it; a larger
-      value is reached through a pointer.
+      value moves its padding bytes as they are. A type is at most 2^61 - 1 bytes, so its bits fit a `u64`, and 2^31 - 1
+      on a target with 32-bit pointers, R-012, so a distance within one fits an `s32`; a larger one is one error at the
+      name of the first declaration whose parts each have a size, never at a type that holds it. An instance of a type
+      constructor has no declaration of its own, so the function that holds one, or that reads a part of one behind a
+      pointer or steps over one, has the error, and a pointer to one that is only passed on is none. Where the arguments
+      of a generic function are such a type or lead to one, through pointers, `?`, tuples, arrays, slices, the types of
+      a function value, what a literal captures or what a type constructor holds of its arguments, each function that
+      names that instance has the error in its place, whether it calls it or passes it as a value. An argument that a
+      type constructor never holds leads nowhere, and what a declaration writes behind a pointer of its own is the error
+      of each function that reads it. The values one function keeps on its stack take at most 2^31 - 1 bytes on every
+      target, an error at its name past it; a larger value is reached through a pointer.
 - [ ] **R-331** `meta.bytes(&value)` views a value as a `Slice(*u8)`, and `meta.bytes_mut(&mut value)` as a
       `Slice(*mut u8)`, only for a type in the induced shape `Plain`, R-237: no padding, no pointer and every bit
       pattern valid, R-329, so `u32[4]`, `f32x4` and a padless `@c_layout` struct are members and a struct with an enum
@@ -6014,11 +6015,22 @@ const cycles_read := fn() -> u64 {
       window.
 - [ ] **R-012** `-target <arch>-<os>` builds, from any host with nothing installed beyond `nya`, for the pairs the
       platforms exist for: `linux` and `none`, R-180, on `x86_64`, `aarch64` and `riscv64`; `android` on `aarch64`,
-      `x86_64` and `riscv64`; `windows` on `x86_64` and `aarch64`; and `wasm64-web`, R-285. Any other pair is an error
-      naming the valid ones; `macos` is out of scope, What v1 holds, and is such an error. Before P8 a build for a
-      target other than `x86_64` Linux writes its objects and then ends in `not supported yet: P8`, exit 2, since
-      nothing links them. Every target is 64-bit, so a pointer, a `.count` and an index are `u64` everywhere but in
-      shader code, where they are `u32`, R-091, and little-endian, so a layout's bytes are the same on every target.
+      `x86_64` and `riscv64`; `windows` on `x86_64` and `aarch64`; `wasm64-web`, R-285; and, the first with 32-bit
+      pointers, `riscv32-none`, for microcontrollers such as the ESP32-C3. Any other pair is an error naming the valid
+      ones; `macos` is out of scope, What v1 holds, and is such an error. Before P8 a build for a target other than
+      `x86_64` Linux writes its objects and then ends in `not supported yet: P8`, exit 2, since nothing links them, and
+      one for a target with 32-bit pointers, whose code nothing generates yet, ends so before it writes any; `nya check`
+      takes such a target as any other.
+      A pointer is 4 or 8 bytes, the target's, and so is what holds one: a `?*T`, a `c_fn` and each half of a function
+      value, R-053. A `.count` and an index are `u32` where a pointer is 4 bytes and in shader code, R-091, and `u64`
+      everywhere else; `language/core` names that type `meta.Count`, which is `u32` or `u64` itself and never a third
+      type, so a program that puts a `u64` in a count is an error on a target with 32-bit pointers, and one that reads a
+      count into a `u64` widens it, R-031. An index operator takes any integer type, R-278, and compares it before it
+      narrows it, so an index past 2^32 traps with kind `bounds`. `meta.size_of`, `meta.align_of` and a parameter
+      `count: u64` of a type stay `u64` on every target. Every target is little-endian, and an integer or a float is
+      aligned to its size, but for a target whose C aligns one below that, as `x86` Linux aligns 8 bytes to 4 within a
+      struct, where nya does as C, R-330. A layout's bytes are therefore the same on every target whose pointers and
+      alignments are the same, and never assumed to be the host's.
 - [ ] **R-013** `build.nl` names C sources and static C archives, and the linker pulls the objects `@c_import` needs
       from them, each a field of the executable's options, R-008, `.{ name = "game", root = "src/main.nl", c_sources =
       .{ "c/sqlite3.c" }, c_archives = .{ "lib/libbox2d.a" } }`. `nya` compiles C through the clang it links beside

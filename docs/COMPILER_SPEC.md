@@ -1261,9 +1261,11 @@ so the driver injects a `MacroCompiler` trait into the database and the frontend
 ship compiled with the toolchain, one entry per host and target, read in place beside `lib/` and never copied into a
 project's `out/`. Until ORC runs in the compiler, Plan, macros run in the interpreter, which stays the reference: the
 `macro_native` fuzz target holds native output equal to it. Native code is laid out with the target's sizes, not the
-host's: every target is 64-bit and little-endian, R-012, floating point is fixed, R-042, and every type whose layout
-differs between operating systems, a C type among them, is lowered with the target's layout, so R-080 holds for native
-macros too. A vendored package's macros run in the interpreter unless the root grants them native code, R-274.
+host's: every target is little-endian, R-012, floating point is fixed, R-042, and every type whose layout differs
+between targets, one that holds a pointer or a C type among them, is lowered with the target's layout. A macro for a
+target whose pointers are not the host's size runs in the interpreter, since native code dereferences the host's
+addresses, so R-080 holds for native macros too. A vendored package's macros run in the interpreter unless the root
+grants them native code, R-274.
 
 - [ ] **R-345** A macro's native code, R-274, compiles through nya IR and ORC in the compiler's process, R-069,
       cached by the nya IR hash of everything it can reach, as R-017 keys inlined bodies, plus the host, the target and
@@ -2146,14 +2148,33 @@ Containers, imports and shipped headers per os are the table under Targets and l
 | none    | `std/mmio` and `asm`, R-180, R-181          |
 | web     | `std/os/web`'s JavaScript imports, R-285    |
 
-The architectures are `x86_64`, `aarch64` and `riscv64`, all 64-bit, R-012, and `wasm64`, R-285. LLVM covers more, but a
-32-bit one such as `wasm32` would break the `u64` of R-012 and stays out. `std` carries one platform module per os,
-chosen at compile time by the target constant, so cross compiling needs no sysroot. The shipped headers and stubs, musl,
-glibc's headers and symbol database, mingw-w64, bionic's headers, the NDK's library stubs and compiler-rt's source,
-R-305, each with its `SOURCE`, R-302, sit under the toolchain repository's `vendor/`, R-011, R-013, beside the sources
-of the shipped C libraries, R-403, whose archives `cargo xtask archives` builds, R-404. `link.rs` resolves an
-`@c_import`'s library to `build.nl`'s own archives first and a shipped one second, and hands lld the shipped archives in
-the order their `SOURCE`s state.
+The architectures are `x86_64`, `aarch64`, `riscv64` and `riscv32`, R-012, and `wasm64`, R-285. LLVM covers more; a
+target is a row of the table below and its tests. `std` carries one platform module per os, chosen at compile time by
+the target constant, so cross compiling needs no sysroot. The shipped headers and stubs, musl, glibc's headers and
+symbol database, mingw-w64, bionic's headers, the NDK's library stubs and compiler-rt's source, R-305, each with its
+`SOURCE`, R-302, sit under the toolchain repository's `vendor/`, R-011, R-013, beside the sources of the shipped C
+libraries, R-403, whose archives `cargo xtask archives` builds, R-404. `link.rs` resolves an `@c_import`'s library to
+`build.nl`'s own archives first and a shipped one second, and hands lld the shipped archives in the order their
+`SOURCE`s state.
+
+**One description of a target.** `frontend::target` holds one row for each pair of R-012, and nothing else in the
+compiler says what a target is: the size of a pointer, the alignment of 8 and of 16 bytes, the type of a count, LLVM's
+triple, CPU, features and ABI, the relocation mode, the widest atomic access, and whether it links and from which phase.
+The row is an input of the checker's database, so the checker, the interpreter, the lowering, the code generator, `nya
+bind` and the queries read the same one, R-080, and a changed target is a changed input. LLVM's data layout is not
+written down a second time: a test reads it from LLVM for each row and holds the row to it. `cargo xtask structure`
+refuses a pointer's size written as a number outside that file.
+
+The targets with 32-bit pointers, each a row, its features and its tests. `riscv32-none` comes first and its code
+generation next; the others follow in this order when the designer asks for one:
+
+| target         | LLVM triple                     | what it takes beside the row                                                  |
+| :------------- | :------------------------------ | :---------------------------------------------------------------------------- |
+| `riscv32-none` | `riscv32-unknown-none-elf`      | atomic operations without instructions for them, R-202, and QEMU's `virt`     |
+| `x86-linux`    | `i686-unknown-linux-gnu`        | 8 bytes aligned to 4, musl for `i386`, `std/os/linux`'s calls; runs natively  |
+| `arm-linux`    | `armv7-unknown-linux-gnueabihf` | musl for `armhf`, `std/os/linux`'s calls and `qemu-user`                      |
+| `thumb-none`   | `thumbv7m-none-eabi`            | Cortex-M's vector table, R-181, and QEMU's `mps2-an385`                       |
+| `wasm32-web`   | `wasm32-unknown-unknown`        | the glue of `wasm64-web` with 32-bit addresses, for browsers without memory64 |
 
 The shipped archives lie in `archives/<directory>/<name>/` of the toolchain, the directory the target table's,
 `<arch>-linux-glibc` on Linux and the pair's name elsewhere: `lib<name>.a`; `link`, a line `archive <name>` or `system

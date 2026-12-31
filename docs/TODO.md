@@ -1844,6 +1844,10 @@ For the designer. Each has a recommendation, and work that does not depend on on
    or `ll` keep C's type instead, `pub const N: c_longlong = 5;`? Recommended: yes. The suffix says that the width
    matters, and `u` alone, as in `0x20u`, stays untyped. The price is a conversion where such a macro goes to an
    `int64_t`. The other way is an error at an untyped constant of a binding that is an argument of `...`.
+3. May a single file built for `none` give a static library, `out/bin/lib<name>.a` with its `@c_export` functions,
+   without a `build.nl`? R-008 says that a single file builds for every target but `none`, since only `build.nl` states
+   the memory layout of an executable, R-181, which a library does not need. Recommended: yes. Otherwise the first
+   program on an ESP32-C3 waits for `build.nl`, P5.
 
 ## Last stop
 
