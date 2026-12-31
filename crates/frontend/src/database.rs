@@ -120,12 +120,27 @@ pub struct EmbedKey {
     pub path: String,
 }
 
+/// The file that a path reaches, with its links followed, and why the calling file may not embed it: the project's root
+/// where the project itself owns that one, and no package or scope of the toolchain.
+#[derive(Clone, PartialEq, Eq, Debug)]
+pub struct ForeignFile {
+    pub reached: PathBuf,
+    pub project: Option<ProjectRoot>,
+}
+
+/// The directory taken for the project's, and whether a `build.nl` in it says so.
+#[derive(Clone, PartialEq, Eq, Debug)]
+pub struct ProjectRoot {
+    pub directory: PathBuf,
+    pub has_build_file: bool,
+}
+
 /// What the loader found for one path of `file.embed`.
 #[derive(Clone, PartialEq, Eq, Debug)]
 pub enum EmbedContent {
     Bytes(Arc<[u8]>),
-    /// The file it reaches, with its links followed, which the calling file's repository does not own.
-    Outside(PathBuf),
+    /// A file that the calling file's repository does not own.
+    Outside(ForeignFile),
     /// The OS error, R-380.
     Failed(String),
 }

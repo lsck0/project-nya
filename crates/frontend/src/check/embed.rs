@@ -6,8 +6,8 @@ use std::path::Path;
 
 use super::signatures::string_value;
 use super::{BodyChecker, Expression, Type};
-use crate::database::{self as queries, Declaration, EmbedContent};
-use crate::diagnostic::Code;
+use crate::database::{self as queries, Declaration, EmbedContent, ForeignFile};
+use crate::diagnostic::{Code, Diagnostic};
 use crate::lang::Scalar;
 use crate::loader::embed_key;
 use crate::syntax::{NodeIndex, NodeKind};
@@ -32,10 +32,10 @@ impl BodyChecker<'_> {
         };
         match embedded.content(self.db) {
             EmbedContent::Bytes(bytes) => self.constant_bytes_push(bytes, &path, path_node),
-            EmbedContent::Outside(reached) => {
-                let reached = reached.display();
-                let message = format!("`{path}` is `{reached}`, which this file's repository does not own");
-                self.embed_refuse(Code::ImportUnresolved, message, path_node)
+            EmbedContent::Outside(foreign) => {
+                let error = foreign_file_error(&path, foreign).with_primary(self.view.span(path_node), "embedded here");
+                self.body.diagnostics.push(error);
+                self.error_expression()
             }
             EmbedContent::Failed(error) => {
                 let message = format!("`{path}` does not read: {error}");
@@ -77,6 +77,25 @@ impl BodyChecker<'_> {
         self.error(code, message, self.view.span(path_node), "embedded here");
         self.error_expression()
     }
+}
+
+/// The error of a file outside the calling file's repository, R-105, with the root that was taken for the project's.
+fn foreign_file_error(path: &str, foreign: &ForeignFile) -> Diagnostic {
+    let reached = foreign.reached.display();
+    let Some(project) = &foreign.project else {
+        let message = format!("`{path}` is `{reached}`, which this file's repository does not own");
+        return Diagnostic::error(Code::ImportUnresolved, message);
+    };
+    let directory = project.directory.display();
+    let message = format!("`{path}` is `{reached}`, which this file's project, `{directory}`, does not own");
+    let error = Diagnostic::error(Code::ImportUnresolved, message);
+    if project.has_build_file {
+        return error.with_help(format!("`{directory}` is the project, since it holds the nearest `build.nl`"));
+    }
+    error.with_help(format!(
+        "no directory above this file holds a `build.nl`, so the project is `{directory}` alone: a `build.nl` above \
+         both files makes them one project"
+    ))
 }
 
 /// Whether a body's text takes the bytes: a row names its text by two `u32` offsets.

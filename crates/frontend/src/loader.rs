@@ -23,12 +23,12 @@ use harness::meter::{Owner, owner_enter};
 use harness::sim::{DirectoryEntry, EntryKind, FileSystem, Platform};
 
 use crate::database::{
-    CheckRun, Database, EmbedContent, EmbedKey, FileHead, FormsMet, ParameterFile, ScopeParameterUse, ShaderCompiler,
-    SourceFile, SourceText, parameter_files, supported,
+    CheckRun, Database, EmbedContent, EmbedKey, FileHead, ForeignFile, FormsMet, ParameterFile, ProjectRoot,
+    ScopeParameterUse, ShaderCompiler, SourceFile, SourceText, parameter_files, supported,
 };
 use crate::diagnostic::{Code, Diagnostic, FileId, Span};
 use crate::laws::FrontendState;
-use crate::project::Projects;
+use crate::project::{BUILD_FILE, Projects};
 use crate::query::{LaterForm, Location};
 
 /// The variable that names the toolchain's `lib/` for tests, over both other places.
@@ -990,6 +990,11 @@ impl RepositoryRoots {
         }
     }
 
+    fn project_root(&self, files: &dyn FileSystem) -> ProjectRoot {
+        let has_build_file = files.exists(&self.project.join(BUILD_FILE));
+        ProjectRoot { directory: self.project.clone(), has_build_file }
+    }
+
     /// The owner of a file whose path has its links followed, `None` for one in no repository of the program.
     fn owner(&self, files: &dyn FileSystem, path: &Path) -> Option<Repository> {
         if let Some(scope) = self.shipped.iter().position(|scope| path.starts_with(scope)) {
@@ -1025,7 +1030,8 @@ fn embeds_read(platform: &Platform, executor: &dyn Executor, database: &mut Data
                     contents.insert(key, EmbedContent::Failed(error.to_string()));
                 }
                 Ok(target) if caller.is_none() || roots.owner(files, &target) != caller => {
-                    contents.insert(key, EmbedContent::Outside(target));
+                    let project = (caller == Some(Repository::Project)).then(|| roots.project_root(files));
+                    contents.insert(key, EmbedContent::Outside(ForeignFile { reached: target, project }));
                 }
                 Ok(target) => reached.entry(target).or_default().push(key),
             }

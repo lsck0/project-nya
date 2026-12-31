@@ -134,6 +134,35 @@ fn a_file_of_the_engine_embeds_its_own() {
     assert!(diagnostic.message.contains("does not own"), "{}", diagnostic.message);
 }
 
+/// R-105: the error of a file outside the project says which directory was taken for the project's, and why.
+#[test]
+fn a_file_outside_the_project_is_told_the_root_that_was_taken() {
+    let main = "scope main;\n\nconst file := scope \"std/file\";\n\nconst LOGO := file.embed(\"../../logo.png\");\n";
+    for (has_build_file, reason) in [
+        (false, "no directory above this file holds a `build.nl`, so the project is `/work/examples/hello` alone"),
+        (true, "`/work/examples/hello` is the project, since it holds the nearest `build.nl`"),
+    ] {
+        let platform = platform_with_embed();
+        let build = has_build_file.then_some(("/work/examples/hello/build.nl", "scope build;\n"));
+        for (path, text) in
+            [("/work/examples/hello/main.nl", main), ("/work/logo.png", "a logo")].into_iter().chain(build)
+        {
+            platform.files.write(Path::new(path), text.as_bytes()).expect("the simulated file system writes");
+        }
+        let project = PathBuf::from("/work/examples/hello");
+        let layout = Layout { library: Library::of_scopes(LIBRARY_PATH, &["engine", "std"]), project };
+        let main_path = Path::new("/work/examples/hello/main.nl");
+        let loaded = load(&platform, &SimulatedExecutor::new(Seed(1)), layout, main_path, spirv_compile);
+        let file = loaded.database.file(main_path).expect("main is loaded");
+        let found = loaded.file_check(file).0;
+        let [diagnostic] = found.as_slice() else { panic!("one error: {found:?}") };
+        assert_eq!(diagnostic.code, Code::ImportUnresolved);
+        let owned = "`/work/logo.png`, which this file's project, `/work/examples/hello`, does not own";
+        assert!(diagnostic.message.contains(owned), "{}", diagnostic.message);
+        assert!(diagnostic.notes.iter().any(|note| note.text.contains(reason)), "{:?}", diagnostic.notes);
+    }
+}
+
 /// R-105: a file of `std/` that a program imports is read by its outline alone, which names what it embeds.
 #[test]
 fn an_outlined_file_of_std_embeds_its_own() {
