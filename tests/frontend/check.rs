@@ -993,6 +993,17 @@ fn r198_declarations_resolve_in_any_order() {
     );
 }
 
+#[test]
+fn r102_a_constant_has_the_type_before_its_literal_without_its_value() {
+    for sizes in ["SIZES: u64[3] = .{", "SIZES := u64[3].{"] {
+        let source = format!(
+            "scope main;\n\nconst {sizes} SIZES.count, 1, 2 }};\n\nconst size_first := fn() -> u64 {{\n    return SIZES[0];\n}};\n"
+        );
+        let (code, diagnostics) = check_source(&source);
+        assert_eq!((code, diagnostics.len()), (0, 0), "{sizes}: {diagnostics:?}");
+    }
+}
+
 const CYCLE_MAIN: &str = "scope main;
 
 const scaled := fn(pair: partner.Pair) -> u32 {

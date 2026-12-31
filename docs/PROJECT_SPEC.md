@@ -11951,3 +11951,10 @@ Requirement ids point to where the rule lives now.
   over without a second error. `r142_one_slip_in_a_short_if_is_at_most_one_error_and_its_certain_fix_parses` asks this
   beside what it asked and is hashed again. Rejected: a fix that moves the `:`, since what stands behind it has no
   place.
+- 2026-12-31, a constant takes its type from before its literal, `const SIZES := u64[3].{ SIZES.count, 1, 2 };`, decided
+  by the agent, under the principles of R-102 and R-198. `nya format` writes that form for `const SIZES: u64[3] = .{ ...
+  }`, and the two now mean the same: the type is known without the value, where the first was refused as a constant that
+  needs itself and had its value read by all that name it.
+  `constants_without_a_type_that_need_each_others_are_one_cycle` shows a constant whose value decides whether a pattern
+  matches it by `const B := A + 1;`, since `Point.{ x = A }` no longer is one. Rejected: a formatter that leaves
+  constants alone, which R-102 excludes.

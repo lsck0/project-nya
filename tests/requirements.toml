@@ -726,6 +726,7 @@ tests = [
     { test = "tests/frontend/check.rs::r102_literal_without_expected_type_is_an_error_with_a_fix", phase = "P3", passed = true },
     { test = "tests/frontend/check.rs::r102_format_writes_the_placed_literal_and_the_short_field_form", phase = "P3" },
     { test = "tests/frontend/check.rs::r102_literal_given_to_a_generic_is_one_structural_type_never_nominal", phase = "P5" },
+    { test = "tests/frontend/check.rs::r102_a_constant_has_the_type_before_its_literal_without_its_value", phase = "P1a" },
 ]
 
 [R-105]

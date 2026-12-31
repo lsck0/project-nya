@@ -2259,7 +2259,8 @@ pub(super) fn signature_copy_read<'read>(
     let named_value = value.and_then(|value| path_names(&reader.view, value));
     // Asked only where the declared type names a constant, whose count may wait for a phase before the row is an error,
     // and of no name alone, which `named_signature` asks it of.
-    let is_type_too_long = declared_type.is_some_and(|written| {
+    let stated_type = reader.view.constant_type_written(node);
+    let is_type_too_long = stated_type.is_some_and(|written| {
         queries::path_root(reader.view.tree, written).is_none()
             && declaration_kind(db, declaration) == Some(DeclarationKind::Constant)
             && !constants_in_types(db, &reader.view, reader.scope, vec![written], &mut Vec::new()).is_empty()
@@ -2407,7 +2408,7 @@ pub(super) fn signature_copy_read<'read>(
             reader.named_type_read(declaration, written)
         }
         // Every other value is a constant the interpreter evaluates at compile time, R-070.
-        (_, Some(_)) => match declared_type.map(|node| reader.type_read(node)) {
+        (_, Some(_)) => match stated_type.map(|node| reader.type_read(node)) {
             Some(declared) if declared.is_error() => SignatureKind::Error,
             Some(declared) => SignatureKind::Constant(declared),
             None => reader.constant_untyped_read(declaration),

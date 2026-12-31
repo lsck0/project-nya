@@ -552,6 +552,16 @@ impl<'syntax> View<'syntax> {
         self.slot(SyntaxTree::ROOT, 0).filter(|_| self.kind(SyntaxTree::ROOT) == NodeKind::Tag)
     }
 
+    /// The type a declaration states, after its `:` or before its literal, `const a := T.{ ... };`, so that it is known
+    /// without the value.
+    fn constant_type_written(&self, declaration: NodeIndex) -> Option<NodeIndex> {
+        let of_literal = || {
+            let value = self.slot(declaration, 2).filter(|&value| self.kind(value) == NodeKind::Literal)?;
+            self.slot(value, 0)
+        };
+        self.slot(declaration, 1).or_else(of_literal)
+    }
+
     /// The declaration node under the copy's root, `Annotated` unwrapped.
     fn declaration(&self) -> Option<NodeIndex> {
         match self.kind(SyntaxTree::ROOT) {

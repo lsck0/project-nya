@@ -859,7 +859,7 @@ pub(super) fn declaration_uses(db: Db<'_>, declaration: Declaration) -> Vec<Use>
             argument_paths(&view, value)
         }
         DeclarationKind::Constant => {
-            let declared_type = view.slot(node, 1);
+            let declared_type = view.constant_type_written(node);
             let has_type = declared_type.is_some();
             let names_other = |&written: &NodeIndex| !lang::is_type_name(view.text(written));
             let mut written_types: Vec<NodeIndex> = declared_type.filter(names_other).into_iter().collect();
@@ -961,7 +961,10 @@ fn types_held_by(db: Db<'_>, constant: Declaration, mut written_in: usize) -> Ve
             let Some(syntax) = syntax else { continue };
             let (view, scope) = (View::new(&syntax), Scope::of(db, constant));
             let node = view.declaration().filter(|&node| written_in == 1 || view.slot(node, 1).is_none());
-            let written = node.and_then(|node| view.slot(node, written_in));
+            let written = node.and_then(|node| match written_in {
+                1 => view.constant_type_written(node),
+                _ => view.slot(node, written_in),
+            });
             let mut open =
                 Vec::from_iter(written.filter(|&value| written_in == 1 || scope.is_type_value(db, &view, value)));
             while let Some(written) = open.pop() {
@@ -1904,7 +1907,7 @@ pub(super) fn imports_circled(db: Db<'_>) -> Vec<Declaration> {
 fn needs_by_declared_type(db: Db<'_>, (constant, place): Step) -> bool {
     let Some(syntax) = queries::signature_syntax(db, constant) else { return false };
     let view = View::new(&syntax);
-    let Some(written) = view.declaration().and_then(|node| view.slot(node, 1)) else { return false };
+    let Some(written) = view.declaration().and_then(|node| view.constant_type_written(node)) else { return false };
     if lang::is_type_name(view.text(written)) || declaration_kind(db, constant) != Some(DeclarationKind::Constant) {
         return false;
     }

@@ -126,10 +126,7 @@ fn constants_without_a_type_that_need_each_others_are_one_cycle() {
         ("const A := Point.{ x = A.x };", "`A` needs `A`"),
         ("const A := B.x;\nconst B := Point.{ x = A };", "`A` needs `B`, `B` needs `A`"),
         // A pattern matches a number constant of its name, and whether `B` is one its value decides.
-        (
-            "const A := switch Point.{ x = 1 } { case B: { B.x }; };\nconst B := Point.{ x = A };",
-            "`A` needs `B`, `B` needs `A`",
-        ),
+        ("const A := switch 1 { case B: 1; case _: 2; };\nconst B := A + 1;", "`A` needs `B`, `B` needs `A`"),
     ] {
         let (code, diagnostics) = rest_run(rest);
         assert_eq!((code, codes_and_lines(&diagnostics)), (1, vec![(Code::NeedsItself.to_string(), 19)]), "{rest}");
