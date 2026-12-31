@@ -55,9 +55,12 @@ const LIBRARY_PATH: &str = "lib";
 const COMPILER_PATHS: &[&str] = &["crates", ".cargo", "Cargo.toml", "Cargo.lock", "devenv.nix", "devenv.lock"];
 const EXAMPLES_PATH: &str = "examples";
 const ASSETS_PATH: &str = "assets";
-const HEADERS_PATH: &str = "tests/bind";
-/// The headers under `HEADERS_PATH` that `nya bind` reads, each from its library's `include/`.
-const HEADERS: &[&str] = &["box3d/include/box3d/box3d.h", "sdl3/include/SDL3/SDL.h", "ufbx/ufbx.h"];
+/// The headers that `nya bind` reads.
+const HEADERS: &[BoundHeader] = &[
+    BoundHeader { root: "tests/bind", copied: "box3d", header: "box3d/include/box3d/box3d.h" },
+    BoundHeader { root: "vendor", copied: "sdl/include", header: "sdl/include/SDL3/SDL.h" },
+    BoundHeader { root: "tests/bind", copied: "ufbx", header: "ufbx/ufbx.h" },
+];
 const MAIN_PATH: &str = "main.nl";
 /// The files a case of the golden document may have its `main` in, in the order asked.
 const GOLDEN_ROOTS: &[&str] = &[MAIN_PATH, "src/main.nl"];
@@ -454,12 +457,17 @@ fn library_programs(library: &Path, extent: &Extent) -> Result<Vec<Program>, Fai
     Ok(programs)
 }
 
+/// A header of a C library, by its path from `root`, and what of `root` is copied for it.
+struct BoundHeader {
+    root: &'static str,
+    copied: &'static str,
+    header: &'static str,
+}
+
 /// `nya bind` over the headers of C libraries, which writes interface files.
 fn header_programs(root: &Path) -> Result<Vec<Program>, Failures> {
-    let directory = root.join(HEADERS_PATH);
     let mut programs = Vec::new();
-    for header in HEADERS {
-        let library = header.split('/').next().unwrap_or_default();
+    for BoundHeader { root: directory, copied, header } in HEADERS {
         let lines = vec![
             CommandLine::new(&["bind", header, "-format", "json"], THREADS, Reached::LibraryError),
             CommandLine::new(
@@ -468,8 +476,8 @@ fn header_programs(root: &Path) -> Result<Vec<Program>, Failures> {
                 Reached::Checked,
             ),
         ];
-        let source = Source::Files(files_read(&directory, Path::new(library))?);
-        programs.push(Program { name: format!("{HEADERS_PATH}/{header}"), source, lines });
+        let source = Source::Files(files_read(&root.join(directory), Path::new(copied))?);
+        programs.push(Program { name: format!("{directory}/{header}"), source, lines });
     }
     Ok(programs)
 }

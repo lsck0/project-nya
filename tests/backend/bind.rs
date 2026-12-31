@@ -1,4 +1,4 @@
-//! `crates/backend/src/bind.rs`, `nya bind` over C, R-227, R-304: every form it writes against its text; the headers of SDL3, ufbx and Box3D, as
+//! `crates/backend/src/bind.rs`, `nya bind` over C, R-227, R-304: every form it writes against its text; the headers of SDL3, which `nya` ships, those of ufbx and Box3D, as
 //! nyangine vendors them with their `SOURCE`, R-302, and generated headers, each bound record written back as a C
 //! struct from the `.ni` alone, so clang, compiling it beside the header, holds every size, alignment and offset of it
 //! to its own, and raylib's functions held to their declarations the same way; and each file of `lib/bindings/` as the
@@ -1191,7 +1191,7 @@ fn library_prove(source: &str, header: &str, stem: &str, checks_min: usize, call
 
 #[test]
 fn r304_sdl_layouts_are_clangs() {
-    library_prove("tests/bind/sdl3", "include/SDL3/SDL.h", "sdl", 900, 0);
+    library_prove("vendor/sdl/include", "SDL3/SDL.h", "sdl", 900, 0);
 }
 
 #[test]
@@ -1263,7 +1263,7 @@ fn binding_is_its_header(header: &str, files_expected: &[&str]) {
 
 #[test]
 fn r403_sdl_binding_is_its_headers() {
-    binding_is_its_header("tests/bind/sdl3/include/SDL3/SDL.h", &["sdl.ni", "sdl.inline.c"]);
+    binding_is_its_header("vendor/sdl/include/SDL3/SDL.h", &["sdl.ni", "sdl.inline.c"]);
 }
 
 #[test]

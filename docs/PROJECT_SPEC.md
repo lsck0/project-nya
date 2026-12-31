@@ -131,24 +131,24 @@ xtask/                      every project command, cargo xtask <command>, outsid
                             yet; bench builds gungraun-runner into target/
   src/ci.rs                 the gate, Development: `cargo xtask ci fast` before every commit, `cargo xtask ci full` at a
                             finished feature and each gate
-  src/change.rs             the change the gate judges: its parent commit, its dated decisions, the budgets it loosens
   src/bench.rs              cargo xtask bench: the wall times and the budgets of the rows of benches/budgets.toml
+  src/change.rs             the change the gate judges: its parent commit, its dated decisions, the budgets it loosens
   src/compiler_cache.rs     the devenv's `compiler-cache`, which every worktree shares and devenv.nix compiles
   src/commands.rs           the table of every command, its summary and flags, and the help and usage made from it
   src/commits.rs            the form of every commit origin/master does not hold, and of a message before its commit
   src/failed_tests.rs       why a test of the gate failed: its panic, and its whole output in a file under target/
   src/counts.rs             the instruction counts of cargo xtask bench: counted side by side and kept under target/
   src/archives.rs           the shipped C archives from vendor/<name>/SOURCE, built, hashed and compared, R-404
-  src/hook.rs               the spelling and the secrets of a change, for the gate and for git's pre-commit hook
   src/hash.rs               the frozen gate tests: their hashes, written and compared with the tests and the parent's
+  src/hook.rs               the spelling and the secrets of a change, for the gate and for git's pre-commit hook
   src/layout.rs             the tracked files against the trees of this section, both ways
   src/lines.rs              the line counter against the budgets of Line budgets, R-378's sources globs
   src/passes.rs             the listed tests a run saw pass, marked in tests/requirements.toml, and those still open
   src/parent.rs             red on the parent: the parent's worktree under target/, vacuous tests and regressions
   src/scaling.rs            the rows of `[scaling]` in benches/budgets.toml that fell, written back, R-378
   src/queue.rs              the slots of cargo xtask ci: how many runs of a user work at once on a machine
-  src/style.rs              the rules of code style the sources still break, counted by file against benches/style.toml
   src/structure.rs          every source held to the layout: its tests, LLVM in one crate, disallowed lists, exact pins
+  src/style.rs              the rules of code style the sources still break, counted by file against benches/style.toml
   src/same.rs               cargo xtask same: the bytes the parent's nya and the change's give over one corpus
   src/traceability.rs       traceability through tests/requirements.toml, the test targets and their tiers
   src/documents.rs          the width, the characters and the limits of the documents, and what an entry rejected
@@ -524,8 +524,9 @@ tests/
                             classifier.rs, clang's classification of generated signatures against the declarations it
                             writes itself, and c_call.rs, generated IR calling C and called by it
   bind/                     nya bind over the headers of every shipped library, every offset checked by clang and the
-                            output equal to lib/bindings/, R-304, R-403; from the binder's landing the
-                            headers of SDL3, ufbx and Box3D in bind/<library>/, which backend/bind.rs proves
+                            output equal to lib/bindings/, R-304, R-403: SDL's and raylib's read from vendor/, and
+                            until P8 brings them there, those of ufbx and Box3D in bind/<library>/, which
+                            backend/bind.rs proves
 benches/                    harness = false benchmarks, one per pipeline stage and per budget row of R-014
   budgets.toml              the budgets per stage and component, the path map, the baseline, the reference machine,
                             each gate's CPU hours, the frozen gate tests' hashes, the mutation survivor budgets and
