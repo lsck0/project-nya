@@ -260,6 +260,10 @@ Limits met, each a dead end that names a phase which will not lift it:
 - [ ] 1,024 bindings of a generic candidate, `check/candidates.rs`: stated in COMPILER_SPEC with an error of its own
   (RESOLUTION-10). Stops in the checker still say "P2" for work that the resolver was to bring: build each or name its
   phase (RESOLUTION-17).
+- [ ] `c_uint`, C's `unsigned int`, and each other distinct integer, R-044, stops with "not supported yet: P2" as the
+  value or the count of a shift, `count << 2` and `value << count`, as an index, `values[count]`, and as the end of a
+  range, `values[0 .. count]` and `for index in 0 .. count`. What a binding gives as an `unsigned int` needs
+  `u32.(count)` there until each is built.
 - [ ] In a shader, a plain `for` is refused as "a pointer to what no slot binds", at the entry's name and without its
   line; `@gpu.target(4000000000)` is accepted. P10; R-091 is to say that a `for` over a range is allowed, recommended
   (SPIRV-BIND-8, SPIRV-BIND-11). 900 random shaders passed `spirv-val`, and the 500 that ran gave what the CPU gives.
