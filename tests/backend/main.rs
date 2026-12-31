@@ -277,7 +277,12 @@ pub fn program_source(name: &str) -> PathBuf {
 pub fn executable_run(executable: &Path, stack_kib: Option<u32>) -> ProcessOutput {
     let path_text = executable.to_string_lossy().into_owned();
     let (program, arguments) = match stack_kib {
-        Some(kib) => (PathBuf::from("sh"), vec!["-c".to_owned(), format!("ulimit -s {kib} && exec \"$0\""), path_text]),
+        Some(kib) => {
+            // the environment lies on the stack too, and the one of the devenv alone takes most of 64 KiB
+            let limited = format!("ulimit -s {kib} && exec \"$0\"");
+            let emptied = "exec env -i \"$(command -v sh)\" -c \"$1\" \"$0\"".to_owned();
+            (PathBuf::from("sh"), vec!["-c".to_owned(), emptied, path_text, limited])
+        }
         None => (executable.to_path_buf(), Vec::new()),
     };
     Platform::real()
