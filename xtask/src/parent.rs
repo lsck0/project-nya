@@ -8,9 +8,10 @@
 //! 2. `candidates_select` picks the listed tests that failed and the tests the change adds under `tests/`.
 //! 3. `worktree_prepare` checks the parent out under `target/`, and `workspace_nya_build` builds its `nya` where a test
 //!    runs it, both into a target directory of the parent's own.
-//! 4. `regressions_find` runs each failed test on the parent, in the build it failed in. One that passes there is a regression, of whatever phase,
-//!    unless a dated Decisions entry the change adds names it. After `cargo xtask ci fast` a test that the parent's
-//!    list marks `slow_while_open` too is left out: it was red there or stopped, and it may run for minutes.
+//! 4. `regressions_find` runs each failed test on the parent, in the build it failed in. One that passes there is a
+//!    regression, of whatever phase, unless a dated Decisions entry the change adds names it. After `cargo xtask ci
+//!    fast` a test that the parent's list marks `slow_while_open` too is left out: it was red there or stopped, and it
+//!    may run for minutes.
 //! 5. `vacuous_tests_find` lays the change's `tests/` over the parent with `change_tests_overlay` and runs the added
 //!    tests. One that passes there is vacuous: a failure when the change also touches a source outside `tests/`, a fix
 //!    or feature whose test never failed, and else only the line `ci: vacuous <test>`.
@@ -22,8 +23,8 @@
 //!
 //! What it cannot see: a unit test inside a source file changes with its code, so it has no parent to run against. One
 //! tree is judged against one commit: a test that an unlanded commit turned green and a later one broke is red on the
-//! parent, so only the mark that a run gave its row, `passes`, makes it fail; and at `origin/master` itself only the last
-//! commit's tests are judged, not those of a commit pushed with it.
+//! parent, so only the mark that a run gave its row, `passes`, makes it fail; and at `origin/master` itself only the
+//! last commit's tests are judged, not those of a commit pushed with it.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
@@ -46,7 +47,8 @@ use crate::{
 
 const WORKTREE_PATH: &str = "target/parent";
 /// Where the parent is built, under the target directory. Cargo names what it builds by a package's path in its
-/// workspace and takes a source older than that for built, so in one directory each tree would be given the other's code.
+/// workspace and takes a source older than that for built, so in one directory each tree would be given the other's
+/// code.
 const PARENT_TARGET: &str = "parent-build";
 const TESTS_PATH: &str = "tests";
 const MANIFEST_PATH: &str = "Cargo.toml";
@@ -375,8 +377,8 @@ pub fn regressions_select(
     selected
 }
 
-/// Fails the row of a test that moved or was renamed and left its mark behind. The entry that names the old test, which
-/// a rename needs, would else let a test that passed once break in the same change.
+/// Fails the row of a test that moved or was renamed and has a lesser mark than before, or none. The entry that names
+/// the old test, which a rename needs, would else let a test that passed once break in the same change.
 fn moved_marks_check(
     listed: &[ListedTest],
     parent_listed: &[ListedTest],
@@ -391,17 +393,21 @@ fn moved_marks_check(
         for function in compared.parent.keys().filter(|function| test_name_last_part(function) == test.function) {
             let is_its_own = listed_function(targets, test).map_or(true, |own| own == *function);
             if is_its_own {
-                gone.insert(function.clone(), &test.id);
+                gone.insert(function.clone(), test);
             }
         }
     }
     let parent_ids: BTreeSet<&String> = parent_listed.iter().map(|test| &test.id).collect();
-    for test in listed.iter().filter(|test| !test.passed.is_held() && !parent_ids.contains(&test.id)) {
+    for test in listed.iter().filter(|test| !parent_ids.contains(&test.id)) {
         let Ok(function) = listed_function(targets, test) else { continue };
         let Some(before) = test_on_parent_find(&function, compared).and_then(|before| gone.get(&before)) else {
             continue;
         };
-        failures.push("parent", &test.id, format!("passed as {before}, so its row takes along the mark of that one"));
+        if test.passed < before.passed {
+            let ListedTest { id, passed, .. } = before;
+            let message = format!("passed as {id}, so its row takes along `passed = {}`", passed.value());
+            failures.push("parent", &test.id, message);
+        }
     }
 }
 
@@ -641,11 +647,11 @@ struct Cargo<'a> {
 }
 
 impl Cargo<'_> {
-    /// Runs the tests, one `cargo test` per target, one test at a time where `alone` names it, and returns those that passed. A test that fails or ends its process is red
-    /// there. One without a result among the others runs alone, and what gives no verdict then either fails: a test
-    /// that runs out of time or that the build left out, and a target of the parent's own that does not build, though
-    /// it passed its gate. Under `overlaid`, the change's tests over the parent's code, one left out or not built is
-    /// red.
+    /// Runs the tests, one `cargo test` per target, one test at a time where `alone` names it, and returns those that
+    /// passed. A test that fails or ends its process is red there. One without a result among the others runs alone,
+    /// and what gives no verdict then either fails: a test that runs out of time or that the build left out, and a
+    /// target of the parent's own that does not build, though it passed its gate. Under `overlaid`, the change's tests
+    /// over the parent's code, one left out or not built is red.
     fn tests_run(
         &self,
         tests: &[&TestFunction],
@@ -937,10 +943,12 @@ mod tests {
             failures.lines
         };
         let lost = |id: &str, before: &str| {
-            format!("ci: FAIL parent {id} passed as {before}, so its row takes along the mark of that one")
+            format!("ci: FAIL parent {id} passed as {before}, so its row takes along `passed = true`")
         };
         let unmarked = [moved, renamed].map(|id| listed(id, "P2"));
         assert_eq!(judged(unmarked), [lost(moved, moved_from), lost(renamed, renamed_from)]);
+        let partly = |id: &str| ListedTest { passed: PassMark::AllButWallTime, ..listed(id, "P2") };
+        assert_eq!(judged([marked(moved), partly(renamed)]), [lost(renamed, renamed_from)]);
         assert!(judged([marked(moved), marked(renamed)]).is_empty());
     }
 
@@ -1160,8 +1168,9 @@ mod tests {
         assert_eq!((failures.lines, lines), (vec![lost], Vec::new()));
     }
 
-    /// A target of both builds under `full`: a fault of the development build alone is found though the release passes on
-    /// both sides, and a test that was red on that build before is no regression though the parent's release passes it.
+    /// A target of both builds under `full`: a fault of the development build alone is found though the release passes
+    /// on both sides, and a test that was red on that build before is no regression though the parent's release passes
+    /// it.
     #[test]
     fn a_failure_is_judged_in_the_build_it_happened_in() {
         let scratch = Scratch::new("parent-builds");
