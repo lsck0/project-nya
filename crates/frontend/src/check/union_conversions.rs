@@ -18,8 +18,8 @@ use super::characters::character_value;
 use super::generics::{Members, members_of};
 use super::values::is_cyclic;
 use super::{
-    Arm, Block, BodyChecker, Db, Expression, INSTANCE_DEPTH_MAX, Pattern, Place, SITE_NONE, Type, TypeKey,
-    VariantSignature,
+    Arm, Block, BodyChecker, Db, Expression, INSTANCE_DEPTH_MAX, Pattern, Place, SITE_NONE, SignatureKind, Type,
+    TypeKey, VariantSignature,
 };
 use crate::database::{self as queries, Declaration, name_text};
 use crate::diagnostic::{Code, Diagnostic, Span};
@@ -38,14 +38,18 @@ pub(super) struct ImplicitVariant {
     pub payload: Type,
 }
 
+/// The `@implicit` variants of a declared union, none of any other type; a union written in place marks none.
 pub(super) fn implicit_variants(db: Db<'_>, union_type: Type) -> Vec<ImplicitVariant> {
-    let Members::Variants(variants) = members_of(db, union_type) else { return Vec::new() };
+    let Some((declaration, arguments)) = union_type.as_declared(db) else { return Vec::new() };
+    let signature = queries::declaration_signature(db, declaration);
+    let SignatureKind::Union(variants) = &signature.kind else { return Vec::new() };
+    let arguments = arguments.to_vec(db);
     let mut implicit = Vec::new();
     for (index, variant) in variants.iter().enumerate() {
         if let Some(payload) = variant.payload
             && variant.implicit
         {
-            implicit.push(ImplicitVariant { index: index as u32, payload });
+            implicit.push(ImplicitVariant { index: index as u32, payload: payload.substitute(db, &arguments) });
         }
     }
     implicit
