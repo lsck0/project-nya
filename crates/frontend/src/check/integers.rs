@@ -1256,9 +1256,11 @@ impl<'checker> BodyChecker<'checker> {
                     Operand::Open(open) => self.open_operator_check(open, read),
                     Operand::Group { node, group } => {
                         let part = OpenPart::group(node, group);
-                        let is_of_numbers = self.open_default(part).is_some_and(|default| is_number(self.db, default));
+                        // One with a call in it has a type of its own where it does not take the other's.
+                        let is_literal = !self.holds_call(part)
+                            && self.open_default(part).is_some_and(|default| is_number(self.db, default));
                         let taken = read.filter(|&read| self.open_passes(part, read, false).is_some());
-                        self.open_value(part, if is_of_numbers { into } else { taken })
+                        self.open_value(part, if is_literal { into } else { taken })
                     }
                     _ => panic!("the arm takes literals alone"),
                 }

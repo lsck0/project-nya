@@ -1069,7 +1069,16 @@ const L.at := fn(s: *mut L) -> *mut u32 { return &mut s.z; };
 const f := fn(c: b8, v: u64) {
     let mut l := L.{ z = 1 }; let mut a: u32[2] = .{ 1, 2 };
     let b := 1 + ({ a[..].start }); let b_known: u32 = b; let d := v + (if c { l.at() } else { l.at() });
-    let e := 1 < (if c { a[..].start } else { a[1..].start });
+    let e := 1 < (if c { a[..].start } else { a[1..].start }); a[{ a[..].start }] = 1;
+    a[if c { l.at() } else { l.at() }] = 1;
+};
+# operand_branches_of_calls: ok
+const mk := fn(a: s32) -> s32 { return a; };
+const mk := fn(a: u64) -> u64 { return a; };
+const id := fn(a: $T) -> T { return a; };
+const f := fn(c: b8, w: u8, k: u64) {
+    let a := w - ({ mk(3) }); let a_known: s32 = a; let b := w - (if c { id(300) } else { 1 }); let b_known: s32 = b;
+    let d := k - ({ mk(3) }); let d_known: u64 = d; let e := w + (if c { id(3) } else { 1 }); let e_known: u8 = e;
 };
 "#;
 

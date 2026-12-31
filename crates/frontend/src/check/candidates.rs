@@ -620,7 +620,7 @@ impl BodyChecker<'_> {
                 self.defaults_join(ordered.clone().filter(|other| is_free && is_beside(other)).map(part))
             });
             let bound_by_default = match told {
-                Some(told) => self.value_bind(pattern, told, &mut bound),
+                Some(told) => self.argument_bind(pattern, told, &mut bound),
                 None => self.default_bind(part(position), pattern, &mut bound),
             };
             let Some(bound_by_default) = bound_by_default else {
