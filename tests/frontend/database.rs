@@ -152,7 +152,7 @@ fn loaded(text: &str) -> (Database, SourceFile) {
     (database, edit.added[0])
 }
 
-/// A file that moves is another file: no path of an input ever changes, so the scope path kept beside it cannot either.
+/// A file that moves is another file, since no path of an input ever changes: it has the scope path of its new place.
 #[test]
 fn a_file_that_moves_has_the_scope_path_of_where_it_stands() {
     let mut database = database();
