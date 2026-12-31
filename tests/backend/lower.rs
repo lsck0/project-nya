@@ -2590,12 +2590,12 @@ const numbers := fn() -> s32[4] {
     return meta.storage_literal(s32[4], .{ items = meta.storage_literal(meta.storage(s32, 4), .{ 1, 2, 3, 4 }) });
 };
 
-const row := fn(first: s32, second: s32, third: s32) -> s32[3] {
-    return meta.storage_literal(s32[3], .{ items = meta.storage_literal(meta.storage(s32, 3), .{ first, second, third }) });
+const row := fn(item_0: s32, item_1: s32, item_2: s32) -> s32[3] {
+    return meta.storage_literal(s32[3], .{ items = meta.storage_literal(meta.storage(s32, 3), .{ item_0, item_1, item_2 }) });
 };
 
-const pair := fn(first: s32, second: s32) -> s32[2] {
-    return meta.storage_literal(s32[2], .{ items = meta.storage_literal(meta.storage(s32, 2), .{ first, second }) });
+const pair := fn(item_0: s32, item_1: s32) -> s32[2] {
+    return meta.storage_literal(s32[2], .{ items = meta.storage_literal(meta.storage(s32, 2), .{ item_0, item_1 }) });
 };
 
 ";

@@ -491,8 +491,7 @@ failed in a fresh clone, most likely for want of `cargo xtask archives`: a missi
   `r346_model_and_generator_read_no_checker`, `r346_model_c_twin_...`, the two `r346_planted_...`,
   `r007_parse_differential_...` and `r004_generated_programs_format_...`, which end with the stubs of the generator and
   the model.
-- [ ] P1b, the compiler against the test: `r278_slicing_is_indexing_with_a_range` and `r277_the_empty_slice_...`, which
-  `a[..]` in Bugs may explain. The five `r271_...` wait for the stub `hygiene`.
+- [ ] P1b: the five `r271_...`, which wait for the stub `hygiene`.
 - [ ] 145 tests panic where `NYA_BIN` is not set, so `cargo test` alone shows 18 false failures: say so in one line, or
   build it. `cargo xtask test`, below, sets it.
 

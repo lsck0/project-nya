@@ -11697,3 +11697,9 @@ Requirement ids point to where the rule lives now.
 - 2026-12-31, `component.syntax` raised from 6,800 to 6,900 lines and `component.linking` lowered from 8,278 to 8,178,
   the total unchanged, decided by the agent as COMPILER_SPEC, Line budgets, allows. The error above brings the parser to
   6,803 lines. Linking measures 969 and has the most room. Rejected: a raise of the total.
+- 2026-12-31, `r278_slicing_is_indexing_with_a_range` and
+  `r277_the_empty_slice_reading_or_writing_counts_zero_and_its_start_is_never_read` were red for the text all programs
+  of `tests/backend/lower.rs` begin with, whose `row` and `pair` named a parameter `first` as the two programs name a
+  function, the shadowing error of R-210. The parameters are `item_0` to `item_2` now, and neither test changed. Decided
+  by the agent, under the rule of Development that a gate test asks what its requirement says. Rejected: another name
+  for the function in both tests, which would leave the trap for the next one.
