@@ -298,14 +298,17 @@ impl BodyChecker<'_> {
     /// An operand with a type of its own, checked, or a use that waits; one that takes its type from the choice is left.
     pub(super) fn operand_reach(&mut self, operand: Operand) -> Operand {
         match operand {
-            Operand::Node(node) if !self.takes_its_type(node) => self.waiting_check(node, None),
+            Operand::Node(node) if !self.takes_its_type(node) => {
+                let operand = self.waiting_check(node, None);
+                self.operand_close(operand)
+            }
             operand @ (Operand::Checked(_)
             | Operand::Node(_)
             | Operand::Literal(_)
             | Operand::Negated { .. }
             | Operand::Folded(_)
             | Operand::Open(_)
-            | Operand::Use(_)) => operand,
+            | Operand::Use(_)) => self.operand_close(operand),
         }
     }
 
@@ -532,7 +535,9 @@ impl BodyChecker<'_> {
                 Argument::Untyped | Argument::Open(_) => self.class_types(argument, node, &mut types),
                 Argument::Value(value) => types.push(self.type_of(value)),
                 Argument::Place(receiver) => types.push(self.receiver_type(receiver)),
-                Argument::Use(waiting) => types.extend_from_slice(&self.uses[waiting as usize].results()),
+                Argument::Use(waiting) | Argument::Asked(waiting) => {
+                    types.extend_from_slice(&self.uses[waiting as usize].results());
+                }
             }
         }
         self.operators_over(name, &types, self.scope_at(operator).file)

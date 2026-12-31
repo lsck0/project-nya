@@ -89,31 +89,31 @@ const main := fn() { let mut a: u32[3] = .{ 1, 2, 3 }; set(&mut a[0], 7); };
 # index_element_value_generic: ok
 const same := fn(v: $T) -> T { return v; };
 const main := fn() { let mut a: u32[3] = .{ 1, 2, 3 }; let v: u32 = same(a[0]); };
-# literal_beside_pattern: ok, today stop
+# literal_beside_pattern: ok
 const f := fn(a: String) -> R1 { return .{}; };
 const f := fn(a: Slice(*$T)) -> R2 { return .{}; };
 const main := fn() { let r := f("x"); is_1(r); };
-# literal_beside_pointer_pattern: ok, today stop
+# literal_beside_pointer_pattern: ok
 const f := fn(a: u32) -> R1 { return .{}; };
 const f := fn(a: *$T) -> R2 { return .{}; };
 const main := fn() { let r := f(3); is_1(r); };
-# literal_beside_pattern_method: ok, today stop
+# literal_beside_pattern_method: ok
 const S := struct { x: u32; };
 const S.f := fn(self: *S, a: u32) -> R1 { return .{}; };
 const S.f := fn(self: *S, a: *$T) -> R2 { return .{}; };
 const main := fn() { let s := S.{ x = 1 }; let r := s.f(3); is_1(r); };
-# boolean_beside_pattern: ok, today stop
+# boolean_beside_pattern: ok
 const f := fn(a: b8) -> R1 { return .{}; };
 const f := fn(a: *$T) -> R2 { return .{}; };
 const main := fn() { let r := f(true); is_1(r); };
-# literal_no_fit_pattern: N0012, today stop
+# literal_no_fit_pattern: N0012
 const f := fn(a: String) { };
 const f := fn(a: Slice(*$T)) { };
 const main := fn() { f(3); };
-# literal_pattern_alone: N0009, today stop
+# literal_pattern_alone: N0009
 const f := fn(a: Slice(*$T)) { };
 const main := fn() { f("x"); };
-# literal_pattern_optional: ok, today stop
+# literal_pattern_optional: ok
 const f := fn(a: ?$T) -> T { return switch a { case .some(x): x; case .none: unreachable; }; };
 const g := fn(a: ?$T) -> ?T { return a; };
 const main := fn() { let x: ?s32 = g(3); let y: ?u8 = g(3); let z := g(3); let w: ?s32 = z; };
@@ -121,7 +121,7 @@ const main := fn() { let x: ?s32 = g(3); let y: ?u8 = g(3); let z := g(3); let w
 const f := fn(a: s32) { };
 const f := fn(a: $T) { };
 const main := fn() { f(3); };
-# result_generic_argument: ok, today N0042 N0042
+# result_generic_argument: ok
 const none := fn() -> ?$T { return .none; };
 const take := fn(a: ?u8) -> R1 { return .{}; };
 const take := fn(a: ?u16, b: u8) -> R2 { return .{}; };
@@ -130,7 +130,7 @@ const main := fn() { let r := take(none()); is_1(r); let q := take(none(), 1); i
 const none := fn() -> ?$T { return .none; };
 const take := fn(a: ?u8) { };
 const main := fn() { take(none()); };
-# result_generic_ambiguous: N0018, today N0042
+# result_generic_ambiguous: N0018
 const none := fn() -> ?$T { return .none; };
 const take := fn(a: ?u8) { };
 const take := fn(a: ?u16) { };
@@ -138,7 +138,7 @@ const main := fn() { take(none()); };
 # result_generic_alone: N0042
 const none := fn() -> ?$T { return .none; };
 const main := fn() { let x := none(); };
-# result_generic_method: ok, today N0009 N0009 N0009 N0042
+# result_generic_method: ok
 const S := struct { x: u32; };
 const S.id := fn(self: *S, a: $T) -> T { return a; };
 const S.some := fn(self: *S, a: $T) -> ?T { return a; };
@@ -147,10 +147,63 @@ const main := fn() {
     let s := S.{ x = 1 }; let y: u64 = s.id(3); let z: u8 = s.id(200); let p: ?u8 = s.some(3);
     let q: ?u8 = s.none();
 };
-# result_generic_method_too_large: N0010, today N0009
+# result_generic_method_too_large: N0010
 const S := struct { x: u32; };
 const S.id := fn(self: *S, a: $T) -> T { return a; };
 const main := fn() { let s := S.{ x = 1 }; let z: u8 = s.id(300); };
+# result_generic_too_large_inside: N0010
+const id := fn(a: $T) -> T { return a; };
+const f := fn(a: u8) { };
+const main := fn() { f(id(id(300))); };
+# result_generic_of_text: N0009
+const id := fn(a: $T) -> T { return a; };
+const f := fn(a: u8) { };
+const main := fn() { f(id("x")); };
+# result_generic_as_receiver: ok
+const id := fn(a: $T) -> T { return a; };
+const s32.kind := fn(self: s32) -> R1 { return .{}; };
+const u8.kind := fn(self: u8) -> R2 { return .{}; };
+const main := fn() { let r := id(3).kind(); is_1(r); };
+# result_generic_as_operand: N0015
+const id := fn(a: $T) -> T { return a; };
+const main := fn() { let x: u64 = 1; let y := x + id(3); };
+# result_generic_untold_receiver: N0042
+const none := fn() -> ?$T { return .none; };
+const main := fn() { let x := none().or_default(); };
+# result_generic_of_typed: N0009
+const pair := fn(a: $T, b: $U) -> (T, U) { return (a, b); };
+const f := fn(p: (u16, u8)) { };
+const main := fn() { let x: u8 = 1; f(pair(x, 3)); };
+# result_generic_of_typed_part: ok
+const pair := fn(a: $T, b: $U) -> (T, U) { return (a, b); };
+const f := fn(p: (u8, u16)) -> R1 { return .{}; };
+const f := fn(p: (u8, u8, u8)) -> R2 { return .{}; };
+const main := fn() { let x: u8 = 1; let r := f(pair(x, 3)); is_1(r); let y := pair(x, 3); let z: s32 = y.1; };
+# result_generic_clause: ok
+const id := fn(a: $T) -> T requires T: Integer { return a; };
+const f := fn(a: ?u8) { };
+const main := fn() { let x: ?u8 = id(3); f(id(3)); };
+# result_generic_default_apart: ok
+const id := fn(a: $T) -> T { return a; };
+const f := fn(a: s32) -> R1 { return .{}; };
+const f := fn(a: u8) -> R2 { return .{}; };
+const main := fn() { let r := f(id(3)); is_1(r); };
+# result_generic_into_free: N0042
+const none := fn() -> ?$T { return .none; };
+const id := fn(a: $T) -> T { return a; };
+const main := fn() { let y: ?u8 = id(none()); let x := id(none()); };
+# result_generic_of_waiting: ok
+const id := fn(a: $T) -> T { return a; };
+const make := fn(v: b8) -> u8 { return 1; };
+const make := fn(v: b8) -> u16 { return 1; };
+const main := fn() { let x: u16 = id(make(true)); let y: u8 = id(id(make(true))); };
+# unbound_by_argument: N0042
+const f := fn(a: ?$T) { };
+const main := fn() { f(.none); };
+# never_beside_pattern: ok
+const f := fn(a: ?$T) { };
+const stop := fn() -> noreturn { return stop(); };
+const main := fn() { f(stop()); };
 # pointer_binds_pointee: ok
 const larger := fn(a: $T, b: T) -> T { return b; };
 const main := fn() {
@@ -241,10 +294,10 @@ const main := fn() { let a: u32 = 1; let b: u8 = 2; let r := f(a, b); is_2(r); }
 # bound_wraps: ok
 const f := fn(left: ?$T, right: ?T) { };
 const main := fn() { let a: ?u32 = 1; let b: u32 = 2; let c: u8 = 3; f(a, b); f(a, .none); f(a, 3); f(a, c); };
-# bound_result_too_large: N0010, today N0009
+# bound_result_too_large: N0010
 const make := fn(a: $T) -> ?T { return a; };
 const main := fn() { let z: ?u8 = make(300); };
-# nested_generic_result: ok, today N0009 N0009
+# nested_generic_result: ok
 const id := fn(a: $T) -> T { return a; };
 const larger := fn(a: $T, b: T) -> T { return b; };
 const main := fn() { let x: u64 = 1; let y: u64 = larger(x, id(3)); let q: u64 = id(id(3)); };
@@ -433,7 +486,7 @@ const main := fn() {
     let mut a: u32[3] = .{ 1, 2, 3 }; let r: Slice(*u32) = f(a[..]); let w: Slice(*mut u32) = f(a[..]);
     let v := f(a[..]); let q: Slice(*u32) = v;
 };
-# nested_generic_overload: ok, today N0012
+# nested_generic_overload: ok
 const id := fn(a: $T) -> T { return a; };
 const g := fn(a: u8) -> R1 { return .{}; };
 const g := fn(a: String) -> R2 { return .{}; };
@@ -443,7 +496,7 @@ const id := fn(a: $T) -> T { return a; };
 const g := fn(a: s32) -> R1 { return .{}; };
 const g := fn(a: u8) -> R2 { return .{}; };
 const main := fn() { let r := g(id(3)); is_1(r); let x := id(id(3)); let y: s32 = x; };
-# nested_generic_ambiguous: N0018, today N0012
+# nested_generic_ambiguous: N0018
 const id := fn(a: $T) -> T { return a; };
 const g := fn(a: u16) { };
 const g := fn(a: u8) { };
@@ -453,7 +506,7 @@ const id := fn(a: $T) -> T { return a; };
 const g := fn(a: u8) { };
 const g := fn(a: String) { };
 const main := fn() { g(id(300)); };
-# nested_generic_optional: ok, today N0009
+# nested_generic_optional: ok
 const pure := fn(a: $T) -> ?T { return a; };
 const other := fn(a: ?$T, b: ?T) -> ?T { return b; };
 const main := fn() { let p: ?u32 = 1; let r: ?u32 = other(p, pure(80)); };

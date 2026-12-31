@@ -13,7 +13,7 @@ use harness::intern::NameId;
 
 use super::calls::{CallArguments, Candidate, Receiver, ReceiverTaken};
 use super::clauses::{Missed, open_requirement_missed, requirement_missed};
-use super::generics::{CompileTimeKind, Members, function_substitute, is_parameter_around, members_of, pattern_name};
+use super::generics::{Members, function_substitute, is_parameter_around, members_of, pattern_name};
 use super::integers::Operand;
 use super::names::{OwnMembers, path_names, path_texts, path_walk, type_members};
 use super::operators::{
@@ -21,7 +21,7 @@ use super::operators::{
 };
 use super::union_conversions::wrap_plans_find;
 use super::uses::{
-    Argument, CallSite, Fit, FitFunction, GivenTypes, Passing, Scratch, Use, UseForm, UseName, WidenAsk,
+    Argument, CallSite, Fit, FitFunction, GivenTypes, Passing, Scratch, Use, UseForm, UseName, WidenAsk, is_integer,
     is_one_but_for_writing, row_count,
 };
 use super::values::is_cyclic;
@@ -48,6 +48,14 @@ const _: () = assert!(size_of::<ImplicitBinding>() == 32);
 pub(super) struct Binding {
     bound: Scratch<Option<Type>>,
     passing: Passing,
+}
+
+/// The compile time arguments of a candidate, how the arguments that bound them pass, and whether its result names one
+/// that only the default of an open argument bound.
+struct Completed {
+    arguments: Vec<Type>,
+    passing: Passing,
+    is_open: bool,
 }
 
 /// Why a candidate does not take a use's arguments: their count, one of them by its index, a receiver's 0, with its
@@ -100,6 +108,7 @@ pub(super) struct WaitingCall<'call> {
     pub(super) name: &'call str,
     pub(super) arguments: &'call [FoldRef],
     pub(super) writing: bool,
+    pub(super) expected: Option<Type>,
     pub(super) site: CallSite,
 }
 
@@ -132,17 +141,20 @@ impl BodyChecker<'_> {
     /// A call of what each type that a waiting receiver may have has attached under `name`, whose receiver waits with it,
     /// R-282.
     pub(super) fn waiting_receiver_call(&mut self, call: WaitingCall<'_>) -> Operand {
-        let WaitingCall { waiting, object, name, arguments, writing, site } = call;
+        let WaitingCall { waiting, object, name, arguments, writing, expected, site } = call;
         let candidates = self.waiting_candidates(waiting, name);
         let receiver = ReceiverTaken { argument: Argument::Use(waiting), node: object, writing, operator: None };
-        self.candidates_call(candidates, Some(receiver), Written { arguments, expected: None, site })
+        self.candidates_call(candidates, Some(receiver), Written { arguments, expected, site })
     }
 
     /// The object of a member where it is a call or an operator, which may wait itself; `None` for any other, a place.
     pub(super) fn object_operand(&mut self, object: NodeIndex) -> Option<Operand> {
         let node = self.node_named(object.into())?;
         let may_wait = matches!(self.view.kind(node), NodeKind::Call | NodeKind::Chain);
-        may_wait.then(|| self.waiting_check(object, None))
+        may_wait.then(|| {
+            let operand = self.waiting_check(object, None);
+            self.operand_close(operand)
+        })
     }
 
     /// The functions that each type a waiting receiver may have has attached under a name, R-282.
@@ -307,8 +319,8 @@ impl BodyChecker<'_> {
 
     /// How a candidate takes the arguments, one fit for each choice of types that several an argument may have leave it:
     /// 1. `argument_bindings` binds its parameters from each argument of a known type.
-    /// 2. `binding_complete` binds the others: from the expected type through its result, then from a literal's default,
-    ///    R-261, and last a `$` parameter from the function a name gives.
+    /// 2. `binding_complete` binds the others: from the expected type through its result, then from the default type of
+    ///    each open argument, R-261, and last a `$` parameter from the function a name gives.
     /// 3. `binding_fit` asks whether the untyped arguments fit what is bound, and its clauses hold.
     pub(super) fn candidate_fits(&self, ask: &FitAsk<'_>, fits: &mut Vec<Fit>) -> Result<(), Misfit> {
         let FitAsk { checked, given, index, .. } = *ask;
@@ -319,7 +331,7 @@ impl BodyChecker<'_> {
         }
         if signature.parameters.is_empty() && signature.type_arguments.is_empty() {
             let passing = self.plain_passing(checked, signature, given)?;
-            fits.push(self.binding_fit(ask, Vec::new(), passing)?);
+            fits.push(self.binding_fit(ask, Completed { arguments: Vec::new(), passing, is_open: false })?);
             return Ok(());
         }
         let mut bound: Scratch<Option<Type>> = Scratch::new();
@@ -335,8 +347,8 @@ impl BodyChecker<'_> {
         let mut misfit = Misfit::Count;
         let before = fits.len();
         for binding in bindings.drain(..) {
-            let bound = self.binding_complete(ask, binding.bound);
-            match bound.and_then(|arguments| self.binding_fit(ask, arguments, binding.passing)) {
+            let completed = self.binding_complete(ask, binding);
+            match completed.and_then(|completed| self.binding_fit(ask, completed)) {
                 Ok(fit) => fits.push(fit),
                 Err(missed) => misfit = missed,
             }
@@ -543,12 +555,9 @@ impl BodyChecker<'_> {
     }
 
     /// Every compile time argument of a candidate, once its arguments have bound what they do.
-    pub(super) fn binding_complete(
-        &self,
-        ask: &FitAsk<'_>,
-        mut bound: Scratch<Option<Type>>,
-    ) -> Result<Vec<Type>, Misfit> {
-        let FitAsk { checked, expected, .. } = *ask;
+    fn binding_complete(&self, ask: &FitAsk<'_>, binding: Binding) -> Result<Completed, Misfit> {
+        let Binding { mut bound, mut passing } = binding;
+        let FitAsk { checked, given, expected, .. } = *ask;
         let signature = ask.signature();
         let Some(function) = signature.function() else { return Err(Misfit::Count) };
         if let Some(expected) = expected {
@@ -559,15 +568,34 @@ impl BodyChecker<'_> {
                 function.result.bind_open(self.db, expected, &mut bound);
             }
         }
+        let result_names = |index: usize| function.result.names(self.db, Type::parameter(self.db, row_count(index)));
+        let mut is_open = false;
         for (position, &parameter) in function.parameters.iter().enumerate() {
-            let pattern = parameter.pointee(self.db).filter(|_| checked.form.is_place(position));
-            let TypeKey::Parameter(index) = *pattern.map_or(parameter, |(pointee, _)| pointee).key(self.db) else {
-                continue;
-            };
-            if bound.get(index as usize) == Some(&None) && signature.known_function_taken(self.db, parameter).is_none()
+            if !given[position].is_empty() && !given[position][0].is_never(self.db)
+                || signature.known_function_taken(self.db, parameter).is_some()
             {
-                bound[index as usize] = self.argument_default(ask, position, &bound);
+                continue;
             }
+            let pointed = parameter.pointee(self.db).filter(|_| checked.form.is_place(position));
+            let pattern = pointed.map_or(parameter, |(pointee, _)| pointee).substitute_bound(self.db, &bound);
+            if !pattern.is_generic(self.db) {
+                continue;
+            }
+            let Some(default) = self.argument_default(ask, position, &bound) else { continue };
+            let known = bound.clone();
+            if default.is_never(self.db) {
+                for (index, free) in bound.iter_mut().enumerate().filter(|(_, free)| free.is_none()) {
+                    *free =
+                        Some(default).filter(|_| pattern.names(self.db, Type::parameter(self.db, row_count(index))));
+                }
+                continue;
+            }
+            let Some(bound_by_default) = self.value_bind(pattern, default, &mut bound) else {
+                return Err(Misfit::Argument { position, wanted: pattern });
+            };
+            passing = passing.max(bound_by_default);
+            is_open |=
+                expected.is_none() && (0..bound.len()).any(|index| known[index] != bound[index] && result_names(index));
         }
         for (position, &parameter) in function.parameters.iter().enumerate() {
             let Some(taken) = signature.known_function_taken(self.db, parameter) else { continue };
@@ -575,26 +603,13 @@ impl BodyChecker<'_> {
                 return Err(Misfit::Argument { position, wanted: parameter });
             }
         }
-        let is_of_result_alone = |&index: &usize| {
-            let parameter = Type::parameter(self.db, u32::try_from(index).expect("a function has few parameters"));
-            let is_named_by = |kind: CompileTimeKind| {
-                let CompileTimeKind::Function(taken) = kind else { return false };
-                taken.names(self.db, parameter)
-            };
-            !function.parameters.iter().any(|written| written.names(self.db, parameter))
-                && !signature.parameters.iter().any(|declared| is_named_by(declared.kind))
-        };
+        // One that the result does not name is told by no place, so it is the one that the error names.
         let mut unbound = (0..bound.len()).filter(|&index| bound[index].is_none());
-        if expected.is_none()
-            && let Some(index) = unbound.find(is_of_result_alone)
-        {
-            return Err(Misfit::Unbound(index));
+        if let Some(first) = unbound.next() {
+            let named = [first].into_iter().chain(unbound).find(|&index| !result_names(index));
+            return Err(Misfit::Unbound(named.unwrap_or(first)));
         }
-        // Any other parameter that no argument binds, a literal's, is R-282's hole, P2's.
-        let Some(arguments) = bound.iter().copied().collect::<Option<Vec<Type>>>() else {
-            harness::not_supported("P2")
-        };
-        Ok(arguments)
+        Ok(Completed { arguments: bound.iter().copied().flatten().collect(), passing, is_open })
     }
 
     /// The type an argument binds where nothing else did: a literal its default, R-261, a shift's count the type of the
@@ -609,17 +624,13 @@ impl BodyChecker<'_> {
                 return Some(shifted);
             }
         }
-        never.or_else(|| self.literal_default(checked.nodes[position]))
+        never.or_else(|| self.open_default(checked.arguments[position], checked.nodes[position]))
     }
 
     /// The fit of a candidate over its compile time arguments, unless an untyped argument does not become its parameter's
     /// type or a clause does not hold.
-    pub(super) fn binding_fit(
-        &self,
-        ask: &FitAsk<'_>,
-        arguments: Vec<Type>,
-        mut passing: Passing,
-    ) -> Result<Fit, Misfit> {
+    fn binding_fit(&self, ask: &FitAsk<'_>, completed: Completed) -> Result<Fit, Misfit> {
+        let Completed { arguments, mut passing, is_open } = completed;
         let FitAsk { checked, given, index, .. } = *ask;
         let candidate = &checked.candidates[index];
         let Some(declared) = candidate.signature.function() else { return Err(Misfit::Count) };
@@ -655,13 +666,16 @@ impl BodyChecker<'_> {
             .or_else(|| open_requirement_missed(self.db, files, declared, &arguments));
         match missed {
             Some(missed) => Err(Misfit::Requirement(missed)),
-            None => Ok(Fit { candidate: index, arguments, function, passing }),
+            None => Ok(Fit { candidate: index, arguments, function, passing, is_open }),
         }
     }
 
     /// How an argument without a type of its own takes its parameter's: as it is, or in an `@implicit` variant, R-120.
     /// An operand passes to a pointer by the address of a temporary, R-185.
     pub(super) fn untyped_passes(&self, checked: &Use, position: usize, parameter: Type) -> Option<Passing> {
+        if let Argument::Asked(waiting) = checked.arguments[position] {
+            return self.open_use_passes(waiting, parameter);
+        }
         let argument = checked.nodes[position];
         let pointed = parameter.pointee(self.db).filter(|_| checked.form.is_place(position));
         if let Some((pointee, writes)) = pointed
@@ -868,6 +882,9 @@ impl BodyChecker<'_> {
             // The parameter's type that holds itself has its error, R-198.
             Misfit::Argument { position, .. } if is_cyclic(self.db, function.parameters[*position]) => return,
             Misfit::Argument { position, wanted } => {
+                if self.open_argument_refused(checked, *position, *wanted) {
+                    return;
+                }
                 let at = self.fold_span(checked.nodes[*position]);
                 match self.ambiguous_binding(candidate, *position, &given[*position]) {
                     Some(message) => (Code::OverloadAmbiguous, message, at),
@@ -880,21 +897,48 @@ impl BodyChecker<'_> {
             }
             Misfit::Unbound(index) => {
                 let parameter = queries::name_text(self.db, candidate.signature.parameters[*index].name);
-                let message = format!(
-                    "nothing says what `{parameter}` is: it stands in the result of this function alone, and the \
-                     call's place wants no type"
-                );
+                let variable = Type::parameter(self.db, row_count(*index));
+                let is_of_result = !function.parameters.iter().any(|written| written.names(self.db, variable));
+                let reason = if is_of_result {
+                    "it stands in the result of this function alone, and the call's place wants no type"
+                } else {
+                    "no argument here has a type that says it"
+                };
+                let message = format!("nothing says what `{parameter}` is: {reason}");
                 (Code::TypeUnstated, message, span)
             }
         };
         let error = Diagnostic::error(code, message).with_primary(at, "called here");
         self.body.diagnostics.push(match misfit {
-            Misfit::Unbound(_) => {
+            Misfit::Unbound(index) if function.result.names(self.db, Type::parameter(self.db, row_count(*index))) => {
                 let result = pattern_name(self.db, function.result, &candidate.signature.parameters);
                 error.with_help(format!("give what the call is bound to a type, its result being a `{result}`"))
             }
-            Misfit::Count | Misfit::Argument { .. } | Misfit::Requirement(_) => error,
+            Misfit::Count | Misfit::Argument { .. } | Misfit::Requirement(_) | Misfit::Unbound(_) => error,
         });
+    }
+
+    /// Whether an open argument checked where `wanted` is known reports itself what is wrong with it: a number that the
+    /// type does not hold, or the call in it whose own argument does not fit.
+    fn open_argument_refused(&mut self, checked: &Use, position: usize, wanted: Type) -> bool {
+        if wanted.is_generic(self.db) {
+            return false;
+        }
+        let node = checked.nodes[position];
+        let reported = self.body.diagnostics.len();
+        match checked.arguments[position] {
+            Argument::Asked(waiting) => {
+                let value = self.use_decide(waiting, Some(wanted));
+                if !self.type_of(value).is_error() {
+                    self.coerce_at(value, self.fold_span(node), wanted);
+                }
+            }
+            Argument::Untyped if self.literal_default(node).is_some_and(is_integer) && is_integer(wanted) => {
+                self.fold_check(node, Some(wanted));
+            }
+            Argument::Value(_) | Argument::Place(_) | Argument::Untyped | Argument::Open(_) | Argument::Use(_) => {}
+        }
+        self.body.diagnostics.len() > reported
     }
 
     /// What the one candidate of a use wants of an argument, `wanted` its parameter as far as it is bound, and what stands
@@ -969,7 +1013,7 @@ impl BodyChecker<'_> {
                 let Expression::Read(place) = self.body.expressions[value as usize] else { return None };
                 Some(place)
             }
-            Argument::Untyped | Argument::Open(_) | Argument::Use(_) => None,
+            Argument::Untyped | Argument::Open(_) | Argument::Use(_) | Argument::Asked(_) => None,
         }
     }
 }
@@ -1416,6 +1460,7 @@ impl BodyChecker<'_> {
         }
         match self.fold_waiting_check(argument, None) {
             Operand::Checked(value) => Argument::Value(value),
+            Operand::Use(waiting) if self.uses[waiting as usize].is_open => Argument::Asked(waiting),
             Operand::Use(waiting) => Argument::Use(waiting),
             Operand::Open(open) => Argument::Open(open),
             Operand::Node(_) | Operand::Literal(_) | Operand::Negated { .. } | Operand::Folded(_) => Argument::Untyped,
@@ -1442,7 +1487,7 @@ impl BodyChecker<'_> {
                         || self.known_function_type(node).is_some_and(Type::is_error)
                         || takes_known_functions && self.is_named_function_in_error(node)
                 }
-                Argument::Use(_) => has_choice && self.is_argument_mistaken(argument),
+                Argument::Use(_) | Argument::Asked(_) => has_choice && self.is_argument_mistaken(argument),
                 Argument::Open(_) => false,
             };
         }
@@ -1460,7 +1505,7 @@ impl BodyChecker<'_> {
                 let Place::Value(value) = self.body.places[receiver.place as usize] else { return false };
                 value
             }
-            Argument::Use(below) => {
+            Argument::Use(below) | Argument::Asked(below) => {
                 let arguments = &self.uses[below as usize].arguments;
                 return arguments.iter().any(|&argument| self.is_argument_mistaken(argument));
             }

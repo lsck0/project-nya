@@ -282,7 +282,8 @@ impl BodyChecker<'_> {
             None => self.receiver_reach(object, writing),
             Some(Operand::Use(waiting)) if !self.waiting_candidates(waiting, "_[_]").is_empty() => {
                 let site = CallSite { named: object, span: self.view.token_span(node), trap: self.index_site(node) };
-                let call = WaitingCall { waiting, object, name: "_[_]", arguments: &arguments, writing, site };
+                let call =
+                    WaitingCall { waiting, object, name: "_[_]", arguments: &arguments, writing, expected: None, site };
                 let called = self.waiting_receiver_call(call);
                 return self.index_result(called);
             }

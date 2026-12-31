@@ -1598,6 +1598,8 @@ Ada's does, R-282, and never backtracks.
   by a conversion; and its default type, R-261. A literal answers by its number, a tuple by each part, a join by each
   value, a call by its own candidates under that type as what its place wants. An answer of a call is kept by its use
   and the type asked, so a nest of calls is asked once for each type and never once for each path to it.
+  A receiver and an operand take their default at once, R-261, since the type that a place wants reaches through neither,
+  R-282.
 - A candidate is judged in this order, R-084, and drops out at the first that fails: the count of its parameters; the
   typed arguments, left to right, each binding the `$T` it meets first; what the place wants, for what the result
   names; the open arguments, left to right, each a `$T` still free by its default; the postponed ones; that nothing is

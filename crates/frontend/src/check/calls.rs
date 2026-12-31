@@ -11,7 +11,7 @@
 
 use std::sync::Arc;
 
-use super::candidates::{AttachedKey, FitAsk, Written, attached_find};
+use super::candidates::{AttachedKey, FitAsk, WaitingCall, Written, attached_find};
 use super::clauses::{Missed, requirement_missed};
 use super::generics::{CompileTimeKind, Members};
 use super::integers::Operand;
@@ -636,19 +636,14 @@ impl BodyChecker<'_> {
             Callees::Method(receiver) => {
                 let (name, span) = self.member_name(callee);
                 let site = CallSite { named: receiver.node, span, trap: span.start };
-                return self.attached_operand(name, receiver, &operands, false, None, site);
+                return self.attached_operand(name, receiver, &operands, false, expected, site);
             }
             Callees::WaitingMethod { waiting, object } => {
                 let (name, span) = self.member_name(callee);
                 let site = CallSite { named: object, span, trap: span.start };
-                let candidates = self.waiting_candidates(waiting, name);
-                let receiver =
-                    ReceiverTaken { argument: Argument::Use(waiting), node: object, writing: false, operator: None };
-                return self.candidates_call(
-                    candidates,
-                    Some(receiver),
-                    Written { arguments: &operands, expected: None, site },
-                );
+                let arguments = &operands;
+                let call = WaitingCall { waiting, object, name, arguments, writing: false, expected, site };
+                return self.waiting_receiver_call(call);
             }
             Callees::Value(value) => {
                 return Operand::Checked(self.function_value_call(value, callee, arguments, node));
@@ -803,7 +798,7 @@ impl BodyChecker<'_> {
         }
         let values = checked.iter().filter_map(|argument| match *argument {
             Argument::Value(value) => Some(value),
-            Argument::Place(_) | Argument::Untyped | Argument::Open(_) | Argument::Use(_) => None,
+            Argument::Place(_) | Argument::Untyped | Argument::Open(_) | Argument::Use(_) | Argument::Asked(_) => None,
         });
         let mut values: Scratch<u32> = values.collect();
         for &argument in &arguments[function.parameters.len()..] {

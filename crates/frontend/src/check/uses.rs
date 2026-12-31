@@ -21,9 +21,10 @@ use std::ops::{Deref, DerefMut, Index};
 use std::sync::{Arc, Mutex, MutexGuard, Once, PoisonError};
 
 use super::calls::{Candidate, Receiver};
-use super::candidates::{Binding, CandidateMisfit, FitAsk};
+use super::candidates::{Binding, CandidateMisfit, FitAsk, Misfit};
 use super::integers::Operand;
 use super::operators::{Attached, operator_key, operator_shown};
+use super::union_conversions::wrap_plans_find;
 use super::{
     BodyChecker, Db, FunctionSignature, ImportedFile, Owner, Place, Signature, SignatureKind, Type,
     declaration_name_span, prelude, scope_name_shown,
@@ -197,6 +198,7 @@ pooled! {
     Scratch<u32> => index_lists,
     ChoiceAbove => choices,
     Option<Operand> => operands,
+    OpenAnswer => open_answers,
 }
 
 /// A vector on loan from its worker's pool, empty when taken and given back when dropped.
@@ -444,7 +446,8 @@ impl UseForm {
 
 /// An argument of a use, before the choice: a checked value, a receiver or an operand reached and not read, what takes
 /// its type from its parameter (a literal, `.name` or a function's name), an operator that waits for a type, an index
-/// of `BodyChecker::open_operators` (`1 << n`, R-116), or a use that waits itself, an index of `BodyChecker::uses`.
+/// of `BodyChecker::open_operators` (`1 << n`, R-116), a use that waits itself, an index of `BodyChecker::uses`, or one
+/// whose result only its place says, `Use::is_open`.
 #[derive(Clone, Copy)]
 pub(super) enum Argument {
     Value(u32),
@@ -452,6 +455,7 @@ pub(super) enum Argument {
     Untyped,
     Open(u32),
     Use(u32),
+    Asked(u32),
 }
 
 /// Where a use stands: the node that names the function, the span its errors point at and the byte its traps do.
@@ -480,6 +484,8 @@ pub(super) struct Fit {
     pub(super) arguments: Vec<Type>,
     pub(super) function: FitFunction,
     pub(super) passing: Passing,
+    /// Whether its result names a parameter that no argument of a known type, but a literal's default, binds.
+    pub(super) is_open: bool,
 }
 
 /// The function of a fit: the candidate's own where it has no compile time arguments, else its instance's.
@@ -501,7 +507,8 @@ impl Deref for FitFunction {
 /// A call or an operator with the functions it may mean. Its `name` is what its functions are found by, an operator's
 /// as `operator_key` gives it, empty for a call; `types` are those it gives the parameters written `T: type`, R-084;
 /// `writing` is whether its place demands the writing one of a reading and writing pair, R-278; and `node` is the node
-/// whose value it is, where it is an argument of its own.
+/// whose value it is, where it is an argument of its own. It `is_open` where its place says what its result is, `id(3)`
+/// and `none()`: its fits are then those without a place, and `answers` keeps what it was asked.
 pub(super) struct Use {
     pub(super) form: UseForm,
     pub(super) name: UseName,
@@ -513,6 +520,15 @@ pub(super) struct Use {
     pub(super) writing: bool,
     pub(super) node: Option<NodeIndex>,
     pub(super) fits: Scratch<Fit>,
+    pub(super) is_open: bool,
+    answers: Option<RefCell<Scratch<OpenAnswer>>>,
+}
+
+/// How the result of an open use passes to a parameter of the type `wanted`.
+#[derive(Clone, Copy)]
+struct OpenAnswer {
+    wanted: Type,
+    passing: Option<Passing>,
 }
 
 /// Where a use's value goes; an operand or a receiver passes by its address too.
@@ -589,7 +605,7 @@ impl BodyChecker<'_> {
         if let Some(refused) = self.count_refused(&checked, &given) {
             return Operand::Checked(refused);
         }
-        checked.fits = self.fits_find(&checked, &given, expected);
+        checked.fits = self.fits_wanted(&checked, &given, expected);
         // Only where nothing takes what can be read is the view that cannot be written tried, for its error.
         if checked.fits.is_empty() && self.has_unwritable_view(&checked) {
             given = self.arguments_typed(&checked, true);
@@ -598,11 +614,17 @@ impl BodyChecker<'_> {
         self.receiver_pair_pick(&mut checked, &given);
         let Some(closest) = checked.fits.iter().min_by_key(|fit| fit.passing) else {
             let misfits = self.misfits_find(&checked, &given, expected);
+            if expected.is_none() && misfits.iter().any(|missed| self.is_told_by_place(&checked, missed)) {
+                return self.open_use_push(checked);
+            }
             self.none_fits_report(&checked, &given, &misfits);
             return Operand::Checked(self.error_expression());
         };
         if let Passing::Unwritable(position) = closest.passing {
             return Operand::Checked(self.unwritable_report(&checked, &given, position as usize));
+        }
+        if expected.is_none() && checked.fits.iter().any(|fit| fit.is_open) {
+            return self.open_use_push(checked);
         }
         let has_waiting = checked.arguments.iter().any(|argument| matches!(argument, Argument::Use(_)));
         let waits = has_waiting || self.shifts_untyped(&checked);
@@ -612,6 +634,98 @@ impl BodyChecker<'_> {
         self.uses.push(checked);
         Operand::Use(row_count(self.uses.len()) - 1)
     }
+
+    // ------------------------------------------------------------------------------------------ a use its place completes
+
+    /// Whether a candidate misses nothing but what its place may say, a parameter that its result names.
+    fn is_told_by_place(&self, checked: &Use, missed: &CandidateMisfit) -> bool {
+        let Misfit::Unbound(index) = missed.misfit else { return false };
+        let function = checked.candidates[missed.candidate].signature.function();
+        function.is_some_and(|function| function.result.names(self.db, Type::parameter(self.db, row_count(index))))
+    }
+
+    /// Keeps a use whose place says what its result is.
+    fn open_use_push(&mut self, mut checked: Use) -> Operand {
+        checked.is_open = true;
+        checked.answers = Some(RefCell::default());
+        self.uses.push(checked);
+        Operand::Use(row_count(self.uses.len()) - 1)
+    }
+
+    /// An operand or a receiver, which takes its default type, R-261, where only its place would say its type.
+    pub(super) fn operand_close(&mut self, operand: Operand) -> Operand {
+        match operand {
+            Operand::Use(waiting) if self.uses[waiting as usize].is_open => {
+                Operand::Checked(self.use_decide(waiting, None))
+            }
+            operand => operand,
+        }
+    }
+
+    /// The type that an argument without one takes where nothing else tells the candidates apart, R-261.
+    pub(super) fn open_default(&self, argument: Argument, node: FoldRef) -> Option<Type> {
+        let Argument::Asked(waiting) = argument else { return self.literal_default(node) };
+        match self.uses[waiting as usize].results()[..] {
+            [only] => Some(only),
+            _ => None,
+        }
+    }
+
+    /// How the result of an open use passes to a parameter of the type `wanted`, asked once for each type.
+    pub(super) fn open_use_passes(&self, waiting: u32, wanted: Type) -> Option<Passing> {
+        if wanted.is_error() {
+            return Some(Passing::Exact);
+        }
+        let checked = &self.uses[waiting as usize];
+        let answers = checked.answers.as_ref().expect("an open use keeps its answers");
+        if let Some(answer) = answers.borrow().iter().find(|answer| answer.wanted == wanted) {
+            return answer.passing;
+        }
+        let fits = self.fits_wanted(checked, &self.arguments_given(checked), Some(wanted));
+        let results = fits.iter().map(|fit| fit.function.result);
+        let passing = results
+            .filter_map(|result| {
+                let is_exact = result == wanted || result.is_never(self.db);
+                let converts = || self.value_converts(result, wanted).then_some(Passing::Converted);
+                if is_exact { Some(Passing::Exact) } else { converts() }
+            })
+            .min();
+        answers.borrow_mut().push(OpenAnswer { wanted, passing });
+        passing
+    }
+
+    /// The fits of a use whose place may want a type: its result binds from the type itself, else from the payload of an
+    /// `@implicit` variant that the value is then wrapped in, R-120.
+    fn fits_wanted(&self, checked: &Use, given: &GivenTypes, expected: Option<Type>) -> Scratch<Fit> {
+        let fits = self.fits_find(checked, given, expected);
+        let Some(wanted) = expected.filter(|_| fits.is_empty()) else { return fits };
+        let gives = |payload: Type| {
+            let gives = |fit: &Fit| fit.function.result == payload;
+            payload != wanted && self.fits_find(checked, given, Some(payload)).iter().any(gives)
+        };
+        match &wrap_plans_find(self.db, wanted, &gives)[..] {
+            [plan] => self.fits_find(checked, given, Some(plan.built_type)),
+            _ => fits,
+        }
+    }
+
+    /// Finds the fits of an open use anew, now that its place is known; its error where there are none.
+    fn open_use_close(&mut self, root: u32, expected: Option<Type>) -> Option<u32> {
+        if expected.is_some() {
+            let checked = &self.uses[root as usize];
+            self.uses[root as usize].fits = self.fits_wanted(checked, &self.arguments_given(checked), expected);
+        }
+        if !self.uses[root as usize].fits.is_empty() {
+            return None;
+        }
+        let checked = self.uses[root as usize].taken();
+        let given = self.arguments_given(&checked);
+        let misfits = self.misfits_find(&checked, &given, expected);
+        self.none_fits_report(&checked, &given, &misfits);
+        Some(self.error_expression())
+    }
+
+    // ----------------------------------------------------------------------------------------------- what is given
 
     pub(super) fn arguments_given(&self, checked: &Use) -> GivenTypes {
         self.arguments_typed(checked, false)
@@ -640,7 +754,7 @@ impl BodyChecker<'_> {
                 Argument::Value(value) => given.argument_add([self.type_of(value)]),
                 Argument::Place(receiver) => given.argument_add([self.receiver_type(receiver)]),
                 Argument::Untyped => given.argument_add(self.known_function_type(node)),
-                Argument::Open(_) => given.argument_add([]),
+                Argument::Open(_) | Argument::Asked(_) => given.argument_add([]),
                 Argument::Use(index) => {
                     given.argument_add(self.uses[index as usize].results_of(with_unwritable).iter().copied());
                 }
@@ -898,6 +1012,11 @@ impl BodyChecker<'_> {
         if !is_mistaken && expected.is_none() && self.shifts_untyped(&self.uses[root as usize]) {
             return self.shift_untyped_report(root);
         }
+        if self.uses[root as usize].is_open
+            && let Some(refused) = self.open_use_close(root, expected)
+        {
+            return refused;
+        }
         let tree = self.uses_below(root);
         let wanted = expected.map(|written| Wanted { written, place: PlaceKind::Statement });
         match self.fits_choose(&tree, wanted) {
@@ -963,7 +1082,11 @@ impl BodyChecker<'_> {
             let arguments = &self.uses[index as usize].arguments;
             tree.extend(arguments.iter().filter_map(|argument| match argument {
                 Argument::Use(below) => Some(*below),
-                Argument::Value(_) | Argument::Place(_) | Argument::Untyped | Argument::Open(_) => None,
+                Argument::Value(_)
+                | Argument::Place(_)
+                | Argument::Untyped
+                | Argument::Open(_)
+                | Argument::Asked(_) => None,
             }));
             next += 1;
         }
@@ -1033,8 +1156,8 @@ impl BodyChecker<'_> {
                     Argument::Use(below) if chooser.gives_several(below, left) => {}
                     Argument::Use(_) => return false,
                     Argument::Open(_) => {}
-                    Argument::Untyped => {
-                        let Some(default) = self.literal_default(node) else { continue };
+                    Argument::Untyped | Argument::Asked(_) => {
+                        let Some(default) = self.open_default(argument, node) else { continue };
                         has_default = true;
                         // A count takes the type of the integer it shifts, R-116.
                         let follows_shifted = |fit: u32| {
@@ -1094,6 +1217,12 @@ impl BodyChecker<'_> {
                         self.argument_coerce(Coerced { value, node, parameter, declaration, position });
                         value
                     }
+                }
+                Argument::Asked(below) => {
+                    let value = self.use_decide(below, Some(parameter));
+                    let declaration = checked.candidates[*candidate].declaration;
+                    self.argument_coerce(Coerced { value, node, parameter, declaration, position });
+                    value
                 }
                 Argument::Open(open) => self.open_operator_check(open, Some(parameter)),
                 Argument::Untyped => match self.count_type(checked, position, function) {
@@ -1321,6 +1450,8 @@ impl Use {
             writing: false,
             node: None,
             fits: Scratch::new(),
+            is_open: false,
+            answers: None,
         }
     }
 
@@ -1369,6 +1500,8 @@ impl Use {
             writing: self.writing,
             node: self.node,
             fits: Scratch::new(),
+            is_open: self.is_open,
+            answers: None,
         }
     }
 }
