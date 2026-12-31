@@ -30,6 +30,8 @@ The designer's orders in force, in their own words, and the order of work they g
   open at once, five for bugs and tooling and five for features, and these five features run ahead of the refactor.
 - "Give nya lang the same implicit test check for regressions", of 2026-12-31, asked after the gate's "passed once":
   `nya test` is to know by itself which tests have passed before, and to name one that no longer does.
+- "Make sure i can program embedded devices like esp32 with this", of 2026-12-31. An ESP32 has 32-bit pointers, which
+  contradicts "Every target is 64-bit" of R-012. Until the design stands, new code does not assume 64-bit pointers.
 - `README.md` is the designer's own.
 
 What stands on `master`:
@@ -969,6 +971,12 @@ Left of the scope parameters, R-229, all small:
 - [ ] `parameter_set_by` and `item_parameter`, `check/scope_parameters.rs`, search the literal's names once for each
   argument, and `import_prefix_build` copies the arguments before it once for each parameter whose type names another:
   a scope line of many parameters costs their square.
+
+Designer's order of 2026-12-31:
+
+- [ ] "Make sure i can program embedded devices like esp32 with this". An ESP32 is a 32-bit chip, RISC-V `ilp32` or
+  Xtensa, and R-012 says "Every target is 64-bit". So the design comes first,
+  `.git/findings-2026-12-31/embedded-design.md`, then the spec, then the 32-bit targets.
 
 Designer's order of 2026-12-26:
 
