@@ -1971,7 +1971,7 @@ impl<'syntax, 'db> UseFinder<'syntax, 'db> {
             if table.declares_symbol(symbol)
                 && table.known_by(symbol).any(|known| !is_function(self.db, known.declaration))
             {
-                self.waits("P5");
+                self.waits("P1b");
             }
         }
     }

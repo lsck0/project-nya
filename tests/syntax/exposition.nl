@@ -1866,7 +1866,7 @@ const (_ ||| _) := fn(left: ?$T, $right: meta.Code) -> meta.Code {
     return quote { if let .some(value) := $left { value } else { $right } };
 };
 
-// not checked yet: P5
+// not checked yet: P1b
 const templates_used := fn(found: ?u32) -> u32 {
     let mut count: u32 = 0;
     repeat 3 {
