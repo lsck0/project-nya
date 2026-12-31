@@ -971,9 +971,12 @@ imports give it, and the file as written is the scope with the defaults.
   import of a file as written that the way to it began at, for each file apart: several imports that each change another
   parameter share one count, where one for each would let them multiply. After 256 scopes of one file that way has no
   end. Every import that stands on it more than once is dropped with the scopes it led to, and the one of them with the
-  smallest stable key has the N0050. The search goes on with the imports that are left, so another growth is an error
+  smallest stable key has the N0050, which names the bound that was met: 256 of one scope, 256 steps through several, or
+  the 65,536 below. The search goes on with the imports that are left, so another growth is an error
   too, and ends for good once those have repeated 256 scopes for each file of the program. A scope counts for the import
-  that leads to it first and is not followed again.
+  that leads to it first and is not followed again. An import that so led to a scope of one before it has a walk of its
+  own afterwards, `walk_alone`, once some file has more than 256 sets of arguments, so whether it has an end does not
+  follow from what stands above it.
 - The scopes in any order. A query that follows an import may come before `program_scopes` or within it, so a table of
   the revision, `ScopeTable`, counts all that any query makes, before the clause is checked, since that may lead to the
   next scope. The first written import that repeats more than 256 scopes of a file there is the long one, and is refused
@@ -993,7 +996,9 @@ imports give it, and the file as written is the scope with the defaults.
   long too, and so is, once there are 1024 such scopes, one of more than 256 steps through any files.
 - The order. A check therefore asks `program_scopes` before all else, on one thread, Checking on all threads, and that
   follows one import to its end before the next. An import that ends so gives no scope, reports an untracked read, and
-  has a check on several threads begin again on one, so that the answer is the same on each count of them.
+  has a check on several threads begin again on one, so that the answer is the same on each count of them. Where the
+  table ends one before the walk met a bound, the walk ends too, `walk_end`, and of the imports that lead to each other
+  there the one with the smallest stable key has the error.
 - The depth. Scopes whose arguments need each other are evaluated off the stack, as entries and counts are: where more
   than 8 evaluations stand in each other, `body_foresee` reads `import_instance`, `import_prefix`, `alias_target`,
   `macro_at` and `expansion` apart from their queries, notes each argument that is not known yet and evaluates it first,

@@ -925,9 +925,6 @@ Left of the scope parameters, R-229, all small:
 
 - [ ] A file of `std/` that uses a parameter of its own scope line says N0008 where the program reads it, not P5, as its
   outline has no parameters.
-- [ ] `program_scopes` takes an import that repeats more than 256 scopes where an import before it made the last of
-  them: `scope "ring"(.{ n = 200 })` and then `n = 400`, each `n - 1` down to 0, is no error, and in the other order it
-  is N0050. R-229 refuses both, `ScopesMade::add`.
 - [ ] The note that names the arguments an error stands under, ``in `ring(n = 4)` ``, is not in the short output, which
   writes the places an error names and none of its notes, `diagnostic.rs`, `render_short`. The same error of two scopes
   of one file reads there as one error.
@@ -941,9 +938,6 @@ Left of the scope parameters, R-229, all small:
 - [ ] A default that needs its own import only through a branch nothing takes, `scope ring(n: u64 = if true { 3 } else {
   s.v }); const s := scope "ring"(.{ n = 4 });`, is refused, as R-229 says, but the error is "`s` needs itself to be
   computed" without the steps of R-198.
-- [ ] A way of more than 256 steps through two files, under a parameter whose type reads earlier ones, is refused with
-  "more than 256 sets of arguments for one scope", though each file has fewer, `check/scope_parameters.rs:1042`. The
-  message is to name the bound that was met, R-229, the one of 65,536 scopes too.
 - [ ] An edit that makes a circle may leave `nya lsp` with other errors of it than `nya check` gives, or without an
   N0009, N0030 or N0050 beside it, and further edits need not mend it, against R-081: 19 of 3000 random sessions of six
   edits over files with parameters. In circles without parameters none of 6000 had one, where the compiler before scope

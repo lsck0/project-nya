@@ -690,6 +690,54 @@ fn a_scope_that_leads_to_ever_new_arguments_of_itself_is_an_error() {
     assert_eq!(errors(ring, "const ring := scope \"ring\"(.{ slots = 1 });\n"), [message]);
 }
 
+const COUNT_DOWN: &str = "scope ring(n: u64 = 0);
+const s := scope \"ring\"(.{ n = if n == 0 { 0 } else { n - 1 } });
+pub const v: u64 = n;
+";
+
+/// An import that stops at a scope of the one before it leads to all that this one led to.
+#[test]
+fn an_import_without_an_end_is_refused_wherever_it_stands() {
+    let message = "ring.nl:2: this import leads to more than 256 sets of arguments for one scope";
+    let import = |count: u64| format!("const from_{count} := scope \"ring\"(.{{ n = {count} }});\n");
+    for [first, second] in [[200, 400], [400, 200], [258, 259]] {
+        let main = import(first) + &import(second);
+        assert_eq!(errors(COUNT_DOWN, &main), [message], "{first} and then {second}");
+    }
+    assert_eq!(errors(COUNT_DOWN, &(import(200) + &import(258))), [""; 0], "each ends within the bound");
+}
+
+/// The bound that ends a search is the one its error names, R-229.
+#[test]
+fn an_import_without_an_end_names_the_bound_it_met() {
+    let of_files = |files: Vec<(String, String)>| {
+        let files: Vec<(&str, &str)> = files.iter().map(|(path, text)| (path.as_str(), text.as_str())).collect();
+        let named: Vec<(&str, &str)> =
+            files.into_iter().map(|(path, text)| (path.trim_start_matches("/project/"), text)).collect();
+        errors_of(&named)
+    };
+    let together = "ring.nl:2: types and defaults of parameters lead to more than 65536 sets of arguments";
+    assert_eq!(of_files(scopes_under_first_arguments(20, 250)), [together]);
+
+    // Two files that lead to each other, each under fewer than 256 sets of arguments.
+    let counts = |own: &str, other: &str| {
+        let item = |name: &str, next: &str| format!("{name} = if n == 0 {{ 0 }} else {{ {next} }}");
+        let (less, more) = (item("n", "n - 1"), item("j", "j + 1"));
+        format!(
+            "scope {own}(n: u64 = 0, t: u8[h] = .{{}}, j: u64 = 0);
+const next := scope \"{other}\"(.{{ {less}, {more} }});
+const typed := scope \"{other}\"(.{{ {less}, t = .{{}}, {more} }});
+const h: u64 = if n == 0 {{ 1 }} else {{ next.w }};
+pub const w: u64 = if n == 0 {{ 1 }} else {{ next.w }};
+"
+        )
+    };
+    let main = "scope main;\nconst start := scope \"left\"(.{ n = 300, t = .{} });\nconst read: u64 = start.w;\n";
+    let (left, right) = (counts("left", "right"), counts("right", "left"));
+    let through_both = "left.nl:2: this import repeats on a way of more than 256 imports through several scopes";
+    assert_eq!(errors_of(&[("left.nl", &left), ("right.nl", &right), ("main.nl", main)]), [through_both]);
+}
+
 const SINGLE: &str = "scope ring(slots: u64 = 8);\n@single\n\npub const total: u64 = slots;\n";
 const SINGLE_MESSAGE: &str = "`ring` is `@single`, and this import gives it a second set of arguments";
 

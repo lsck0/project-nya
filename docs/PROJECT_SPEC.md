@@ -12075,3 +12075,8 @@ Requirement ids point to where the rule lives now.
   to 4,000, and `component.linking` lowered from 7,671 to 7,011, the total unchanged, decided by the agent as
   COMPILER_SPEC, Line budgets, allows. Arguments, tuples and branches whose type their place says are
   `check/open_values.rs`, counted with the resolver. Rejected: a raise of the total.
+- 2026-12-31, whether an import has an end does not depend on what stands before it, decided by the agent, under R-229.
+  `scope "ring"(.{ n = 200 })` and then `n = 400`, each `n - 1` down to 0, was legal and the other order an error, since
+  the second import led to a scope that the first had made. `program_scopes` follows such an import again by itself, in
+  a program with more than 256 sets of arguments for one file only. Its error, N0050, names the bound that was met.
+  Rejected: a count for each written import in the one walk, which would follow every shared scope once for each.
