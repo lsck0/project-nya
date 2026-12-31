@@ -286,13 +286,15 @@ impl BodyChecker<'_> {
         matched
     }
 
-    /// What a `switch` or guard matches; a `switch` over a string or a struct is P6's.
+    /// What a `switch` or guard matches; a `switch` over a string is P3's, R-111, and one over a struct P6's.
     fn scrutinee_matched(&mut self, written: Type) -> Matched {
         let matched = self.matched(written);
         // Behind two pointers only `_` and a name match, and any other pattern is an error of its own.
         let is_behind_two = written.pointee(self.db).is_some_and(|(pointee, _)| pointee.is_pointer(self.db));
         if matches!(matched, Matched::Opaque) && !is_behind_two {
-            self.value_waits("P6");
+            let string = queries::language_item(self.db, "string");
+            let is_string = string.is_some() && written.as_named(self.db) == string;
+            self.value_waits(if is_string { "P3" } else { "P6" });
             return Matched::Unknown;
         }
         matched

@@ -831,7 +831,7 @@ impl<'checker> BodyChecker<'checker> {
                 // `language/core` writes these two as templates, and the right side of neither is a value.
                 (Some(value), Some(_)) if symbol == "is" => {
                     self.operand_alone(value);
-                    Operand::Checked(self.value_waits("P1b"))
+                    Operand::Checked(self.value_waits("P6"))
                 }
                 (Some(value), Some(step)) if symbol == "|>" => {
                     self.operand_alone(value);

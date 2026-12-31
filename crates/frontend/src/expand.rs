@@ -1971,7 +1971,7 @@ impl<'syntax, 'db> UseFinder<'syntax, 'db> {
             if table.declares_symbol(symbol)
                 && table.known_by(symbol).any(|known| !is_function(self.db, known.declaration))
             {
-                self.waits("P1b");
+                self.waits("P5");
             }
         }
     }
@@ -2355,8 +2355,9 @@ impl<'syntax, 'db> UseFinder<'syntax, 'db> {
             .map(|known| format!("`{}`", known.skeleton.written()))
             .collect();
         if declared.is_empty() && self.syntax.tree.tokens.kind(word).is_keyword() {
-            // `unroll for` is a macro and `tail` a call the backend holds to its promise.
-            return Err("P5");
+            // `tail` is a call the backend holds to its promise, R-390, and `unroll for` a macro.
+            let is_tail = self.syntax.tree.tokens.kind(word) == TokenKind::Tail;
+            return Err(if is_tail { "P3" } else { "P5" });
         }
         if declared.is_empty()
             && let Some(diagnostic) = self.operand_misplaced()

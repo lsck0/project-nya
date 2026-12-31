@@ -2164,10 +2164,11 @@ impl BodyChecker<'_> {
             | NodeKind::Struct
             | NodeKind::Union
             | NodeKind::ScopeBlock
+            | NodeKind::PrefixedString
             | NodeKind::ScopeImport => harness::not_supported("P5"),
             NodeKind::Tuple => self.tuple_check(node, expected),
             NodeKind::Postfix => self.postfix_expression_check(node),
-            NodeKind::PrefixedString | NodeKind::Enum => harness::not_supported("P6"),
+            NodeKind::Enum => harness::not_supported("P6"),
             // `@trace("name") { ... }`, R-134.
             NodeKind::Annotated => harness::not_supported("P7"),
             NodeKind::Asm => harness::not_supported("P8"),

@@ -11965,3 +11965,10 @@ Requirement ids point to where the rule lives now.
   of a literal are read only where an `Option` stands, so `scaling.check` falls to 460,590 for `functions`, 1,036,250
   for `instances`, 437,230 for `signature_constants` and 272,000 for `shaders`. Rejected: a formatter that keeps such a
   type where it stands, since it does not see through an alias.
+- 2026-12-31, the phase that the checker names for a form it does not know yet is the one of the Plan, decided by the
+  agent, under the principles of R-337: some places named another, found by comparing them with the marks of the
+  exposition file. `tail`, R-390, and a `switch` over a string, R-111, are P3's; a clause at a `let` or a `distinct`,
+  R-240, `..$Values` and a formatted literal, R-209, R-281, and a program's own template operator, R-225, are P5's; a
+  `struct` written in place of a type, R-213, and `is` as a value are P6's; a named result, R-319, is P7's; `limit
+  calls`, R-067, is P9's. `patterns_of_a_later_phase_report_it` and `a_pattern_after_is_is_never_checked_as_a_value`
+  expect the new phases. Rejected: marks that repeat what the checker says, which would hold its mistakes.

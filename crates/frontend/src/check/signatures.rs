@@ -787,7 +787,10 @@ impl SignatureReader<'_> {
                 self.error(Code::KindWrong, message, self.view.span(node), "a type goes here");
                 Type::ERROR
             }
-            _ => harness::not_supported("P1a"),
+            NodeKind::Struct | NodeKind::Enum => harness::not_supported("P6"),
+            // `-> root: u64`, R-319.
+            NodeKind::Named => harness::not_supported("P7"),
+            _ => harness::not_supported("P5"),
         }
     }
 
@@ -976,7 +979,8 @@ impl SignatureReader<'_> {
             written = match prefix.symbol {
                 b'?' => self.type_operator_apply("?_", &[written], prefix.operator),
                 b'*' => written.pointer_to(self.db, is_mutable),
-                _ => harness::not_supported("P1a"),
+                // `..$Values`, R-209.
+                _ => harness::not_supported("P5"),
             };
             is_mutable = false;
         }
@@ -1657,7 +1661,10 @@ impl SignatureReader<'_> {
             self.error(Code::UnexpectedToken, message, span, "a body");
         }
         if let Some(limit) = self.view.slot(function, 4) {
-            self.form_refuse(limit, "P5");
+            // The counters of `limit calls` are one process's, R-067.
+            let counts_calls =
+                self.view.children(limit).into_iter().any(|entry| self.view.token_text(entry) == "calls");
+            self.form_refuse(limit, if counts_calls { "P9" } else { "P5" });
         }
         let reads_function_type_around = std::mem::replace(&mut self.reads_function_type, is_type);
         // A `$T` in the type of a function's parameter is declared by that function, `$step: fn(item: T) -> $U`.
@@ -2517,11 +2524,11 @@ impl SignatureReader<'_> {
         self.diagnostics.extend(head.diagnostics.iter().cloned());
     }
 
-    /// `distinct T` or `pub distinct T` over a number type. Parameters, a `requires` or a `limit`, and any other base are
-    /// P2's.
+    /// `distinct T` or `pub distinct T` over a number type. Parameters, a `requires` or a `limit` are P5's, R-240, and any
+    /// other base is P2's.
     fn distinct_read(&mut self, written: NodeIndex) -> SignatureKind {
         let has_more = [0, 2, 3].into_iter().any(|slot| self.view.slot(written, slot).is_some());
-        let Some(base) = self.view.slot(written, 1).filter(|_| !has_more) else { harness::not_supported("P2") };
+        let Some(base) = self.view.slot(written, 1).filter(|_| !has_more) else { harness::not_supported("P5") };
         let base = self.type_read(base);
         let is_public = self.view.token_text(written) == "pub";
         match base.as_scalar() {

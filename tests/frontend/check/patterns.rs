@@ -130,20 +130,21 @@ fn no_float_is_a_pattern() {
 /// The patterns R-212 brings at P6 report it and are never an error of the program, nor are uses of their names.
 #[test]
 fn patterns_of_a_later_phase_report_it() {
-    for (parameter, arm) in [
-        ("value: u32", "case 1..3: {};"),
-        ("value: Pair", "case _: {};"),
-        ("value: Pair", "case .{ left } if left > 0: {};"),
-        ("value: Pair", "case .{ left as other, .. } if other > 0: {};"),
-        ("value: Pair", "case .{ left = .{ inner } } if inner > 0: {};"),
-        ("value: String", "case \"a\": {};"),
+    for (parameter, arm, phase) in [
+        ("value: u32", "case 1..3: {};", "P6"),
+        ("value: Pair", "case _: {};", "P6"),
+        ("value: Pair", "case .{ left } if left > 0: {};", "P6"),
+        ("value: Pair", "case .{ left as other, .. } if other > 0: {};", "P6"),
+        ("value: Pair", "case .{ left = .{ inner } } if inner > 0: {};", "P6"),
+        ("value: String", "case \"a\": {};", "P3"),
     ] {
         let source = format!(
             "scope main;\n\nconst Pair := struct {{ left: u32; }};\n\n\
              const f := fn({parameter}) {{\n    switch value {{ {arm} case _: {{}}; }}\n}};\n"
         );
         let (code, errors) = check_error_text(&platform_with_std(Seed(0)), source.as_bytes());
-        assert_eq!((code, errors.as_str()), (2, "nya check: not supported yet: P6\n"), "{parameter}: {arm}");
+        let expected = format!("nya check: not supported yet: {phase}\n");
+        assert_eq!((code, errors), (2, expected), "{parameter}: {arm}");
     }
 }
 
@@ -188,7 +189,7 @@ fn a_pattern_after_is_is_never_checked_as_a_value() {
     let platform = platform_with_std(Seed(0));
     for test in ["size is .{ width as w }", "size is .{ width as w } and true", "size is .one"] {
         let (code, errors) = check_error_text(&platform, source(test).as_bytes());
-        assert_eq!((code, errors.as_str()), (2, "nya check: not supported yet: P1b\n"), "{test}");
+        assert_eq!((code, errors.as_str()), (2, "nya check: not supported yet: P6\n"), "{test}");
     }
     for (test, expected) in [
         ("missing is .{ width as w }", "N0008"),

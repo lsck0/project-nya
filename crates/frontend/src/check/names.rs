@@ -1514,7 +1514,7 @@ impl<'checker> BodyChecker<'checker> {
                 if self.view.is_incomplete() {
                     return Some(Statement::Expression(self.error_expression()));
                 }
-                harness::not_supported("P1b");
+                harness::not_supported("P5");
             }
         }
         let Some(name) = self.view.slot(statement, 0).filter(|&name| self.view.kind(name) == NodeKind::Identifier)
