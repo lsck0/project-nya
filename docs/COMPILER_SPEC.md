@@ -1598,8 +1598,13 @@ Ada's does, R-282, and never backtracks.
   by a conversion; and its default type, R-261. A literal answers by its number, a tuple by each part, a join by each
   value, a call by its own candidates under that type as what its place wants. An answer of a call is kept by its use
   and the type asked, so a nest of calls is asked once for each type and never once for each path to it.
-  A receiver and an operand take their default at once, R-261, since the type that a place wants reaches through neither,
-  R-282.
+  A receiver and a call that is an operand take their default at once, R-261, since the type that a place wants reaches
+  through neither, R-282. Branches that are an operand are untyped as a number is, R-061, and take the type of the
+  operand beside them.
+- The value of a branch is read as an argument is. Where a branch has a type, the open values of the others take it as
+  they would a parameter's, and a `.name` that this type does not have makes it `?T`, R-120. An open value waits in its
+  block, its row kept free, until all branches are read. One that holds a `.{ ... }` waits only where its block declares
+  no name, since its own check would look them up when they are gone; elsewhere the literal needs its type written.
 - A candidate is judged in this order, R-084, and drops out at the first that fails: the count of its parameters; the
   typed arguments, left to right, each binding the `$T` it meets first; what the place wants, for what the result
   names; the open arguments, left to right, each a `$T` still free by its default; the postponed ones; that nothing is

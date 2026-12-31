@@ -583,7 +583,7 @@ impl BodyChecker<'_> {
         self.expression_replace(pointer, Expression::Read(place), pointee);
     }
 
-    fn expression_replace(&mut self, expression: u32, replacement: Expression, replacement_type: Type) {
+    pub(super) fn expression_replace(&mut self, expression: u32, replacement: Expression, replacement_type: Type) {
         let index = expression as usize;
         self.body.expressions[index] = replacement;
         self.body.types[index] = replacement_type;

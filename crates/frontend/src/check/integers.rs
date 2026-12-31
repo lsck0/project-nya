@@ -3,6 +3,7 @@
 
 use super::folding::NotFolded;
 use super::names::Found;
+use super::open_values::OpenPart;
 use super::operator_uses::OperatorWritten;
 use super::operators::operators_find;
 use super::shifts::is_shift;
@@ -108,7 +109,8 @@ fn number_refused(fault: NumberFault, literal: &str, scalar: Option<Scalar>) -> 
 }
 
 /// A chain's operand being folded: checked, a node not yet checked, or a literal not yet typed, R-261; or a call or an
-/// operator that waits for its place to choose its functions, one of `BodyChecker::uses`, R-282.
+/// operator that waits for its place to choose its functions, one of `BodyChecker::uses`, R-282; or branches that are all
+/// untyped, R-061, a `group` of `OpenValues`, and the node they stand as.
 #[derive(Clone, Copy)]
 pub(super) enum Operand {
     Checked(u32),
@@ -123,6 +125,10 @@ pub(super) enum Operand {
     Folded(u32),
     /// An operator that waits for a type, one of `BodyChecker::open_operators`: `1 << n`, R-116.
     Open(u32),
+    Branches {
+        node: NodeIndex,
+        group: u32,
+    },
     Use(u32),
 }
 
@@ -499,7 +505,8 @@ impl<'checker> BodyChecker<'checker> {
             | Operand::Literal(_)
             | Operand::Negated { .. }
             | Operand::Folded(_)
-            | Operand::Open(_)) => self.operand_place(operand, None),
+            | Operand::Open(_)
+            | Operand::Branches { .. }) => self.operand_place(operand, None),
         };
         let source = self.type_of(checked);
         if target.is_error() || source.is_error() {
@@ -651,6 +658,7 @@ impl<'checker> BodyChecker<'checker> {
             Operand::Negated { operator, number } => self.negated_check(operator, number, expected),
             Operand::Folded(folded) => self.folded_operand_check(folded, expected),
             Operand::Open(open) => self.open_operator_check(open, expected),
+            Operand::Branches { node, group } => self.open_value(OpenPart::group(node, group), expected),
             Operand::Use(waiting) => self.use_decide(waiting, expected),
             Operand::Checked(_) | Operand::Node(_) => self.operand_value(operand, None),
         }
@@ -665,6 +673,7 @@ impl<'checker> BodyChecker<'checker> {
             | Operand::Negated { .. }
             | Operand::Folded(_)
             | Operand::Open(_)
+            | Operand::Branches { .. }
             | Operand::Use(_)) => {
                 let checked = self.operand_place(operand, expected);
                 self.value_place(checked, self.fold_span(root), expected)
@@ -681,7 +690,7 @@ impl<'checker> BodyChecker<'checker> {
             operand @ Operand::Open(_) if expected.is_none() => return operand,
             Operand::Node(node) | Operand::Literal(node) => return self.waiting_check(node, expected),
             Operand::Checked(checked) => self.value_place(checked, self.fold_span(root), expected),
-            operand @ (Operand::Negated { .. } | Operand::Folded(_)) => {
+            operand @ (Operand::Negated { .. } | Operand::Folded(_) | Operand::Branches { .. }) => {
                 self.chain_operand_check(operand, root, expected)
             }
             operand @ Operand::Open(_) => {
@@ -722,6 +731,7 @@ impl<'checker> BodyChecker<'checker> {
             | Operand::Node(_)
             | Operand::Literal(_)
             | Operand::Negated { .. }
+            | Operand::Branches { .. }
             | Operand::Folded(_) => {}
         }
         let checked = match self.folded.root(inner).filter(|_| self.view.kind(inner) == NodeKind::Chain) {
@@ -954,6 +964,9 @@ impl<'checker> BodyChecker<'checker> {
             }
             // An operator that does not fold has its error already.
             Operand::Folded(_) | Operand::Open(_) | Operand::Checked(_) => {}
+            Operand::Branches { node, group } => {
+                self.open_value(OpenPart::group(node, group), Some(Type::ERROR));
+            }
             Operand::Use(waiting) => {
                 self.use_decide(waiting, None);
             }
@@ -975,9 +988,9 @@ impl<'checker> BodyChecker<'checker> {
         }
     }
 
-    /// Whether an operand is untyped, R-261: a literal, or an operator over untyped operands alone.
+    /// Whether an operand is untyped, R-261: a literal, an operator over untyped operands alone, or such branches.
     pub(super) fn is_untyped_operand(&self, operand: Operand) -> bool {
-        matches!(operand, Operand::Literal(_) | Operand::Negated { .. } | Operand::Folded(_))
+        matches!(operand, Operand::Literal(_) | Operand::Negated { .. } | Operand::Folded(_) | Operand::Branches { .. })
     }
 
     /// The two types that `T == void` or `T != *u32` compares, each as `written_type_nodes` gives it, R-160; `None` for
@@ -1230,7 +1243,11 @@ impl<'checker> BodyChecker<'checker> {
                 if other.is_none_or(|other| self.is_type_in_error(other)) { checked } else { self.value_waits("P6") }
             }
             Operand::Node(node) => self.expression_check(node, None),
-            Operand::Literal(_) | Operand::Negated { .. } | Operand::Folded(_) | Operand::Open(_) => {
+            Operand::Literal(_)
+            | Operand::Negated { .. }
+            | Operand::Folded(_)
+            | Operand::Open(_)
+            | Operand::Branches { .. } => {
                 let read = other.map(|other| other.pointee(self.db).map_or(other, |(pointee, _)| pointee));
                 let read = lanes_type.or(read);
                 // Beside an error a literal takes the error, silent but for its own text, and never `s32`, R-380.
@@ -1245,6 +1262,12 @@ impl<'checker> BodyChecker<'checker> {
                     }
                     Operand::Literal(node) => self.literal_check(node, into),
                     Operand::Open(open) => self.open_operator_check(open, read),
+                    Operand::Branches { node, group } => {
+                        let branches = OpenPart::group(node, group);
+                        let is_of_numbers = self.open_default(branches).is_some_and(|default| is_number(&default));
+                        let takes = |read: &Type| self.open_passes(branches, *read, false).is_some();
+                        self.open_value(branches, if is_of_numbers { into } else { read.filter(takes) })
+                    }
                     _ => panic!("the arm takes literals alone"),
                 }
             }

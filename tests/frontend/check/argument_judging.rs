@@ -301,26 +301,26 @@ const main := fn() { let z: ?u8 = make(300); };
 const id := fn(a: $T) -> T { return a; };
 const larger := fn(a: $T, b: T) -> T { return b; };
 const main := fn() { let x: u64 = 1; let y: u64 = larger(x, id(3)); let q: u64 = id(id(3)); };
-# branch_argument_bound: ok, today N0009
+# branch_argument_bound: ok
 const larger := fn(a: $T, b: T) -> T { return b; };
 const main := fn() { let x: u64 = 1; let c := true; let y: u64 = larger(x, if c { 1 } else { 2 }); };
-# branch_argument_overload: ok, today N0012
+# branch_argument_overload: ok
 const g := fn(a: u8) -> R1 { return .{}; };
 const g := fn(a: b8) -> R2 { return .{}; };
 const main := fn() { let c := true; let r := g(if c { 1 } else { 2 }); is_1(r); };
-# tuple_index: ok, today N0009
+# tuple_index: ok
 const V := struct { x: u64; };
 const V.(_[_]) := fn(v: *V, at: (u64, u64)) -> u64 { return at.1; };
 const main := fn() { let v := V.{ x = 1 }; let x := v[(1, 2)]; };
-# tuple_index_generic: ok, today N0009
+# tuple_index_generic: ok
 const V := struct(T: type) { x: T; };
 const V.(_[_]) := fn(v: *V($T), at: (u64, u64)) -> u64 { return at.1; };
 const main := fn() { let v := V(u32).{ x = 1 }; let x := v[(1, 2)]; };
-# tuple_overload: ok, today N0012
+# tuple_overload: ok
 const f := fn(p: (u64, u64)) -> R1 { return .{}; };
 const f := fn(p: String) -> R2 { return .{}; };
 const main := fn() { let r := f((1, 2)); is_1(r); };
-# tuple_mixed: ok, today N0012
+# tuple_mixed: ok
 const f := fn(p: (u64, u8)) -> R1 { return .{}; };
 const f := fn(p: String) -> R2 { return .{}; };
 const main := fn() { let n: u64 = 1; let r := f((n, 2)); is_1(r); };
@@ -332,7 +332,7 @@ const main := fn() { f((1, 300)); };
 const f := fn(p: (s32, s32)) -> R1 { return .{}; };
 const f := fn(p: (u8, u8)) -> R2 { return .{}; };
 const main := fn() { let r := f((1, 2)); is_1(r); };
-# tuple_ambiguous: N0018, today N0012
+# tuple_ambiguous: N0018
 const f := fn(p: (u16, u16)) { };
 const f := fn(p: (u8, u8)) { };
 const main := fn() { f((1, 2)); };
@@ -425,29 +425,29 @@ const main := fn() { let x := make(1.0) + make(2.0); let y: f64x2 = x; };
 const make := fn(v: f32) -> f32x4 { return .{ v, v, v, v }; };
 const make := fn(v: f64) -> f64x2 { return .{ v, v }; };
 const main := fn() { let x: f32x4 = make(1) & make(2); };
-# branch_typed_first: ok, today N0009
+# branch_typed_first: ok
 const f := fn(v: u32) -> u32 { let x := if v == 3 { v } else { 0 }; return x; };
 const main := fn() { f(1); };
-# branch_typed_last: ok, today N0009 N0009
+# branch_typed_last: ok
 const f := fn(v: u32) -> u32 { let x := if v == 3 { 0 } else { v }; return x; };
 const main := fn() { f(1); };
-# branch_switch: ok, today N0009 N0009
+# branch_switch: ok
 const f := fn(v: u32) -> u32 { let x := switch v { case 0: 1; case 1: v; case _: 7; }; return x; };
 const main := fn() { f(1); };
-# branch_labelled: ok, today N0009 N0009
+# branch_labelled: ok
 const f := fn(v: u32) -> u32 { let x := block:s { if v == 9 { break s 1; } break s v; }; return x; };
 const main := fn() { f(1); };
 # branch_all_untyped: ok
 const main := fn() {
     let c := true; let x := if c { 1 } else { 2 }; let y: s32 = x; let z: u8 = if c { 1 } else { 2 };
 };
-# branch_nested: ok, today N0009 N0009
+# branch_nested: ok
 const f := fn(v: u32) -> u32 { let x := if v == 3 { if v == 4 { 1 } else { 2 } } else { v }; return x; };
 const main := fn() { f(1); };
-# branch_folded: ok, today N0009 N0009
+# branch_folded: ok
 const f := fn(v: u32) -> u32 { let x := if v == 3 { 1 + 2 } else { v }; return x; };
 const main := fn() { f(1); };
-# branch_too_large: N0010, today N0009
+# branch_too_large: N0010
 const f := fn(v: u8) { let x := if v == 3 { 300 } else { v }; };
 const main := fn() { f(1); };
 # branch_two_types: N0009
@@ -456,13 +456,148 @@ const main := fn() { f(1, 2); };
 # branch_text: N0009
 const f := fn(v: u32) { let x := if v == 3 { v } else { "a" }; };
 const main := fn() { f(1); };
-# branch_float: ok, today N0009
+# branch_float: ok
 const f := fn(v: f32) { let x := if v == 3 { v } else { 0 }; let y: f32 = x; };
 const main := fn() { f(1); };
-# branch_mixed_untyped: ok, today N0009
+# branch_mixed_untyped: ok
 const main := fn() { let c := true; let x := if c { 1 } else { 2.5 }; let y: f64 = x; };
 # logic_wrong_right: N0009
 const main := fn() { let x := true and 1; };
+# join_none_first: ok
+const f := fn(v: u32) { let x := if v == 3 { .none } else { v }; let y: ?u32 = x; let z := if v == 3 { v } else { .none }; let w: ?u32 = z; };
+const main := fn() { f(1); };
+# join_none_enum: N0009
+const K := enum { a; b; };
+const f := fn(v: u32, k: K) { let x := if v == 3 { k } else { .b }; let y: K = x; let z := if v == 3 { v } else { .b }; };
+const main := fn() { f(1, .a); };
+# join_scope: ok
+const f := fn(v: u8) { let x := if v == 3 { let a: u8 = 3; a } else { let b := 1; let c := 2; 4 }; let y: u8 = x; };
+const main := fn() { f(1); };
+# join_diverges: ok
+const f := fn(v: u32) -> s32 { let x := if v == 3 { return 1; } else { 4 }; let y: s32 = x; return y; };
+const main := fn() { f(1); };
+# join_operand: ok
+const f := fn(v: u32) { let x := v + (if v == 3 { 1 } else { 2 }); let y: u32 = x; let z := (if v == 3 { 1 } else { 2 }) + v; };
+const main := fn() { f(1); };
+# join_wrap: ok
+const f := fn(v: u32) { let x: ?u8 = if v == 3 { 1 } else { 2 }; };
+const main := fn() { f(1); };
+# join_literal_struct: ok
+const P := struct { x: s32; };
+const f := fn(v: u32, p: P) { let x := if v == 3 { p } else { .{ x = 1 } }; };
+const main := fn() { f(1, .{ x = 2 }); };
+# join_bool: ok
+const f := fn(v: u32) { let x := if v == 3 { true } else { v == 4 }; let y: b8 = x; };
+const main := fn() { f(1); };
+# join_text_number: N0009
+const f := fn(v: u32) { let x := if v == 3 { 1 } else { "a" }; };
+const main := fn() { f(1); };
+# join_two_untyped: N0009
+const f := fn(v: u32) { let x := if v == 3 { 1 } else { true }; };
+const main := fn() { f(1); };
+# join_float_int: N0010
+const f := fn(v: u32) { let x := if v == 3 { 1.5 } else { v }; };
+const main := fn() { f(1); };
+# join_call: ok
+const id := fn(a: $T) -> T { return a; };
+const f := fn(v: u8) { let x := if v == 3 { v } else { id(1) }; };
+const main := fn() { f(1); };
+# join_tuple: ok
+const f := fn(v: u8) { let x := if v == 3 { (v, 1) } else { (2, 3) }; };
+const main := fn() { f(1); };
+# join_tuple_typed: ok
+const f := fn(v: u8) { let t: (u8, u16) = (1, 2); let x := if v == 3 { t } else { (2, 3) }; };
+const main := fn() { f(1); };
+# join_unstated: N0042 N0042
+const f := fn(v: u8) { let x := if v == 3 { .none } else { .none }; };
+const main := fn() { f(1); };
+# join_malformed: N0010
+const f := fn(v: u8) { let x := if v == 3 { 0b } else { v }; };
+const main := fn() { f(1); };
+# arg_join_error: N0008
+const g := fn(a: u8) { }; const g := fn(a: String) { };
+const main := fn() { g(if true { missing } else { 1 }); };
+# arg_join_struct: ok
+const P := struct { x: s32; };
+const g := fn(a: P) { }; const g := fn(a: String) { };
+const main := fn() { let c := true; g(if c { .{ x = 1 } } else { .{ x = 2 } }); };
+# single_join: ok
+const P := struct { x: s32; };
+const g := fn(a: P) { };
+const main := fn() { let c := true; g(if c { .{ x = 1 } } else { .{ x = 2 } }); };
+# tuple_struct: ok
+const P := struct { x: s32; };
+const g := fn(a: (P, u8)) { }; const g := fn(a: String) { };
+const main := fn() { g((.{ x = 1 }, 3)); };
+# tuple_error_part: N0008
+const g := fn(a: (u8, u8)) { }; const g := fn(a: String) { };
+const main := fn() { g((missing, 3)); };
+# tuple_count: N0012
+const g := fn(a: (u8, u8)) { }; const g := fn(a: String) { };
+const main := fn() { g((1, 2, 3)); };
+# tuple_range: N0012
+const g := fn(a: (u8, u8)) { }; const g := fn(a: String) { };
+const main := fn() { g((1, 300)); };
+# tuple_wrap: ok
+const g := fn(a: ?(u8, u8)) { }; const g := fn(a: String) { };
+const main := fn() { g((1, 2)); };
+# tuple_generic: ok
+const g := fn(a: ($T, T)) -> T { return a.0; };
+const main := fn() { let u: u8 = 1; let x := g((u, 2)); let y: u8 = x; let q := g((2, u)); let r: u8 = q; let z: s32 = g((1, 2)); };
+# tuple_generic_beside: ok
+const g := fn(a: ($T, T), b: T) -> T { return a.0; };
+const main := fn() { let u: u8 = 1; let x := g((1, 2), u); let y: u8 = x; };
+# tuple_wrong: N0009
+const g := fn(a: (u8, u8)) { };
+const main := fn() { let w: u64 = 1; g((1, w)); };
+# logic_open: ok
+const g := fn(a: b8) { }; const g := fn(a: String) { };
+const main := fn() { g(true and false); let x := true or false; let y: b8 = x; };
+# logic_none: N0009
+const f := fn(c: b8) { let x := c and .none; };
+const main := fn() { f(true); };
+# shift_join: ok
+const f := fn(v: u32) { let x := if v == 3 { 1 << v } else { v }; };
+const main := fn() { f(1); };
+# shift_join_signed: N0042 N0042
+const f := fn(v: u32) { let x := if v == 3 { 1 << v } else { 2 << v }; };
+const main := fn() { f(1); };
+# join_literal_struct_first: ok
+const P := struct { x: s32; };
+const f := fn(v: u32, p: P) { let x := if v == 3 { .{ x = 1 } } else { p }; };
+const main := fn() { f(1, .{ x = 2 }); };
+# join_literal_struct_local: N0042
+const P := struct { x: s32; };
+const f := fn(v: u32, p: P) { let x := if v == 3 { let a := 1; .{ x = a } } else { p }; };
+const main := fn() { f(1, .{ x = 2 }); };
+# join_call_overload: ok
+const make := fn(a: u8) -> u8 { return a; };
+const make := fn(a: u8) -> u16 { return a; };
+const f := fn(v: u16) { let x := if v == 3 { make(1) } else { v }; };
+const main := fn() { f(1); };
+# join_call_untold: N0018 N0018
+const make := fn(a: u8) -> u8 { return a; };
+const make := fn(a: u8) -> u16 { return a; };
+const f := fn(v: u16) { let x := if v == 3 { make(1) } else { make(2) }; };
+const main := fn() { f(1); };
+# join_operand_text: N0015
+const f := fn(v: String) { let x := v + (if true { 1 } else { 2 }); };
+const main := fn() { f("a"); };
+# join_operand_lanes: ok
+const f := fn(v: f32x4, c: b8) { let x := v * (if c { 1 } else { 2.5 }); let y: f32x4 = x; };
+const main := fn() { f(.{ 1, 2, 3, 4 }, true); };
+# join_operand_compared: ok
+const f := fn(v: u8, c: b8) -> b8 { return v == (if c { 1 } else { 2 }); };
+const main := fn() { f(1, true); };
+# join_operand_too_large: N0010
+const f := fn(v: u8, c: b8) { let x := v + (if c { 1 } else { 300 }); };
+const main := fn() { f(1, true); };
+# join_operands_both: ok
+const f := fn(c: b8) { let x := (if c { 1 } else { 2 }) + (if c { 3 } else { 4 }); let y: s32 = x; };
+const main := fn() { f(true); };
+# join_loop_break: ok
+const f := fn(v: u32) { let x := block:s { loop { if v == 9 { break s 1; } if v == 8 { break s v; } } }; let y: u32 = x; };
+const main := fn() { f(1); };
 # prefix_shift: N0042
 const f := fn(x: u32, n: u32) -> u32 { return x & (1 << n); };
 const main := fn() { f(1, 2); let n: u32 = 1; let y := 1 << n; };

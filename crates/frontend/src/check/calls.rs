@@ -798,7 +798,12 @@ impl BodyChecker<'_> {
         }
         let values = checked.iter().filter_map(|argument| match *argument {
             Argument::Value(value) => Some(value),
-            Argument::Place(_) | Argument::Untyped | Argument::Open(_) | Argument::Use(_) | Argument::Asked(_) => None,
+            Argument::Place(_)
+            | Argument::Untyped
+            | Argument::Open(_)
+            | Argument::Use(_)
+            | Argument::Asked(_)
+            | Argument::Group(_) => None,
         });
         let mut values: Scratch<u32> = values.collect();
         for &argument in &arguments[function.parameters.len()..] {

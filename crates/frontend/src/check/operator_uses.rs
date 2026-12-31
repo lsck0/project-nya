@@ -15,6 +15,7 @@ use super::calls::{Candidate, Receiver, is_postfix_operator};
 use super::candidates::{AttachedKey, attached_beside_core, file_reaches_attachments};
 use super::generics::members_of;
 use super::integers::Operand;
+use super::open_values::OpenPart;
 use super::operators::{is_operator_name, operator_form, operator_name_key, operator_shown};
 use super::shifts::is_shift;
 use super::uses::{Argument, CallSite, GivenTypes, Scratch, Use, UseForm, UseName, is_integer};
@@ -298,6 +299,13 @@ impl BodyChecker<'_> {
     /// An operand with a type of its own, checked, or a use that waits; one that takes its type from the choice is left.
     pub(super) fn operand_reach(&mut self, operand: Operand) -> Operand {
         match operand {
+            Operand::Node(node) if self.is_branching(node) => {
+                let read = self.argument_read(node.into());
+                if let Argument::Group(group) = read {
+                    return Operand::Branches { node, group };
+                }
+                Operand::Checked(self.open_value(OpenPart { node: node.into(), argument: read }, None))
+            }
             Operand::Node(node) if !self.takes_its_type(node) => {
                 let operand = self.waiting_check(node, None);
                 self.operand_close(operand)
@@ -308,6 +316,7 @@ impl BodyChecker<'_> {
             | Operand::Negated { .. }
             | Operand::Folded(_)
             | Operand::Open(_)
+            | Operand::Branches { .. }
             | Operand::Use(_)) => self.operand_close(operand),
         }
     }
@@ -335,6 +344,7 @@ impl BodyChecker<'_> {
                 | Operand::Literal(_)
                 | Operand::Negated { .. }
                 | Operand::Folded(_)
+                | Operand::Branches { .. }
                 | Operand::Open(_) => {
                     continue;
                 }
@@ -404,14 +414,12 @@ impl BodyChecker<'_> {
     /// attached to the type of its count.
     pub(super) fn is_shift_attached(&mut self, symbol: &str, count: Operand, operator: NodeIndex) -> bool {
         let name = UseName::operator(symbol);
-        let counted = match count {
-            Operand::Checked(count) => {
-                let written = self.type_of(count);
-                let base = written.pointee(self.db).map_or(written, |(pointee, _)| pointee);
-                Owner::of(self.db, base)
-            }
-            _ => None,
-        };
+        let mut counted = None;
+        if let Operand::Checked(count) = count {
+            let written = self.type_of(count);
+            let base = written.pointee(self.db).map_or(written, |(pointee, _)| pointee);
+            counted = Owner::of(self.db, base);
+        }
         self.is_attached_to_integer(&name, operator)
             || [Some(Owner::Free), counted]
                 .into_iter()
@@ -506,6 +514,7 @@ impl BodyChecker<'_> {
             Operand::Checked(value) => Argument::Place(self.operand_receiver(value, read.side, operator)),
             Operand::Use(waiting) => Argument::Use(waiting),
             Operand::Open(open) => Argument::Open(open),
+            Operand::Branches { group, .. } => Argument::Group(group),
             Operand::Node(_) | Operand::Literal(_) | Operand::Negated { .. } | Operand::Folded(_) => Argument::Untyped,
         }
     }
@@ -538,6 +547,7 @@ impl BodyChecker<'_> {
                 Argument::Use(waiting) | Argument::Asked(waiting) => {
                     types.extend_from_slice(&self.uses[waiting as usize].results());
                 }
+                Argument::Group(_) => types.extend(self.open_default(OpenPart { node, argument })),
             }
         }
         self.operators_over(name, &types, self.scope_at(operator).file)
@@ -631,9 +641,12 @@ impl BodyChecker<'_> {
                 let members = own_enum.map(|own| (own.written, members_of(self.db, own.written)));
                 return members.is_some_and(|(own, members)| !self.names_no_variant(node, own, &members));
             }
-            Operand::Literal(_) | Operand::Negated { .. } | Operand::Folded(_) | Operand::Open(_) | Operand::Use(_) => {
-                return false;
-            }
+            Operand::Literal(_)
+            | Operand::Negated { .. }
+            | Operand::Folded(_)
+            | Operand::Open(_)
+            | Operand::Branches { .. }
+            | Operand::Use(_) => return false,
         };
         if let Some((vector, lanes)) = self.lanes_read(beside) {
             let has_same_lanes = self.lanes_read(written).is_some_and(|(read, _)| read == vector);

@@ -38,7 +38,7 @@ use crate::lang::{self, Intrinsic, Scalar, TrapKind};
 use crate::layout::{self, LayoutKind};
 use crate::loader::Layout;
 use crate::outline::OutlineEntry;
-use crate::precedence::{self, FoldedChains};
+use crate::precedence::{self, FoldRef, FoldedChains};
 use crate::query::{LocalInScope, Seen};
 use crate::syntax::{Fixity, NodeIndex, NodeKind, SyntaxTree, TokenIndex, TokenKind};
 
@@ -64,6 +64,7 @@ mod input;
 mod integers;
 mod literals;
 mod names;
+mod open_values;
 mod operator_uses;
 mod operators;
 mod patterns;
@@ -1190,6 +1191,7 @@ struct BodyChecker<'checker> {
     untyped: Vec<folding::FoldedOperator>,
     /// The operators that wait for the type of their place, as `1 << n` does, R-116.
     open_operators: Vec<shifts::OpenOperator>,
+    open_values: open_values::OpenValues,
     uses: Vec<uses::Use>,
     calls_mistaken: BTreeSet<u32>,
     /// Whether a statement or an expression of `noreturn` ended the path being checked, R-060: nothing after it runs.
@@ -1838,6 +1840,7 @@ impl<'checker> BodyChecker<'checker> {
             coverage: coverage::Coverage::default(),
             untyped: Vec::new(),
             open_operators: Vec::new(),
+            open_values: open_values::OpenValues::default(),
             uses: Vec::new(),
             calls_mistaken: BTreeSet::new(),
             path_ended: false,
@@ -2148,7 +2151,15 @@ impl BodyChecker<'_> {
             NodeKind::Operator => self.operator_alone(node),
             NodeKind::Error | NodeKind::Paren => self.error_expression(),
             NodeKind::Boolean => self.boolean_check(node, expected),
-            _ if self.is_control(node) => self.control_check(node, control::Wanted::Value(expected)),
+            _ if self.is_control(node) => {
+                let joined = self.control_check(node, control::Wanted::Value(expected));
+                match self.branches_open(joined) {
+                    Some(argument) => {
+                        self.open_value(open_values::OpenPart { node: FoldRef::syntax(node), argument }, None)
+                    }
+                    None => joined,
+                }
+            }
             NodeKind::Identifier => self.identifier_check(node, expected),
             NodeKind::Member if let Some(functions) = self.functions_named_by(node) => {
                 // Records the names before the function's.

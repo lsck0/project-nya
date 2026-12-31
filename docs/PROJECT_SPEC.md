@@ -190,6 +190,7 @@ crates/
     check/calls.rs          what a callee names, the call of one function, and whether a candidate takes its arguments
     check/candidates.rs     the functions a use may mean, whether each takes its arguments, R-186, R-282
     check/uses.rs           overloads chosen in two passes over an expression, its rows and its one error, R-282
+    check/open_values.rs    literals, tuples and branches whose type their place says, R-061, R-261
     check/operator_uses.rs  the operators whose choice their operands' types leave open, and forms of words, R-192
     check/function_values.rs  functions as values: from a name to its address, and calls through it, R-263
     check/control.rs        blocks, statements, labels, `loop` and what each gives its place
@@ -418,6 +419,8 @@ tests/
   backend/lower/scope_parameters.rs  one object for each set of arguments of a scope line, natively, R-229
   backend/lower/twins.rs    floats and vectors beside their C twins, R-042, R-045
   backend/lower/values.rs   `meta.zero`, `meta.default`, `.{}` and `meta.bytes`, natively, R-117, R-331
+  frontend/check/argument_judging.rs  programs by how their arguments are judged, each in two orders, R-186, R-279
+  frontend/check/open_values.rs  tuples and branches whose type their place says, evaluated, R-061, R-261
   frontend/check/allocations.rs  the allocator calls one more of an item adds to a check, R-378
   frontend/check/constants.rs  constants whose value a body gives, R-070
   frontend/check/indexing.rs  arrays, slices and ranges, and the errors of each
@@ -12025,14 +12028,25 @@ Requirement ids point to where the rule lives now.
   7,671, the total unchanged, decided by the agent as COMPILER_SPEC, Line budgets, allows: the type checker measures
   26,725, with the scope path of a file made in one allocation and the chains folded ahead of the checker. Rejected: a
   raise of the total.
-- 2026-12-31, one design for how an argument is judged, decided by the agent, under the principles of R-186, R-278, R-279
-  and R-282: an argument is typed, open or postponed, an open one answers whether it takes a type and what its default
-  is, and a candidate is judged in one order, COMPILER_SPEC, Overload and return-type resolution. It replaces a rule for
-  each form of argument, a third of whose fixes repaired another fix. An argument whose parameter writes a bound `T`
-  widens into the bound type, as R-279 says, so `an_argument_never_widens_into_a_type_another_one_binds` of
+- 2026-12-31, one design for how an argument is judged, decided by the agent, under the principles of R-186, R-278,
+  R-279 and R-282: an argument is typed, open or postponed, an open one answers whether it takes a type and what its
+  default is, and a candidate is judged in one order, COMPILER_SPEC, Overload and return-type resolution. It replaces a
+  rule for each form of argument, a third of whose fixes repaired another fix. An argument whose parameter writes a
+  bound `T` widens into the bound type, as R-279 says, so `an_argument_never_widens_into_a_type_another_one_binds` of
   `tests/frontend/check/calls.rs`, which refused it for `fn(left: $T, right: T)`, now holds for two `$T` alone, which
   R-120 keeps an error. An index whose place takes either view reads, by R-278's "anything else reads", where R-282 asks
-  for an error of any other pair. Rejected: types with holes that one candidate's binding fills in another's, since
-  each would then be unified with every parameter of every candidate above it, where a question by a whole type is
-  answered once; and dropping the writing view before the place is known, which refused every function that writes
-  through `values[..]`.
+  for an error of any other pair. Rejected: types with holes that one candidate's binding fills in another's, since each
+  would then be unified with every parameter of every candidate above it, where a question by a whole type is answered
+  once; and dropping the writing view before the place is known, which refused every function that writes through
+  `values[..]`.
+- 2026-12-31, the values of branches, decided by the agent, under the principles of R-061, R-120 and R-261. Branches
+  that are all untyped are untyped as a whole: the place gives them their type, else the operand beside them, else they
+  take the default, `f64` for `if c { 1 } else { 2.5 }` as `1 + 2.5` has. A number that the type of the typed branch
+  does not hold is an error at the number, which names that branch. `if c { v } else { .none }` is a `?T` whichever
+  branch stands first. A `.{ ... }` beside a typed branch takes its type only where its block declares no name,
+  COMPILER_SPEC, Overload and return-type resolution. Rejected: checking a branch a second time once the others are
+  known, whose errors would be told twice and whose cost doubles with each level.
+- 2026-12-31, `component.type_checker` raised from 26,700 to 26,850 lines and `component.overload_resolution` from 3,500
+  to 4,000, and `component.linking` lowered from 7,701 to 7,051, the total unchanged, decided by the agent as
+  COMPILER_SPEC, Line budgets, allows. Arguments, tuples and branches whose type their place says are
+  `check/open_values.rs`, counted with the resolver. Rejected: a raise of the total.

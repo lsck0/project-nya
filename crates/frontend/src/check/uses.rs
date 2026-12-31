@@ -23,6 +23,7 @@ use std::sync::{Arc, Mutex, MutexGuard, Once, PoisonError};
 use super::calls::{Candidate, Receiver};
 use super::candidates::{Binding, CandidateMisfit, FitAsk, Misfit};
 use super::integers::Operand;
+use super::open_values::OpenPart;
 use super::operators::{Attached, operator_key, operator_shown};
 use super::union_conversions::wrap_plans_find;
 use super::{
@@ -199,6 +200,7 @@ pooled! {
     ChoiceAbove => choices,
     Option<Operand> => operands,
     OpenAnswer => open_answers,
+    OpenPart => open_parts,
 }
 
 /// A vector on loan from its worker's pool, empty when taken and given back when dropped.
@@ -305,12 +307,11 @@ where
     }
 }
 
-/// The types each argument of a use may have, one after the other: none for an untyped one, and several for a use whose
-/// fits differ in their results.
+/// The types each argument of a use may have, one after the other, `ends` where those of each end: none for an untyped
+/// one, and several for a use whose fits differ in their results.
 #[derive(Default)]
 pub(super) struct GivenTypes {
     types: Scratch<Type>,
-    /// Where the types of each argument end.
     ends: Scratch<u32>,
 }
 
@@ -446,8 +447,8 @@ impl UseForm {
 
 /// An argument of a use, before the choice: a checked value, a receiver or an operand reached and not read, what takes
 /// its type from its parameter (a literal, `.name` or a function's name), an operator that waits for a type, an index
-/// of `BodyChecker::open_operators` (`1 << n`, R-116), a use that waits itself, an index of `BodyChecker::uses`, or one
-/// whose result only its place says, `Use::is_open`.
+/// of `BodyChecker::open_operators` (`1 << n`, R-116), a use that waits itself, an index of `BodyChecker::uses`, one
+/// whose result only its place says, `Use::is_open`, or a tuple or branches of such values, `BodyChecker::open_groups`.
 #[derive(Clone, Copy)]
 pub(super) enum Argument {
     Value(u32),
@@ -456,6 +457,7 @@ pub(super) enum Argument {
     Open(u32),
     Use(u32),
     Asked(u32),
+    Group(u32),
 }
 
 /// Where a use stands: the node that names the function, the span its errors point at and the byte its traps do.
@@ -478,13 +480,13 @@ pub(super) enum Passing {
     Unwritable(u32),
 }
 
-/// A candidate that takes a use's arguments: its own compile time arguments, and its function over them.
+/// A candidate that takes a use's arguments: its own compile time arguments, and its function over them. It `is_open`
+/// where its result names a parameter that no argument of a known type, but a literal's default, binds.
 pub(super) struct Fit {
     pub(super) candidate: usize,
     pub(super) arguments: Vec<Type>,
     pub(super) function: FitFunction,
     pub(super) passing: Passing,
-    /// Whether its result names a parameter that no argument of a known type, but a literal's default, binds.
     pub(super) is_open: bool,
 }
 
@@ -654,21 +656,11 @@ impl BodyChecker<'_> {
 
     /// An operand or a receiver, which takes its default type, R-261, where only its place would say its type.
     pub(super) fn operand_close(&mut self, operand: Operand) -> Operand {
-        match operand {
-            Operand::Use(waiting) if self.uses[waiting as usize].is_open => {
-                Operand::Checked(self.use_decide(waiting, None))
-            }
-            operand => operand,
+        let Operand::Use(waiting) = operand else { return operand };
+        if !self.uses[waiting as usize].is_open {
+            return operand;
         }
-    }
-
-    /// The type that an argument without one takes where nothing else tells the candidates apart, R-261.
-    pub(super) fn open_default(&self, argument: Argument, node: FoldRef) -> Option<Type> {
-        let Argument::Asked(waiting) = argument else { return self.literal_default(node) };
-        match self.uses[waiting as usize].results()[..] {
-            [only] => Some(only),
-            _ => None,
-        }
+        Operand::Checked(self.use_decide(waiting, None))
     }
 
     /// How the result of an open use passes to a parameter of the type `wanted`, asked once for each type.
@@ -754,7 +746,7 @@ impl BodyChecker<'_> {
                 Argument::Value(value) => given.argument_add([self.type_of(value)]),
                 Argument::Place(receiver) => given.argument_add([self.receiver_type(receiver)]),
                 Argument::Untyped => given.argument_add(self.known_function_type(node)),
-                Argument::Open(_) | Argument::Asked(_) => given.argument_add([]),
+                Argument::Open(_) | Argument::Asked(_) | Argument::Group(_) => given.argument_add([]),
                 Argument::Use(index) => {
                     given.argument_add(self.uses[index as usize].results_of(with_unwritable).iter().copied());
                 }
@@ -1086,7 +1078,8 @@ impl BodyChecker<'_> {
                 | Argument::Place(_)
                 | Argument::Untyped
                 | Argument::Open(_)
-                | Argument::Asked(_) => None,
+                | Argument::Asked(_)
+                | Argument::Group(_) => None,
             }));
             next += 1;
         }
@@ -1097,7 +1090,16 @@ impl BodyChecker<'_> {
     /// The one fit left of each use of a tree.
     fn fits_choose(&self, tree: &[u32], wanted: Option<Wanted>) -> Result<Scratch<u32>, Undecided> {
         let converts = |given: Type, wanted: Type| self.value_converts(given, wanted);
-        let mut chooser = FitChooser::new(self.db, &self.uses, tree, &converts);
+        let all_fits = |&index: &u32| (0..row_count(self.uses[index as usize].fits.len())).collect();
+        let mut chooser = FitChooser {
+            db: self.db,
+            converts: &converts,
+            uses: &self.uses,
+            tree,
+            allowed: tree.iter().map(all_fits).collect(),
+            pairs: RefCell::default(),
+            pairs_covered: RefCell::default(),
+        };
         let mut left = chooser.fits_pick(wanted)?;
         if self.views_read(&mut chooser, &left)
             && let Ok(read) = chooser.fits_pick(wanted)
@@ -1156,8 +1158,8 @@ impl BodyChecker<'_> {
                     Argument::Use(below) if chooser.gives_several(below, left) => {}
                     Argument::Use(_) => return false,
                     Argument::Open(_) => {}
-                    Argument::Untyped | Argument::Asked(_) => {
-                        let Some(default) = self.open_default(argument, node) else { continue };
+                    Argument::Untyped | Argument::Asked(_) | Argument::Group(_) => {
+                        let Some(default) = self.open_default(OpenPart { node, argument }) else { continue };
                         has_default = true;
                         // A count takes the type of the integer it shifts, R-116.
                         let follows_shifted = |fit: u32| {
@@ -1218,8 +1220,8 @@ impl BodyChecker<'_> {
                         value
                     }
                 }
-                Argument::Asked(below) => {
-                    let value = self.use_decide(below, Some(parameter));
+                Argument::Asked(_) | Argument::Group(_) => {
+                    let value = self.open_value_build(OpenPart { node, argument }, Some(parameter));
                     let declaration = checked.candidates[*candidate].declaration;
                     self.argument_coerce(Coerced { value, node, parameter, declaration, position });
                     value
@@ -1507,11 +1509,6 @@ impl Use {
 }
 
 impl<'uses> FitChooser<'uses> {
-    fn new(db: Db<'uses>, uses: &'uses [Use], tree: &'uses [u32], converts: &'uses dyn Fn(Type, Type) -> bool) -> Self {
-        let allowed = tree.iter().map(|&index| (0..row_count(uses[index as usize].fits.len())).collect()).collect();
-        Self { db, converts, uses, tree, allowed, pairs: RefCell::default(), pairs_covered: RefCell::default() }
-    }
-
     // --------------------------------------------------------------------------------------------- from the root down
 
     /// The fits left of each use of the tree, those that some choice above takes.

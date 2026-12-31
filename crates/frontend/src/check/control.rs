@@ -2,6 +2,8 @@
 //! used as values. The item "control flow" of P1a is this file's and `patterns.rs`'s, which holds `switch`.
 
 use super::calls::Receiver;
+use super::open_values::{BranchFound, JoinedValues};
+use super::uses::row_count;
 use super::{
     Block, BodyChecker, CheckedBody, DeferWhen, Expression, Failure, Guard, Place, Statement, Target, Type, View,
     prelude_broken,
@@ -22,11 +24,12 @@ pub(super) enum Wanted {
 }
 
 /// Where the paths out of a block, a `switch` or a `loop` meet: whether any does, and without a type of the place, the
-/// one the first value gave and where, which every other value has too, since nothing but R-031's operands joins.
+/// one the first value gave and where, which every other value has too, since nothing but R-031's operands joins. A value
+/// that sees no more names than the `name_count` in scope where the join opened is the same past its block.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub(super) struct Join {
     wanted: Wanted,
-    found: Option<(Type, Span)>,
+    found: Option<BranchFound>,
     reached: bool,
     /// Whether a block that reaches it ends in an expression a diagnostic reported, which may be the one that never
     /// returns or gives the value, so its end is not judged, R-380.
@@ -34,6 +37,7 @@ pub(super) struct Join {
     /// Whether a path to it ended at a call a diagnostic refused, which only may have been one of `noreturn`: when no
     /// path reaches the join, it has the error's type, R-380.
     refused: bool,
+    pub(super) name_count: u32,
 }
 
 /// A loop or labelled block around the statement being checked, which a `break` in it leaves.
@@ -165,18 +169,28 @@ impl BodyChecker<'_> {
     // ----------------------------------------------------------------------------------------------------------- joins
 
     pub(super) fn join_open(&mut self, wanted: Wanted) -> usize {
-        self.joins.push(Join { wanted, found: None, reached: false, reported: false, refused: false });
+        let name_count = row_count(self.names.len());
+        self.joins.push(Join { wanted, found: None, reached: false, reported: false, refused: false, name_count });
         self.joins.len() - 1
     }
 
     /// Closes the join opened last and gives the expression whose paths met there its type: `noreturn` when none did.
     pub(super) fn join_close(&mut self, row: Expression, node: NodeIndex) -> u32 {
         let join = self.join_pop();
+        let mut open = None;
+        let mut found = None;
+        if let Some(Join { wanted: Wanted::Value(None), found: typed, reached, .. }) = join {
+            match self.join_values_close(typed) {
+                JoinedValues::Typed(written) => found = written,
+                JoinedValues::Open(values) if reached => open = Some(values),
+                JoinedValues::Open(values) => self.branches_fill(values, None, None),
+            }
+        }
         let joined = match join {
-            Some(Join { reached: true, wanted, found, reported, .. }) => match wanted {
+            Some(Join { reached: true, wanted, reported, .. }) => match wanted {
                 Wanted::Nothing if reported => None,
                 Wanted::Nothing => self.void().or_else(|| self.item_missing(node, "void")),
-                Wanted::Value(expected) => expected.or(found.map(|(found, _)| found)),
+                Wanted::Value(expected) => expected.or(found),
             },
             Some(Join { refused: true, .. }) => {
                 self.path_ended = true;
@@ -187,7 +201,12 @@ impl BodyChecker<'_> {
                 self.noreturn().or_else(|| self.item_missing(node, "noreturn"))
             }
         };
-        self.push_at(row, joined.unwrap_or(Type::ERROR), self.view.start(node))
+        let joined = self.push_at(row, joined.unwrap_or(Type::ERROR), self.view.start(node));
+        if let Some(values) = open {
+            let is_logic = self.view.expanded.is_some_and(|expanded| expanded.is_logic(node));
+            self.branches_push(joined, values, is_logic);
+        }
+        joined
     }
 
     /// Takes the join opened last away. A refused path that ended before it ended before the join around it too, while
@@ -224,12 +243,14 @@ impl BodyChecker<'_> {
             Wanted::Nothing => None,
             Wanted::Value(expected) => expected,
         };
-        let value = self.expression_check(node, expected);
-        let given = self.type_of(value);
-        if self.joins[join].wanted == Wanted::Value(None) && !given.is_never(self.db) {
+        if self.joins[join].wanted != Wanted::Value(None) {
+            return self.expression_check(node, expected);
+        }
+        let read = self.branch_value(join, node);
+        if let Some(given) = read.written.filter(|given| !given.is_never(self.db)) {
             self.join_type(join, given, self.view.span(node));
         }
-        value
+        read.row
     }
 
     /// A value of type `given`, at `span`, reaches a join whose place states no type.
@@ -238,9 +259,9 @@ impl BodyChecker<'_> {
             return;
         }
         match self.joins[join].found {
-            None => self.joins[join].found = Some((given, span)),
-            Some((found, _)) if found == given => {}
-            Some((found, first)) => {
+            None => self.joins[join].found = Some(BranchFound { written: given, span }),
+            Some(BranchFound { written, .. }) if written == given => {}
+            Some(BranchFound { written: found, span: first }) => {
                 let (found, given) = (self.name(found), self.name(given));
                 let message = format!("expected `{found}`, found `{given}`: each branch gives one type");
                 let error = Diagnostic::error(Code::TypeMismatch, message)

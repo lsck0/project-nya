@@ -333,6 +333,12 @@ impl Type {
         }
     }
 
+    /// The parts of a tuple, as the list they are kept in.
+    pub(super) fn tuple_parts(self, db: Db<'_>) -> Option<TypeList> {
+        let TypeKey::Tuple(parts) = *self.key(db) else { return None };
+        Some(parts)
+    }
+
     /// The parts of a tuple.
     pub fn as_tuple(self, db: Db<'_>) -> Option<Vec<Type>> {
         match *self.key(db) {

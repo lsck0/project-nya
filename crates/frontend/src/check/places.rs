@@ -362,7 +362,8 @@ impl BodyChecker<'_> {
             | Operand::Literal(_)
             | Operand::Negated { .. }
             | Operand::Folded(_)
-            | Operand::Open(_)) => Indexed::Place(self.index_called(called)),
+            | Operand::Open(_)
+            | Operand::Branches { .. }) => Indexed::Place(self.index_called(called)),
         }
     }
 

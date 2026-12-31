@@ -23,6 +23,7 @@ use super::scope_parameters::{ImportLiteral, arguments_seen, bare_import_error};
 use super::scopes::{self, constants_in_types, import_scope, statement_first, type_head};
 use super::shaders::{FunctionMarks, GpuMark, ShaderMark, ShaderSignature, ShaderStage};
 use super::union_conversions::implicit_variants;
+use super::uses::row_count;
 use super::{
     C_LIBRARY, Db, Mark, Type, TypeKey, View, binding_spans, declaration_kind, declaration_name_span,
     declaration_table, file_is_std, is_import_argument, mark_read, marks, path_scope, prelude, prelude_broken,
@@ -202,7 +203,8 @@ const _: () = assert!(size_of::<TypeArgument>() == 8);
 
 /// A declaration's signature, its language item row when `std` marks it, and its diagnostics, positioned in its copy.
 /// `is_opaque` says that `@opaque` hides a struct's fields outside its scope, R-133, and `is_c_layout` that `@c_layout`
-/// marks it, R-058.
+/// marks it, R-058. `binding_positions` are those of a function's parameters that write a `$T`, which binds by equality
+/// alone, R-120.
 #[derive(Clone, PartialEq, Eq, Debug)]
 pub struct Signature {
     pub kind: SignatureKind,
@@ -210,7 +212,6 @@ pub struct Signature {
     pub parameters: Vec<CompileTimeParameter>,
     /// The parameters of a function written `T: type`, which a call gives a type, R-084.
     pub type_arguments: Vec<TypeArgument>,
-    /// The positions of a function's parameters that write a `$T`, which binds by equality alone, R-120.
     pub binding_positions: Vec<u32>,
     pub requirements: Vec<Requirement>,
     pub item: Option<&'static str>,
@@ -459,7 +460,8 @@ pub(super) fn is_value_literal(kind: NodeKind) -> bool {
     )
 }
 
-/// Reads types and marks out of a signature copy, collecting its diagnostics.
+/// Reads types and marks out of a signature copy, collecting its diagnostics. `writes_binding` says whether the type read
+/// last writes a `$T`, and `binding_positions` which parameters of the function read last do.
 pub(super) struct SignatureReader<'reader> {
     pub(super) db: Db<'reader>,
     pub(super) scope: Scope,
@@ -478,9 +480,7 @@ pub(super) struct SignatureReader<'reader> {
     requirements: Vec<Requirement>,
     /// The `T: type` parameters of the function read last.
     type_arguments: Vec<TypeArgument>,
-    /// The parameters of the function read last that write a `$T`.
     binding_positions: Vec<u32>,
-    /// Whether the type read last writes a `$T`.
     writes_binding: bool,
     /// Whether a `$T` declares a parameter, as in a function's parameter types.
     declares: bool,
@@ -1717,7 +1717,7 @@ impl SignatureReader<'_> {
                     _ => harness::not_supported("P5"),
                 };
                 if self.writes_binding && is_generic {
-                    self.binding_positions.push(names.len() as u32);
+                    self.binding_positions.push(row_count(names.len()));
                 }
                 if let Some(name) = name {
                     let span = self.view.token_span(name);

@@ -16,10 +16,10 @@ use super::clauses::{Missed, open_requirement_missed, requirement_missed};
 use super::generics::{Members, function_substitute, is_parameter_around, members_of, pattern_name};
 use super::integers::Operand;
 use super::names::{OwnMembers, path_names, path_texts, path_walk, type_members};
+use super::open_values::OpenPart;
 use super::operators::{
     Attached, attached_key, is_operator_name, operator_key, operator_shown, owner_named, struct_fields_named,
 };
-use super::union_conversions::wrap_plans_find;
 use super::uses::{
     Argument, CallSite, Fit, FitFunction, GivenTypes, Passing, Scratch, Use, UseForm, UseName, WidenAsk, is_integer,
     is_one_but_for_writing, row_count,
@@ -48,6 +48,13 @@ const _: () = assert!(size_of::<ImplicitBinding>() == 32);
 pub(super) struct Binding {
     bound: Scratch<Option<Type>>,
     passing: Passing,
+}
+
+/// An argument that its parameter, `wanted` as far as it is bound, does not take.
+#[derive(Clone, Copy)]
+struct Mismatch {
+    position: usize,
+    wanted: Type,
 }
 
 /// The compile time arguments of a candidate, how the arguments that bound them pass, and whether its result names one
@@ -410,10 +417,17 @@ impl BodyChecker<'_> {
         let FitAsk { checked, given, .. } = *ask;
         let signature = ask.signature();
         let types = &given[position];
-        if types.is_empty() {
-            return Ok(before);
-        }
         let parameter = signature.function().map_or(Type::ERROR, |function| function.parameters[position]);
+        if types.is_empty() {
+            let mut bindings = before;
+            let argument = checked.arguments[position];
+            let first = bindings[0].bound.clone();
+            bindings.retain_mut(|binding| self.parts_bind(argument, parameter, &mut binding.bound));
+            if bindings.is_empty() {
+                return Err(Misfit::Argument { position, wanted: parameter.substitute_bound(self.db, &first) });
+            }
+            return Ok(bindings);
+        }
         if let Some(taken) = signature.known_function_taken(self.db, parameter) {
             // A receiver is a value of the run, never the function a `$` parameter takes, R-185.
             if checked.form.is_place(position) {
@@ -581,16 +595,21 @@ impl BodyChecker<'_> {
             if !pattern.is_generic(self.db) {
                 continue;
             }
-            let Some(default) = self.argument_default(ask, position, &bound) else { continue };
             let known = bound.clone();
-            if default.is_never(self.db) {
+            let told = self.argument_told(ask, position, &bound);
+            if let Some(default) = told.filter(|told| told.is_never(self.db)) {
                 for (index, free) in bound.iter_mut().enumerate().filter(|(_, free)| free.is_none()) {
-                    *free =
-                        Some(default).filter(|_| pattern.names(self.db, Type::parameter(self.db, row_count(index))));
+                    let is_named = pattern.names(self.db, Type::parameter(self.db, row_count(index)));
+                    *free = is_named.then_some(default);
                 }
                 continue;
             }
-            let Some(bound_by_default) = self.value_bind(pattern, default, &mut bound) else {
+            let part = OpenPart { node: checked.nodes[position], argument: checked.arguments[position] };
+            let bound_by_default = match told {
+                Some(told) => self.value_bind(pattern, told, &mut bound),
+                None => self.default_bind(part, pattern, &mut bound),
+            };
+            let Some(bound_by_default) = bound_by_default else {
                 return Err(Misfit::Argument { position, wanted: pattern });
             };
             passing = passing.max(bound_by_default);
@@ -614,7 +633,7 @@ impl BodyChecker<'_> {
 
     /// The type an argument binds where nothing else did: a literal its default, R-261, a shift's count the type of the
     /// integer it shifts, R-116, and one that never returns its own.
-    pub(super) fn argument_default(&self, ask: &FitAsk<'_>, position: usize, bound: &[Option<Type>]) -> Option<Type> {
+    fn argument_told(&self, ask: &FitAsk<'_>, position: usize, bound: &[Option<Type>]) -> Option<Type> {
         let FitAsk { checked, given, .. } = *ask;
         let function = ask.signature().function()?;
         let never = given[position].first().copied().filter(|written| written.is_never(self.db));
@@ -624,7 +643,7 @@ impl BodyChecker<'_> {
                 return Some(shifted);
             }
         }
-        never.or_else(|| self.open_default(checked.arguments[position], checked.nodes[position]))
+        never
     }
 
     /// The fit of a candidate over its compile time arguments, unless an untyped argument does not become its parameter's
@@ -673,37 +692,26 @@ impl BodyChecker<'_> {
     /// How an argument without a type of its own takes its parameter's: as it is, or in an `@implicit` variant, R-120.
     /// An operand passes to a pointer by the address of a temporary, R-185.
     pub(super) fn untyped_passes(&self, checked: &Use, position: usize, parameter: Type) -> Option<Passing> {
-        if let Argument::Asked(waiting) = checked.arguments[position] {
-            return self.open_use_passes(waiting, parameter);
-        }
-        let argument = checked.nodes[position];
+        let part = OpenPart { node: checked.nodes[position], argument: checked.arguments[position] };
+        let has_choice = checked.candidates.len() > 1;
         let pointed = parameter.pointee(self.db).filter(|_| checked.form.is_place(position));
         if let Some((pointee, writes)) = pointed
-            && self.untyped_becomes(checked, position, pointee)
+            && self.untyped_becomes(part, pointee, has_choice)
         {
             return Some(if writes { Passing::Unwritable(row_count(position)) } else { Passing::Exact });
         }
-        if self.untyped_becomes(checked, position, parameter) {
-            return Some(Passing::Exact);
-        }
-        let has_choice = checked.candidates.len() > 1;
-        let wraps =
-            |payload| self.untyped_fits(argument, payload) && !(has_choice && self.is_unbuildable(argument, payload));
-        let wrapped = wrap_plans_find(self.db, parameter, &wraps);
-        (!wrapped.is_empty()).then_some(Passing::Converted)
+        self.open_passes(part, parameter, has_choice)
     }
 
     /// Whether an argument without a type of its own is a value of `wanted`. A shift of an untyped number is one of an
     /// unsigned type, R-116, which a single candidate's error says itself.
-    pub(super) fn untyped_becomes(&self, checked: &Use, position: usize, wanted: Type) -> bool {
-        if !matches!(checked.arguments[position], Argument::Open(_)) {
-            let argument = checked.nodes[position];
+    pub(super) fn untyped_becomes(&self, part: OpenPart, wanted: Type, has_choice: bool) -> bool {
+        if !matches!(part.argument, Argument::Open(_)) {
             // What the one candidate's literal misses, its own check says.
-            let is_refused = checked.candidates.len() > 1 && self.is_unbuildable(argument, wanted);
-            return self.untyped_fits(argument, wanted) && !is_refused;
+            return self.untyped_fits(part.node, wanted) && !(has_choice && self.is_unbuildable(part.node, wanted));
         }
         let integer = wanted.as_scalar().filter(|scalar| scalar.is_integer());
-        wanted.is_error() || integer.is_some_and(|scalar| !scalar.is_signed() || checked.candidates.len() == 1)
+        wanted.is_error() || integer.is_some_and(|scalar| !scalar.is_signed() || !has_choice)
     }
 
     /// Whether an argument without a type of its own may take one: a literal by R-261, a boolean by R-115, and `.{ ... }`
@@ -888,7 +896,11 @@ impl BodyChecker<'_> {
                 let at = self.fold_span(checked.nodes[*position]);
                 match self.ambiguous_binding(candidate, *position, &given[*position]) {
                     Some(message) => (Code::OverloadAmbiguous, message, at),
-                    None => (Code::TypeMismatch, self.argument_mismatch(checked, given, *position, *wanted), at),
+                    None => (
+                        Code::TypeMismatch,
+                        self.argument_mismatch(checked, given, Mismatch { position: *position, wanted: *wanted }),
+                        at,
+                    ),
                 }
             }
             Misfit::Requirement(missed) => {
@@ -927,11 +939,8 @@ impl BodyChecker<'_> {
         let node = checked.nodes[position];
         let reported = self.body.diagnostics.len();
         match checked.arguments[position] {
-            Argument::Asked(waiting) => {
-                let value = self.use_decide(waiting, Some(wanted));
-                if !self.type_of(value).is_error() {
-                    self.coerce_at(value, self.fold_span(node), wanted);
-                }
+            argument @ (Argument::Asked(_) | Argument::Group(_)) => {
+                self.open_value(OpenPart { node, argument }, Some(wanted));
             }
             Argument::Untyped if self.literal_default(node).is_some_and(is_integer) && is_integer(wanted) => {
                 self.fold_check(node, Some(wanted));
@@ -941,9 +950,9 @@ impl BodyChecker<'_> {
         self.body.diagnostics.len() > reported
     }
 
-    /// What the one candidate of a use wants of an argument, `wanted` its parameter as far as it is bound, and what stands
-    /// there.
-    fn argument_mismatch(&self, checked: &Use, given: &GivenTypes, position: usize, wanted: Type) -> String {
+    /// What the one candidate of a use wants of an argument, and what stands there.
+    fn argument_mismatch(&self, checked: &Use, given: &GivenTypes, mismatch: Mismatch) -> String {
+        let Mismatch { position, wanted } = mismatch;
         let signature = &checked.candidates[0].signature;
         let parameter = signature.function().map_or(Type::ERROR, |function| function.parameters[position]);
         let taken = signature.known_function_taken(self.db, parameter);
@@ -984,7 +993,7 @@ impl BodyChecker<'_> {
             if checked.candidates.len() == 1 {
                 let function = checked.candidates[0].signature.function();
                 let wanted = function.map_or(Type::ERROR, |function| function.parameters[position]);
-                let message = self.argument_mismatch(checked, given, position, wanted);
+                let message = self.argument_mismatch(checked, given, Mismatch { position, wanted });
                 self.error(Code::TypeMismatch, message, span, "called here");
                 return self.error_expression();
             }
@@ -1013,7 +1022,7 @@ impl BodyChecker<'_> {
                 let Expression::Read(place) = self.body.expressions[value as usize] else { return None };
                 Some(place)
             }
-            Argument::Untyped | Argument::Open(_) | Argument::Use(_) | Argument::Asked(_) => None,
+            Argument::Untyped | Argument::Open(_) | Argument::Use(_) | Argument::Asked(_) | Argument::Group(_) => None,
         }
     }
 }
@@ -1453,16 +1462,14 @@ impl BodyChecker<'_> {
         operand
     }
 
-    /// An argument before the choice, checked unless its parameter gives it its type.
-    pub(super) fn argument_read(&mut self, argument: FoldRef) -> Argument {
-        if self.is_postponed_argument(argument) {
-            return Argument::Untyped;
-        }
+    /// An argument that is a value by itself, or one that waits.
+    pub(super) fn argument_alone_read(&mut self, argument: FoldRef) -> Argument {
         match self.fold_waiting_check(argument, None) {
             Operand::Checked(value) => Argument::Value(value),
             Operand::Use(waiting) if self.uses[waiting as usize].is_open => Argument::Asked(waiting),
             Operand::Use(waiting) => Argument::Use(waiting),
             Operand::Open(open) => Argument::Open(open),
+            Operand::Branches { group, .. } => Argument::Group(group),
             Operand::Node(_) | Operand::Literal(_) | Operand::Negated { .. } | Operand::Folded(_) => Argument::Untyped,
         }
     }
@@ -1488,7 +1495,7 @@ impl BodyChecker<'_> {
                         || takes_known_functions && self.is_named_function_in_error(node)
                 }
                 Argument::Use(_) | Argument::Asked(_) => has_choice && self.is_argument_mistaken(argument),
-                Argument::Open(_) => false,
+                Argument::Open(_) | Argument::Group(_) => false,
             };
         }
         failed
@@ -1509,7 +1516,7 @@ impl BodyChecker<'_> {
                 let arguments = &self.uses[below as usize].arguments;
                 return arguments.iter().any(|&argument| self.is_argument_mistaken(argument));
             }
-            Argument::Untyped | Argument::Open(_) => return false,
+            Argument::Untyped | Argument::Open(_) | Argument::Group(_) => return false,
         };
         self.calls_mistaken.contains(&value)
     }
