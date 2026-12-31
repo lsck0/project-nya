@@ -1054,7 +1054,8 @@ impl Ci {
         }
     }
 
-    /// Fails a listed test that is missing, or that fails though its phase or it has passed; any other is open.
+    /// Fails a listed test that is missing, or that fails though its phase or it has passed, or in the gate's run of its
+    /// phase; any other is open.
     /// One that failed on the development build is not said again for the release.
     fn verdict_report(&mut self, step: &str, test: &GateTest, verdict: Verdict, current: usize) {
         if self.failing.contains(&test.id) {
@@ -1076,7 +1077,8 @@ impl Ci {
                 self.failing.push(test.id.clone());
                 let TestFunction { target, name } = test.function.clone();
                 let failed = FailedTest { target, name, output };
-                let Some(reason) = test_failure_reason(test, current) else {
+                let is_gate = self.environment_holds("NYA_GATE");
+                let Some(reason) = test_failure_reason(test, current, is_gate) else {
                     self.print(&format!("ci: open {}", test.id));
                     let reason = reason_lines(&failed, OPEN_REASON_LINES_MAX).join(" ");
                     let reason = reason.chars().take(STDERR_LINE_LENGTH_MAX).collect();
@@ -1444,9 +1446,13 @@ fn todo_header(text: &str) -> BTreeMap<String, String> {
 }
 
 /// Why the failure of a listed test fails the run; `None` where the test is open.
-fn test_failure_reason(test: &GateTest, current: usize) -> Option<String> {
-    if phase_index(&test.phase) < Some(current) {
+fn test_failure_reason(test: &GateTest, current: usize, is_gate: bool) -> Option<String> {
+    let phase = phase_index(&test.phase);
+    if phase < Some(current) {
         return Some(format!("fails, and {} has passed", test.phase));
+    }
+    if is_gate && phase == Some(current) {
+        return Some(format!("fails, and this run is the gate of {}", test.phase));
     }
     test.passed.then(|| format!("fails, and it passed once, as its row in {REQUIREMENTS_PATH} says"))
 }
@@ -2230,6 +2236,31 @@ mod tests {
         let failed: Vec<&String> = ci.printed.iter().filter(|line| line.starts_with("ci: FAIL")).collect();
         assert_eq!(failed, [&format!("ci: FAIL test tests/t.rs::later {once}")]);
         assert_eq!(ci.file_read(REQUIREMENTS_PATH).ok(), Some(requirements(", passed = true")));
+    }
+
+    /// The run of P0's gate holds P0's listed tests, and no later phase's; the same run without the header's line does not.
+    #[test]
+    fn a_red_listed_test_of_the_phase_fails_the_run_of_its_gate() {
+        let phase = |gate: &str| CurrentPhase {
+            name: "P1a".to_owned(),
+            index: 1,
+            header: BTreeMap::from([("gate".to_owned(), gate.to_owned())]),
+        };
+        let judged = |mode: Mode, gate: &str| {
+            let (_scratch, mut ci) = stand_in("ci-gate-red", mode, "", "");
+            ci.gate_budgets_select(&phase(gate));
+            for (name, listed_phase) in [("now", "P1a"), ("later", "P1b")] {
+                let verdict = Verdict::Failed { output: String::new() };
+                ci.verdict_report("test", &gate_test(name, listed_phase), verdict, 1);
+            }
+            ci.printed.retain(|line| !line.starts_with("ci: gate "));
+            ci.printed
+        };
+        let open = ["ci: open tests/t.rs::now", "ci: open tests/t.rs::later"];
+        let failed = "ci: FAIL test tests/t.rs::now fails, and this run is the gate of P1a";
+        assert_eq!(judged(Mode::Full, "P1a"), [failed, open[1]]);
+        assert_eq!(judged(Mode::Full, "P0"), open);
+        assert_eq!(judged(Mode::Fast, "P1a"), open);
     }
 
     /// `full` runs the document on two builds: a case counts as passing where both say so.

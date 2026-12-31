@@ -44,8 +44,7 @@ What P0's exit waits for:
 - [ ] The refactor, every gate test of R-378 green. Ten that count allocator calls are red until it lands.
 - [ ] `nya-sim`, `crates/cli/src/bin/nya-sim.rs`, which the gate calls for and which does not exist.
 - [ ] The rows of `speedup_8`, and the ceilings of R-014 with `benches/compile_twins.rs`, which does not exist either.
-- [ ] A `cargo xtask ci full` with `gate: P0` in the header, after the gate itself fails on a red test, GATES-2, on an
-  idle machine.
+- [ ] A `cargo xtask ci full` with `gate: P0` in the header, on an idle machine. It fails on every red test of P0.
 
 ## Next
 
@@ -500,8 +499,6 @@ The gate says less than it seems:
 
 - [ ] `cargo xtask ci full` has not run on `master` since eight branches landed on `fast`. It, and `cargo xtask parent
   --tier full`, come before the refactor goes on, so that the waves measure against a green base (WORKFLOW-9).
-- [ ] A red listed test of the current phase is `ci: open` and no failure, even in a run with `gate: P0`,
-  `xtask/src/ci.rs:1042`. In a gate run it has to fail (GATES-2).
 - [ ] The listed tests of the full tier hold no `passed = true` yet: the next `cargo xtask ci full` writes them, to be
   committed. Until then one of them that breaks is found by `cargo xtask parent --tier full` alone.
 - [ ] 2,381 of the 3,207 golden cases do not pass and are in no list, A19: on 2026-12-26 1,471 reported a later phase,

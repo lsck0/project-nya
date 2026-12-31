@@ -1505,7 +1505,9 @@ phase, which the agent writes when it runs the phase's exit gate and which a new
 argument is added: `cargo xtask ci full` then prints `ci: gate <phase>` and exports `NYA_GATE=1`, under which every
 seeded test runs `harness::sim::GATE_SEED_FACTOR` times its fixed seed budget, a hundred, every fuzz test ten times its
 input budget, R-378's million inputs becoming ten million, and `cargo xtask fuzz-smoke` runs each wrapper an hour, the
-long run the removed nightly mode held. `cargo xtask ci fast` ignores the line.
+long run the removed nightly mode held. In it a listed test of the phase that fails is no open one and fails the run,
+`ci: FAIL <test> fails, and this run is the gate of <phase>`, since a phase ends only with all of its tests green.
+`cargo xtask ci fast` ignores the line.
 
 A test target's tier is read, never judged: the `[[test]]` targets of the root `Cargo.toml` that `[package.metadata.ci]
 full` names are the full tier, which only `cargo xtask ci full` runs, in release: the simulation tier,
@@ -11817,3 +11819,8 @@ Requirement ids point to where the rule lives now.
   threads of the reference machine, 28 s of them the one case that uses up its budget of steps. Rejected: the phase of
   each such case moved to P0, which would say that P0 delivers it; and cases that report a later phase or fail kept as a
   list of their own, since a list of what is wrong has to be mended with every change.
+- 2026-12-31, a red listed test of the current phase fails the run of its gate, decided by the agent, under the exit
+  criteria of the Plan: such a run, `cargo xtask ci full` with `gate: <phase>` in `docs/TODO.md`, printed `ci: open` and
+  passed, so a phase could end over its own red tests. Outside that run they stay open, since they are written before
+  what makes them pass. Rejected: `cargo xtask ci fast` failing on them too while the line stands, since it runs neither
+  the simulation nor the fuzz tier and so is no gate.
