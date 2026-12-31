@@ -166,6 +166,18 @@ fn a_mark_of_a_type_stands_on_what_it_marks() {
     }
 }
 
+/// A constant that C defines, which `nya bind` writes of an `extern const`, waits for P8, R-057, whatever library its
+/// import names.
+#[test]
+fn a_constant_that_c_defines_waits_for_its_phase() {
+    for mark in ["@c_import", "@c_import(.{ library = \"gone\" })"] {
+        let source = format!("scope main;\n\n{mark} const answer: s32;\n\nconst main := fn() {{ }};\n");
+        let (_, _, diagnostics) = check_run(&platform_with_std(Seed(0)), source.as_bytes());
+        let said = "a constant that C defines is not supported yet: P8, `@c_import` declares a function until then";
+        assert!(diagnostics.iter().any(|diagnostic| diagnostic["message"] == said), "{mark}: {diagnostics:?}");
+    }
+}
+
 #[test]
 fn r201_a_c_function_pointer_is_held_and_called_and_no_nya_function() {
     let statements = "\

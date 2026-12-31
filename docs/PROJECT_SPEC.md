@@ -11925,3 +11925,8 @@ Requirement ids point to where the rule lives now.
   `output` events before it compares them, decided by the agent, under R-336, which says that the bytes come as the
   program writes them and not that each write is an event: it failed where two writes arrived as one. Its hash changes
   with it. Rejected: one event for each write, which a pipe does not keep apart.
+- 2026-12-31, two forms that `nya bind` writes and a later phase reads, decided by the agent, under R-086, R-304 and
+  R-057. An import whose path has an interface and no source, `scope "vendor/a50"` beside `vendor/a50.ni`, says that P5
+  imports it, where it said that no file stands there. R-057 spoke of functions alone, while R-304 binds an `extern
+  const` variable as an `@c_import` of its type: R-057 names it now, from P8, with the linking of C, and its error says
+  so. Rejected: to leave such a variable out of a binding until then, since a `.ni` is checked in and read again later.

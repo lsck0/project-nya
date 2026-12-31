@@ -4046,7 +4046,8 @@ pub const version_get := fn() -> Version {
       box2d.b2World_Step;` names the same function, its call the same direct call with the same effect. A symbol a
       library exports and no header declares is declared by hand where it is used, its types the binding's,
       `@c_import(.{ library = "box3d" }) const b3GetWorldFromId: fn(id: box3d.b3WorldId) -> ?*mut b3World;`, a type no
-      header declares `@opaque`; nothing checks such a signature, R-325.
+      header declares `@opaque`; nothing checks such a signature, R-325. A constant that C defines, an `extern const`
+      variable, is imported as a function is, `@c_import(.{ library = "c" }) const answer: c_int;`, from P8 on.
 - [ ] **R-058** A function marked `@c_export("symbol")` is callable from C, and a struct marked `@c_layout` has C
       layout, computed as clang lays out the same struct for the target, R-303. A `@c_layout` struct with a `b1`
       field is an error, since C bit-fields exist only in a `.ni` as `bits(n)`, R-227, R-239, and so is one with no

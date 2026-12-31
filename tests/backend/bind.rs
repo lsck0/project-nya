@@ -213,8 +213,9 @@ fn r303_a_wrapper_takes_what_its_import_passes() {
     assert!(wrappers.contains(half), "{wrappers}");
 }
 
-/// What the checker tells of an `extern const` variable, which R-304 imports and R-057 does not have yet.
-const VARIABLE_IMPORTED: &str = "`@c_import` and `@intrinsic` declare a function, `fn(...)` its type";
+/// What the checker tells of an `extern const` variable, which R-304 imports and P8 brings, R-057.
+const VARIABLE_IMPORTED: &str =
+    "a constant that C defines is not supported yet: P8, `@c_import` declares a function until then";
 
 /// Holds each interface of a binding to `nya check`, its library being C's own, since no other of these headers is
 /// linked. It is the root file, since a program's check reads no more of an import than the program uses. One that waits

@@ -2423,7 +2423,13 @@ pub(super) fn signature_copy_read<'read>(
             let span = name_node.map_or(reader.view.token_span(node), |name| reader.view.token_span(name));
             match marks.implementation_mark {
                 Some(mark) => {
-                    let message = "`@c_import` and `@intrinsic` declare a function, `fn(...)` its type".to_owned();
+                    let is_imported = declared_type.is_some() && reader.view.text(mark).starts_with("@c_import");
+                    let message = if is_imported {
+                        "a constant that C defines is not supported yet: P8, `@c_import` declares a function until then"
+                    } else {
+                        "`@c_import` and `@intrinsic` declare a function, `fn(...)` its type"
+                    };
+                    let message = message.to_owned();
                     reader.error(Code::MarkInvalid, message, reader.view.token_span(mark), "on no function");
                 }
                 None => {

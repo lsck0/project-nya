@@ -2860,6 +2860,21 @@ fn a_path_through_a_file_is_an_error_at_its_import() {
     assert_eq!(loaded.files.len(), 1, "no file of the path is loaded");
 }
 
+/// `nya bind` writes interfaces, which P5 imports, R-086: the error of one names the file that stands there.
+#[test]
+fn an_import_of_an_interface_names_it_and_its_phase() {
+    let main = "scope main;\nconst callee := scope \"vendor/callee\";\n";
+    let platform = platform(&[("/project/main.nl", main), ("/project/vendor/callee.ni", "scope callee;\n")]);
+    let loaded =
+        load(&platform, &SimulatedExecutor::new(Seed(8)), layout(), Path::new("/project/main.nl"), spirv_compile);
+    let [RefusedImport { diagnostic, .. }] = &loaded.imports_refused[..] else {
+        panic!("{:?}", loaded.imports_refused)
+    };
+    assert_eq!(diagnostic.code, Code::ImportUnresolved);
+    let told = "`vendor/callee` is the interface `/project/vendor/callee.ni`, whose import is not supported yet: P5";
+    assert_eq!(diagnostic.message, told);
+}
+
 #[test]
 fn a_directory_that_does_not_list_is_one_error_with_its_cause() {
     let sources = [

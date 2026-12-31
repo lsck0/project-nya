@@ -230,7 +230,7 @@ pub fn toolchain_directory(
     path_normalize(platform.files.as_ref(), &current, &directory)
 }
 
-/// Why an import names no file.
+/// Why an import names no file, or the interface that stands there, which P5 imports, R-086.
 #[derive(Clone, PartialEq, Eq, Debug)]
 pub enum ImportProblem {
     /// A path with an empty, `.` or `..` segment, a zero byte or of one dotted name, which names nothing from the
@@ -238,6 +238,7 @@ pub enum ImportProblem {
     NotAPath,
     /// The file the path names does not exist.
     Missing(PathBuf),
+    InterfaceLater(PathBuf),
     /// One name both the toolchain, by a shipped binding or a scope of its `lib/`, and a file or directory of the
     /// project have, R-021: the toolchain's and the other.
     Twice(PathBuf, PathBuf),
@@ -511,6 +512,11 @@ fn import_diagnostic(problem: &ImportProblem, text: &str, [start, end]: [u32; 2]
                 .with_primary(span, "imported here")
                 .with_note(format!("{shipped} `nya` ships, `{}`", binding.display()))
                 .with_note(format!("the project's own `{}`, which takes another name", other.display()))
+        }
+        ImportProblem::InterfaceLater(path) => {
+            let path = path.display();
+            let message = format!("`{text}` is the interface `{path}`, whose import is not supported yet: P5");
+            Diagnostic::error(Code::ImportUnresolved, message).with_primary(span, "imported here")
         }
         ImportProblem::Missing(path) => Diagnostic::error(
             Code::ImportUnresolved,
@@ -811,7 +817,12 @@ impl Loaded {
                         next.extend(added.map(|path| (path, None)));
                     }
                     Err((_, error)) if is_absent(&error) => {
-                        problems.insert(text, ImportProblem::Missing(file));
+                        let interface = file.with_extension(INTERFACE_EXTENSION);
+                        let problem = match projects.files.exists(&interface) {
+                            true => ImportProblem::InterfaceLater(interface),
+                            false => ImportProblem::Missing(file),
+                        };
+                        problems.insert(text, problem);
                     }
                     Err((unread, error)) => {
                         problems.insert(text, ImportProblem::Unreadable(unread, error.to_string()));
