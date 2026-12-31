@@ -1252,6 +1252,28 @@ const blocks := fn(items: Slice(*u32)) -> u32 {
     return value + captured + found;
 };
 
+// A control form as the last operand of a chain, and in parentheses before an operator and in a head: R-061, R-270.
+const forms_as_operands := fn(ready: b8, found: ?u32, count: u32) -> u32 {
+    let mut total := count + { count * 2 };
+    total += 1 + [count] { count + 1 };
+    total = total * 2 + block:search {
+        if ready { break search 3; }
+        4
+    };
+    let named := count + switch count { case 0: 1; case _: 2; };
+    let chosen := named + if ready { 1 } else if let .some(value) := found { value } else { 0 };
+    let both := ready and if count > 1 { ready } else { false };
+    if (if ready { both } else { ready }) {
+        return chosen;
+    }
+    return total + (if ready { 1 } else { 2 }) + named;
+};
+
+// not checked yet: P7
+const marked_block_as_operand := fn(count: u32) -> u32 {
+    return count + @trace("operand") { count };
+};
+
 // The short `if`, a guard whose one statement leaves, over a condition, a pattern and both: R-270, R-275.
 const guards := fn(ready: b8, found: ?u32) -> u32 {
     let mut count: u32 = 0;

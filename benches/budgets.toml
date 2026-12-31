@@ -1875,6 +1875,7 @@ rename_candidate_rate = 0.0
 "tests/backend/hot.rs::r016_inline_marked_function_edit_under_watch_regenerates_its_inliners" = "1d5313ff3dfe5ebccbab17b423423525"
 
 [gate.P6.tests]
+"tests/backend/lower/control_forms.rs::r061_a_form_of_literals_takes_the_type_its_place_wants" = "f682a06cbefbb4274e1db1f91a9f20f2"
 "tests/frontend/control_forms.rs::r061_the_table_of_forms_holds_each_form_of_both_parsers" = "289377633c480c8a49b9046fe6a3397d"
 "tests/frontend/control_forms.rs::r061_both_parsers_and_the_formatter_take_a_form_in_every_place" = "b473935d8c11477edca25cadae2dc8fb"
 "tests/frontend/control_forms.rs::r061_a_form_ends_the_operators_it_stands_behind" = "a4dfa191582b1644c3d843cefc58106b"

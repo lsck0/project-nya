@@ -2,7 +2,7 @@
 //! `fuzz::control_forms`; the order in which a form beside other operands runs, R-326; the defers and jumps of a block
 //! that gives a value, R-056, R-284; and the type of branches that end differently, R-060.
 
-use fuzz::control_forms::{FORMS, form_places, form_program};
+use fuzz::control_forms::{FORMS, TYPED_PLACES, TYPES, form_places, form_program, untyped_form_program, untyped_forms};
 
 use crate::{module_run, source_run_with};
 
@@ -18,6 +18,23 @@ fn r061_a_form_gives_its_value_in_every_place_of_an_expression() {
             let place = usize::from(run.code).checked_sub(1).and_then(|index| form_places(form).nth(index));
             let place = place.map(|place| place.name);
             assert_eq!(run.code, 0, "{} in {place:?}, {mode}: {}\n{source}", form.name, run.stderr);
+        }
+    }
+}
+
+/// Literals behind branches take their type from the place, whichever that is, R-261.
+#[test]
+fn r061_a_form_of_literals_takes_the_type_its_place_wants() {
+    for place_type in TYPES {
+        for form in untyped_forms(place_type) {
+            let source = untyped_form_program(form, place_type);
+            for mode in ["debug", "release"] {
+                let name = format!("untyped_{}_{}_{mode}", form.name, place_type.name);
+                let run = source_run_with(&name, source.as_bytes(), &[mode]);
+                let place = usize::from(run.code).checked_sub(1).and_then(|index| TYPED_PLACES.get(index));
+                let place = place.map(|place| place.name);
+                assert_eq!(run.code, 0, "{name} in {place:?}: {}\n{source}", run.stderr);
+            }
         }
     }
 }
