@@ -2358,12 +2358,40 @@ impl<'syntax, 'db> UseFinder<'syntax, 'db> {
             // `unroll for` is a macro and `tail` a call the backend holds to its promise.
             return Err("P5");
         }
+        if declared.is_empty()
+            && let Some(diagnostic) = self.operand_misplaced()
+        {
+            return Ok(diagnostic);
+        }
         let diagnostic = self.error(word, format!("no form `{}` is declared", used.written()), "this form");
         if declared.is_empty() {
             let help = format!("import the scope that declares a form of `{name}`, or declare one");
             return Ok(diagnostic.with_help(help));
         }
         Ok(diagnostic.with_note(format!("the forms of `{name}` are {}", declared.join(", "))))
+    }
+
+    /// The error of a use that no form starts like and whose one operand starts one by its spaces alone, R-257: at the
+    /// `+` of `left +right` or the `.` of `start .ticks`.
+    fn operand_misplaced(&self) -> Option<Diagnostic> {
+        let tree = &self.syntax.tree;
+        let [operand] = self.scratch.operands[..] else { return None };
+        let used = self.scratch.used.written();
+        let slot = if operand.to == 0 { None } else { tree.slot(operand.node, operand.from as usize) };
+        let first = tree.main_token(slot.unwrap_or(operand.node));
+        let symbol = String::from_utf8_lossy(token_text(self.syntax, first));
+        let kind = tree.tokens.kind(first);
+        if kind != TokenKind::Dot && kind != TokenKind::Symbol {
+            return None;
+        }
+        let (found, help) = if kind == TokenKind::Dot {
+            ("starts an operand", "a `.` that touches what stands on its left reads a member".to_owned())
+        } else {
+            ("is a prefix operator", format!("a space on both sides makes it infix, ` {symbol} `"))
+        };
+        let message =
+            format!("`{symbol}` touches only what follows it, so it {found}, and no form `{used}` is declared");
+        Some(self.error(first, message, found).with_help(help))
     }
 
     /// The call an operand is, alone.
@@ -4389,6 +4417,11 @@ mod tests {
             (Code::UnexpectedToken, "no form `(while let _ := _ {_} else {_})` is declared")
         );
         assert_eq!(one("if let .some(x) := a or b { c(); }").0, Code::UnexpectedToken);
+        assert_eq!(one("let x := a b;").1, "no form `(a _)` is declared");
+        for (body, symbol) in [("let x := a -b;", "`-`"), ("let x := a .b;", "`.`")] {
+            let (_, message) = one(body);
+            assert!(message.starts_with(&format!("{symbol} touches only what follows it")), "{body}: {message}");
+        }
         assert_eq!(one("let x: u8 = a else { return; };").0, Code::UnexpectedToken);
     }
 

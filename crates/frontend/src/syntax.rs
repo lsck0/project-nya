@@ -2485,16 +2485,44 @@ impl<'source> Parser<'source> {
     }
 
     /// Reports the token at the parser's position as not what `what` names, once per position, and never next to a
-    /// token the lexer already reported; whether it reported.
+    /// token the lexer already reported; whether it reported that. An operator that is postfix by a missing space is
+    /// reported in its place.
     fn expected_report(&mut self, what: &str) -> bool {
         if !self.is_report_due() {
             return false;
         }
         let found = self.token_describe();
-        let diagnostic = Diagnostic::error(Code::UnexpectedToken, format!("expected {what}, found {found}"))
-            .with_primary(self.span_here(), format!("expected {what}"));
+        let misplaced = self.postfix_misplaced();
+        let diagnostic = if let Some(operator) = misplaced {
+            let symbol = String::from_utf8_lossy(self.tree.tokens.text(TokenIndex(operator), self.source));
+            let message = format!("`{symbol}` touches only its left operand, so it is postfix, and {found} follows it");
+            Diagnostic::error(Code::UnexpectedToken, message)
+                .with_primary(self.token_span(operator), "a postfix operator")
+                .with_help(format!("a space on both sides makes it infix, ` {symbol} `"))
+        } else {
+            Diagnostic::error(Code::UnexpectedToken, format!("expected {what}, found {found}"))
+                .with_primary(self.span_here(), format!("expected {what}"))
+        };
         self.tree.diagnostics.push(diagnostic);
-        true
+        misplaced.is_none()
+    }
+
+    /// The operator before the parser's position that is postfix only by its spaces, R-257, the `+` of `left+ right`:
+    /// an operand follows it on its line. After `!` and `?`, which `language/core` has as postfix operators, something
+    /// else is missing.
+    fn postfix_misplaced(&self) -> Option<u32> {
+        let operator = self.token_before();
+        let is_misplaced = self.is_operator_before()
+            && operator > 0
+            && self.operand_starts(0, OPERAND)
+            && !self.touches_previous(0)
+            && !self.line_breaks_before(0)
+            && !matches!(self.tree.tokens.text(TokenIndex(operator), self.source), b"!" | b"?")
+            && matches!(
+                self.tree.tokens.kinds[operator as usize - 1],
+                TokenKind::Identifier | TokenKind::Number | TokenKind::ParenClose | TokenKind::BracketClose
+            );
+        is_misplaced.then_some(operator)
     }
 
     /// Reports the operand that is missing at the parser's position, where a block may be the one meant.
@@ -7223,6 +7251,24 @@ mod tests {
         let tree = parse(source.as_bytes(), FileId(0), "main");
         assert!(tree.spans_walk(|_| {}).is_ok(), "the tree of a {} byte source walks", source.len());
         tree.diagnostics.iter().map(|diagnostic| diagnostic.code).collect()
+    }
+
+    /// The missing `;` is not what is wrong behind an operator that is postfix by its spaces.
+    #[test]
+    fn an_operator_with_no_space_on_its_left_is_reported_where_it_stands() {
+        let reported = |expression: &str| {
+            let source = format!("scope main;\n\nconst main := fn() {{ x = {expression}; }};\n");
+            let tree = parse(source.as_bytes(), FileId(0), "main");
+            let [diagnostic] = &tree.diagnostics[..] else { panic!("one error: {:?}", tree.diagnostics) };
+            let span = diagnostic.primary().expect("a primary span").span;
+            (source[span.start as usize..span.end as usize].to_owned(), diagnostic.edits.len())
+        };
+        for (expression, operator) in [("a+ b", "+"), ("f(1)- 2", "-"), ("g(a[0]<< b)", "<<"), ("a.. b", "..")] {
+            assert_eq!(reported(expression), (operator.to_owned(), 0), "{expression}");
+        }
+        for expression in ["a! b", "a? b"] {
+            assert_eq!(reported(expression), (String::new(), 1), "{expression} misses a `;`");
+        }
     }
 
     /// Each shape nested `levels` deep: its opening, the innermost operand, its closing.

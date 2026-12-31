@@ -11688,3 +11688,12 @@ Requirement ids point to where the rule lives now.
 - 2026-12-31, any word after a `.` in the name of an attached function, decided by the agent, under R-257: `const
   Clock.or := fn` declares `or` of `Clock`, and `clock.or(other)` calls it, where the first name of a path is never a
   reserved word. Rejected: a list of the words an attached function may have.
+- 2026-12-31, where the error of a missing or spare space beside an operator stands, decided by the agent, under R-257:
+  at the operator. `left+ right` reports the `+` as postfix, and `left +right` and `start .ticks` the `+` and the `.`
+  that make an operand of what follows them, each with the space to write, in place of a missing `;` or of a form
+  `(left _)` that nobody meant. A postfix `!` or `?` with an operand behind it still misses a `;`. No fix is applied by
+  itself, since the text does not say which reading was meant. Rejected: the error at the first word, which is right in
+  each of them.
+- 2026-12-31, `component.syntax` raised from 6,800 to 6,900 lines and `component.linking` lowered from 8,278 to 8,178,
+  the total unchanged, decided by the agent as COMPILER_SPEC, Line budgets, allows. The error above brings the parser to
+  6,803 lines. Linking measures 969 and has the most room. Rejected: a raise of the total.
