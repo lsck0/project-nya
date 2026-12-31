@@ -1005,16 +1005,26 @@ Left of the scope parameters, R-229, all small:
 - [ ] A default that needs its own import only through a branch nothing takes, `scope ring(n: u64 = if true { 3 } else {
   s.v }); const s := scope "ring"(.{ n = 4 });`, is refused, as R-229 says, but the error is "`s` needs itself to be
   computed" without the steps of R-198.
+- [ ] A way of more than 256 steps through two files, under a parameter whose type reads earlier ones, is refused with
+  "more than 256 sets of arguments for one scope", though each file has fewer, `check/scope_parameters.rs:1042`. The
+  message is to name the bound that was met, R-229, the one of 65,536 scopes too.
 - [ ] A debug build ends with "a query asks for what `body_foresee` did not note", `NestedEvaluation::begin`, on a
   program of scopes that need themselves, 1 of 5000 random ones: `NYA_SEED=2518 cargo test --test frontend
   check_ahead::scopes_that_read_each_other`. A release build gives the right errors on 1 and 8 threads, over more than
   32 evaluations that stand in each other.
 - [ ] An edit that makes a circle may leave `nya lsp` with other errors of it than `nya check` gives, or without an
-  N0009 or N0030 beside it, until the next edit, against R-081: 19 of 3000 random sessions of six edits over files with
-  parameters. In circles without parameters none of 6000 had one, where the compiler before scope parameters had 17.
-  Salsa's verification runs the first query of the circle apart from its evaluations. With one empty revision more after
-  each edit 0 of 1500 differ, so the repair is one where a check met a circle that is new, `language_server.rs`,
-  `revision_begin`.
+  N0009, N0030 or N0050 beside it, and further edits need not mend it, against R-081: 19 of 3000 random sessions of six
+  edits over files with parameters. In circles without parameters none of 6000 had one, where the compiler before scope
+  parameters had 17. Salsa's verification runs the first query of the circle apart from its evaluations. With one empty
+  revision more after each edit 0 of 1500 differ, so the repair is one where a check met a circle that is new,
+  `language_server.rs`, `revision_begin`. Try it first on what no later edit mended: `f0.nl` becomes `scope f0(p0: u64 =
+  2, p1: u64 = 0) requires s.v < 5000; const s := scope "f1"(.{ p0 = p0 % 11 + 1, p1 = p1 }); const g := fn() -> b8 {
+  const q := scope "f1"(.{ p0 = p0 + 1 }); return q.v > 0; }; pub const v: u64 = p0;` from `scope f0(p0: u64 = 0, p1:
+  u64 = p0 + 1) requires g(); pub const v: u64 = p0;`, beside `f1.nl`, `scope f1(p0: u64 = 0, p1: u64 = 0, t: u8[1] =
+  .{}); const s := scope "f1"(.{ p0 = p0 + 2, p1 = p0 + 2 }); const g := fn() -> b8 { const q := scope "f0"(.{ p0 = p0 %
+  11 + 1, p1 = p0 + 2 }); return q.v < 9000; }; pub const v: u64 = (if p0 == 0 { 0 } else { s.v });`, and `main.nl`,
+  `const k0 := scope "f0"; const k1 := scope "f1"; const a := scope "f0"(.{ p0 = 300 });`: the server lacks the N0050 at
+  `f0.nl:3`.
 
 Designer's order of 2026-12-26:
 
