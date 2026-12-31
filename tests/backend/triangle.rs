@@ -62,7 +62,7 @@ fn clang_agrees(name: &str, assertions: &str) {
     platform.files.write(&path, format!("{HEADERS}{assertions}").as_bytes()).expect("the C file writes");
     let arguments = ["-std=c23", "-fsyntax-only", "-I", SDL_INCLUDE, path.to_str().expect("the path is UTF-8")];
     let command = ProcessCommand {
-        program: PathBuf::from("clang"),
+        program: PathBuf::from(fuzz::differential::CLANG),
         arguments: arguments.map(str::to_owned).to_vec(),
         directory: None,
         environment: Vec::new(),

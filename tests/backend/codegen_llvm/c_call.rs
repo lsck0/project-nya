@@ -123,7 +123,12 @@ fn clang_instructions(platform: &Platform, triple: &str, input: &Path) -> BTreeM
     words.push(input.to_string_lossy().into_owned());
     // Nix's compiler wrapper otherwise adds the host's hardening to every target.
     let environment = vec![("NIX_HARDENING_ENABLE".to_owned(), String::new())];
-    let command = ProcessCommand { program: PathBuf::from("clang"), arguments: words, directory: None, environment };
+    let command = ProcessCommand {
+        program: PathBuf::from(fuzz::differential::CLANG),
+        arguments: words,
+        directory: None,
+        environment,
+    };
     let ran = platform.processes.run(&command).expect("clang runs");
     assert_eq!(ran.code, Some(0), "clang on {triple}: {}", String::from_utf8_lossy(&ran.stderr));
     let text = String::from_utf8(platform.files.read(&output).expect("the assembly reads")).expect("UTF-8");

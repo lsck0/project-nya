@@ -489,7 +489,7 @@ pub(super) fn clang_ir(platform: &Platform, directory: &Path, target: &Target, s
     let words = words.iter().chain(target.flags).chain(&["signatures.c", "-o", "-"]);
     let words: Vec<String> = words.map(|word| (*word).to_owned()).collect();
     let command = ProcessCommand {
-        program: PathBuf::from("clang"),
+        program: PathBuf::from(fuzz::differential::CLANG),
         arguments: words,
         directory: Some(directory.to_path_buf()),
         // Nix's compiler wrapper otherwise adds the host's hardening to every target.

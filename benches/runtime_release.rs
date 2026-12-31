@@ -149,7 +149,7 @@ fn tool_run(platform: &Platform, program: &str, arguments: Vec<String>) -> Resul
 fn clang_object(platform: &Platform, flags: &[&str], source: &Path, object: &Path) -> Result<(), String> {
     let mut words: Vec<String> = flags.iter().map(|flag| (*flag).to_owned()).collect();
     words.extend(["-c".to_owned(), source.display().to_string(), "-o".to_owned(), object.display().to_string()]);
-    tool_run(platform, "clang", words).map(|_| ())
+    tool_run(platform, fuzz::differential::CLANG, words).map(|_| ())
 }
 
 /// A module's LLVM IR with the branch of every check going on instead: its first target is the block that traps, as
@@ -279,7 +279,7 @@ fn build_measure(platform: &Platform, build: &Build) -> Result<Measured, String>
     let executable = directory.join(build.pair).display().to_string();
     let mut words: Vec<String> = objects.paths.iter().map(|object| object.display().to_string()).collect();
     words.extend(["-o".to_owned(), executable.clone()]);
-    tool_run(platform, "clang", words)?;
+    tool_run(platform, fuzz::differential::CLANG, words)?;
 
     let sizes = tool_run(platform, "llvm-size", vec!["--format=berkeley".to_owned(), executable.clone()])?.stdout;
     let text = sizes.lines().nth(1).and_then(|line| line.split_whitespace().next()).and_then(|word| word.parse().ok());

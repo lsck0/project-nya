@@ -247,8 +247,6 @@ Wrong behaviour of a command:
 
 `nya bind` and clang:
 
-- [ ] `clang` still comes from `PATH` in `benches/runtime_release.rs`, `tests/device.rs`, `tests/c_abi/aggregate.rs` and
-  `classifier.rs`, `tests/backend/trap_report.rs`, `triangle.rs` and `codegen_llvm/c_call.rs`; the prefix has it now.
 - [ ] A macro that doubles quotes, used on some 1,000 lines with strings just under 65,536 bytes, keeps clang busy for
   an estimated minute for each target of a `nya bind`; it ends.
 

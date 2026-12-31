@@ -31,7 +31,7 @@ const PARAMETERS_MAX: u64 = 6;
 const FLOAT_EIGHTHS_MAX: u64 = 4000;
 const EDGE_PER_MILLE: u16 = 400;
 const SYSTEM_CC: &str = "cc";
-const CLANG: &str = "clang";
+const CLANG: &str = fuzz::differential::CLANG;
 const C_HEADER: &str = "#include <stdint.h>\n#include <stdio.h>\n#include <string.h>\n\n\
 typedef float f32x4 __attribute__((vector_size(16)));\n\n\
 static inline float nya_f32(uint32_t bits) { float value; memcpy(&value, &bits, 4); return value; }\n\

@@ -22,8 +22,12 @@ pub fn runner_build(platform: &Platform, program: &Path) -> PathBuf {
     let compile = ["-std=c23", "-Wall", "-Werror", "-O1", "-I", include, "-I", &vulkan_include, RUNNER_SOURCE];
     let link = ["-L", library, &runpath, "-lSDL3", "-o", &output];
     let arguments = compile.iter().chain(&link).map(|word| (*word).to_owned()).collect();
-    let command =
-        ProcessCommand { program: PathBuf::from("clang"), arguments, directory: None, environment: Vec::new() };
+    let command = ProcessCommand {
+        program: PathBuf::from(fuzz::differential::CLANG),
+        arguments,
+        directory: None,
+        environment: Vec::new(),
+    };
     let built = platform.processes.run(&command).expect("clang runs");
     assert_eq!(built.code, Some(0), "{}", String::from_utf8_lossy(&built.stderr));
     program.to_path_buf()

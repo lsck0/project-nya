@@ -273,8 +273,12 @@ fn c_object(platform: &Platform, name: &str, source: &str) -> Object {
     platform.files.write(&source_path, source.as_bytes()).expect("the source writes");
     let paths = [&source_path, &object_path].map(|path| path.display().to_string());
     let words = ["-c", "-O1", "-Wall", "-Werror", "-o", &paths[1], &paths[0]].map(str::to_owned).to_vec();
-    let command =
-        ProcessCommand { program: PathBuf::from("clang"), arguments: words, directory: None, environment: Vec::new() };
+    let command = ProcessCommand {
+        program: PathBuf::from(fuzz::differential::CLANG),
+        arguments: words,
+        directory: None,
+        environment: Vec::new(),
+    };
     let compiled = platform.processes.run(&command).expect("clang runs");
     assert_eq!(compiled.code, Some(0), "{}", String::from_utf8_lossy(&compiled.stderr));
     let bytes = platform.files.read(&object_path).expect("clang wrote the object");
