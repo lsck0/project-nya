@@ -127,8 +127,8 @@ point of why we're doing this." No port, refactor or simplification drops intros
 - Merge policy: agent. Trunk based: each change lands on `master` once review, tests and `cargo xtask ci fast` pass, in
   small steps, and is pushed to `origin`, where `master` is to be the only branch. No tags, no versions. Commits: one
   line, `type(scope): summary`, imperative, lowercase, no body, the types those of `l-style-tooling`.
-- At most 5 feature branches are open at once, however many agents run. What is open is merged before anything new
-  starts; with 5 open, all work goes into reviewing them and getting them merged.
+- At most 10 branches are open at once, 5 for bugs and tooling and 5 for features, by the designer, 2026-12-31. A new
+  one starts once one has landed; with 10 open, all work goes into reviewing and merging them.
 - `README.md` is written by the designer only: never edit, stage or land a change to it.
 - This repository is public. A bug a port finds in the C nyangine is never written into it.
 - The interpreter and the lowering are written by separate agents, each briefed with the requirement ids, their text and

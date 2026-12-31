@@ -26,6 +26,10 @@ The designer's orders in force, in their own words, and the order of work they g
   compiler tooling ofc)", and two special worktrees beside the five, "on the shorthand case and if syntax and then on
   scope parameters (ie scope name(config: asdf =... );", all of 2026-12-30. So step 4 runs now,
   ahead of the refactor; the scope parameters, R-229, are built but for what waits for P5.
+- "Work on 5 more features at the same time" and "So 10 work trees at once", of 2026-12-31. So up to ten branches are
+  open at once, five for bugs and tooling and five for features, and these five features run ahead of the refactor.
+- "Give nya lang the same implicit test check for regressions", of 2026-12-31, asked after the gate's "passed once":
+  `nya test` is to know by itself which tests have passed before, and to name one that no longer does.
 - `README.md` is the designer's own.
 
 What stands on `master`:
