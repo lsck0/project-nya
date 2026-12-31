@@ -1998,6 +1998,116 @@ fn r122_a_program_with_padded_names_means_what_the_joined_one_does() {
     });
 }
 
+/// The declarations that the types of `literal_draw` name.
+const LITERAL_TYPES: &str = "scope main;
+
+const Size := struct {
+    width: u32 = 2;
+    height: u32;
+};
+
+const MaybeSize := ?Size;
+
+const Sizes := Size[2];
+
+const Shape := union {
+    @implicit size: Size;
+    @implicit counts: u32[2];
+    @implicit name: String;
+    empty;
+};
+
+const Held := union(T: type) {
+    @implicit held: T;
+    empty;
+};
+";
+
+/// A type as it is written, and a value for it without a type of its own.
+struct TypedValue {
+    type_text: String,
+    value: String,
+}
+
+impl TypedValue {
+    fn named(name: &str, value: &str) -> Self {
+        Self { type_text: name.to_owned(), value: value.to_owned() }
+    }
+
+    /// The type where a suffix may follow it.
+    fn type_operand(&self) -> String {
+        let is_prefixed = self.type_text.starts_with('?');
+        if is_prefixed { format!("({})", self.type_text) } else { self.type_text.clone() }
+    }
+}
+
+/// A type up to `depth` levels deep with a value, one in eight of another type.
+fn typed_value_draw(random: &mut Random, depth: u32) -> TypedValue {
+    let mut drawn = match random.below(if depth == 0 { 7 } else { 13 }) {
+        0 => TypedValue::named("u32", "7"),
+        1 => TypedValue::named("String", "\"text\""),
+        2 => TypedValue::named("Size", ".{ height = 3 }"),
+        3 => TypedValue::named("MaybeSize", ".{ width = 1, height = 3 }"),
+        4 => TypedValue::named("Sizes", ".{ .{ height = 3 }, .{ height = 4 } }"),
+        5 => TypedValue::named("Shape", ".{ height = 3 }"),
+        6 => TypedValue::named("Shape", ".{ 1, 2 }"),
+        form => {
+            let inner = typed_value_draw(random, depth - 1);
+            let TypedValue { type_text, value } = &inner;
+            match form {
+                7 => TypedValue::named(&format!("Option({type_text})"), value),
+                8 => TypedValue::named(&format!("?{type_text}"), value),
+                9 => TypedValue::named(&format!("Result({type_text}, String)"), value),
+                10 => TypedValue::named(&format!("Held({type_text})"), value),
+                11 => TypedValue::named(&format!("({type_text}, u8)[1]"), &format!(".{{ ({value}, 1) }}")),
+                _ => TypedValue::named(&format!("{}[2]", inner.type_operand()), &format!(".{{ {value}, {value} }}")),
+            }
+        }
+    };
+    if random.below(8) == 0 {
+        let others = [".{}", ".{ 1, 2, 3 }", ".{ width = 1 }", ".{ depth = 1 }", ".{ \"text\", \"text\" }"];
+        drawn.value = others[random.below(others.len() as u64) as usize].to_owned();
+    }
+    drawn
+}
+
+/// One drawn literal in this many at least must check, or the property compares errors alone; over half measured.
+const LITERALS_CHECKED_SHARE: u64 = 4;
+
+/// `T.{ ... }` is the literal that `.{ ... }` is where `T` is expected, R-102: `nya format` writes the type of a `let`
+/// or a `const` before its literal, and the program keeps its meaning, its errors among it.
+#[test]
+fn r102_a_literal_means_the_same_with_its_type_before_it() {
+    let test = SeededTest::new("properties", "r102_a_literal_means_the_same_with_its_type_before_it", 1_000);
+    let (mut drawn, mut checked) = (0, 0);
+    seeded_run(&test, |seed| {
+        let mut random = Random::from_seed(seed);
+        let literal = std::iter::repeat_with(|| typed_value_draw(&mut random, 3))
+            .find(|literal| literal.value.starts_with('.') && !literal.type_text.starts_with('?'))
+            .expect("draws go on without end");
+        let TypedValue { type_text, value } = &literal;
+        let declared = format!(
+            "{LITERAL_TYPES}\nconst made := fn() -> {type_text} {{\n    const Local := {type_text};\n    \
+             let local: Local = {value};\n    let value: {type_text} = {value};\n    return value;\n}};\n\n\
+             const KEPT: {type_text} = {value};\n\nconst kept := fn() -> {type_text} {{\n    return KEPT;\n}};\n"
+        );
+        let formatted = format(declared.as_bytes(), FileId(0), "main").map_err(|refusal| refusal.to_string())?;
+        let shown = String::from_utf8_lossy(&formatted);
+        let placed = ["let local := Local.{".to_owned(), format!("let value := {type_text}.{{")];
+        if let Some(lacking) = placed.iter().find(|placed| !shown.contains(placed.as_str())) {
+            return Err(format!("{shown}\nlacks {lacking}"));
+        }
+        let [expected, found] = [declared.as_bytes(), &formatted].map(meaning_read);
+        drawn += 1;
+        checked += u64::from(!expected.iter().any(|part| part.starts_with("Error")));
+        if expected == found {
+            return Ok(());
+        }
+        Err(format!("{shown}\nmeans {found:#?}\nand with the type declared {expected:#?}"))
+    });
+    assert!(drawn < LITERALS_CHECKED_SHARE || checked * LITERALS_CHECKED_SHARE >= drawn, "{checked} of {drawn} check");
+}
+
 /// `nya <command>` over `source`: its exit code and the file afterwards.
 fn command_over(platform: &Platform, command: &str, source: &[u8]) -> (u8, Vec<u8>) {
     platform.files.write(Path::new(SOURCE_PATH), source).expect("the simulated file system writes");

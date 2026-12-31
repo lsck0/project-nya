@@ -118,8 +118,17 @@ impl BodyChecker<'_> {
     /// `.{ x = 1, y = 2 }` where a struct is wanted and `T.{ ... }` anywhere, through the struct hook of
     /// `language/core`, R-280.
     fn struct_literal(&mut self, node: NodeIndex, expected: Option<Type>) -> u32 {
-        let stated = self.view.slot(node, 0).map(|type_node| self.type_read(type_node));
-        let Some(written) = stated.or(expected) else { return self.literal_untyped(node) };
+        let Some(type_node) = self.view.slot(node, 0) else { return self.literal_built(node, expected) };
+        // What `: T = .{ ... }` builds, an `@implicit` variant of `T` around it too, R-120.
+        let stated = self.type_read(type_node);
+        let plan = self.literal_wrap_plan(node, stated);
+        let checked = self.literal_built(node, Some(plan.built_type));
+        self.wrap_plan_apply(checked, &plan);
+        checked
+    }
+
+    fn literal_built(&mut self, node: NodeIndex, expected: Option<Type>) -> u32 {
+        let Some(written) = expected else { return self.literal_untyped(node) };
         if queries::language_item(self.db, "literal_struct").is_none() {
             if !super::prelude_broken(self.db) {
                 let message = "a literal `.{ ... }` calls the literal hook of its type, and `language/core.nl` marks \

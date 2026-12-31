@@ -158,13 +158,19 @@ impl<'checker> BodyChecker<'checker> {
     /// The plan for a node that takes its type from its place, R-120.
     pub(super) fn untyped_wrap_plan(&mut self, node: NodeIndex, wanted: Type) -> WrapPlan {
         let Some(value) = self.untyped_value_kind(node) else { return WrapPlan::without_wrap(wanted) };
-        // `.{}` for a `?T` is `.some` of `T`'s default, R-117, which the literal's own check builds.
-        let is_empty_literal =
-            matches!(value, UntypedValue::StructLiteral(literal) if self.literal_items(literal).is_empty());
-        if is_empty_literal && self.is_option(wanted) {
-            return WrapPlan::without_wrap(wanted);
+        if let UntypedValue::StructLiteral(literal) = value {
+            return self.literal_wrap_plan(literal, wanted);
         }
         self.wrap_plan(value, self.view.span(node), wanted)
+    }
+
+    /// The plan for a `.{ ... }` or a `T.{ ... }` built where `wanted` stands or is stated.
+    pub(super) fn literal_wrap_plan(&mut self, literal: NodeIndex, wanted: Type) -> WrapPlan {
+        // `.{}` for a `?T` is `.some` of `T`'s default, R-117, which the literal's own check builds.
+        if self.is_option(wanted) && self.literal_items(literal).is_empty() {
+            return WrapPlan::without_wrap(wanted);
+        }
+        self.wrap_plan(UntypedValue::StructLiteral(literal), self.view.span(literal), wanted)
     }
 
     /// The plan for the number that a tree of a folded chain folds to.

@@ -11958,3 +11958,10 @@ Requirement ids point to where the rule lives now.
   `constants_without_a_type_that_need_each_others_are_one_cycle` shows a constant whose value decides whether a pattern
   matches it by `const B := A + 1;`, since `Point.{ x = A }` no longer is one. Rejected: a formatter that leaves
   constants alone, which R-102 excludes.
+- 2026-12-31, `T.{ ... }` takes the `@implicit` variant of `T` that `let v: T = .{ ... }` takes, decided by the agent,
+  under R-102, "the same literal with `T` as its expected type", and R-120: `Option(Size).{ width = 3 }` was refused
+  where the declared type was taken, so `nya format` broke such a program, an alias of `?Size` among them.
+  `r102_a_literal_means_the_same_with_its_type_before_it` draws types and compares what both spellings mean. The items
+  of a literal are read only where an `Option` stands, so `scaling.check` falls to 460,590 for `functions`, 1,036,250
+  for `instances`, 437,230 for `signature_constants` and 272,000 for `shaders`. Rejected: a formatter that keeps such a
+  type where it stands, since it does not see through an alias.

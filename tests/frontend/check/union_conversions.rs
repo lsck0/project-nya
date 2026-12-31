@@ -222,6 +222,29 @@ fn a_struct_literal_takes_the_implicit_variant_whose_fields_it_names() {
 }
 
 #[test]
+fn a_type_before_a_literal_takes_what_it_takes_as_the_declared_type() {
+    let named = "const S := struct { a: u8; };\nconst Maybe := ?S;\n\
+                 const A := union { @implicit s: S; @implicit list: u32[2]; none; };\n\
+                 const G := union(T: type) { @implicit held: T; none; };\n";
+    for literal in [
+        "Option(S).{ a = 3 }",
+        "Maybe.{ a = 3 }",
+        "Local.{ a = 3 }",
+        "Result(S, String).{ a = 3 }",
+        "Result(u32[2], String).{ 1, 2 }",
+        "Option(Slice(*u32)).{ start = &one, count = 1 }",
+        "Option(u32[2]).{ 1, 2 }",
+        "Option(Option(S)).{ a = 3 }",
+        "A.{ a = 3 }",
+        "A.{ 1, 2 }",
+        "G(S).{ a = 3 }",
+    ] {
+        checks(&format!("{named}const f := fn() {{ const Local := ?S; let one: u32 = 1; let x := {literal}; }};"));
+    }
+    refuses(&format!("{named}const f := fn() {{ let x := Maybe.{{ b = 3 }}; }};"), "N0020", "`S` has no field `b`");
+}
+
+#[test]
 fn an_error_a_const_names_widens_by_its_variants_and_a_value_of_it_does_not() {
     let named = "const A := union { x; y: u8; };
                  const B := union { y: u8; x; z; };

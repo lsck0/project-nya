@@ -652,15 +652,15 @@ references = 2000
 renames = 2000
 
 [scaling.check]
-functions = 475590
+functions = 460590
 files = 150290
-instances = 1038250
+instances = 1036250
 held_types = 37330
 captures = 148230
-signature_constants = 439230
+signature_constants = 437230
 nested_counts = 262240
 held_generics = 31050
-shaders = 284000
+shaders = 272000
 errors = 69005
 requests = 13000
 references = 11000
@@ -784,6 +784,7 @@ cpu_hours = 2
 
 [gate.P1a.tests]
 "tests/frontend/check.rs::r102_a_constant_has_the_type_before_its_literal_without_its_value" = "856b3c73a7b95d106f05756410d067a2"
+"tests/properties.rs::r102_a_literal_means_the_same_with_its_type_before_it" = "8e65e65c6f54735771ac79ebf1445926"
 "tests/lsp/rename.rs::r122_every_byte_of_a_padded_name_is_the_name" = "4346b3a7a84c385886b7d03ec7c85e10"
 "tests/lsp/completion.rs::r122_a_name_whose_padding_is_being_written_takes_no_line_and_no_word_behind_it" = "8ef9a043329fd2a5cfcc4704a9db7cd9"
 "tests/properties.rs::r122_a_program_with_padded_names_means_what_the_joined_one_does" = "c138a84447a13dffe1295f6e79e56073"
