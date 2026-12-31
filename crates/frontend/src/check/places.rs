@@ -524,7 +524,9 @@ impl BodyChecker<'_> {
             None => self.fold_check(assigned.right, (!never).then_some(Type::ERROR)),
         };
         Some(match place {
-            Some(place) if writable => Statement::Assign { place, value },
+            Some(place) if writable => {
+                Statement::Assign { place, value: self.niche_write_refuse(value, place, assigned) }
+            }
             None if never => {
                 self.unreached.push(value);
                 Statement::Expression(written)

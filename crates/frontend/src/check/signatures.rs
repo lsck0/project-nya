@@ -716,15 +716,7 @@ impl SignatureReader<'_> {
             }),
         });
         let kind = checked.unwrap_or_else(|error| self.literal_error_report(error, span));
-        if let SignatureKind::Integer { value, declared: Some(declared) } = &kind
-            && let Some(niche) = declared.niche(self.db)
-            && lang::integer_literal(niche.scalar, *value) == Ok(niche.bits)
-        {
-            let message = format!("{value} is the `@niche` of `{}` and no value of it", type_name(self.db, *declared));
-            self.error(Code::LiteralInvalid, message, span, "the niche");
-            return SignatureKind::Error;
-        }
-        kind
+        self.niche_constant_refuse(kind, span)
     }
 
     /// A character constant, R-100: untyped without a declared type, else a `char` or an integer.
@@ -736,7 +728,9 @@ impl SignatureReader<'_> {
         match character_value(self.db, character, declared) {
             // The constant's body gives its value.
             Ok(CharacterValue::Character) => SignatureKind::Constant(declared),
-            Ok(CharacterValue::Integer(value)) => SignatureKind::Integer { value, declared: Some(declared) },
+            Ok(CharacterValue::Integer(value)) => {
+                self.niche_constant_refuse(SignatureKind::Integer { value, declared: Some(declared) }, span)
+            }
             Err(_) if self.constant_may_wrap(declared) => SignatureKind::Constant(declared),
             Err(error) => self.literal_error_report(error, span),
         }
@@ -2115,6 +2109,10 @@ impl SignatureReader<'_> {
                 "c_layout" => read.c_layout = self.bare_mark_read(&mark),
                 "c_union" => read.c_union = self.bare_mark_read(&mark),
                 "opaque" => read.opaque = self.bare_mark_read(&mark),
+                "niche" if read.niche.is_some() => {
+                    let message = "a type has one `@niche`, and this is a second".to_owned();
+                    self.error(Code::MarkInvalid, message, span, "marked twice");
+                }
                 "niche" => match mark.arguments[..] {
                     [value] => read.niche = Some(NicheMark { span, value }),
                     _ => {

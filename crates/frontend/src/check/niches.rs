@@ -3,14 +3,17 @@
 //!
 //! 1. `niche_read` reads the mark of a declaration into its signature.
 //! 2. `Type::niche` gives a type's niche, from which `type_layout` lays out its `?T`.
-//! 3. `niche_refuse` makes each value of such a type trap with kind `tag` where it is built as its niche.
+//! 3. `integer_place` and `niche_literal_refuse` refuse the niche where it is written as a literal.
+//! 4. `niche_refuse` makes each other value of such a type trap with kind `tag` where it is built as its niche, a write
+//!    to the field that holds the niche, `niche_write_refuse`, among them.
 
 use super::signatures::SignatureReader;
 use super::uses::row_count;
-use super::{BodyChecker, Db, Expression, Pattern, SignatureKind, Type};
+use super::{BodyChecker, Db, Expression, Pattern, Place, SignatureKind, Type, type_name};
 use crate::database as queries;
 use crate::diagnostic::{Code, Span};
 use crate::lang::{self, Scalar, TrapKind};
+use crate::precedence::FoldNode;
 use crate::syntax::NodeIndex;
 
 /// `@niche(value)` as written.
@@ -52,6 +55,12 @@ impl Type {
     }
 }
 
+/// Why the bits of a literal are no value of `written`, `None` where they are one.
+pub(super) fn niche_literal_problem(db: Db<'_>, written: Type, bits: u128) -> Option<String> {
+    let niche = written.niche(db).filter(|niche| niche.bits == bits)?;
+    Some(format!("{} is the `@niche` of `{}` and no value of it", niche.scalar.integer(bits), type_name(db, written)))
+}
+
 /// The integer type that holds the niche of a declaration, `None` for one that has no place for it.
 fn niche_scalar(kind: &SignatureKind) -> Option<Scalar> {
     let holder = if let SignatureKind::Struct(fields) = kind {
@@ -64,6 +73,16 @@ fn niche_scalar(kind: &SignatureKind) -> Option<Scalar> {
 }
 
 impl SignatureReader<'_> {
+    /// The constant `kind`, whose value stands at `span`, or the error of one that is the niche of its type.
+    pub(super) fn niche_constant_refuse(&mut self, kind: SignatureKind, span: Span) -> SignatureKind {
+        let SignatureKind::Integer { value, declared: Some(declared) } = &kind else { return kind };
+        let Some(scalar) = declared.as_number(self.db).filter(|scalar| scalar.is_integer()) else { return kind };
+        let Ok(bits) = lang::integer_literal(scalar, *value) else { return kind };
+        let Some(message) = niche_literal_problem(self.db, *declared, bits) else { return kind };
+        self.error(Code::LiteralInvalid, message, span, "the niche");
+        SignatureKind::Error
+    }
+
     /// The bits of the niche that a declaration's `@niche` states, `None` once a diagnostic refused it.
     pub(super) fn niche_read(&mut self, mark: Option<NicheMark>, kind: &SignatureKind) -> Option<NicheBits> {
         let mark = mark.filter(|_| *kind != SignatureKind::Error)?;
@@ -86,6 +105,42 @@ impl SignatureReader<'_> {
 }
 
 impl BodyChecker<'_> {
+    /// The bits of the literal at `span` as a value of the integer type `target`, or the error of its niche.
+    pub(super) fn integer_place(&mut self, bits: u128, target: Type, span: Span) -> u32 {
+        match niche_literal_problem(self.db, target, bits) {
+            Some(message) => self.niche_error(message, span),
+            None => self.literal_push(bits, target),
+        }
+    }
+
+    /// `number`, the literal at `span` that the field of `written` which holds its niche is given, or its error.
+    pub(super) fn niche_literal_refuse(&mut self, number: u32, written: Type, span: Span) -> u32 {
+        let Expression::Integer(index) = self.body.expressions[number as usize] else { return number };
+        match niche_literal_problem(self.db, written, self.body.integers[index as usize]) {
+            Some(message) => self.niche_error(message, span),
+            None => number,
+        }
+    }
+
+    fn niche_error(&mut self, message: String, span: Span) -> u32 {
+        self.error(Code::LiteralInvalid, message, span, "the niche");
+        self.error_expression()
+    }
+
+    /// `value`, which `assigned` writes to `place`: where the place is the field that holds the niche of its struct, the
+    /// write builds a value of the struct.
+    pub(super) fn niche_write_refuse(&mut self, value: u32, place: u32, assigned: FoldNode) -> u32 {
+        let Place::Field { place: holder, index: 0 } = self.body.places[place as usize] else { return value };
+        let written = self.body.place_types[holder as usize];
+        if written.niche(self.db).is_none() {
+            return value;
+        }
+        let is_literal = self.is_literal(assigned.right);
+        let value =
+            if is_literal { self.niche_literal_refuse(value, written, self.fold_span(assigned.right)) } else { value };
+        self.niche_refuse(value, written, self.view.start(assigned.operator))
+    }
+
     /// `number`, which becomes a value of `written`, or what holds its niche: where it is the niche the program traps at
     /// `site`. `switch number { case <niche>: { trap }; case bound: { bound }; }`.
     pub(super) fn niche_refuse(&mut self, number: u32, written: Type, site: u32) -> u32 {
@@ -95,7 +150,11 @@ impl BodyChecker<'_> {
         {
             return number;
         }
-        let Some(noreturn) = self.noreturn().filter(|_| !self.type_of(number).is_error()) else { return number };
+        let Some(noreturn) = self.noreturn() else { return number };
+        let given = self.type_of(number);
+        if given.is_error() || given == noreturn {
+            return number;
+        }
         let scalar = Type::scalar(niche.scalar);
         self.body.converted[number as usize] = scalar;
         self.rows_unwritten(|checker| {

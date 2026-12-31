@@ -12350,9 +12350,33 @@ Requirement ids point to where the rule lives now.
   `RangeInclusiveWalk` do: a `for` over a `String` walks with it. Rejected: a walk in `std/`, which the prelude does not
   import.
 - 2026-12-31, the interpreter and the lowering read the bits of a declared `@niche` from `FunctionInput`, decided by the
-  agent, under R-330. A value that would be the niche is refused at compile time where it is a literal, and traps with
-  `tag` where it is made at run time, at the conversion or the literal of the struct. A niche that comes in from C is
-  not checked yet, R-329. Rejected: a check where a `?T` is made, by which time the value has been used as one of `T`.
+  agent, under R-330. A value that would be the niche is refused at compile time where it is a literal, wherever the
+  literal takes the type, and traps with `tag` where it is made at run time, at the conversion, the literal of the
+  struct or the write to its field. A niche that comes in from C is not checked yet, R-329. Rejected: a check where a
+  `?T` is made, by which time the value has been used as one of `T`.
+- 2026-12-31, a write to the field that holds a niche, decided by the agent, under R-330: through a value of the type or
+  a pointer to one, plain or compound, it is a construction and traps with `tag`, or is refused where it is a literal,
+  since the checker sees the type there and only a write to the first field of a type with a niche gets the check. A
+  write through a pointer to the field alone does not know the type, so it is not checked and leaves a value outside the
+  type's patterns, R-329 and R-325. A type that must not have that hole is `@opaque`. Rejected: a pointer type that
+  remembers the niche, a second kind of `*mut u32` that no function takes, and no `&mut` to such a field, which takes
+  the pointer from code that never writes the niche.
+- 2026-12-31, `char` is `@opaque`, decided by the agent, under R-100, R-108 and R-133. R-100 says that a run time
+  integer becomes a `char` only through `char.from`, while the visible field of R-108 let `char.{ scalar = 0xD800 }`
+  build a surrogate. Rejected: a check of the surrogates at each literal of the struct, a second mechanism beside the
+  niche for one type.
+- 2026-12-31, an option over a niche is its payload alone in the IR, decided by the agent, under R-330: the lowering
+  gave it a tag and a payload at one offset, which are two members in a shader, so `none` was stored in the one and read
+  from the other. The bits that tell `none` are now written and read through the payload. Rejected: two members with one
+  `Offset` in SPIR-V, which are two places in memory that is not laid out by the shader's interface.
+- 2026-12-31, a pattern over a `String` that is a range, a call or a variant is one error, and a second `@niche` on one
+  type is an error, decided by the agent, under the principles of R-142 and R-330. Rejected: the last `@niche` taken
+  without a word.
+- 2026-12-31, `r004_a_wrong_mark_of_the_exposition_is_refused` plants its wrong marks above a function with an
+  `f16x4` in place of a character constant, decided by the agent, under R-004: characters check now, and the
+  test needs a form that still waits for P3. What it asserts stays, and its hash changes with it. Fifteen marks of the
+  exposition file go, and the two for a pattern over a `char` name P6, which the checker names. Rejected: a form of a
+  phase after P3, since the test compares two different phases.
 - 2026-12-31, the tests of a form that waits for a later phase ask for one that still does, decided by the agent, under
   R-100, R-107, R-110 and R-111, which bring characters, `==` over strings and a `switch` over one. Thirteen tests that
   no row of `tests/requirements.toml` lists used one of these as their example. Eleven now take an `f16`, `==` over two

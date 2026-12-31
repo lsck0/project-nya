@@ -401,7 +401,7 @@ impl BodyChecker<'_> {
             return self.error_expression();
         };
         match literal_value(number, literal, scalar) {
-            Ok(LiteralValue::Integer(value)) => self.integer_push(value, target),
+            Ok(LiteralValue::Integer(value)) => self.integer_push(value, target, span),
             Ok(LiteralValue::Float(bits)) => self.literal_push(u128::from(bits), target),
             Err(error) => {
                 self.body.diagnostics.extend(error.diagnostic(span));

@@ -2820,13 +2820,14 @@ let line := text.join(memory, parts);
       '.') |> iter.collect(memory)` copies the views, not the bytes. A `String` slices by byte range, `line[2 .. 5]`,
       trapping with kind `bounds` off a character boundary, and has no integer index: `line[2]` is an error whose fix
       writes `line.bytes()[2]`.
-- [ ] **R-108** `char` is a Unicode scalar value, `language/core`'s struct of one `u32` field, `@niche(0x110000)`,
-      R-330, so `?char` is four bytes. It is `Equatable`, `Hashable` and `Ordered` by its value and has no arithmetic:
-      `char.value()` gives the `u32`, `char.from(value: u32) -> ?char` checks a value, and `'a' ..= 'z'` builds a
-      `RangeInclusive(char)` through the `(_ ..= _)` `char` attaches; `language/core` declares `RangeInclusive`'s `walk`
-      over `Integer` and over `char`, the second stepping by scalar value and skipping U+D800 to U+DFFF. `char` attaches
-      no `(_ .. _)`, so a run of characters is written with `..=`. A character literal takes `char` from the compiler,
-      which writes its scalar value into the field, R-100, R-401.
+- [ ] **R-108** `char` is a Unicode scalar value, `language/core`'s `@opaque` struct of one `u32` field,
+      `@niche(0x110000)`, R-330, so `?char` is four bytes and no program writes the field: only a character literal,
+      `char.from` and the walks of `language/core` make a `char`. It is `Equatable`, `Hashable` and `Ordered` by its
+      value and has no arithmetic: `char.value()` gives the `u32`, `char.from(value: u32) -> ?char` checks a value, and
+      `'a' ..= 'z'` builds a `RangeInclusive(char)` through the `(_ ..= _)` `char` attaches; `language/core` declares
+      `RangeInclusive`'s `walk` over `Integer` and over `char`, the second stepping by scalar value and skipping U+D800
+      to U+DFFF. `char` attaches no `(_ .. _)`, so a run of characters is written with `..=`. A character literal takes
+      `char` from the compiler, which writes its scalar value into the field, R-100, R-401.
 - [x] **R-109** `for character in line` walks a `String` as `char`s. Its bytes are `line.bytes()`, a `Slice(*u8)` like
       any other slice.
 - [x] **R-111** A `switch` over a `String` takes string literal cases and is compiled to a lookup built at compile time.
@@ -3803,8 +3804,12 @@ const Permissions := flags(Permission);
       R-213, then its `error.Trace` at that struct's alignment, the whole padded to its largest alignment; a variant's
       bytes past its own payload are padding; and the only niches are the null address of `?*T` and `?c_fn(...)`, R-254,
       and one value a type declares, `@niche(value)` on a distinct integer type or a struct whose first field is an
-      integer, the niche being that field's value, which `?T` then uses as `.none` at no extra byte; that value is not a
-      value of `T`, so constructing it traps with kind `tag`. Reordering for size is the mark `@layout(.packed)`, never
+      integer, the niche being that field's value, which `?T` then uses as `.none` at no extra byte. That value is not a
+      value of `T`, so constructing it traps with kind `tag`, and where a literal writes it, it is a compile error. A
+      write to the field through a value of `T` or through a pointer to one, `key.index = 0`, plain or compound,
+      constructs a value of `T` too. A write through a pointer to the field alone, `&mut key.index`, a `*mut u32`, does
+      not know `T` and is not checked: the niche written there is a value outside the patterns of `T`, R-329, and
+      reading it as a `T` is illegal behaviour, R-325. Reordering for size is the mark `@layout(.packed)`, never
       implicit, which sorts the fields stably by alignment, largest first, declaration order among equals, the `b1`
       fields packed into one word placed as a field of that word's alignment, so `meta.type_info`, R-225, gives the same
       offsets on every executor and target. Padding has no value: nothing reads it but a byte copy, and a copy of a

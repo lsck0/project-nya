@@ -447,7 +447,7 @@ impl<'checker> BodyChecker<'checker> {
         }
         match target.as_number(self.db).filter(|scalar| scalar.is_integer()) {
             Some(scalar) => match lang::integer_literal(scalar, value) {
-                Ok(bits) => self.literal_push(bits, target),
+                Ok(bits) => self.integer_place(bits, target, at),
                 Err(_) => self.number_into(&value.to_string(), at, expected),
             },
             None => self.number_into(&value.to_string(), at, expected),
@@ -465,10 +465,10 @@ impl<'checker> BodyChecker<'checker> {
         }
     }
 
-    /// An integer in the range of the integer type `target`.
-    pub(super) fn integer_push(&mut self, value: Integer, target: Type) -> u32 {
+    /// An integer in the range of the integer type `target`, which the literal at `span` writes.
+    pub(super) fn integer_push(&mut self, value: Integer, target: Type, span: Span) -> u32 {
         match target.as_number(self.db).map(|scalar| lang::integer_literal(scalar, value)) {
-            Some(Ok(bits)) => self.literal_push(bits, target),
+            Some(Ok(bits)) => self.integer_place(bits, target, span),
             _ => panic!("`{value}` left the range of the type it was read in"),
         }
     }

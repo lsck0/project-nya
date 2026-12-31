@@ -36,7 +36,7 @@ impl BodyChecker<'_> {
         }
         match character_value(self.db, character, target) {
             Ok(CharacterValue::Character) => self.character_push(character, target),
-            Ok(CharacterValue::Integer(value)) => self.integer_push(value, target),
+            Ok(CharacterValue::Integer(value)) => self.integer_push(value, target, span),
             Err(error) => {
                 self.body.diagnostics.extend(error.diagnostic(span));
                 self.error_expression()
@@ -44,14 +44,14 @@ impl BodyChecker<'_> {
         }
     }
 
-    /// `char`, which `std/core` declares.
+    /// `char`, which `language/core.nl` declares.
     pub(super) fn character_type(&self) -> Option<Type> {
         queries::language_item(self.db, "char").map(|character| Type::named(self.db, character))
     }
 
     fn character_type_missing(&mut self, span: Span) -> u32 {
         if !prelude_broken(self.db) {
-            let message = "a character literal is a `char`, and `std/core.nl` marks no `@lang(.char)`".to_owned();
+            let message = "a character literal is a `char`, and `language/core.nl` marks no `@lang(.char)`".to_owned();
             self.error(Code::LanguageItemInvalid, message, span, "a character literal");
         }
         self.error_expression()

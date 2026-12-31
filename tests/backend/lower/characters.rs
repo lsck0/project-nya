@@ -1,6 +1,7 @@
 //! Characters and strings, R-100 and R-106 to R-111, alike in a built program and in what the compiler evaluates.
 
 use super::scalars::truths_run;
+use super::{assert_traps, source_run};
 
 const CHARACTERS: &str = r#"const NOT_ONE: u32 = 0xFFFFFFFF;
 
@@ -219,4 +220,38 @@ fn an_option_over_a_niche_tells_none_from_every_value() {
     ]
     .map(str::to_owned);
     assert_eq!(truths_run("option_niches", NICHES, &truths), Vec::<String>::new());
+}
+
+const NICHE_WRITES: &str = "@niche(0) const Slot := distinct u32;\n\
+    @niche(0) const Key := struct { index: u32; generation: u32; };\nconst Holder := struct { key: Key; };\n\
+    @c_import const strlen: fn(bytes: *u8) -> u64;\n\
+    const low := fn(value: u64) -> u32 { return switch value { case 0: 0; case _: 1; }; };\n\
+    const key_make := fn() -> Key { return .{ index = 1, generation = 2 }; };\n";
+
+/// R-330: a write to the field that holds the niche builds a value of the type, so it traps with `tag` as a literal of
+/// the struct does; any other write to it holds.
+#[test]
+fn a_write_of_the_niche_to_its_field_traps_with_tag() {
+    for (name, body, site) in [
+        ("plain", "let mut key := key_make(); key.index = low(strlen(\"\"));", "= low(strlen"),
+        ("compound", "let mut key := key_make(); key.index -= low(strlen(\"a\"));", "-= low"),
+        ("pointer", "let mut key := key_make(); let held := &mut key; held.index = low(strlen(\"\"));", "= low(strlen"),
+        (
+            "nested",
+            "let mut holder := Holder.{ key = key_make() }; holder.key.index = low(strlen(\"\"));",
+            "= low(strlen",
+        ),
+        ("distinct", "let mut slot := Slot.(low(strlen(\"a\"))); slot -= Slot.(low(strlen(\"a\")));", "-= Slot"),
+    ] {
+        let source = format!("scope main;\n\n{NICHE_WRITES}const main := fn() {{\n    {body}\n}};\n");
+        let run = source_run(&format!("niche_write_{name}"), source.as_bytes());
+        assert_traps(&run, source.as_bytes(), "tag", site, site);
+    }
+    let truths = ["written(7) == 7", "WRITTEN == 9"].map(str::to_owned);
+    let functions = format!(
+        "{NICHE_WRITES}const written := fn(index: u32) -> u32 {{\n    let mut key := key_make();\n    key.index = index;\n    \
+         let held: ?Key = key;\n    return switch held {{ case .some(found): found.index; case .none: 0; }};\n}};\n\
+         const WRITTEN: u32 = written(9);\n"
+    );
+    assert_eq!(truths_run("niche_writes", &functions, &truths), Vec::<String>::new());
 }

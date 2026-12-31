@@ -404,6 +404,7 @@ impl BodyChecker<'_> {
         let mut pairs: Vec<u32> = Vec::with_capacity(2 * fields.len());
         let mut given = vec![false; fields.len()];
         let mut names_valid = true;
+        let has_niche = written.niche(self.db).is_some();
         for item in items {
             let Some(key) = self.item_key(&item) else { continue };
             let (name, span) = (self.view.token_text(key), self.view.token_span(key));
@@ -424,7 +425,11 @@ impl BodyChecker<'_> {
                 self.seen_at(key).uses(span, Target::Field { owner, index: index as u32 });
             }
             let field_type = index.map_or(Type::ERROR, |index| fields[index].field_type);
-            let checked = self.fold_check(item.value, Some(field_type));
+            let mut checked = self.fold_check(item.value, Some(field_type));
+            // What holds the niche of a type is its first field.
+            if has_niche && index == Some(0) && self.is_literal(item.value) {
+                checked = self.niche_literal_refuse(checked, written, self.fold_span(item.value));
+            }
             pairs.extend([index.unwrap_or_default() as u32, checked]);
         }
         if !names_valid {
@@ -445,10 +450,12 @@ impl BodyChecker<'_> {
             return self.error_expression();
         }
         for (index, field) in left_out() {
-            let value = self.field_default(node, written, field);
+            let mut value = self.field_default(node, written, field);
+            if index == 0 {
+                value = self.niche_literal_refuse(value, written, self.view.span(node));
+            }
             pairs.extend([index as u32, value]);
         }
-        // What holds the niche of a type is its first field.
         for pair in pairs.as_chunks_mut().0 {
             let [field, value] = pair;
             if *field == 0 {
