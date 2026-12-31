@@ -876,8 +876,9 @@ that is as young as its own last answer. And one that leaves the circle may read
 answer looks as old as that, and what read the fallback keeps it. So a fallback, and an answer that followed from what
 `EntryTable` knew, is `Unkept::InRevision`: it equals no answer, and a query that has one before or after an edit has
 changed. What read such an answer holds for no longer than it: its own answer is `Unkept::InRevision` too and reports an
-untracked read, so the next revision runs it from its own asker again. Only a program with such an error, or with
-evaluations that nest, pays for it.
+untracked read, so the next revision runs it from its own asker again. A body whose clause is on a circle keeps such an
+answer too, though its check reports the clause: were its readers verified, the circle would be entered at that body.
+Only a program with such an error, or with evaluations that nest, pays for it.
 
 One difference to a new check is left, on circles that an edit makes, against R-081. Salsa verifies what read the
 changed file before it runs it, so the first query of a new circle runs apart from the evaluations it would stand in,

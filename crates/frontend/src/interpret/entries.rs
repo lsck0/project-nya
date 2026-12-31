@@ -504,10 +504,13 @@ pub(crate) fn entry_begin(db: Db<'_>, entry: Instance) -> EntryAnswer {
     }
 }
 
-/// Notes in the body in check that an entry has no answer. The table told so, which no query sees.
+/// Notes in the body in check that an entry has no answer. The table told so, which no query sees. What reads the body
+/// of an entry on a circle runs again too: were it verified, the circle would be met from the body and not from there.
 fn refuse(db: Db<'_>, refusal: EntryRefusal) -> EntryAnswer {
     db.report_untracked_read();
-    BODY_ASKS.set(BodyAsks { refusal: Some(refusal), ..BODY_ASKS.get() });
+    let asks = BODY_ASKS.get();
+    let follows_table = asks.follows_table || refusal == EntryRefusal::Circular;
+    BODY_ASKS.set(BodyAsks { follows_table, refusal: Some(refusal), ..asks });
     EntryAnswer::Refused(refusal)
 }
 
