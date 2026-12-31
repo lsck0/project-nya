@@ -610,8 +610,18 @@ impl LineIndex {
     pub fn new(source: &[u8]) -> Self {
         let length = u32::try_from(source.len()).unwrap_or(u32::MAX);
         let mut line_starts = vec![0];
-        let newlines = source.iter().enumerate().filter(|(_, byte)| **byte == b'\n');
-        line_starts.extend(newlines.map(|(offset, _)| u32::try_from(offset + 1).unwrap_or(u32::MAX)));
+        let mut line_break_push = |offset: usize| line_starts.push(u32::try_from(offset + 1).unwrap_or(u32::MAX));
+        let (blocks, rest) = source.as_chunks::<8>();
+        for (index, block) in blocks.iter().enumerate() {
+            let mut line_breaks = line_breaks_of_block(u64::from_le_bytes(*block));
+            while line_breaks != 0 {
+                line_break_push(index * 8 + line_breaks.trailing_zeros() as usize / 8);
+                line_breaks &= line_breaks - 1;
+            }
+        }
+        let rest_start = source.len() - rest.len();
+        let line_breaks = rest.iter().enumerate().filter(|(_, byte)| **byte == b'\n');
+        line_breaks.for_each(|(offset, _)| line_break_push(rest_start + offset));
         Self { line_starts, length }
     }
 
@@ -633,6 +643,15 @@ impl LineIndex {
         let end = self.line_starts.get(index + 1).map_or(self.length, |next| next - 1);
         (start, end)
     }
+}
+
+/// The high bit of each byte of `block` that is a line break. The low seven bits of a byte plus 0x7f carry into its
+/// high bit unless all of them are zero, and never into the next byte.
+fn line_breaks_of_block(block: u64) -> u64 {
+    const LOW_BITS: u64 = u64::from_ne_bytes([0x7f; 8]);
+    let difference = block ^ u64::from_ne_bytes([b'\n'; 8]);
+    let is_other = ((difference & LOW_BITS) + LOW_BITS) | difference;
+    !is_other & !LOW_BITS
 }
 
 /// One file as the renderer reads it.
