@@ -48,6 +48,9 @@ fn zero_refusal(db: Db<'_>, written: Type) -> Option<Refusal> {
     if declared.is_some_and(|declaration| queries::shape_requirement(db, declaration).is_some()) {
         return Some(Refusal::new(written, "is a shape, which has no values"));
     }
+    if written.niche(db).is_some_and(|niche| niche.bits == 0) {
+        return Some(Refusal::new(written, "declares zero as its `@niche`, which is no value of it"));
+    }
     match *written.key(db) {
         TypeKey::Pointer { .. } | TypeKey::Function { .. } | TypeKey::CFunction(_) => {
             Some(Refusal::new(written, "is never null"))
@@ -79,6 +82,8 @@ fn plain_refusal(db: Db<'_>, written: Type) -> Option<Refusal> {
         TypeKey::Scalar(scalar) | TypeKey::Lanes(Lanes { lane: scalar, .. }) if scalar.is_boolean() => {
             Some(Refusal::new(written, "takes only the patterns of `false` and `true`"))
         }
+        _ if written.is_character(db) => Some(Refusal::new(written, "takes only Unicode scalar values")),
+        _ if written.niche(db).is_some() => Some(Refusal::new(written, "declares a `@niche`, which is no value of it")),
         TypeKey::Pointer { .. } | TypeKey::Function { .. } | TypeKey::CFunction(_) => {
             Some(Refusal::new(written, "holds an address"))
         }

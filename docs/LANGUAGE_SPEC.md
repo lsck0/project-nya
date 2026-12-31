@@ -403,8 +403,8 @@ const main := fn() {
       `assert`, `todo` and `with`, R-267, R-275; `not`, R-101, `tail`, R-390, `unreachable` and `unimplemented`, R-216;
       `void`, `noreturn`, R-060, R-115, `Option`, `Result`, `Branch := union(T: type, R: type) { proceed: T; stop: R;
       }`, `Order := enum u8 { less; equal; greater; }` with its values, `String`, `char`, R-108, `Array`, `Slice`,
-      `Range`, `RangeInclusive`, `RangeFrom` and `RangeFull`, R-278, `SliceWalk` and `RangeInclusiveWalk`, what a `for`
-      walks a slice and an inclusive range with, and `OneOf`, R-120, R-277; C's number types, `c_char` to
+      `Range`, `RangeInclusive`, `RangeFrom` and `RangeFull`, R-278, `SliceWalk`, `RangeInclusiveWalk` and `StringWalk`,
+      what a `for` walks a slice, an inclusive range and a string with, and `OneOf`, R-120, R-277; C's number types, `c_char` to
       `c_longdouble`, R-304; `literal`, R-310; the shapes `Equatable`, `Ordered`, `Hashable`, `Fallible`, `Addable`,
       `Numeric`, `Integer`, `Signed`, `Unsigned`, `Float`, `IntegerLiteral`, `FloatLiteral`, `Vector`, `Enumeration`,
       `Structure`, `Sized(bytes)`, `Sendable`, `Formattable`, `Parseable`, `Defaultable` and `Plain`, R-223, R-237,

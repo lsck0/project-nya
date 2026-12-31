@@ -448,6 +448,13 @@ impl BodyChecker<'_> {
             let value = self.field_default(node, written, field);
             pairs.extend([index as u32, value]);
         }
+        // What holds the niche of a type is its first field.
+        for pair in pairs.as_chunks_mut().0 {
+            let [field, value] = pair;
+            if *field == 0 {
+                *value = self.niche_refuse(*value, written, self.view.start(node));
+            }
+        }
         self.struct_push(pairs, written)
     }
 

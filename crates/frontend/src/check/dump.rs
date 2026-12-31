@@ -24,6 +24,10 @@ fn layout_item(layout: &TypeLayout) -> (Value, String) {
             fields.insert("payload_offset".to_owned(), (*payload_offset).into());
             format!(" tag {tag} payload_offset {payload_offset}")
         }
+        LayoutKind::Niche { tag } => {
+            fields.insert("niche".to_owned(), tag.name().into());
+            format!(" niche {tag}")
+        }
         LayoutKind::Empty
         | LayoutKind::Never
         | LayoutKind::Scalar(_)

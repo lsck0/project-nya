@@ -54,6 +54,15 @@ pub struct AggregateLayout {
 }
 const _: () = assert!(size_of::<AggregateLayout>() == 24);
 
+/// A `?T` over a type that declares a niche, R-330, by its index in `FunctionInput::aggregates`. Its parts are a
+/// union's, all at offset 0: the first, a scalar, holds `bits` where the value is `none`, variant 1, and any other bits
+/// where it is `some`, variant 0, whose payload they begin. Nothing else tells the two apart, so `some` writes no tag.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub struct NicheLayout {
+    pub aggregate: u32,
+    pub bits: u128,
+}
+
 /// The element of an aggregate that is no storage.
 pub const ELEMENT_NONE: u32 = u32::MAX;
 /// That of a C union, R-227, whose parts, its members, share their bytes from its start.
@@ -140,6 +149,8 @@ pub struct FunctionInput {
     pub aggregates: Vec<AggregateLayout>,
     /// Each part's offset and shape, one aggregate's after another.
     pub parts: Vec<(u64, Shape)>,
+    /// The aggregates that are a `?T` over a niche, in their order.
+    pub niches: Vec<NicheLayout>,
     /// The callees' symbols, one after another; empty in the interpreter's input, as `symbol` is, since it calls a
     /// function by its instance.
     pub text: String,
@@ -183,6 +194,12 @@ impl FunctionInput {
 
     pub fn aggregate_parts(&self, layout: &AggregateLayout) -> &[(u64, Shape)] {
         &self.parts[layout.parts[0] as usize..layout.parts[1] as usize]
+    }
+
+    /// The bits that are `none` of an aggregate that is a `?T` over a niche, `None` for any other.
+    pub fn niche(&self, aggregate: u32) -> Option<u128> {
+        let at = self.niches.binary_search_by_key(&aggregate, |niche| niche.aggregate).ok()?;
+        Some(self.niches[at].bits)
     }
 
     /// The shape of a storage's elements, `None` for another aggregate.
@@ -634,6 +651,7 @@ fn function_shape(
         inlined: Vec::new(),
         aggregates: std::mem::take(&mut shapes.aggregates),
         parts: std::mem::take(&mut shapes.parts),
+        niches: std::mem::take(&mut shapes.niches),
         text: String::new(),
         body,
     })
@@ -708,7 +726,7 @@ pub struct ShaderFunction {
     pub input: FunctionInput,
     pub structs: Vec<StructNames>,
 }
-const _: () = assert!(size_of::<ShaderFunction>() == 416);
+const _: () = assert!(size_of::<ShaderFunction>() == 440);
 
 #[derive(Clone, PartialEq, Eq, Debug)]
 pub struct StructNames {
@@ -819,6 +837,7 @@ struct Shapes<'shapes> {
     db: Db<'shapes>,
     aggregates: Vec<AggregateLayout>,
     parts: Vec<(u64, Shape)>,
+    niches: Vec<NicheLayout>,
     /// The shape of each aggregate whose layout is added, of each struct and union of no bytes and of each pointer met,
     /// by its type's index.
     known: BTreeMap<u32, Shape>,
@@ -835,6 +854,7 @@ impl<'shapes> Shapes<'shapes> {
             db,
             aggregates: Vec::new(),
             parts: Vec::new(),
+            niches: Vec::new(),
             known: BTreeMap::new(),
             structs: Vec::new(),
             missing: None,
@@ -896,7 +916,10 @@ impl<'shapes> Shapes<'shapes> {
             !self.known.contains_key(&found.index())
                 && matches!(
                     type_layout(self.db, found).kind,
-                    LayoutKind::Struct { .. } | LayoutKind::Union { .. } | LayoutKind::Overlaid
+                    LayoutKind::Struct { .. }
+                        | LayoutKind::Union { .. }
+                        | LayoutKind::Niche { .. }
+                        | LayoutKind::Overlaid
                 )
         };
         if !is_unknown(written) {
@@ -969,13 +992,8 @@ impl<'shapes> Shapes<'shapes> {
                     .map(|(&offset, field)| (offset, self.shape_with_parts(field.field_type)))
                     .collect()
             }
-            LayoutKind::Union { tag, payload_offset } => {
-                let Members::Variants(variants) = members_of(self.db, written) else { return Shape::Void };
-                let payloads = variants.iter().map(|variant| {
-                    (*payload_offset, variant.payload.map_or(Shape::Void, |payload| self.shape_with_parts(payload)))
-                });
-                [(0, Shape::Scalar(*tag))].into_iter().chain(payloads).collect()
-            }
+            LayoutKind::Union { tag, payload_offset } => self.union_parts(written, *tag, *payload_offset),
+            LayoutKind::Niche { tag } => self.union_parts(written, *tag, 0),
         };
         // After its parts are read, one of which may be an error.
         if layout.size == 0 {
@@ -999,15 +1017,30 @@ impl<'shapes> Shapes<'shapes> {
             | LayoutKind::Function
             | LayoutKind::Struct { .. }
             | LayoutKind::Union { .. }
+            | LayoutKind::Niche { .. }
             | LayoutKind::Lanes(_)
             | LayoutKind::Cyclic
             | LayoutKind::TooLarge => ELEMENT_NONE,
         };
         let index = self.aggregates.len() as u32;
         self.aggregates.push(AggregateLayout { align: layout.align, element, parts: [start, end], size: layout.size });
+        if matches!(layout.kind, LayoutKind::Niche { .. })
+            && let Some(niche) = written.optional_payload(self.db).and_then(|payload| payload.niche(self.db))
+        {
+            self.niches.push(NicheLayout { aggregate: index, bits: niche.bits });
+        }
         self.known.insert(written.index(), Shape::Aggregate(index));
         self.structs.push((written, index));
         Shape::Aggregate(index)
+    }
+
+    /// The parts of a union: its tag, then each variant's payload at `payload_offset`.
+    fn union_parts(&mut self, written: Type, tag: Scalar, payload_offset: u64) -> Vec<(u64, Shape)> {
+        let Members::Variants(variants) = members_of(self.db, written) else { return Vec::new() };
+        let payloads = variants.iter().map(|variant| {
+            (payload_offset, variant.payload.map_or(Shape::Void, |payload| self.shape_with_parts(payload)))
+        });
+        [(0, Shape::Scalar(tag))].into_iter().chain(payloads).collect()
     }
 
     /// Whether converting a tuple's parts only narrows pointers, which emits no code.
@@ -1063,7 +1096,7 @@ pub struct SharedImport {
     pub is_variadic: bool,
     pub signature: FunctionInput,
 }
-const _: () = assert!(size_of::<SharedImport>() == 392);
+const _: () = assert!(size_of::<SharedImport>() == 416);
 
 /// Those of `declarations` that import a C function to which another of them gives another nya type, R-057, the imports
 /// of one function side by side and in the order of `place_find`, where each stands in the program.
@@ -1143,6 +1176,7 @@ fn shared_import_read(db: Db<'_>, declaration: Declaration, symbol: &str) -> Opt
         inlined: Vec::new(),
         aggregates: shapes.aggregates,
         parts: shapes.parts,
+        niches: shapes.niches,
         text: String::new(),
     };
     let is_variadic = matches!(convention_of(function), Convention::CVariadic { .. });

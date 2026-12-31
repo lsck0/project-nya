@@ -707,7 +707,7 @@ pub(super) struct RowCount {
     pub(super) statements: isize,
     arms: isize,
     pub(super) patterns: isize,
-    guards: isize,
+    pub(super) guards: isize,
     targets: isize,
 }
 

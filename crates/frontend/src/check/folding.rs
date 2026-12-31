@@ -8,13 +8,16 @@
 //!
 //! A signature has no operands, so `UntypedFolder::expression_fold` folds its whole expression at once.
 
-use super::integers::{LiteralError, LiteralValue, Operand, UntypedNumber, literal_noun, literal_parse, literal_value};
+use super::characters::character_problem_text;
+use super::integers::{
+    LiteralError, LiteralValue, Operand, UntypedConstant, literal_parse, literal_value, number_kind_refused,
+};
 use super::shifts::is_shift;
 use super::uses::Scratch;
 use super::{BodyChecker, Expression, Type, View};
 use crate::diagnostic::{Code, Span};
 use crate::exact::{EXPONENT_MAX, FoldFault, FoldValue, Form, INTEGER_BITS_MAX, Number};
-use crate::lang::Scalar;
+use crate::lang::{self, Scalar};
 use crate::precedence::{FoldRef, Folded, FoldedChains};
 use crate::syntax::{NodeIndex, NodeKind};
 
@@ -49,9 +52,9 @@ pub(super) struct FoldedOperator {
     tree: FoldRef,
 }
 
-/// The number of a constant that a name or `scope.name` names.
-pub(super) struct NamedNumber {
-    pub(super) number: Number,
+/// The value of a number or character constant that a name or `scope.name` names.
+pub(super) struct NamedConstant {
+    pub(super) value: FoldValue,
     /// Whether the constant is of the folder's scalar type, not untyped.
     pub(super) is_typed: bool,
 }
@@ -60,7 +63,7 @@ pub(super) struct NamedNumber {
 pub(super) struct UntypedFolder<'folder> {
     pub(super) view: &'folder View<'folder>,
     pub(super) folded: &'folder FoldedChains,
-    pub(super) constant: &'folder dyn Fn(NodeIndex) -> Result<NamedNumber, NotFolded>,
+    pub(super) constant: &'folder dyn Fn(NodeIndex) -> Result<NamedConstant, NotFolded>,
     /// The integer type of the constants with a type that may stand among the untyped values. An operator with such an
     /// operand gives a value of the type, as its own overload does: both operands and the result are values of it.
     pub(super) scalar: Option<Scalar>,
@@ -78,7 +81,7 @@ pub(super) struct Part {
 const _: () = assert!(size_of::<Part>() == 72);
 
 impl UntypedFolder<'_> {
-    /// The value of a number, a constant, or operators over those.
+    /// The value of a number, a character, a constant, or operators over those.
     pub(super) fn expression_fold(&self, node: NodeIndex) -> Result<FoldValue, NotFolded> {
         Ok(self.part_fold(node)?.value)
     }
@@ -91,21 +94,33 @@ impl UntypedFolder<'_> {
     fn part_fold(&self, node: NodeIndex) -> Result<Part, NotFolded> {
         match self.view.kind(node) {
             NodeKind::Paren => self.part_fold(self.view.slot(node, 0).ok_or(NotFolded::HasType)?),
-            NodeKind::Number => self.literal_read(node),
+            NodeKind::Number => self.number_read(node),
+            NodeKind::Character => self.character_read(node),
             NodeKind::Identifier | NodeKind::Member => self.constant_read(node),
             NodeKind::Chain => self.operators_fold(self.folded.root(node).ok_or(NotFolded::HasType)?),
             _ => Err(NotFolded::HasType),
         }
     }
 
-    fn literal_read(&self, node: NodeIndex) -> Result<Part, NotFolded> {
+    fn number_read(&self, node: NodeIndex) -> Result<Part, NotFolded> {
         let number = literal_parse(self.view.token_text(node)).map_err(|error| NotFolded::error(error, node))?;
         Ok(Part { value: FoldValue::Number(number), is_typed: false, literal: Some(node) })
     }
 
+    fn character_read(&self, node: NodeIndex) -> Result<Part, NotFolded> {
+        match lang::character_decode(self.view.token_bytes(node)) {
+            Ok(character) => Ok(Part { value: FoldValue::Character(character), is_typed: false, literal: Some(node) }),
+            Err(problem) => {
+                let (_, message) = character_problem_text(&problem, self.view.token_span(node));
+                let error = LiteralError::Refused(Code::LiteralInvalid, message.to_owned(), "no character");
+                Err(NotFolded::error(error, node))
+            }
+        }
+    }
+
     fn constant_read(&self, node: NodeIndex) -> Result<Part, NotFolded> {
         let named = (self.constant)(node)?;
-        Ok(Part { value: FoldValue::Number(named.number), is_typed: named.is_typed, literal: None })
+        Ok(Part { value: named.value, is_typed: named.is_typed, literal: None })
     }
 
     /// Folds each operator after its operands, without recursion since a chain has any length.
@@ -184,7 +199,7 @@ impl UntypedFolder<'_> {
     /// Whether a count is below the width of the folder's scalar type.
     fn count_is_below_width(&self, count: &FoldValue) -> bool {
         let Some(scalar) = self.scalar else { return false };
-        let FoldValue::Number(count) = count else { return false };
+        let Some(count) = count.number() else { return false };
         count.integer(scalar).is_ok_and(|count| count.magnitude < u128::from(scalar.bits()))
     }
 
@@ -194,34 +209,36 @@ impl UntypedFolder<'_> {
         self.scalar_convert(&operand.value, written, operand.literal.unwrap_or(operator))
     }
 
-    /// A number, named `written` in its error at `place`, as the integer it is in the folder's scalar type: `2.0` is 2.
+    /// A number or a character, named `written` in its error at `place`, as the integer it is in the folder's scalar
+    /// type: `2.0` is 2.
     fn scalar_convert(
         &self,
         value: &FoldValue,
         written: Option<&str>,
         place: NodeIndex,
     ) -> Result<FoldValue, NotFolded> {
-        let (FoldValue::Number(number), Some(scalar)) = (value, self.scalar) else { return Ok(value.clone()) };
+        let Some(scalar) = self.scalar else { return Ok(value.clone()) };
+        let Some(number) = value.number() else { return Ok(value.clone()) };
         let text = written.map_or_else(|| number.text(), str::to_owned);
-        match literal_value(number, &text, scalar).map_err(|error| NotFolded::error(error, place))? {
+        match literal_value(&number, &text, scalar).map_err(|error| NotFolded::error(error, place))? {
             LiteralValue::Integer(integer) => Ok(FoldValue::Number(Number::of_integer(integer))),
             LiteralValue::Float(_) => Ok(value.clone()),
         }
     }
 }
 
-/// `left symbol right`, R-261.
+/// `left symbol right`, R-261, a character read as an integer, R-100.
 fn binary_operator_fold(
     symbol: &str,
     left: &FoldValue,
     right: &FoldValue,
     operator: NodeIndex,
 ) -> Result<FoldValue, NotFolded> {
+    if let (Some(left), Some(right)) = (left.number(), right.number()) {
+        let folded = left.fold(symbol, &right).ok_or(NotFolded::HasType)?;
+        return folded.map_err(|fault| NotFolded::error(fold_fault_error(fault, symbol), operator));
+    }
     match (left, right) {
-        (FoldValue::Number(left), FoldValue::Number(right)) => {
-            let folded = left.fold(symbol, right).ok_or(NotFolded::HasType)?;
-            folded.map_err(|fault| NotFolded::error(fold_fault_error(fault, symbol), operator))
-        }
         (FoldValue::Boolean(left), FoldValue::Boolean(right)) => match symbol {
             "==" => Ok(FoldValue::Boolean(left == right)),
             "!=" => Ok(FoldValue::Boolean(left != right)),
@@ -233,7 +250,7 @@ fn binary_operator_fold(
 
 /// `-operand` and `~operand`.
 fn prefix_operator_fold(symbol: &str, operand: &FoldValue, operator: NodeIndex) -> Result<FoldValue, NotFolded> {
-    let FoldValue::Number(operand) = operand else { return Err(NotFolded::HasType) };
+    let Some(operand) = operand.number() else { return Err(NotFolded::HasType) };
     let folded = match symbol {
         "-" => Ok(operand.negated()),
         "~" => operand.inverted(),
@@ -272,11 +289,14 @@ impl BodyChecker<'_> {
     /// The untyped value of a tree of a folded chain or of one node, R-261.
     pub(super) fn untyped_value(&self, tree: FoldRef) -> Result<FoldValue, NotFolded> {
         let constant = |node: NodeIndex| {
-            let number = match self.untyped_constant(node).ok_or(NotFolded::HasType)? {
-                UntypedNumber::Integer(value) => Number::of_integer(value),
-                UntypedNumber::Written(literal) => literal_parse(literal).map_err(|_| NotFolded::HasType)?,
+            let value = match self.untyped_constant(node).ok_or(NotFolded::HasType)? {
+                UntypedConstant::Integer(value) => FoldValue::Number(Number::of_integer(value)),
+                UntypedConstant::Written(literal) => {
+                    FoldValue::Number(literal_parse(literal).map_err(|_| NotFolded::HasType)?)
+                }
+                UntypedConstant::Character(character) => FoldValue::Character(character),
             };
-            Ok(NamedNumber { number, is_typed: false })
+            Ok(NamedConstant { value, is_typed: false })
         };
         UntypedFolder { view: &self.view, folded: self.folded, constant: &constant, scalar: None }.tree_fold(tree)
     }
@@ -361,6 +381,7 @@ impl BodyChecker<'_> {
     pub(super) fn untyped_value_check(&mut self, value: &FoldValue, span: Span, expected: Option<Type>) -> u32 {
         match value {
             FoldValue::Number(number) => self.number_convert(number, &number.text(), span, expected),
+            FoldValue::Character(character) => self.character_into(*character, span, expected),
             FoldValue::Boolean(truth) => {
                 let checked = self.boolean_push(*truth, expected);
                 self.value_place(checked, span, expected)
@@ -376,9 +397,7 @@ impl BodyChecker<'_> {
             return self.error_expression();
         }
         let Some(scalar) = target.as_number(self.db).filter(|scalar| !scalar.is_boolean()) else {
-            let (noun, label) = literal_noun(number);
-            let message = format!("expected `{}`, found {noun}", self.name(target));
-            self.error(Code::TypeMismatch, message, span, label);
+            self.body.diagnostics.extend(number_kind_refused(self.db, number, target).diagnostic(span));
             return self.error_expression();
         };
         match literal_value(number, literal, scalar) {

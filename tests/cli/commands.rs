@@ -3466,7 +3466,7 @@ fn rank_opcodes(name: &str, source: &str) -> Vec<String> {
     let opcodes: Vec<String> = json_events(&console)
         .into_iter()
         .filter(|event| event["event"] == "dump" && event["stage"] == "codegen")
-        .filter(|event| event["function"].as_str().is_some_and(|function| function.ends_with("rank")))
+        .filter(|event| event["function"].as_str().is_some_and(|function| function.contains("rank(")))
         .filter_map(|event| event["opcode"].as_str().map(str::to_owned))
         .collect();
     assert!(!opcodes.is_empty(), "the dump holds `rank`'s instructions");

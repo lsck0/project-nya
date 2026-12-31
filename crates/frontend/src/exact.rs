@@ -659,18 +659,24 @@ pub enum FoldFault {
     PastBound(Form),
 }
 
-/// What an operator over untyped numbers gives.
+/// An untyped value: a literal's, a constant's, or what an operator over those gives.
 #[derive(Clone, PartialEq, Eq, Debug)]
 pub enum FoldValue {
     Number(Number),
+    /// A character that stands alone, R-100, since no operator gives one.
+    Character(char),
     Boolean(bool),
 }
 
 impl FoldValue {
-    /// The number an operator reads, `None` for a boolean.
-    pub fn number(&self) -> Option<&Number> {
+    /// The number an operator reads: a character is the integer of its scalar value, R-100. `None` for a boolean.
+    pub fn number(&self) -> Option<Cow<'_, Number>> {
         match self {
-            Self::Number(number) => Some(number),
+            Self::Number(number) => Some(Cow::Borrowed(number)),
+            Self::Character(character) => {
+                let scalar_value = Integer::positive(u128::from(u32::from(*character)));
+                Some(Cow::Owned(Number::of_integer(scalar_value)))
+            }
             Self::Boolean(_) => None,
         }
     }
@@ -1329,6 +1335,7 @@ mod tests {
         };
         number(left).fold(symbol, &number(right)).expect("an operator that folds").map(|value| match value {
             FoldValue::Boolean(truth) => truth.to_string(),
+            FoldValue::Character(character) => panic!("an operator gives no character, {character:?}"),
             FoldValue::Number(number) => {
                 let text = number.text();
                 let digits = text.strip_prefix('-');

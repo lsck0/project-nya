@@ -6,13 +6,14 @@ use super::calls::Receiver;
 use super::candidates::WaitingCall;
 use super::generics::{Members, members_of, parameter_field};
 use super::integers::Operand;
-use super::names::{Found, type_constant_seen};
+use super::names::{Binding, Found, type_constant_seen};
 use super::operator_uses::{OperandRead, OperatorWritten};
 use super::operators::operators_find;
 use super::uses::{Argument, CallSite, Fit, FitFunction, Scratch, Use, UseForm, row_count};
 use super::{Block, BodyChecker, Expression, FieldSignature, Place, SITE_NONE, Statement, Type, scope_path};
 use crate::database::{self as queries, name_text};
-use crate::diagnostic::{Applicability, Code, Diagnostic, Span};
+use crate::diagnostic::{Applicability, Code, Diagnostic, FileId, Span};
+use crate::exact::FoldValue;
 use crate::lang::Scalar;
 use crate::precedence::{FoldNode, FoldRef, Folded, is_declared};
 use crate::query::Target;
@@ -98,14 +99,14 @@ impl BodyChecker<'_> {
         }
     }
 
-    /// `T.zero` at `node`, a number without a type that `found` is for the type `argument` of `T`, as a value of the type
+    /// `T.zero` at `node`, a constant without a type that `found` is for the type `argument` of `T`, as a value of the type
     /// that a shape of the clause around states for it, R-223; `None` for any other constant.
     fn shape_constant_check(&mut self, node: NodeIndex, argument: Type, found: &Found) -> Option<u32> {
         let object = self.view.slot(node, 0)?;
-        let number = self.untyped_number_of(found.declaration()?, node)?;
+        let constant = self.untyped_constant_of(found.declaration()?, node)?;
         let name = self.member_name(node).0;
         let stated = self.constant_type_stated(object, argument, name)?;
-        Some(self.untyped_number_into(number, self.view.span(node), Some(stated)))
+        Some(self.untyped_constant_into(constant, self.view.span(node), Some(stated)))
     }
 
     /// `object.name`: a declaration of a scope or a type, a field, or a type's parameter read as one, R-277.
@@ -411,6 +412,12 @@ impl BodyChecker<'_> {
                 self.lane_index(node, receiver.place, lanes, *index).unwrap_or_else(|| self.error_place()),
             );
         }
+        if let [index] = index
+            && self.is_string(self.text_type(self.body.place_types[receiver.place as usize]))
+            && self.is_integer_index(*index)
+        {
+            return Indexed::Place(self.string_index_refuse(node));
+        }
         let (span, trap) = (self.view.token_span(node), self.index_site(node));
         let called = self.attached_operand(
             "_[_]",
@@ -421,6 +428,28 @@ impl BodyChecker<'_> {
             CallSite { named: receiver.node, span, trap },
         );
         self.index_result(called)
+    }
+
+    /// Whether an index is an integer by its text alone: an untyped number or a local's name.
+    fn is_integer_index(&self, index: FoldRef) -> bool {
+        if let Ok(value) = self.untyped_value(index) {
+            return matches!(value, FoldValue::Number(_));
+        }
+        let name = self.node_named(index).filter(|&node| self.view.kind(node) == NodeKind::Identifier);
+        let Some(Binding::Local(local)) = name.and_then(|name| self.local_find(name)) else { return false };
+        self.body.locals[local as usize].local_type.as_number(self.db).is_some_and(Scalar::is_integer)
+    }
+
+    /// The error of `line[2]`, R-107: a string has no element at an index, only bytes and characters.
+    fn string_index_refuse(&mut self, node: NodeIndex) -> u32 {
+        let bracket = self.index_site(node);
+        let message = "a `String` has no integer index: its bytes are `.bytes()`, and `for` walks its characters";
+        let error = Diagnostic::error(Code::TypeMismatch, message.to_owned())
+            .with_primary(self.view.token_span(node), "an integer index")
+            .with_help("index the bytes".to_owned())
+            .with_edit(Applicability::Certain, Span::new(FileId(0), bracket, bracket), ".bytes()");
+        self.body.diagnostics.push(error);
+        self.error_place()
     }
 
     /// The place that the pointer an index chose points to, or the use that is to choose it.

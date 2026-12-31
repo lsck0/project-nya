@@ -715,6 +715,11 @@ impl Type {
         self.as_scalar().is_some_and(Scalar::is_float)
     }
 
+    /// Whether the type is `char`, R-108.
+    pub fn is_character(self, db: Db<'_>) -> bool {
+        self.as_named(db).is_some_and(|named| queries::language_item(db, "char") == Some(named))
+    }
+
     /// Whether the type is the `option` item over a pointer or a `c_fn`, whose `.none` is the null address, R-254. Over
     /// a function value it carries a tag, as every other optional does.
     pub fn is_optional_pointer(self, db: Db<'_>) -> bool {

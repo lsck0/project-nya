@@ -44,6 +44,11 @@ pub enum LayoutKind {
         tag: Scalar,
         payload_offset: u64,
     },
+    /// A `?T` over a type that declares a niche, R-330: its payload alone, whose first bytes, an integer of type `tag`,
+    /// hold `Type::niche`'s bits for `none`.
+    Niche {
+        tag: Scalar,
+    },
     /// A vector, or a matrix as its columns one after another, R-045.
     Lanes(Lanes),
     Overlaid,
@@ -365,12 +370,26 @@ pub(crate) fn declaration_layout_build(db: Db<'_>, instance: Instance) -> TypeLa
     if let Some(base) = Type::declared(db, instance.declaration(db), instance.arguments(db)).distinct_base(db) {
         return TypeLayout::clone(&type_layout(db, base));
     }
+    if let Some(layout) = niche_layout(db, instance) {
+        return layout;
+    }
     members_layout(db, &members, &mut BTreeMap::new())
 }
 
 /// The count of a storage, `None` past the most values an array has.
 fn array_count(db: Db<'_>, count: Type) -> Option<u64> {
     Some(count.as_value(db).unwrap_or(0)).filter(|&count| count <= target(db).array_count_max())
+}
+
+/// The layout of a `?T` over a type that declares a niche, `None` for any other type.
+fn niche_layout(db: Db<'_>, instance: Instance) -> Option<TypeLayout> {
+    let payload = Type::declared(db, instance.declaration(db), instance.arguments(db)).optional_payload(db)?;
+    let niche = payload.niche(db)?;
+    let mut layout = TypeLayout::clone(&type_layout(db, payload));
+    if !matches!(layout.kind, LayoutKind::Never | LayoutKind::Cyclic | LayoutKind::TooLarge) {
+        layout.kind = LayoutKind::Niche { tag: niche.scalar };
+    }
+    Some(layout)
 }
 
 fn scalar_layout(target: &Target, scalar: Scalar) -> TypeLayout {

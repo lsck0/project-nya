@@ -547,7 +547,8 @@ impl BodyChecker<'_> {
         value
     }
 
-    /// A free operator of the prelude by its name, `_.._`, over its operands, R-278.
+    /// An operator by its name, `_.._`, over its operands: the prelude's free one, R-278, or one that an operand's type
+    /// declares, as `char` does `_..=_`, R-108.
     pub(super) fn operator_name_call(
         &mut self,
         name: &str,
@@ -555,16 +556,14 @@ impl BodyChecker<'_> {
         operator: NodeIndex,
         expected: Option<Type>,
     ) -> u32 {
-        let candidates = self.attached_candidates(Owner::Free, name);
         let span = self.view.token_span(operator);
-        if candidates.is_empty() {
+        if self.attached_candidates(Owner::Free, name).is_empty() {
             if !prelude_broken(self.db) {
                 self.error(Code::OperatorUnknown, format!("no operator `({name})` is declared"), span, "not found");
             }
             return self.folds_alone(operands);
         }
-        let site = CallSite { named: operator, span, trap: span.start };
-        let called = self.candidates_call(candidates, None, Written { arguments: operands, expected, site });
+        let called = self.named_operator_call(OperatorWritten { name, operator }, operands, expected);
         self.operand_place(called, expected)
     }
 

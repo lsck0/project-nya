@@ -11,6 +11,7 @@ use std::sync::Arc;
 use harness::intern::NameId;
 
 use super::candidates::{AttachedKey, attached_in};
+use super::characters::character_value;
 use super::clauses::{Asks, Missed, Requirement, SELF_PARAMETER, TypeRule, entry_failure, entry_help, member_missing};
 use super::generics::{Members, function_substitute, members_of};
 use super::names::{Found, attachment_unseen, type_constant_seen, type_member_find};
@@ -198,8 +199,8 @@ impl<'database> Membership<'database> {
         !is_unseen && type_member_find(self.db, member, name).is_some()
     }
 
-    /// Whether a constant `name` of type `wanted` is attached to `member`; a number without a type is one of each type
-    /// that holds it, R-261.
+    /// Whether a constant `name` of type `wanted` is attached to `member`; a number or a character without a type is
+    /// one of each type that holds it, R-261, R-100.
     fn has_constant(&self, member: Type, name: &str, wanted: Type) -> bool {
         let Some(constant) = self.constant_find(member, name).declaration() else { return false };
         match &queries::declaration_signature(self.db, constant).kind {
@@ -211,6 +212,7 @@ impl<'database> Membership<'database> {
             SignatureKind::Integer { declared, .. } | SignatureKind::Float { declared, .. } => {
                 *declared == Some(wanted)
             }
+            SignatureKind::Character(character) => character_value(self.db, *character, wanted).is_ok(),
             SignatureKind::Boolean(_) => wanted == Type::scalar(lang::Scalar::B8),
             SignatureKind::Text { declared, .. } => {
                 let string = || queries::language_item(self.db, "string").map(|string| Type::named(self.db, string));

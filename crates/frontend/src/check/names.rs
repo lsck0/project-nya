@@ -1572,18 +1572,27 @@ impl<'checker> BodyChecker<'checker> {
     /// whatever it gives. A literal that fits none is its own error alone.
     fn untyped_mut_check(&mut self, name: NodeIndex, value: NodeIndex) -> u32 {
         let text = self.view.token_text(name);
-        let unstated = |view: &View<'_>, scalar: Option<Scalar>| {
+        let unstated = |view: &View<'_>, type_name: Option<String>| {
             let message = format!("`let mut {text}` starts from an untyped value and states no type");
             let error =
                 Diagnostic::error(Code::TypeUnstated, message).with_primary(view.token_span(name), "of which type?");
-            match scalar {
-                Some(scalar) => error.with_help(format!("state it, `let mut {text}: {scalar} = ...`")),
+            match type_name {
+                Some(type_name) => error.with_help(format!("state it, `let mut {text}: {type_name} = ...`")),
                 None => error,
             }
         };
         if !self.is_literal(value) {
-            self.body.diagnostics.push(unstated(&self.view, self.is_untyped_truth(value).then_some(Scalar::B8)));
+            let type_name = self.is_untyped_truth(value).then(|| Scalar::B8.to_string());
+            self.body.diagnostics.push(unstated(&self.view, type_name));
             return self.error_expression();
+        }
+        // A character that stands alone is a `char`, R-100, and takes no wider type.
+        if let Ok(FoldValue::Character(_)) = self.untyped_value(value.into()) {
+            let checked = self.expression_check(value, None);
+            if !self.type_of(checked).is_error() {
+                self.body.diagnostics.push(unstated(&self.view, Some("char".to_owned())));
+            }
+            return checked;
         }
         let reported = self.body.diagnostics.len();
         let is_float =
@@ -1601,7 +1610,7 @@ impl<'checker> BodyChecker<'checker> {
             }
             // A malformed literal has the parser's error alone, R-380.
             if !self.type_of(checked).is_error() {
-                self.body.diagnostics.push(unstated(&self.view, Some(scalar)));
+                self.body.diagnostics.push(unstated(&self.view, Some(scalar.to_string())));
             }
             return checked;
         }
@@ -1943,6 +1952,7 @@ impl<'checker> BodyChecker<'checker> {
             SignatureKind::Float { literal, declared } => {
                 self.number_into(name_text(self.db, *literal), self.view.span(node), *declared)
             }
+            SignatureKind::Character(character) => self.character_into(*character, self.view.span(node), None),
             SignatureKind::Boolean(truth) => self.push(Expression::Boolean(*truth), Type::scalar(Scalar::B8)),
             SignatureKind::Text { bytes, declared } => self.text_into(bytes, node, *declared),
             &SignatureKind::Constant(written) => self.constant_read_push(named.first(), written, span.start),

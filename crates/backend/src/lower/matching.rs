@@ -528,23 +528,31 @@ impl Lowerer<'_, '_> {
         if subject.is_stored { self.builder.load(self.ir_type(subject.shape), subject.value) } else { subject.value }
     }
 
-    /// A union's tag, the variant a `?*T` holds, or the value itself.
+    /// A union's tag, the variant a `?*T` or a `?T` over a niche holds, or the value itself.
     fn tested_value_load(&mut self, subject: Subject) -> TestedValue {
         // The null address is `none`, variant 1 of a `?*T`, and every other one `some`, variant 0, R-254.
         if subject.shape == Shape::Pointer {
             let pointer = self.subject_value(subject);
             let null = self.zero(subject.shape);
             let is_none = self.builder.compare(Opcode::Equal, pointer, null);
-            let value = self.builder.unary(Opcode::Convert, Type::class(Class::B8), is_none);
-            return TestedValue { value, class: Class::B8 };
+            return self.none_variant(is_none);
         }
-        let Shape::Aggregate(_) = subject.shape else {
+        let Shape::Aggregate(aggregate) = subject.shape else {
             let class = self.ir_type(subject.shape).as_class().expect("a pattern tells scalars apart");
             return TestedValue { value: self.subject_value(subject), class };
         };
         let class = self.tag_class(subject.shape);
         let tag = self.builder.field(self.ir_type(subject.shape), subject.value, 0);
-        TestedValue { value: self.builder.load(Type::class(class), tag), class }
+        let value = self.builder.load(Type::class(class), tag);
+        let Some(none) = self.input.niche(aggregate) else { return TestedValue { value, class } };
+        let none = self.builder.integer(class, none);
+        let is_none = self.builder.compare(Opcode::Equal, value, none);
+        self.none_variant(is_none)
+    }
+
+    /// The variant of an option without a tag: `none` is variant 1 and `some` variant 0.
+    fn none_variant(&mut self, is_none: Value) -> TestedValue {
+        TestedValue { value: self.builder.unary(Opcode::Convert, Type::class(Class::B8), is_none), class: Class::B8 }
     }
 
     /// The constant a flattened pattern wants of what it tests.

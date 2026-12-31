@@ -369,6 +369,8 @@ impl BodyChecker<'_> {
         coverage.wanting[wanting_start..].sort_unstable();
         let unnamed = match matched {
             Matched::Integer(scalar) => integer_unnamed(scalar, &coverage.wanting[wanting_start..]),
+            // Its cases count up from 0, so the index after the last is a text that none of them names.
+            Matched::Text => integer_unnamed(Scalar::U32, &coverage.wanting[wanting_start..]),
             _ => None,
         };
         if matches!(&matched, Matched::Enum(enumeration) if enumeration.signature.open) && coverage.named.is_none() {
@@ -424,7 +426,7 @@ impl BodyChecker<'_> {
         let is_optional = question.is_optional;
         let named = (question.next_wanting < question.wanting[1])
             .then(|| coverage.wanting[question.next_wanting as usize].value);
-        if matches!(question.matched, Matched::Integer(_)) {
+        if matches!(question.matched, Matched::Integer(_) | Matched::Text) {
             if let Some(unnamed) = question.unnamed
                 && named.is_none_or(|named| unnamed < named)
             {
@@ -625,6 +627,7 @@ impl BodyChecker<'_> {
                 Some(value) => missing.both_write(format_args!(".{}", name_text(self.db, value.name))),
                 None => missing.both_write(format_args!("_")),
             },
+            Matched::Text => missing.both_write(format_args!("_")),
             Matched::Boolean => missing.both_write(format_args!("{}", value == 1)),
             Matched::Float | Matched::Unknown | Matched::Opaque => panic!("no pattern tests a value of this type"),
         }

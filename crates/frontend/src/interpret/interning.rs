@@ -237,6 +237,7 @@ impl PartsCheck<'_> {
                     self.union_visit(place, &variants, *tag, *payload_offset);
                 }
                 LayoutKind::Pointer => self.optional_pointer_visit(place, &variants),
+                LayoutKind::Niche { tag } => self.optional_niche_visit(place, &variants, *tag),
                 _ => {}
             },
             _ => {}
@@ -295,24 +296,43 @@ impl PartsCheck<'_> {
 
     /// Queues the payload of the variant the tag names, none where the tag is unwritten.
     fn union_visit(&mut self, place: WaitingPlace, variants: &[VariantSignature], tag: Scalar, payload_offset: u64) {
-        let object = self.object(place);
-        let tag_start = place.offset as usize;
-        let tag_end = tag_start.wrapping_add(tag.bytes() as usize);
-        let Some(tag_bytes) = object.bytes.get(tag_start..tag_end) else { return };
-        if !object.is_written(tag_start, tag_end) {
-            return;
-        }
-        let variant_index = tag_bytes.iter().rev().fold(0usize, |index, &byte| index << 8 | usize::from(byte));
-        let Some(variant) = variants.get(variant_index) else { return };
+        let Some(variant_index) = self.tag_read(place, tag) else { return };
+        let Some(variant) = variants.get(variant_index as usize) else { return };
         let Some(payload) = variant.payload else { return };
         self.part_queue(place, PathPart::Name(variant.name), payload, payload_offset);
     }
 
+    /// The bits of the integer a place begins with, `None` where they are unwritten.
+    fn tag_read(&self, place: WaitingPlace, tag: Scalar) -> Option<u128> {
+        let object = self.object(place);
+        let tag_start = place.offset as usize;
+        let tag_end = tag_start.wrapping_add(tag.bytes() as usize);
+        let tag_bytes = object.bytes.get(tag_start..tag_end)?;
+        if !object.is_written(tag_start, tag_end) {
+            return None;
+        }
+        Some(tag_bytes.iter().rev().fold(0, |bits, &byte| bits << 8 | u128::from(byte)))
+    }
+
     /// Lets wait the pointer that a `?*T` is, none for the null address, R-254.
     fn optional_pointer_visit(&mut self, place: WaitingPlace, variants: &[VariantSignature]) {
-        if self.pointer_find(place).is_none() {
-            return;
+        if self.pointer_find(place).is_some() {
+            self.some_queue(place, variants);
         }
+    }
+
+    /// Queues the payload of a `?T` over a niche, none where its first bytes are the niche or unwritten, R-330.
+    fn optional_niche_visit(&mut self, place: WaitingPlace, variants: &[VariantSignature], tag: Scalar) {
+        let Some(payload) = place.written.optional_payload(self.db) else { return };
+        let Some(niche) = payload.niche(self.db) else { return };
+        let Some(bits) = self.tag_read(place, tag) else { return };
+        if bits != niche.bits {
+            self.some_queue(place, variants);
+        }
+    }
+
+    /// Queues the payload of a `some` that has no tag, which lies where the `?T` does.
+    fn some_queue(&mut self, place: WaitingPlace, variants: &[VariantSignature]) {
         for variant in variants {
             if let Some(payload) = variant.payload {
                 self.part_queue(place, PathPart::Name(variant.name), payload, 0);

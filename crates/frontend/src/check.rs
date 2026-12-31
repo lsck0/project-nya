@@ -46,6 +46,7 @@ mod c_interop;
 mod calls;
 mod candidates;
 mod captures;
+mod characters;
 mod clauses;
 mod control;
 mod coverage;
@@ -64,6 +65,7 @@ mod input;
 mod integers;
 mod literals;
 mod names;
+mod niches;
 mod open_values;
 mod operator_uses;
 mod operators;
@@ -77,6 +79,7 @@ mod shifts;
 mod show;
 mod signatures;
 mod slices;
+mod string_switch;
 mod tags;
 mod tail_calls;
 mod test_functions;
@@ -101,9 +104,9 @@ pub(crate) use forms::kept_form_raised;
 pub use generics::{CompileTimeKind, CompileTimeParameter, TypeParameters};
 pub(crate) use generics::{INSTANCE_DEPTH_MAX, Members, declared_parameters_named, members_of, type_parameters_build};
 pub use input::{
-    AggregateLayout, CalleeInput, Convention, Conversion, FunctionInput, InputMissing, ParameterRole, ShaderFunction,
-    ShaderInput, ShaderParameter, Shape, SharedImport, StructNames, declaration_path, declaration_path_within,
-    function_input_of, function_symbol, instance_symbol,
+    AggregateLayout, CalleeInput, Convention, Conversion, FunctionInput, InputMissing, NicheLayout, ParameterRole,
+    ShaderFunction, ShaderInput, ShaderParameter, Shape, SharedImport, StructNames, declaration_path,
+    declaration_path_within, function_input_of, function_symbol, instance_symbol,
 };
 pub(crate) use input::{
     attached_scope, error_origin, function_input_build, function_input_lowered, imports_shared, index_input_build,
@@ -114,6 +117,7 @@ pub(crate) use names::{
     duplicate_error, function_duplicated, macro_as_written, macro_at_build, macro_names_build, names_as_written,
     scope_bound,
 };
+pub use niches::{Niche, NicheBits};
 pub use operators::{Attached, Attachments, OperatorEntry, OperatorMatches, Operators};
 pub(crate) use operators::{
     attached_anywhere, attached_named, attachments_build, form_unreached, operator_name_key, operators_build,
@@ -2175,7 +2179,9 @@ impl BodyChecker<'_> {
             NodeKind::Call => self.call_check(node, expected),
             NodeKind::Convert => self.convert_check(node),
             NodeKind::Chain => self.chain_check(node, expected),
-            NodeKind::EnumLiteral | NodeKind::Literal => panic!("a literal takes its type from its place"),
+            NodeKind::EnumLiteral | NodeKind::Literal | NodeKind::Character => {
+                panic!("a literal takes its type from its place")
+            }
             NodeKind::Named => self.membership_check(node),
             NodeKind::Mut => self.value_waits("P1a"),
             NodeKind::Form if self.view.is_incomplete() => self.error_expression(),
@@ -2192,7 +2198,6 @@ impl BodyChecker<'_> {
                 }
             },
             NodeKind::Distinct => harness::not_supported("P2"),
-            NodeKind::Character => harness::not_supported("P3"),
             NodeKind::Function => self.function_literal_check(node),
             NodeKind::Quote
             | NodeKind::CompileTime

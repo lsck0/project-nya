@@ -57,6 +57,9 @@ pub struct EnumSignature {
     pub values: Arc<[EnumValue]>,
 }
 
+/// What `stated_integer_read` calls the integer of an enum's value.
+const ENUM_VALUE: &str = "an enum's value";
+
 /// The marks that fix an enum's integers for what lies outside the program, R-233, R-227.
 #[derive(Clone, Copy, Default)]
 pub(super) struct EnumMarks {
@@ -214,7 +217,7 @@ impl SignatureReader<'_> {
                 continue;
             }
             let integer = match stated_value {
-                Some(value) => self.stated_integer_read(value, stated),
+                Some(value) => self.stated_integer_read(value, stated, ENUM_VALUE),
                 None => self.counted_integer_take(counted, member),
             };
             let integer_span = stated_value.map_or(self.view.token_span(member), |value| self.view.span(value));
@@ -254,11 +257,17 @@ impl SignatureReader<'_> {
         }
     }
 
-    /// The integer after a value's `=`: a literal, an integer constant by its name, or operators over those.
-    fn stated_integer_read(&mut self, value: NodeIndex, stated: Option<Scalar>) -> Option<Integer> {
+    /// The integer that `what` states, an enum's value after its `=` or a niche: a literal, an integer constant by its
+    /// name, or operators over those.
+    pub(super) fn stated_integer_read(
+        &mut self,
+        value: NodeIndex,
+        stated: Option<Scalar>,
+        what: &str,
+    ) -> Option<Integer> {
         if let Some((negative, number)) = number_literal(&self.view, value) {
             return match literal_parse(&self.view.number_text(number, negative)) {
-                Ok(number) => self.integer_of_number(&number, value),
+                Ok(number) => self.integer_of_number(&number, value, what),
                 Err(error) => {
                     self.diagnostics.extend(error.diagnostic(self.view.span(value)));
                     None
@@ -266,14 +275,16 @@ impl SignatureReader<'_> {
             };
         }
         match self.stated_value_fold(value, stated) {
-            Ok(FoldValue::Number(number)) => return self.integer_of_number(&number, value),
-            Ok(FoldValue::Boolean(_)) => self.non_integer_refuse(value),
+            Ok(FoldValue::Number(number)) => return self.integer_of_number(&number, value, what),
+            // An untyped scalar value, R-100.
+            Ok(FoldValue::Character(character)) => return Some(Integer::positive(u128::from(u32::from(character)))),
+            Ok(FoldValue::Boolean(_)) => self.non_integer_refuse(value, what),
             Err(NotFolded::Error(error)) => self.fold_error_report(error),
             // Its own declaration says why.
             Err(NotFolded::ConstantInError) => {}
             Err(NotFolded::ConstantMissing(path)) => self.constant_missing_report(path),
             Err(NotFolded::HasType) if matches!(self.view.kind(value), NodeKind::Boolean | NodeKind::String) => {
-                self.non_integer_refuse(value);
+                self.non_integer_refuse(value, what);
             }
             // Any other expression waits for the interpreter's evaluation inside a type.
             Err(NotFolded::HasType) => harness::not_supported("P3"),
@@ -286,7 +297,7 @@ impl SignatureReader<'_> {
     fn stated_value_fold(&self, value: NodeIndex, stated: Option<Scalar>) -> Result<FoldValue, NotFolded> {
         if matches!(self.view.kind(value), NodeKind::Identifier | NodeKind::Member) {
             let own = self.constant_scalar(value);
-            return Ok(FoldValue::Number(self.number_constant_find(value, own)?.number));
+            return Ok(self.constant_find(value, own)?.value);
         }
         match self.untyped_value_read(value, None) {
             Err(NotFolded::HasType) if stated.is_some() => self.untyped_value_read(value, stated),
@@ -294,17 +305,17 @@ impl SignatureReader<'_> {
         }
     }
 
-    fn integer_of_number(&mut self, number: &Number, value: NodeIndex) -> Option<Integer> {
+    fn integer_of_number(&mut self, number: &Number, value: NodeIndex, what: &str) -> Option<Integer> {
         let integer = number.integer_untyped();
         if integer.is_none() {
-            let message = format!("an enum's value is an integer of at most 128 bits, not `{}`", number.text());
+            let message = format!("{what} is an integer of at most 128 bits, not `{}`", number.text());
             self.error(Code::TypeMismatch, message, self.view.span(value), "no such integer");
         }
         integer
     }
 
-    fn non_integer_refuse(&mut self, value: NodeIndex) {
-        let message = "an enum's value is an integer".to_owned();
+    fn non_integer_refuse(&mut self, value: NodeIndex, what: &str) {
+        let message = format!("{what} is an integer");
         self.error(Code::TypeMismatch, message, self.view.span(value), "no integer");
     }
 
@@ -562,7 +573,7 @@ impl BodyChecker<'_> {
         self.push(Expression::Variant { index, payload: Some(value) }, option)
     }
 
-    fn local_read_push(&mut self, local: u32) -> u32 {
+    pub(super) fn local_read_push(&mut self, local: u32) -> u32 {
         let written = self.body.locals[local as usize].local_type;
         let place = self.place_push(Place::Local(local), written);
         self.push(Expression::Read(place), written)
@@ -580,7 +591,7 @@ impl BodyChecker<'_> {
     }
 
     /// `case <patterns>: { value };`.
-    fn arm_of_patterns(&mut self, patterns: [u32; 2], value: u32) -> Arm {
+    pub(super) fn arm_of_patterns(&mut self, patterns: [u32; 2], value: u32) -> Arm {
         let statements_end = self.body.statements.len() as u32;
         let block = self.block_push(Block { statements: [statements_end, statements_end], value: Some(value) });
         Arm { patterns, guards: [0, 0], block }

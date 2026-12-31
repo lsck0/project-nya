@@ -105,7 +105,7 @@ fn operator_functions(scalar: Scalar) -> String {
 
 /// Runs `functions` and a `main` that prints each of `truths`, a `b8` expression, as the byte 0 or 1, and gives the
 /// ones that printed 0.
-fn truths_run(name: &str, functions: &str, truths: &[String]) -> Vec<String> {
+pub(super) fn truths_run(name: &str, functions: &str, truths: &[String]) -> Vec<String> {
     let mut source = format!(
         "scope main;\n\n@c_import(.{{ library = \"c\", symbol = \"putchar\" }})\nconst truth_put: fn(truth: b8) -> s32;\n\n{functions}"
     );

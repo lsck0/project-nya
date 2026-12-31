@@ -4,20 +4,22 @@
 use std::collections::BTreeSet;
 use std::sync::Arc;
 
+use super::characters::{CharacterValue, character_literal, character_problem_text, character_value};
 use super::clauses::{Requirement, is_declared_as, member_type_refuse, requirement_missed, requirements_read};
 use super::enums::{EnumMarks, EnumSignature};
-use super::folding::{FoldError, NamedNumber, NotFolded, UntypedFolder};
+use super::folding::{FoldError, NamedConstant, NotFolded, UntypedFolder};
 use super::generics::{
     CompileTimeKind, CompileTimeParameter, ParameterMeaning, SIZES_MAX, attached_name, is_parameter_around,
     type_operator,
 };
 use super::integers::{
-    LiteralError, LiteralValue, literal_noun, literal_parse, literal_value, number_literal, string_problem_text,
+    LiteralError, LiteralValue, literal_parse, literal_value, number_kind_refused, number_literal, string_problem_error,
 };
 use super::names::{
     Bound, Found, PathName, Scope, Walk, attached_type, attachment_unseen, local_named, local_type_error, path_names,
     path_seen, path_texts, path_walk, target_walk,
 };
+use super::niches::{NicheBits, NicheMark};
 use super::operators::operator_name_error;
 use super::scope_parameters::{ImportLiteral, arguments_seen, bare_import_error};
 use super::scopes::{self, constants_in_types, import_scope, statement_first, type_head};
@@ -172,6 +174,8 @@ pub enum SignatureKind {
         literal: NameId,
         declared: Option<Type>,
     },
+    /// A character constant declared without a type, R-100; one with a type is an `Integer` or a `Constant`.
+    Character(char),
     /// A constant of `true` or `false`, a `b8`, R-115.
     Boolean(bool),
     /// A string constant's bytes, R-106, a `String` unless a type is declared.
@@ -219,6 +223,8 @@ pub struct Signature {
     pub shader: Option<ShaderSignature>,
     pub is_opaque: bool,
     pub is_c_layout: bool,
+    /// What `@niche` states, R-330.
+    pub niche: Option<NicheBits>,
     pub diagnostics: Vec<Diagnostic>,
     /// Whether reading it asked for itself, R-198: its kind is the error's, and its `body_check` says so.
     pub is_cyclic: bool,
@@ -254,6 +260,7 @@ impl Signature {
             shader: None,
             is_opaque: false,
             is_c_layout: false,
+            niche: None,
             diagnostics: Vec::new(),
             is_cyclic: false,
         }
@@ -384,6 +391,7 @@ impl Signature {
                 Some(declared) => format!("{}: {}", name_text(db, *literal), type_name(db, *declared)),
                 None => name_text(db, *literal).to_owned(),
             },
+            SignatureKind::Character(character) => lang::character_written(*character),
             SignatureKind::Boolean(truth) => truth.to_string(),
             SignatureKind::Text { bytes, declared } => {
                 let text = format!("{:?}", String::from_utf8_lossy(bytes));
@@ -542,16 +550,12 @@ impl SignatureReader<'_> {
     /// operator's result one of its values.
     pub(super) fn untyped_value_read(&self, node: NodeIndex, scalar: Option<Scalar>) -> Result<FoldValue, NotFolded> {
         let folded = self.folded.ok_or(NotFolded::HasType)?;
-        let constant = |node: NodeIndex| self.number_constant_find(node, scalar);
+        let constant = |node: NodeIndex| self.constant_find(node, scalar);
         UntypedFolder { view: &self.view, folded, constant: &constant, scalar }.expression_fold(node)
     }
 
-    /// The value of the number constant a path names, one without a type or of the type `scalar`.
-    pub(super) fn number_constant_find(
-        &self,
-        path: NodeIndex,
-        scalar: Option<Scalar>,
-    ) -> Result<NamedNumber, NotFolded> {
+    /// The value of the number or character constant a path names, one without a type or of the type `scalar`.
+    pub(super) fn constant_find(&self, path: NodeIndex, scalar: Option<Scalar>) -> Result<NamedConstant, NotFolded> {
         let names = path_names(&self.view, path).ok_or(NotFolded::HasType)?;
         let is_parameter = names.len() == 1 && self.parameter_find(names[0].text).is_some();
         if is_parameter {
@@ -572,15 +576,19 @@ impl SignatureReader<'_> {
         let written = scalar.map(Type::scalar);
         match signature.kind {
             SignatureKind::Integer { value, declared } if declared.is_none() || declared == written => {
-                Ok(NamedNumber { number: Number::of_integer(value), is_typed: declared.is_some() })
+                let value = FoldValue::Number(Number::of_integer(value));
+                Ok(NamedConstant { value, is_typed: declared.is_some() })
             }
             SignatureKind::Float { literal, declared: None } => {
                 let number = literal_parse(name_text(self.db, literal)).map_err(|_| NotFolded::ConstantInError)?;
-                Ok(NamedNumber { number, is_typed: false })
+                Ok(NamedConstant { value: FoldValue::Number(number), is_typed: false })
+            }
+            SignatureKind::Character(character) => {
+                Ok(NamedConstant { value: FoldValue::Character(character), is_typed: false })
             }
             SignatureKind::Constant(own) if Some(own) == written => {
                 let value = self.integer_evaluated(constant, own).ok_or(NotFolded::ConstantInError)?;
-                Ok(NamedNumber { number: Number::of_integer(value), is_typed: true })
+                Ok(NamedConstant { value: FoldValue::Number(Number::of_integer(value)), is_typed: true })
             }
             SignatureKind::Error => Err(NotFolded::ConstantInError),
             _ => Err(NotFolded::HasType),
@@ -600,6 +608,7 @@ impl SignatureReader<'_> {
         let declared = declared.map(|node| self.type_read(node));
         match value {
             FoldValue::Number(number) => self.number_constant_read(&number.text(), declared, span),
+            FoldValue::Character(character) => self.character_constant_read(*character, declared, span),
             FoldValue::Boolean(truth) => self.boolean_constant_read(*truth, declared, span),
         }
     }
@@ -624,6 +633,7 @@ impl SignatureReader<'_> {
                     _ => None,
                 }
             }
+            Ok(FoldValue::Character(character)) => Some(Integer::positive(u128::from(u32::from(character)))),
             Err(NotFolded::Error(error)) => {
                 self.fold_error_report(error);
                 None
@@ -684,21 +694,43 @@ impl SignatureReader<'_> {
                     }
                 }),
                 None if self.constant_may_wrap(declared) => Ok(SignatureKind::Constant(declared)),
-                None => {
-                    let (noun, label) = literal_noun(&number);
-                    let message = format!("expected `{}`, found {noun}", type_name(self.db, declared));
-                    Err(LiteralError::Refused(Code::TypeMismatch, message, label))
-                }
+                None => Err(number_kind_refused(self.db, &number, declared)),
             },
             None => Ok(match number.integer_untyped() {
                 Some(value) => SignatureKind::Integer { value, declared: None },
                 None => SignatureKind::Float { literal: name_intern(self.db, literal), declared: None },
             }),
         });
-        checked.unwrap_or_else(|error| {
-            self.diagnostics.extend(error.diagnostic(span));
-            SignatureKind::Error
-        })
+        let kind = checked.unwrap_or_else(|error| self.literal_error_report(error, span));
+        if let SignatureKind::Integer { value, declared: Some(declared) } = &kind
+            && let Some(niche) = declared.niche(self.db)
+            && lang::integer_literal(niche.scalar, *value) == Ok(niche.bits)
+        {
+            let message = format!("{value} is the `@niche` of `{}` and no value of it", type_name(self.db, *declared));
+            self.error(Code::LiteralInvalid, message, span, "the niche");
+            return SignatureKind::Error;
+        }
+        kind
+    }
+
+    /// A character constant, R-100: untyped without a declared type, else a `char` or an integer.
+    fn character_constant_read(&mut self, character: char, declared: Option<Type>, span: Span) -> SignatureKind {
+        let Some(declared) = declared else { return SignatureKind::Character(character) };
+        if declared.is_error() {
+            return SignatureKind::Error;
+        }
+        match character_value(self.db, character, declared) {
+            // The constant's body gives its value.
+            Ok(CharacterValue::Character) => SignatureKind::Constant(declared),
+            Ok(CharacterValue::Integer(value)) => SignatureKind::Integer { value, declared: Some(declared) },
+            Err(_) if self.constant_may_wrap(declared) => SignatureKind::Constant(declared),
+            Err(error) => self.literal_error_report(error, span),
+        }
+    }
+
+    fn literal_error_report(&mut self, error: LiteralError, span: Span) -> SignatureKind {
+        self.diagnostics.extend(error.diagnostic(span));
+        SignatureKind::Error
     }
 
     /// A boolean constant, a `b8` unless it declares a `b1`.
@@ -1158,6 +1190,7 @@ impl SignatureReader<'_> {
                 let Some(signature) = named_signature(self.db, declaration) else { return Type::ERROR };
                 match signature.kind {
                     SignatureKind::Integer { value, .. } => value,
+                    SignatureKind::Character(character) => Integer::positive(u128::from(u32::from(character))),
                     SignatureKind::Error => return Type::ERROR,
                     SignatureKind::Constant(own) if own.as_scalar().is_some_and(Scalar::is_integer) => {
                         match self.integer_evaluated(declaration, own) {
@@ -1605,6 +1638,8 @@ impl SignatureReader<'_> {
             return SignatureKind::Error;
         };
         self.seen.uses(span, Target::Declaration(named.first()));
+        // An edit replaces the value, which is the whole path.
+        let value_span = Span::new(span.file, names[0].span.start, span.end);
         // `body_check` says which constant is too far, or that it needs itself.
         if queries::needs_too_long(self.db, declaration) {
             return SignatureKind::Error;
@@ -1612,13 +1647,16 @@ impl SignatureReader<'_> {
         let kind = queries::declaration_signature(self.db, named.first()).kind.clone();
         let own = match &kind {
             SignatureKind::Integer { value, declared: None } => {
-                return self.number_constant_read(&value.to_string(), Some(declared), span);
+                return self.number_constant_read(&value.to_string(), Some(declared), value_span);
             }
             SignatureKind::Integer { declared: Some(own), .. } | SignatureKind::Float { declared: Some(own), .. } => {
                 *own
             }
             SignatureKind::Float { literal, declared: None } => {
-                return self.number_constant_read(name_text(self.db, *literal), Some(declared), span);
+                return self.number_constant_read(name_text(self.db, *literal), Some(declared), value_span);
+            }
+            SignatureKind::Character(character) => {
+                return self.character_constant_read(*character, Some(declared), value_span);
             }
             SignatureKind::Struct(_)
             | SignatureKind::Union(_)
@@ -1634,7 +1672,7 @@ impl SignatureReader<'_> {
             SignatureKind::Constant(own) => *own,
             SignatureKind::Text { declared: Some(own), .. } => *own,
             SignatureKind::Text { bytes, declared: None } => {
-                return self.text_constant_read(bytes.clone(), Some(declared), span);
+                return self.text_constant_read(bytes.clone(), Some(declared), value_span);
             }
             // A function's name takes the type its place wants, which the constant's body checks.
             SignatureKind::Function(_) => return SignatureKind::Constant(declared),
@@ -1658,7 +1696,7 @@ impl SignatureReader<'_> {
         if own.widens_to(declared) {
             return match kind {
                 SignatureKind::Integer { value, .. } => {
-                    self.number_constant_read(&value.to_string(), Some(declared), span)
+                    self.number_constant_read(&value.to_string(), Some(declared), value_span)
                 }
                 _ => SignatureKind::Constant(declared),
             };
@@ -1873,6 +1911,7 @@ pub(super) struct MarksRead {
     /// The last `@intrinsic` or `@c_import` mark, read or refused, so a refused one is not also a missing body.
     implementation_mark: Option<NodeIndex>,
     enumeration: EnumMarks,
+    niche: Option<NicheMark>,
 }
 
 /// The value of `name = "text"` items of a mark's literal argument.
@@ -1903,8 +1942,7 @@ pub(super) fn string_value(view: &View<'_>, node: NodeIndex) -> Option<String> {
 fn import_path_error(view: &View<'_>, import: NodeIndex) -> Option<Diagnostic> {
     let path = view.slot(import, 0).filter(|&path| view.kind(path) == NodeKind::String)?;
     let problem = lang::string_text(view.token_bytes(path)).err()?;
-    let (at, message) = string_problem_text(&problem, view.token_span(path));
-    Some(Diagnostic::error(Code::LiteralInvalid, message.to_owned()).with_primary(at, "here"))
+    Some(string_problem_error(&problem, view.token_span(path)))
 }
 
 /// `import_path_error` of a whole declaration, read from syntax alone, so an import that waits for a later phase has it
@@ -2063,6 +2101,13 @@ impl SignatureReader<'_> {
                 "c_layout" => read.c_layout = self.bare_mark_read(&mark),
                 "c_union" => read.c_union = self.bare_mark_read(&mark),
                 "opaque" => read.opaque = self.bare_mark_read(&mark),
+                "niche" => match mark.arguments[..] {
+                    [value] => read.niche = Some(NicheMark { span, value }),
+                    _ => {
+                        let message = "`@niche` takes the one value that is none of the type's, `@niche(0)`".to_owned();
+                        self.error(Code::MarkInvalid, message, span, "not read");
+                    }
+                },
                 other if other.contains('.') => self.gpu_declaration_mark_read(&mark),
                 other => {
                     if let Some(phase) = lang::later_mark_phase(other) {
@@ -2394,11 +2439,22 @@ pub(super) fn signature_copy_read<'read>(
         }
         (_, Some((value, _))) if let Some((negative, number)) = number_literal(&reader.view, value) => {
             let declared = declared_type.map(|node| reader.type_read(node));
-            reader.number_constant_read(
-                &reader.view.number_text(number, negative),
-                declared,
-                reader.view.token_span(number),
-            )
+            // A character written in place of `-0` replaces the sign too.
+            let is_character = declared.is_some_and(|declared| declared.is_character(reader.db));
+            let span = if negative && is_character { reader.view.span(value) } else { reader.view.token_span(number) };
+            reader.number_constant_read(&reader.view.number_text(number, negative), declared, span)
+        }
+        (_, Some((value, _))) if let Some(literal) = character_literal(&reader.view, value) => {
+            let declared = declared_type.map(|node| reader.type_read(node));
+            let span = reader.view.token_span(literal);
+            match lang::character_decode(reader.view.token_bytes(literal)) {
+                Ok(character) => reader.character_constant_read(character, declared, span),
+                Err(problem) => {
+                    let (at, message) = character_problem_text(&problem, span);
+                    reader.error(Code::LiteralInvalid, message.to_owned(), at, "here");
+                    SignatureKind::Error
+                }
+            }
         }
         (_, Some((literal, NodeKind::Boolean))) => {
             let declared = declared_type.map(|node| reader.type_read(node));
@@ -2411,8 +2467,7 @@ pub(super) fn signature_copy_read<'read>(
             match lang::string_decode(reader.view.token_bytes(literal)) {
                 Ok(bytes) => reader.text_constant_read(bytes.into(), declared, span),
                 Err(problem) => {
-                    let (at, message) = string_problem_text(&problem, span);
-                    reader.error(Code::LiteralInvalid, message.to_owned(), at, "here");
+                    reader.diagnostics.push(string_problem_error(&problem, span));
                     SignatureKind::Error
                 }
             }
@@ -2502,6 +2557,7 @@ pub(super) fn signature_copy_read<'read>(
     let item = marks.item.and_then(|(row, mark)| reader.item_check(row, mark, declaration, &kind));
     let shader = reader.shader_mark_apply(marks.shader, &kind);
     reader.type_marks_check(&marks, &kind);
+    let niche = reader.niche_read(marks.niche, &kind);
     Signature {
         kind,
         parameters: reader.parameters,
@@ -2512,6 +2568,7 @@ pub(super) fn signature_copy_read<'read>(
         shader,
         is_opaque: marks.opaque.is_some(),
         is_c_layout: marks.c_layout.is_some(),
+        niche,
         diagnostics: reader.diagnostics,
         is_cyclic: false,
     }
@@ -2999,6 +3056,9 @@ impl SignatureReader<'_> {
             ("string", SignatureKind::Struct(fields)) => {
                 is_start_and_count(fields, Type::scalar(Scalar::U8).pointer_to(self.db, false))
             }
+            ("char", SignatureKind::Struct(fields)) => {
+                fields.len() == 1 && fields.iter().all(|field| field.field_type == Type::scalar(Scalar::U32))
+            }
             ("fallible", SignatureKind::Attached(attached)) => {
                 let function = &attached.function;
                 let reads = |parameter: &Type| matches!(parameter.pointee(self.db), Some((_, false)));
@@ -3006,6 +3066,16 @@ impl SignatureReader<'_> {
                     && function.parameters.len() == 1
                     && function.parameters.iter().all(reads)
                     && function.result == Type::scalar(Scalar::B8)
+            }
+            ("string_switch", SignatureKind::Function(function)) => {
+                let string = queries::language_item(self.db, "string").map(|string| Type::named(self.db, string));
+                let word_pointer = Type::scalar(Scalar::U32).pointer_to(self.db, false);
+                let slice = queries::language_item(self.db, "slice");
+                let words = slice.map(|slice| Type::declared(self.db, slice, &[word_pointer]));
+                let longest = Some(Type::scalar(Scalar::U64));
+                let wanted = [string, string, longest, words];
+                function.parameters.iter().map(|&parameter| Some(parameter)).eq(wanted)
+                    && function.result == Type::scalar(Scalar::U32)
             }
             ("precedence", SignatureKind::Skipped) | ("literal_struct", SignatureKind::Hook) => true,
             ("slice", SignatureKind::Struct(fields)) => {
@@ -3040,8 +3110,8 @@ impl SignatureReader<'_> {
             }
             (_, SignatureKind::Error) => return None,
             (
-                "c_longdouble" | "void" | "noreturn" | "string" | "precedence" | "literal_struct" | "slice" | "option"
-                | "fallible" | "branch" | "result" | "test_tag",
+                "c_longdouble" | "void" | "noreturn" | "string" | "char" | "precedence" | "literal_struct" | "slice"
+                | "option" | "fallible" | "string_switch" | "branch" | "result" | "test_tag",
                 _,
             ) => false,
             _ => harness::not_supported(row.phase),

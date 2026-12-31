@@ -2,6 +2,7 @@
 //! P1a is this file's.
 
 use super::c_interop::{is_long_double, long_double_help};
+use super::characters::character_value;
 use super::folding::NotFolded;
 use super::names::Found;
 use super::open_values::{OpenPart, is_number};
@@ -10,7 +11,7 @@ use super::operators::operators_find;
 use super::shifts::is_shift;
 use super::signatures::states_no_number;
 use super::uses::{GivenTypes, Scratch, Use};
-use super::{BodyChecker, Expression, Place, SignatureKind, Type, View, prelude_broken};
+use super::{BodyChecker, Db, Expression, Place, SignatureKind, Type, View, prelude_broken, type_name};
 use crate::database::{self as queries, Declaration};
 use crate::diagnostic::{Applicability, Code, Diagnostic, FileId, Span};
 use crate::exact::{EXPONENT_MAX, FoldValue, Form, INTEGER_BITS_MAX, Number, NumberFault};
@@ -22,12 +23,13 @@ use crate::syntax::{NodeIndex, NodeKind};
 /// The most bytes of a literal a message repeats; the source line under it shows the rest.
 const LITERAL_SHOWN_MAX: usize = 48;
 
-/// An untyped number constant's value, R-261: an integer of at most 128 bits, or any other literal as written, a `-`
-/// before it included.
+/// An untyped constant's value, R-261: an integer of at most 128 bits, any other number as written, a `-` before it
+/// included, or a character, R-100.
 #[derive(Clone, Copy)]
-pub(super) enum UntypedNumber<'text> {
+pub(super) enum UntypedConstant<'text> {
     Integer(Integer),
     Written(&'text str),
+    Character(char),
 }
 
 /// A number literal's value in the scalar type its place gives it.
@@ -44,6 +46,8 @@ pub(super) enum LiteralError {
     Malformed,
     /// Its value or its kind does not fit: the code, the message and the label.
     Refused(Code, String, &'static str),
+    /// Its kind does not fit, and `replacement` is the same value as its place takes it.
+    OfOtherKind { message: String, label: &'static str, replacement: String },
 }
 
 impl LiteralError {
@@ -52,6 +56,12 @@ impl LiteralError {
         match self {
             Self::Malformed => None,
             Self::Refused(code, message, label) => Some(Diagnostic::error(code, message).with_primary(span, label)),
+            Self::OfOtherKind { message, label, replacement } => Some(
+                Diagnostic::error(Code::TypeMismatch, message)
+                    .with_primary(span, label)
+                    .with_help(format!("write `{replacement}`"))
+                    .with_edit(Applicability::Certain, span, replacement),
+            ),
         }
     }
 }
@@ -81,6 +91,25 @@ pub(super) fn number_holds(number: &Number, scalar: Scalar) -> bool {
 /// What a number literal is called where a type takes none.
 pub(super) fn literal_noun(number: &Number) -> (&'static str, &'static str) {
     if number.form == Form::Integer { ("an integer literal", "an integer") } else { ("a float literal", "a float") }
+}
+
+/// The error of a number where a value of `target`, no number type, is wanted. A `char` is written as the character
+/// whose scalar value the number is, R-100.
+pub(super) fn number_kind_refused(db: Db<'_>, number: &Number, target: Type) -> LiteralError {
+    let (noun, label) = literal_noun(number);
+    let message = format!("expected `{}`, found {noun}", type_name(db, target));
+    match number_character(number).filter(|_| target.is_character(db)) {
+        Some(character) => {
+            LiteralError::OfOtherKind { message, label, replacement: lang::character_written(character) }
+        }
+        None => LiteralError::Refused(Code::TypeMismatch, message, label),
+    }
+}
+
+/// The character whose scalar value an integer is.
+fn number_character(number: &Number) -> Option<char> {
+    let value = number.integer(Scalar::U32).ok()?;
+    char::from_u32(value.magnitude as u32).filter(|_| number.form == Form::Integer)
 }
 
 fn number_refused(fault: NumberFault, literal: &str, scalar: Option<Scalar>) -> LiteralError {
@@ -132,14 +161,14 @@ pub(super) enum Operand {
 }
 
 impl<'checker> BodyChecker<'checker> {
-    /// Whether a value is an untyped number, R-261, or a string: a literal, a name of a number constant declared
-    /// without a type, or operators over those numbers, which take their place's type.
+    /// Whether a value is an untyped number or character, R-261, R-100, or a string: a literal, a name of a constant
+    /// declared without a type, or operators over those, which take their place's type.
     pub(super) fn is_literal(&self, at: impl Into<FoldRef>) -> bool {
         let view = &self.view;
         let at = at.into();
         if let Folded::Syntax(node) = at.get() {
             match view.kind(node) {
-                NodeKind::Number | NodeKind::String => return true,
+                NodeKind::Number | NodeKind::Character | NodeKind::String => return true,
                 NodeKind::Paren => return view.slot(node, 0).is_some_and(|inner| self.is_literal(inner)),
                 NodeKind::Identifier | NodeKind::Member => return self.untyped_constant(node).is_some(),
                 NodeKind::Chain if self.negated_number(node).is_some() => return true,
@@ -189,11 +218,12 @@ impl<'checker> BodyChecker<'checker> {
         if self.integer_written(at).is_some() {
             return Some(Type::scalar(Scalar::S32));
         }
-        Some(Type::scalar(match self.untyped_value(at).ok()? {
-            FoldValue::Number(number) if number.form == Form::Integer => Scalar::S32,
-            FoldValue::Number(_) => Scalar::F64,
-            FoldValue::Boolean(_) => Scalar::B8,
-        }))
+        match self.untyped_value(at).ok()? {
+            FoldValue::Number(number) if number.form == Form::Integer => Some(Type::scalar(Scalar::S32)),
+            FoldValue::Number(_) => Some(Type::scalar(Scalar::F64)),
+            FoldValue::Character(_) => self.character_type(),
+            FoldValue::Boolean(_) => Some(Type::scalar(Scalar::B8)),
+        }
     }
 
     /// `true` or `false`, which take `b1` from their place, R-115.
@@ -266,37 +296,49 @@ impl<'checker> BodyChecker<'checker> {
         }
     }
 
-    /// The value of the number constant declared without a type that `name` or `scope.name` names, R-261; `None`
-    /// for a local, a typed constant or anything else.
-    pub(super) fn untyped_constant(&self, node: NodeIndex) -> Option<UntypedNumber<'checker>> {
+    /// The value of the number or character constant declared without a type that `name` or `scope.name` names, R-261;
+    /// `None` for a local, a typed constant or anything else.
+    pub(super) fn untyped_constant(&self, node: NodeIndex) -> Option<UntypedConstant<'checker>> {
         let (names, walk) = self.path_find(node)?;
         let Found::Declarations(named) = walk.found else { return None };
         if walk.steps.len() < names.len() {
             return None;
         }
-        self.untyped_number_of(named.first(), node)
+        self.untyped_constant_of(named.first(), node)
     }
 
-    /// The value of `constant`, which `node` names, `None` for one with a type and for what is no number.
-    pub(super) fn untyped_number_of(&self, constant: Declaration, node: NodeIndex) -> Option<UntypedNumber<'checker>> {
+    /// The value of `constant`, which `node` names, `None` for one with a type and for what is no number and no
+    /// character.
+    pub(super) fn untyped_constant_of(
+        &self,
+        constant: Declaration,
+        node: NodeIndex,
+    ) -> Option<UntypedConstant<'checker>> {
         if states_no_number(self.db, constant) {
             return None;
         }
-        let number = match queries::declaration_signature(self.db, constant).kind {
-            SignatureKind::Integer { value, declared: None } => UntypedNumber::Integer(value),
+        let value = match queries::declaration_signature(self.db, constant).kind {
+            SignatureKind::Integer { value, declared: None } => UntypedConstant::Integer(value),
             SignatureKind::Float { literal, declared: None } => {
-                UntypedNumber::Written(queries::name_text(self.db, literal))
+                UntypedConstant::Written(queries::name_text(self.db, literal))
             }
+            SignatureKind::Character(character) => UntypedConstant::Character(character),
             _ => return None,
         };
         self.seen_at(node).uses(self.view.last_token_span(node), Target::Declaration(constant));
-        Some(number)
+        Some(value)
     }
 
-    pub(super) fn untyped_number_into(&mut self, number: UntypedNumber<'_>, at: Span, expected: Option<Type>) -> u32 {
-        match number {
-            UntypedNumber::Integer(value) => self.integer_into(value, at, expected),
-            UntypedNumber::Written(literal) => self.number_into(literal, at, expected),
+    pub(super) fn untyped_constant_into(
+        &mut self,
+        constant: UntypedConstant<'_>,
+        at: Span,
+        expected: Option<Type>,
+    ) -> u32 {
+        match constant {
+            UntypedConstant::Integer(value) => self.integer_into(value, at, expected),
+            UntypedConstant::Written(literal) => self.number_into(literal, at, expected),
+            UntypedConstant::Character(character) => self.character_into(character, at, expected),
         }
     }
 
@@ -317,9 +359,10 @@ impl<'checker> BodyChecker<'checker> {
             },
             NodeKind::String => self.string_check(node, expected),
             NodeKind::Number => self.number_check(span, node, false, expected),
+            NodeKind::Character => self.character_check(node, expected),
             NodeKind::Identifier | NodeKind::Member => match self.untyped_constant(node) {
-                Some(number) => self.untyped_number_into(number, span, expected),
-                None => panic!("a literal name names a number constant without a type"),
+                Some(constant) => self.untyped_constant_into(constant, span, expected),
+                None => panic!("a literal name names a constant without a type"),
             },
             _ => match self.negated_number(node) {
                 Some(number) => self.number_check(span, number, true, expected),
@@ -345,8 +388,7 @@ impl<'checker> BodyChecker<'checker> {
         let span = self.view.token_span(node);
         let start = u32::try_from(self.body.text.len()).expect("a body's text is under 4 GiB");
         if let Err(problem) = lang::string_decode_into(self.view.token_bytes(node), &mut self.body.text) {
-            let (at, message) = string_problem_text(&problem, span);
-            self.error(Code::LiteralInvalid, message.to_owned(), at, "here");
+            self.body.diagnostics.push(string_problem_error(&problem, span));
             return self.error_expression();
         }
         self.text_push(start, node, expected)
@@ -436,8 +478,8 @@ impl<'checker> BodyChecker<'checker> {
         self.push(expression, target)
     }
 
-    /// Whether a literal's text reads as R-262's number or R-106's string, before any type is given it; an untyped
-    /// constant's value was read at its declaration.
+    /// Whether a literal's text reads as R-262's number, R-100's character or R-106's string, before any type is
+    /// given it; an untyped constant's value was read at its declaration.
     pub(super) fn literal_reads(&self, at: impl Into<FoldRef>) -> bool {
         let at = at.into();
         match self.node_named(at).filter(|&node| self.view.kind(node) == NodeKind::String) {
@@ -448,9 +490,12 @@ impl<'checker> BodyChecker<'checker> {
     }
 
     /// Whether a literal takes a type: a string `String` or `*u8` alone, R-106, a number or an untyped constant any
-    /// number type that holds it, R-261, R-310.
+    /// number type that holds it, R-261, R-310, a character a `char` too, R-100.
     pub(super) fn literal_fits(&self, at: impl Into<FoldRef>, parameter: Type) -> bool {
         let at = at.into();
+        if let Ok(FoldValue::Character(character)) = self.untyped_value(at) {
+            return character_value(self.db, character, parameter).is_ok();
+        }
         if let Folded::Syntax(node) = at.get() {
             match self.view.kind(node) {
                 NodeKind::String => {
@@ -596,11 +641,13 @@ impl<'checker> BodyChecker<'checker> {
             self.error(Code::ConversionInvalid, message, self.view.token_span(node), "converted here");
             return self.error_expression();
         }
-        self.same_bytes_push(value, target)
+        self.same_bytes_push(value, target, self.view.span(node).start)
     }
 
     /// `value` as a value of `target`, a distinct type for its base or the other way, whose bytes are the same, R-033.
-    pub(super) fn same_bytes_push(&mut self, value: u32, target: Type) -> u32 {
+    /// One that is the niche of `target` traps at `site`.
+    pub(super) fn same_bytes_push(&mut self, value: u32, target: Type, site: u32) -> u32 {
+        let value = self.niche_refuse(value, target, site);
         self.body.converted[value as usize] = target;
         let place = self.place_push(Place::Value(value), target);
         self.push(Expression::Read(place), target)
@@ -622,7 +669,10 @@ impl<'checker> BodyChecker<'checker> {
         self.seen_at(operator).uses(self.view.token_span(operator), Target::Declaration(declaration));
         let result =
             self.operator_call(declaration, operands, self.view.token_span(operator), self.view.start(operator));
-        if Some(self.type_of(result)) == base { self.same_bytes_push(result, distinct) } else { result }
+        if Some(self.type_of(result)) != base {
+            return result;
+        }
+        self.same_bytes_push(result, distinct, self.view.start(operator))
     }
 
     /// An operator chain, R-269, by the tree the precedence stage folded it into. One that did not fold has its error
@@ -1164,7 +1214,7 @@ impl<'checker> BodyChecker<'checker> {
     }
 
     /// The types two operands may stand as, their own first, each pointer also as what `operand_reads` gives.
-    fn operand_pairs(&self, left: Type, right: Type) -> Vec<(Type, Type)> {
+    pub(super) fn operand_pairs(&self, left: Type, right: Type) -> Vec<(Type, Type)> {
         let rights: Vec<Type> = [right].into_iter().chain(self.operand_reads(right)).collect();
         let lefts = [left].into_iter().chain(self.operand_reads(left));
         lefts.flat_map(|left| rights.iter().map(move |&right| (left, right))).collect()
@@ -1176,6 +1226,15 @@ impl<'checker> BodyChecker<'checker> {
         let mut pairs = self.operand_pairs(left, right);
         pairs.retain(|&(left, right)| self.operators_seen(symbol, left, right).0.count > 0);
         pairs
+    }
+
+    /// Whether an untyped operand takes the type of the value beside it, R-261: any number type, and `char` when the
+    /// operand is a character, R-100.
+    fn takes_type_beside(&self, operand: Operand, beside: Type) -> bool {
+        if beside.is_character(self.db) {
+            return matches!(self.operand_untyped_value(operand), Ok(FoldValue::Character(_)));
+        }
+        is_number(self.db, beside)
     }
 
     /// An operand checked: a literal into the number type the other operand has, itself or read through a pointer,
@@ -1214,7 +1273,7 @@ impl<'checker> BodyChecker<'checker> {
                 let read = other.map(|other| other.pointee(self.db).map_or(other, |(pointee, _)| pointee));
                 let read = lanes_type.or(read);
                 // Beside an error a literal takes the error, silent but for its own text, and never `s32`, R-380.
-                let into = read.filter(|&read| read.is_error() || is_number(self.db, read));
+                let into = read.filter(|&read| read.is_error() || self.takes_type_beside(operand, read));
                 match operand {
                     Operand::Negated { operator, number } => self.negated_check(operator, number, into),
                     Operand::Folded(folded) => {
@@ -1255,16 +1314,25 @@ pub(super) fn number_literal(view: &View<'_>, node: NodeIndex) -> Option<(bool, 
     }
 }
 
-/// Where a string literal at `span` goes wrong, and why.
-pub(super) fn string_problem_text(problem: &StringProblem, span: Span) -> (Span, &'static str) {
+/// The error of a string literal at `span`, R-106, where it goes wrong.
+pub(super) fn string_problem_error(problem: &StringProblem, span: Span) -> Diagnostic {
     let (offset, length, message) = match *problem {
         StringProblem::UnknownEscape(offset, length) => (
             offset,
             length,
-            "no such escape, the escapes are `\\n`, `\\t`, `\\0`, `\\\\`, `\\\"`, `\\'` and `\\u{...}`",
+            "no such escape, the escapes are `\\n`, `\\t`, `\\0`, `\\\\`, `\\\"`, `\\'`, `\\u{...}` and a `\\` that ends \
+             its line",
         ),
         StringProblem::InvalidScalar(offset, length) => (offset, length, "`\\u{...}` takes a Unicode scalar value"),
+        StringProblem::BlankBeforeLineEnd(offset, _) => {
+            (offset, 1, "a `\\` joins two lines only as the last of its own")
+        }
         StringProblem::InvalidUtf8(offset) => (offset, 1, "a string literal is valid UTF-8"),
     };
-    (Span::new(FileId(0), span.start + offset, span.start + offset + length), message)
+    let start = span.start + offset;
+    let error = Diagnostic::error(Code::LiteralInvalid, message.to_owned())
+        .with_primary(Span::new(FileId(0), start, start + length), "here");
+    let StringProblem::BlankBeforeLineEnd(_, blanks) = *problem else { return error };
+    let blanks = Span::new(FileId(0), start + 1, start + 1 + blanks);
+    error.with_help("delete the blanks behind it".to_owned()).with_edit(Applicability::Certain, blanks, "")
 }

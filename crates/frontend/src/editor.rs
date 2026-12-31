@@ -14,6 +14,7 @@ use crate::database::{
     Database, Declaration, DeclarationKind, DeclarationSyntax, Instance, ScopeTarget, SourceFile, declaration_name,
     declarations_within, name_text, scope_entries,
 };
+use crate::lang::character_written;
 use crate::layout::LayoutKind;
 use crate::loader::import_text;
 use crate::query::{self, DeclarationNames, Holder, Location, Name, Target};
@@ -82,6 +83,7 @@ fn describe_declaration(database: &Database, declaration: Declaration, location:
     match &signature.kind {
         SignatureKind::Integer { value, .. } => facts.push(format!("value {value}")),
         SignatureKind::Float { literal, .. } => facts.push(format!("value {}", name_text(database, *literal))),
+        SignatureKind::Character(character) => facts.push(format!("value {}", character_written(*character))),
         // A generic type has no size: its instances have.
         SignatureKind::Struct(_)
         | SignatureKind::Union(_)

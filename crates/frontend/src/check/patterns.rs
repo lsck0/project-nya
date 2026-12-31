@@ -11,7 +11,8 @@
 //!
 //! A constant of an enum's type is a pattern of its value, which `enum_constant_pattern` asks the interpreter for.
 //!
-//! Ranges and the patterns of structs and strings are P6's.
+//! A `switch` over a string is one over the index of its case, `string_switch.rs`. Ranges, the patterns of structs and a
+//! string inside another pattern are P6's.
 
 use std::collections::BTreeMap;
 use std::sync::Arc;
@@ -23,7 +24,8 @@ use super::coverage::{Judgement, Missing, NamedValues, ROWS_MAX};
 use super::enums::{EnumSignature, EnumType, EnumValue, enum_constant_bits, enum_value_named};
 use super::generics::{Members, members_of};
 use super::names::{self, Binding, Found, name_find};
-use super::{Arm, BodyChecker, Db, Expression, Guard, Pattern, SignatureKind, Type, VariantSignature};
+use super::string_switch::StringSwitch;
+use super::{Arm, BodyChecker, Db, Expression, Guard, Pattern, Place, SignatureKind, Type, VariantSignature};
 use crate::database::{self as queries, Declaration, name_text};
 use crate::diagnostic::{Applicability, Code, Diagnostic, Span};
 use crate::lang::Scalar;
@@ -43,6 +45,8 @@ pub(super) enum Matched {
     /// A union's variants, their payloads of the scrutinee's own arguments.
     Union(Arc<[VariantSignature]>),
     Enum(MatchedEnum),
+    /// A `String`, whose patterns stand as the indices of their texts among the cases.
+    Text,
     /// A tuple, told by its parts alone.
     Tuple(Arc<[Type]>),
     /// Any other type, whose values only `_` and a name take until its patterns arrive.
@@ -79,14 +83,14 @@ impl Matched {
                 enumeration.signature.values.len() as u128 + u128::from(enumeration.signature.open)
             }
             Self::Tuple(_) => 1,
-            Self::Integer(_) | Self::Float | Self::Unknown | Self::Opaque => 0,
+            Self::Integer(_) | Self::Float | Self::Text | Self::Unknown | Self::Opaque => 0,
         }
     }
 
     /// Whether a `switch` over the type ends in a `case _`, whatever its other arms name, R-046.
     fn is_open(&self) -> bool {
         match self {
-            Self::Integer(_) | Self::Float => true,
+            Self::Integer(_) | Self::Float | Self::Text => true,
             Self::Enum(enumeration) => enumeration.signature.open,
             _ => false,
         }
@@ -105,7 +109,7 @@ impl Matched {
 pub(super) struct BoundName {
     name: NodeIndex,
     written: Type,
-    local: u32,
+    pub(super) local: u32,
 }
 
 /// The type of a value as written and the mutability of the pointer a pattern around it looked through.
@@ -135,6 +139,13 @@ impl Names {
 struct PatternRead {
     row: Option<Pattern>,
     bound: Vec<BoundName>,
+}
+
+/// A `case` read: its arm, and the same arm as the coverage check takes it, without the guard entries that bind the
+/// names of a string's pattern, which never fail.
+struct CaseRead {
+    arm: Arm,
+    judged: Arm,
 }
 
 /// Whether no value has the variant, since its payload has none, R-215.
@@ -268,6 +279,7 @@ impl BodyChecker<'_> {
             Some(scalar) if scalar.is_boolean() => Matched::Boolean,
             Some(scalar) if scalar.is_integer() => Matched::Integer(scalar),
             Some(_) => Matched::Float,
+            None if self.is_string(written) => Matched::Text,
             None => match written.as_tuple(self.db) {
                 Some(parts) => Matched::Tuple(parts.into()),
                 None => match members_of(self.db, written) {
@@ -313,9 +325,11 @@ impl BodyChecker<'_> {
         let condition_type = condition_type.filter(|_| found.is_never(self.db));
         let (scrutinee_type, is_entered) = (condition_type.unwrap_or(found), condition_type.is_none());
         let matched = self.scrutinee_matched(scrutinee_type);
+        let mut strings = self.string_switch_open(node, scrutinee);
         let join = self.join_open(wanted);
         let mut cases = Vec::new();
         let mut arms = Vec::new();
+        let mut judged_arms = Vec::new();
         // The arms before the first that a diagnostic refused: what that one takes is unknown.
         let mut judged_count = None;
         let value_type = scrutinee_type.pointee(self.db).map_or(scrutinee_type, |(pointee, _)| pointee);
@@ -324,14 +338,15 @@ impl BodyChecker<'_> {
             if self.view.kind(case) != NodeKind::Case {
                 continue;
             }
-            match self.case_check(case, scrutinee_type, is_entered, join) {
-                Some(arm) if is_error_union && self.wildcard_is_written(case, &arm) => {
+            match self.case_check(case, scrutinee_type, is_entered, join, strings.as_mut()) {
+                Some(read) if is_error_union && self.wildcard_is_written(case, &read.arm) => {
                     self.wildcard_report(case);
                     judged_count = judged_count.or(Some(arms.len()));
                 }
-                Some(arm) => {
+                Some(read) => {
                     cases.push(case);
-                    arms.push(arm);
+                    arms.push(read.arm);
+                    judged_arms.push(read.judged);
                 }
                 None => judged_count = judged_count.or(Some(arms.len())),
             }
@@ -339,11 +354,17 @@ impl BodyChecker<'_> {
         if !matches!(matched, Matched::Unknown) {
             let is_whole = judged_count.is_none();
             let judged_count = judged_count.unwrap_or(arms.len());
-            self.coverage_check(node, scrutinee_type, &cases[..judged_count], &arms[..judged_count], is_whole);
+            self.coverage_check(node, scrutinee_type, &cases[..judged_count], &judged_arms[..judged_count], is_whole);
         }
         let start = self.body.arms.len() as u32;
         self.body.arms.extend(arms);
-        self.join_close(Expression::Switch { scrutinee, arms: [start, self.body.arms.len() as u32] }, node)
+        let arms = [start, self.body.arms.len() as u32];
+        let Some(strings) = strings else {
+            return self.join_close(Expression::Switch { scrutinee, arms }, node);
+        };
+        let index = self.string_case_scrutinee(&strings, node);
+        let switch = self.join_close(Expression::Switch { scrutinee: index, arms }, node);
+        self.string_switch_close(&strings, switch)
     }
 
     /// Reports each arm no value reaches and, when the arms are the whole `switch`, the first value none of them takes.
@@ -458,7 +479,14 @@ impl BodyChecker<'_> {
 
     /// `case pattern, pattern if guard: body;`, its bindings the names of its own body; `None` once a pattern of it
     /// or of its guard has no row. `is_entered` says whether a path reaches the arms.
-    fn case_check(&mut self, case: NodeIndex, scrutinee: Type, is_entered: bool, join: usize) -> Option<Arm> {
+    fn case_check(
+        &mut self,
+        case: NodeIndex,
+        scrutinee: Type,
+        is_entered: bool,
+        join: usize,
+        mut strings: Option<&mut StringSwitch>,
+    ) -> Option<CaseRead> {
         let children = self.view.children(case);
         let (block, patterns) = children.split_last()?;
         let (guard, patterns) = match patterns.split_last() {
@@ -469,7 +497,10 @@ impl BodyChecker<'_> {
         let mut names = Names::default();
         let mut read = Vec::with_capacity(patterns.len());
         for &pattern in patterns {
-            let row = self.pattern_read(pattern, scrutinee, None, &mut names);
+            let row = match strings.as_deref_mut() {
+                Some(strings) => self.string_pattern_read(pattern, strings, &mut names),
+                None => self.pattern_read(pattern, scrutinee, None, &mut names),
+            };
             let bound = std::mem::take(&mut names.own);
             if row.is_some() && names.first.is_empty() {
                 names.first.clone_from(&bound);
@@ -479,12 +510,15 @@ impl BodyChecker<'_> {
         let rows: Option<Vec<Pattern>> = read.iter().map(|pattern| pattern.row).collect();
         self.alternatives_bind(patterns, &read);
         let start = self.body.patterns.len() as u32;
+        let row_type = if strings.is_some() { Type::scalar(Scalar::U32) } else { scrutinee };
         for &row in rows.iter().flatten() {
-            self.pattern_push(row, scrutinee);
+            self.pattern_push(row, row_type);
         }
         let patterns = [start, self.body.patterns.len() as u32];
         let ended_before = std::mem::replace(&mut self.path_ended, false);
-        let guards = guard.map_or(Some([0, 0]), |guard| self.guard_check(guard));
+        let entries = strings.map(|strings| self.string_names_guard(strings, &names.first)).unwrap_or_default();
+        let name_count = entries.len() as u32;
+        let guards = self.guard_check(guard, entries);
         let guard_ended = std::mem::replace(&mut self.path_ended, ended_before);
         let block = if guard_ended || !is_entered {
             // No path enters the block of an arm whose guard or scrutinee never gives an answer, R-060.
@@ -493,7 +527,8 @@ impl BodyChecker<'_> {
             self.block_statements(*block, join)
         };
         self.scope_close(scope);
-        rows.and(guards).map(|guards| Arm { patterns, guards, block })
+        let arm = rows.and(guards).map(|guards| Arm { patterns, guards, block })?;
+        Some(CaseRead { arm, judged: Arm { guards: [arm.guards[0] + name_count, arm.guards[1]], ..arm } })
     }
 
     /// Binds the names of an arm's patterns: each pattern binds the same ones, each of one type, R-212.
@@ -593,10 +628,9 @@ impl BodyChecker<'_> {
 
     /// A guard's conditions and `let` entries, each reading the names of the ones before it, R-276; `None`
     /// once a pattern of it has no row.
-    fn guard_check(&mut self, guard: NodeIndex) -> Option<[u32; 2]> {
-        let mut entries = Vec::new();
+    fn guard_check(&mut self, guard: Option<NodeIndex>, mut entries: Vec<Guard>) -> Option<[u32; 2]> {
         let mut refused = false;
-        for entry in self.view.children(guard) {
+        for entry in guard.map(|guard| self.view.children(guard)).unwrap_or_default() {
             if self.view.kind(entry) != NodeKind::LetOperand {
                 let condition = self.expression_check(entry, Some(Type::scalar(Scalar::B8)));
                 entries.push(Guard::Condition(condition));
@@ -626,7 +660,14 @@ impl BodyChecker<'_> {
 
     /// The error of what is no pattern here; the names inside it still stand for their block, so their uses are not
     /// reported too.
-    fn pattern_error(&mut self, node: NodeIndex, message: String, span: Span, label: &str, names: &mut Names) {
+    pub(super) fn pattern_error(
+        &mut self,
+        node: NodeIndex,
+        message: String,
+        span: Span,
+        label: &str,
+        names: &mut Names,
+    ) {
         self.error(Code::PatternInvalid, message, span, label);
         self.refused_names_bind(node, names);
     }
@@ -681,7 +722,7 @@ impl BodyChecker<'_> {
 
     /// A name for a value of type `written`: a local of the pattern's own, or the one another pattern of its `case`
     /// gave the name, R-212.
-    fn name_read(
+    pub(super) fn name_read(
         &mut self,
         name: NodeIndex,
         written: Type,
@@ -736,13 +777,22 @@ impl BodyChecker<'_> {
         if let Some((pointee, mutable)) = written.pointee(self.db) {
             return self.pointee_pattern(node, written, pointee, mutable, names);
         }
+        // A text inside another pattern; `string_pattern_read` reads those of a `switch` over one.
+        if matches!(self.matched(written), Matched::Text) {
+            self.value_waits("P6");
+            self.refused_names_bind(node, names);
+            return None;
+        }
         match kind {
             NodeKind::EnumLiteral => self.variant_pattern(node, None, written, pointed, names),
             NodeKind::Call => self.call_pattern(node, written, pointed, names),
             NodeKind::Tuple => self.tuple_pattern(node, written, pointed, names),
-            NodeKind::Number | NodeKind::Boolean | NodeKind::Identifier | NodeKind::Member | NodeKind::Paren => {
-                self.constant_read(node, written, names)
-            }
+            NodeKind::Number
+            | NodeKind::Character
+            | NodeKind::Boolean
+            | NodeKind::Identifier
+            | NodeKind::Member
+            | NodeKind::Paren => self.constant_read(node, written, names),
             NodeKind::Chain if self.is_literal(node) => self.constant_read(node, written, names),
             _ => {
                 self.value_waits("P6");
@@ -857,21 +907,37 @@ impl BodyChecker<'_> {
         Some(Pattern::Parts([start, self.body.arguments.len() as u32]))
     }
 
-    /// Whether a name is a number's or an enum's constant, which a pattern matches by value, R-212, instead of binding
-    /// the name.
+    /// The declaration a name alone names, `None` for a local's.
+    pub(super) fn constant_named_alone(&self, node: NodeIndex) -> Option<Declaration> {
+        if self.local_find(node).is_some() {
+            return None;
+        }
+        name_find(self.db, self.scope_at(node), self.view.token_text(node)).declaration()
+    }
+
+    /// Whether a name is a constant of a number, a character or an enum, which a pattern matches by value, R-212, instead
+    /// of binding the name.
     fn names_matched_constant(&self, node: NodeIndex) -> bool {
         let name = self.view.token_text(node);
         let Found::Declarations(named) = name_find(self.db, self.scope_at(node), name) else { return false };
-        self.local_find(node).is_none()
-            && match queries::declaration_signature(self.db, named.first()).kind {
-                SignatureKind::Integer { .. } | SignatureKind::Float { .. } => true,
-                SignatureKind::Constant(written) => self.is_enum_or_in_error(written),
-                _ => false,
-            }
+        if self.local_find(node).is_some() {
+            return false;
+        }
+        match queries::declaration_signature(self.db, named.first()).kind {
+            SignatureKind::Integer { .. } | SignatureKind::Float { .. } | SignatureKind::Character(_) => true,
+            SignatureKind::Constant(own) => own.is_character(self.db) || self.is_enum_or_in_error(own),
+            _ => false,
+        }
     }
 
     fn is_enum_or_in_error(&self, written: Type) -> bool {
         matches!(members_of(self.db, written), Members::Values(_) | Members::Error)
+    }
+
+    /// Whether an expression reads a constant that has a type.
+    fn reads_constant(&self, checked: u32) -> bool {
+        let Expression::Read(place) = self.body.expressions[checked as usize] else { return false };
+        matches!(self.body.places[place as usize], Place::Named(_))
     }
 
     /// Whether a name is a declaration's or a compile time parameter's, which no local hides.
@@ -1070,6 +1136,14 @@ impl BodyChecker<'_> {
                                `case value if value == ...`";
                 self.pattern_error(node, message.to_owned(), self.view.span(node), "a float", names);
                 return None;
+            }
+            // A character of a `char`, a struct, waits for the patterns that compare one, R-212.
+            _ if has_type
+                && scrutinee.is_character(self.db)
+                && (self.is_literal(node) || self.reads_constant(checked)) =>
+            {
+                self.value_waits("P6");
+                None
             }
             // Its type or a part of it is the error; without one, as for a pointer to the type, the value is.
             _ if self.body.diagnostics.len() > reported => None,

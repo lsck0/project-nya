@@ -20,6 +20,17 @@ pub const String := struct {
     count: meta.Count;
 };
 
+/// A Unicode scalar value, R-108: `char.from` checks one, and a character literal is one, R-100.
+@lang(.char)
+@niche(0x110000)
+pub const char := struct {
+    scalar: u32;
+};
+
+const SURROGATE_FIRST: u32 = 0xD800;
+const SURROGATE_LAST: u32 = 0xDFFF;
+const SCALAR_LAST: u32 = 0x10FFFF;
+
 /// The type C's number type `name` is on the target, as wide and as signed, R-304.
 @intrinsic("meta.c_type") const c_type: fn(name: String) -> type;
 
@@ -784,6 +795,96 @@ pub const Result := union(T: type, E: type) {
     error: E;
 };
 
+/// The scalar value of a character, R-108.
+pub const char.value := fn(character: char) -> u32 { return character.scalar; };
+
+/// The character whose scalar value is `value`, or none where no character has it.
+pub const char.from := fn(value: u32) -> Option(char) {
+    if value > SCALAR_LAST {
+        return .none;
+    }
+    if value >= SURROGATE_FIRST and value <= SURROGATE_LAST {
+        return .none;
+    }
+    return .some(char.{ scalar = value });
+};
+
+// The comparisons of characters by scalar value, R-108; no arithmetic.
+@precedence(.equal)
+pub const char.(_ == _) := fn(left: char, right: char) -> b8 { return left.scalar == right.scalar; };
+@precedence(.equal)
+pub const char.(_ != _) := fn(left: char, right: char) -> b8 { return left.scalar != right.scalar; };
+@precedence(.compare)
+pub const char.(_ < _) := fn(left: char, right: char) -> b8 { return left.scalar < right.scalar; };
+@precedence(.compare)
+pub const char.(_ <= _) := fn(left: char, right: char) -> b8 { return left.scalar <= right.scalar; };
+@precedence(.compare)
+pub const char.(_ > _) := fn(left: char, right: char) -> b8 { return left.scalar > right.scalar; };
+@precedence(.compare)
+pub const char.(_ >= _) := fn(left: char, right: char) -> b8 { return left.scalar >= right.scalar; };
+
+// Texts compare by their bytes, R-110.
+@precedence(.equal)
+pub const String.(_ == _) := fn(left: String, right: String) -> b8 {
+    return left.count == right.count and bytes_are_equal(left.start, right.start, left.count);
+};
+@precedence(.equal)
+pub const String.(_ != _) := fn(left: String, right: String) -> b8 { return not (left == right); };
+
+const bytes_are_equal := fn(left: *u8, right: *u8, count: u64) -> b8 {
+    let mut index: u64 = 0;
+    while index < count limit none {
+        if *meta.element(left, index) != *meta.element(right, index) {
+            return false;
+        }
+        index = index + 1;
+    }
+    return true;
+};
+
+/// The index of the case that `text` is of a `switch` over a string, R-111, or `CASE_NONE`. The checker builds the
+/// rest: `cases`, the bytes of all of them one after another, `longest`, the bytes of the longest, and `table`, an open
+/// hash table whose slots, a power of two of them, are four words each: a case's hash, where its bytes start and end in
+/// `cases`, and its index, `CASE_NONE` in a free slot, which there is always one of.
+@lang(.string_switch)
+const string_case_find := fn(text: String, cases: String, longest: u64, table: Slice(*u32)) -> u32 {
+    if text.count > longest {
+        return CASE_NONE;
+    }
+    let hash := bytes_hash(text);
+    let slot_last := table.count / 4 - 1;
+    let mut slot := u64.(hash) & slot_last;
+    loop limit none {
+        let words := meta.element(table.start, slot * 4);
+        let index := *meta.element(words, 3);
+        if index == CASE_NONE {
+            return CASE_NONE;
+        }
+        if *words == hash {
+            let start := u64.(*meta.element(words, 1));
+            let end := u64.(*meta.element(words, 2));
+            if text == String.{ start = meta.element(cases.start, start), count = end - start } {
+                return index;
+            }
+        }
+        slot = (slot + 1) & slot_last;
+    }
+};
+const CASE_NONE: u32 = 0xFFFFFFFF;
+
+/// FNV-1a over 32 bits, which the checker computes alike for each case.
+const bytes_hash := fn(text: String) -> u32 {
+    let mut hash: u64 = 0x811C9DC5;
+    let mut index: u64 = 0;
+    while index < text.count limit none {
+        let byte: u64 = u64.(*meta.element(text.start, index));
+        hash = ((hash ^ byte) * 0x01000193) & 0xFFFFFFFF;
+        index = index + 1;
+    }
+    return u64_low(hash);
+};
+@intrinsic("u64.convert_wrap.u32") const u64_low: fn(value: u64) -> u32;
+
 /// What a postfix operator answers, R-036: go on with a value, or return early with what `from_residual` of the
 /// function's return type takes.
 @lang(.branch)
@@ -965,6 +1066,12 @@ requires T: Addable
 {
     return RangeInclusive(T).{ start, end };
 };
+/// The characters from `start` to `end`, R-108, the one range of them: an exclusive one would need the character after
+/// its last.
+@precedence(.range)
+pub const char.(_ ..= _) := fn(start: char, end: char) -> RangeInclusive(char) {
+    return RangeInclusive(char).{ start = start, end = end };
+};
 @precedence(.range)
 pub const (_ ..) := fn(start: $T) -> RangeFrom(T)
 requires T: Addable
@@ -1098,6 +1205,26 @@ requires R: Slicing
     return Slice(P).{ start = meta.element(slice.start, taken.start), count = meta.count_of(taken.count) };
 };
 
+/// The bytes of a text, R-107.
+pub const String.bytes := fn(text: String) -> Slice(*u8) {
+    return Slice(*u8).{ start = text.start, count = text.count };
+};
+/// The text in a range of bytes, R-107, which starts and ends where a character does or traps.
+pub const String.(_[_]) := fn(text: String, range: $R) -> String
+requires R: Slicing
+{
+    let taken := range.within(text.count);
+    switch is_character_edge(text, taken.start) and is_character_edge(text, taken.start + taken.count) {
+        case true: {};
+        case false: { meta.trap(.bounds, "slice inside a character"); };
+    }
+    return String.{ start = meta.element(text.start, taken.start), count = taken.count };
+};
+/// Whether a character starts at the byte `at` of a text, or the text ends there.
+const is_character_edge := fn(text: String, at: u64) -> b8 {
+    return at == text.count or (*meta.element(text.start, at) & 0xC0) != 0x80;
+};
+
 // An array of `b1` is packed, R-277: its bits have no address, so it is read and written by value and has no slice.
 pub const Array.(_[_]) := fn(array: *Array(b1, $count), index: $I) -> b1
 requires I: Integer
@@ -1153,6 +1280,47 @@ pub const SliceWalk.advance := fn(walk: *mut SliceWalk($P), count: u64) -> u64 {
     walk.at = meta.element(walk.at, skipped);
     walk.left = walk.left - skipped;
     return skipped;
+};
+
+/// The walk of a text's characters, R-109: the bytes not yet read, which start at a character and hold whole ones.
+pub const StringWalk := struct {
+    at: *u8;
+    left: u64;
+};
+pub const String.walk := fn(text: String) -> StringWalk {
+    return StringWalk.{ at = text.start, left = text.count };
+};
+pub const StringWalk.next := fn(walk: *mut StringWalk) -> Option(char) {
+    if walk.left == 0 {
+        return .none;
+    }
+    let first_byte := u32.(*walk.at);
+    let width := character_width(first_byte);
+    let mut scalar: u32 = switch width {
+        case 1: { first_byte };
+        case 2: { first_byte & 0x1F };
+        case 3: { first_byte & 0x0F };
+        case _: { first_byte & 0x07 };
+    };
+    let mut index: u64 = 1;
+    while index < width limit none {
+        let next_byte := u32.(*meta.element(walk.at, index));
+        scalar = (scalar << 6) | (next_byte & 0x3F);
+        index = index + 1;
+    }
+    walk.at = meta.element(walk.at, width);
+    walk.left = walk.left - width;
+    return .some(char.{ scalar = scalar });
+};
+/// How many bytes of UTF-8 a character has, by its first one.
+const character_width := fn(first_byte: u32) -> u64 {
+    if first_byte < 0x80 {
+        return 1;
+    }
+    if first_byte < 0xE0 {
+        return 2;
+    }
+    return if first_byte < 0xF0 { 3 } else { 4 };
 };
 
 /// A range of integers walks itself, from its start up.
@@ -1235,6 +1403,28 @@ requires T: Integer
         case false: { walk.at = value + 1; };
     }
     return .some(value);
+};
+
+/// A run of characters walks by scalar value and steps over the surrogates, R-108.
+pub const RangeInclusive.walk := fn(range: RangeInclusive(char)) -> RangeInclusiveWalk(char) {
+    let done := range.start > range.end;
+    return RangeInclusiveWalk(char).{ at = range.start, end = range.end, done = done };
+};
+pub const RangeInclusiveWalk.next := fn(walk: *mut RangeInclusiveWalk(char)) -> Option(char) {
+    if walk.done {
+        return .none;
+    }
+    let value := walk.at;
+    switch value == walk.end {
+        case true: { walk.done = true; };
+        case false: { walk.at = character_after(value); };
+    }
+    return .some(value);
+};
+/// The next character of one that is not the last.
+const character_after := fn(character: char) -> char {
+    let next := character.scalar + 1;
+    return char.{ scalar = if next == SURROGATE_FIRST { SURROGATE_LAST + 1 } else { next } };
 };
 
 /// A range without an end walks until its type holds no next value, an `overflow` trap.

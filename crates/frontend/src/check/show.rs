@@ -119,6 +119,7 @@ impl ValueFormatter<'_> {
             LayoutKind::Pointer | LayoutKind::Function => self.pointer_format(written, address),
             LayoutKind::Struct { offsets } => self.struct_format(written, offsets, address),
             LayoutKind::Union { tag, payload_offset } => self.union_format(written, *tag, *payload_offset, address),
+            LayoutKind::Niche { tag } => self.niche_option_format(written, *tag, address),
             // Nothing says which member it holds.
             LayoutKind::Overlaid => format!("{}.{{ ... }}", type_name(self.db, written)),
             LayoutKind::Storage => self.storage_format(written, address),
@@ -202,6 +203,16 @@ impl ValueFormatter<'_> {
         let payload = variants.iter().find_map(|variant| variant.payload);
         match payload.filter(|_| self.pointer_read(address).is_some()) {
             Some(payload) => format!(".some({})", self.pointer_format(payload, address)),
+            None => ".none".to_owned(),
+        }
+    }
+
+    /// A `?T` over a type with a niche, whose bits are `none`, R-330.
+    fn niche_option_format(&self, written: Type, tag: Scalar, address: ValueAddress) -> String {
+        let payload = written.optional_payload(self.db);
+        let niche = payload.and_then(|payload| payload.niche(self.db)).map(|niche| niche.bits);
+        match payload.filter(|_| self.number_read(address, tag.bytes()) != niche) {
+            Some(payload) => format!(".some({})", self.value_format(payload, address)),
             None => ".none".to_owned(),
         }
     }

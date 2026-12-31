@@ -462,10 +462,13 @@ pub enum StringProblem {
     InvalidScalar(u32, u32),
     /// Bytes that are no UTF-8.
     InvalidUtf8(u32),
+    /// A `\` with only spaces or tabs before its line's end; the offset of the `\` and the count of those blanks.
+    BlankBeforeLineEnd(u32, u32),
 }
 
 /// The bytes of a `"..."` token, its quotes stripped and its escapes of R-106 applied: `\n`, `\t`, `\0`, `\\`, `\"`,
-/// `\'` and `\u{...}`. A line break is a `\n` in a file of `\r\n` too. The result is valid UTF-8 or a problem.
+/// `\'`, `\u{...}` and the `\` that joins a line with the next. A line break is a `\n` in a file of `\r\n` too. The
+/// result is valid UTF-8 or a problem.
 pub fn string_decode(token: &[u8]) -> Result<Vec<u8>, StringProblem> {
     let mut bytes = Vec::with_capacity(token.len());
     string_decode_into(token, &mut bytes)?;
@@ -516,6 +519,8 @@ where
         index = run_end;
         if breaks_line_in_two_bytes(&inner[index..]) {
             index += 1;
+        } else if let Some(length) = line_join_length(&inner[index..], index as u32 + 1)? {
+            index += length;
         } else if index < inner.len() {
             let escape = escape_read(&inner[index..], index as u32 + 1)?;
             piece_write(escape.character.encode_utf8(&mut [0; 4]));
@@ -547,6 +552,28 @@ fn escape_read(text: &[u8], offset: u32) -> Result<Escape, StringProblem> {
     Ok(Escape { character, length: 2 })
 }
 
+/// The bytes of the `\` that joins a line with the next, of the line break behind it and of the blanks the next line
+/// starts with; `None` for a text that starts with no such `\`.
+fn line_join_length(text: &[u8], offset: u32) -> Result<Option<usize>, StringProblem> {
+    let Some(behind) = text.strip_prefix(b"\\") else { return Ok(None) };
+    let blanks = blank_count(behind);
+    let line_end = &behind[blanks..];
+    let break_length = match line_end {
+        [b'\n', ..] => 1,
+        [b'\r', b'\n', ..] => 2,
+        _ => return Ok(None),
+    };
+    if blanks > 0 {
+        return Err(StringProblem::BlankBeforeLineEnd(offset, blanks as u32));
+    }
+    Ok(Some(1 + break_length + blank_count(&line_end[break_length..])))
+}
+
+/// How many spaces and tabs a text starts with.
+fn blank_count(text: &[u8]) -> usize {
+    text.iter().take_while(|&&byte| matches!(byte, b' ' | b'\t')).count()
+}
+
 /// The `\u{...}` that `text` starts with.
 fn scalar_escape_read(text: &[u8], offset: u32) -> Result<Escape, StringProblem> {
     let unknown = StringProblem::UnknownEscape(offset, 2);
@@ -557,11 +584,10 @@ fn scalar_escape_read(text: &[u8], offset: u32) -> Result<Escape, StringProblem>
     let digits = &text[3..close];
     let length = u32::try_from(close + 1).expect("a source is under 4 GiB");
     let invalid = StringProblem::InvalidScalar(offset, length);
-    if !(1..=6).contains(&digits.len()) || !digits.iter().all(u8::is_ascii_hexdigit) {
+    if !(1..=6).contains(&digits.len()) {
         return Err(invalid);
     }
-    let digit_values = digits.iter().filter_map(|&digit| char::from(digit).to_digit(16));
-    let scalar = digit_values.fold(0, |scalar, digit| scalar << 4 | digit);
+    let scalar = hexadecimal_value(digits).ok_or(invalid)?;
     let character = char::from_u32(scalar).ok_or(invalid)?;
     Ok(Escape { character, length })
 }
@@ -569,6 +595,11 @@ fn scalar_escape_read(text: &[u8], offset: u32) -> Result<Escape, StringProblem>
 /// Whether a text starts with the `\r` of a `\r\n`, of which only the `\n` is part of a literal.
 fn breaks_line_in_two_bytes(text: &[u8]) -> bool {
     text.starts_with(b"\r\n")
+}
+
+/// The value of at most eight hexadecimal digits, `None` where a byte is none.
+fn hexadecimal_value(digits: &[u8]) -> Option<u32> {
+    digits.iter().try_fold(0, |value, &byte| Some(value << 4 | char::from(byte).to_digit(16)?))
 }
 
 /// The bytes a UTF-8 sequence starting with `first` takes, 1 for a byte no sequence starts with.
@@ -618,6 +649,96 @@ pub fn c_symbol_problem(symbol: &str) -> Option<&'static str> {
     symbol.contains(['(', ')']).then_some("a parenthesis stands in the stable symbols of nya functions alone")
 }
 
+// ------------------------------------------------------------------------------------------------ character literal
+
+/// Why a character literal's text is refused, R-100, at a byte offset in the token.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum CharacterProblem {
+    /// Nothing between the quotes.
+    Empty,
+    /// More than one character or escape between the quotes.
+    SeveralCharacters,
+    /// A `\` followed by no escape of a character; the offset and the escape's length.
+    UnknownEscape(u32, u32),
+    /// A `\x` without two hexadecimal digits up to `7F`; the offset and the escape's length.
+    PastAscii(u32, u32),
+    /// A `\u{...}` that is no Unicode scalar value.
+    InvalidScalar(u32, u32),
+    /// Bytes that are no UTF-8.
+    InvalidUtf8(u32),
+}
+
+impl From<StringProblem> for CharacterProblem {
+    fn from(problem: StringProblem) -> Self {
+        match problem {
+            StringProblem::UnknownEscape(offset, length) => Self::UnknownEscape(offset, length),
+            StringProblem::InvalidScalar(offset, length) => Self::InvalidScalar(offset, length),
+            // A character joins no lines, so its `\` is an escape it does not have.
+            StringProblem::BlankBeforeLineEnd(offset, blanks) => Self::UnknownEscape(offset, 1 + blanks),
+            StringProblem::InvalidUtf8(offset) => Self::InvalidUtf8(offset),
+        }
+    }
+}
+
+/// The character of a `'...'` token, R-100: one Unicode scalar value as written, an escape of R-106, or `\x00` to
+/// `\x7F`.
+pub fn character_decode(token: &[u8]) -> Result<char, CharacterProblem> {
+    let inner = token.get(1..token.len().saturating_sub(1)).unwrap_or_default();
+    if inner.is_empty() {
+        return Err(CharacterProblem::Empty);
+    }
+    if inner[0] == b'\\' {
+        let escape = if inner.get(1) == Some(&b'x') { ascii_escape_read(inner)? } else { escape_read(inner, 1)? };
+        return if escape.length as usize == inner.len() {
+            Ok(escape.character)
+        } else {
+            Err(CharacterProblem::SeveralCharacters)
+        };
+    }
+    let text =
+        std::str::from_utf8(inner).map_err(|error| CharacterProblem::InvalidUtf8(error.valid_up_to() as u32 + 1))?;
+    let mut characters = text.chars();
+    match characters.next() {
+        Some(character) if characters.as_str().is_empty() => Ok(character),
+        _ => Err(CharacterProblem::SeveralCharacters),
+    }
+}
+
+/// The hash of a `case` of a string `switch`, R-111, which `bytes_hash` of `language/core.nl` computes alike for the text
+/// it looks up: FNV-1a over 32 bits.
+pub fn string_case_hash(case: &[u8]) -> u32 {
+    const OFFSET_BASIS: u32 = 0x811C_9DC5;
+    const PRIME: u32 = 0x0100_0193;
+    case.iter().fold(OFFSET_BASIS, |hash, &byte| (hash ^ u32::from(byte)).wrapping_mul(PRIME))
+}
+
+/// The escape `\x00` to `\x7F` that a character literal's inner text starts with.
+fn ascii_escape_read(inner: &[u8]) -> Result<Escape, CharacterProblem> {
+    const LENGTH: usize = 4;
+    let refused = CharacterProblem::PastAscii(1, inner.len().min(LENGTH) as u32);
+    let Some(digits) = inner.get(2..LENGTH) else { return Err(refused) };
+    match hexadecimal_value(digits) {
+        Some(value @ 0..=0x7F) => Ok(Escape { character: char::from(value as u8), length: LENGTH as u32 }),
+        _ => Err(refused),
+    }
+}
+
+/// A character as a literal writes it, an escape for one that has no glyph of its own.
+pub fn character_written(character: char) -> String {
+    let escaped = match character {
+        '\0' => "\\0".to_owned(),
+        '\n' => "\\n".to_owned(),
+        '\t' => "\\t".to_owned(),
+        '\\' => "\\\\".to_owned(),
+        '\'' => "\\'".to_owned(),
+        ' '..='~' => character.to_string(),
+        // Rust escapes what is not printable as `\u{...}`, and `\r`, which nya has no escape for.
+        '\r' => "\\u{d}".to_owned(),
+        _ => character.escape_debug().to_string(),
+    };
+    format!("'{escaped}'")
+}
+
 // -------------------------------------------------------------------------------------------------- the item table
 
 /// What kind of declaration a row takes.
@@ -653,6 +774,7 @@ pub const ITEMS: &[ItemRow] = &[
     row("error", ItemKind::Type, "struct; every error union converts to it", "P6"),
     row("trace", ItemKind::Type, "struct of the ring index and generation, R-242", "P10"),
     row("string", ItemKind::Type, "struct of a `*u8` start and a `meta.Count` count, valid UTF-8, R-107", "P0"),
+    row("string_switch", ItemKind::Function, "`fn(String, cases: String, longest: u64, Slice(*u32)) -> u32`", "P3"),
     row("c_longdouble", ItemKind::Type, "struct of one field, `meta.c_type(\"long double\")`", "P8"),
     row("char", ItemKind::Type, "struct of one `u32` field, `@niche(0x110000)`, R-108", "P3"),
     row("slice", ItemKind::Type, "`start`, `count`", "P1b"),
@@ -932,7 +1054,7 @@ fn later_scalar_phase(name: &str) -> Option<&'static str> {
 }
 
 /// The phase that brings a type the language names in lowercase, R-210, and the checker does not hold yet: `f16` and
-/// its vectors, R-199, `char`, R-108, or `type` itself, R-074. `None` for any other name.
+/// its vectors, R-199, or `type` itself, R-074. `None` for any other name.
 pub fn later_type_phase(name: &str) -> Option<&'static str> {
     if let Some(phase) = later_scalar_phase(name) {
         return Some(phase);
@@ -942,7 +1064,7 @@ pub fn later_type_phase(name: &str) -> Option<&'static str> {
         let phase = later_scalar_phase(lane)?;
         Lanes::from_counts(Scalar::U16, count).map(|_| phase)
     });
-    vector_phase.or(matches!(name, "char" | "type").then_some("P3"))
+    vector_phase.or((name == "type").then_some("P3"))
 }
 
 /// The marks of R-073's list that no declaration, field or variant takes yet, and the phase each lands with the
@@ -1273,6 +1395,55 @@ mod tests {
     }
 
     #[test]
+    fn characters_decode_one_scalar_value_or_escape_and_refuse_the_rest() {
+        for (token, character) in [
+            ("'a'", 'a'),
+            ("'\"'", '"'),
+            ("'\u{e9}'", '\u{e9}'),
+            ("'\u{1F600}'", '\u{1F600}'),
+            (r"'\n'", '\n'),
+            (r"'\t'", '\t'),
+            (r"'\0'", '\0'),
+            (r"'\\'", '\\'),
+            (r"'\''", '\''),
+            (r#"'\"'"#, '"'),
+            (r"'\x00'", '\0'),
+            (r"'\x7F'", '\x7F'),
+            (r"'\u{41}'", 'A'),
+            (r"'\u{10FFFF}'", '\u{10FFFF}'),
+        ] {
+            assert_eq!(character_decode(token.as_bytes()), Ok(character), "{token}");
+        }
+        for (token, problem) in [
+            ("''", CharacterProblem::Empty),
+            ("'ab'", CharacterProblem::SeveralCharacters),
+            (r"'\na'", CharacterProblem::SeveralCharacters),
+            // One glyph of two scalar values.
+            ("'e\u{301}'", CharacterProblem::SeveralCharacters),
+            (r"'\q'", CharacterProblem::UnknownEscape(1, 2)),
+            (r"'\u41'", CharacterProblem::UnknownEscape(1, 2)),
+            (r"'\x80'", CharacterProblem::PastAscii(1, 4)),
+            (r"'\x+1'", CharacterProblem::PastAscii(1, 4)),
+            (r"'\x7'", CharacterProblem::PastAscii(1, 3)),
+            (r"'\u{D800}'", CharacterProblem::InvalidScalar(1, 8)),
+            (r"'\u{110000}'", CharacterProblem::InvalidScalar(1, 10)),
+        ] {
+            assert_eq!(character_decode(token.as_bytes()), Err(problem), "{token}");
+        }
+        assert_eq!(character_decode(b"'\xff'"), Err(CharacterProblem::InvalidUtf8(1)));
+    }
+
+    #[test]
+    fn a_written_character_decodes_to_itself() {
+        for character in ('\0'..='\u{3000}').chain('\u{D700}'..='\u{E100}').chain('\u{10FF00}'..=char::MAX) {
+            let written = character_written(character);
+            assert_eq!(character_decode(written.as_bytes()), Ok(character), "{written}");
+        }
+        assert_eq!(character_written('A'), "'A'");
+        assert_eq!(character_written('\r'), r"'\u{d}'");
+    }
+
+    #[test]
     fn strings_decode_every_escape_and_refuse_the_rest() {
         assert_eq!(string_decode(br#""a\n\t\0\\\"\'""#), Ok(b"a\n\t\0\\\"'".to_vec()));
         assert_eq!(string_decode(br#""\u{1F600}""#), Ok("\u{1F600}".as_bytes().to_vec()));
@@ -1403,10 +1574,10 @@ mod tests {
 
     #[test]
     fn a_type_of_a_later_phase_is_named_with_it() {
-        for later in ["f16", "f16x3", "f16x32", "char"] {
+        for later in ["f16", "f16x3", "f16x32"] {
             assert_eq!(later_type_phase(later), Some("P3"), "{later}");
         }
-        for other in ["b1", "f32", "u8", "f32x", "x3", "f32x3", "f16x64", "f16x2x2", "f32xa", "max", "Pair"] {
+        for other in ["b1", "f32", "u8", "f32x", "x3", "f32x3", "f16x64", "f16x2x2", "f32xa", "max", "Pair", "char"] {
             assert_eq!(later_type_phase(other), None, "{other}");
         }
     }

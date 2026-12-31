@@ -719,6 +719,12 @@ impl Compiler<'_> {
         self.input.aggregate_parts(&self.input.aggregates[aggregate as usize])[index as usize]
     }
 
+    /// The bits that are `none` of a `?T` over a niche, `None` for any other shape, `FunctionInput::niche`.
+    fn niche(&self, shape: Shape) -> Option<u128> {
+        let Shape::Aggregate(aggregate) = shape else { return None };
+        self.input.niche(aggregate)
+    }
+
     /// The lanes of a vector or of a matrix, an aggregate of its columns.
     fn lanes_of(&self, shape: Shape) -> Lanes {
         match shape {
@@ -1343,10 +1349,16 @@ impl Compiler<'_> {
             Expression::Variant { index, payload } => {
                 let address = self.storage_for(shape, destination);
                 self.building += 1;
-                let (_, tag_shape) = self.part(shape, 0);
-                let tag = self.temporary_register();
-                self.constant_write(u128::from(index), tag_shape, Destination::Register(tag));
-                self.store(tag_shape, tag, address);
+                let tag = match self.niche(shape) {
+                    // Nothing but its payload says that it is `some`, R-330.
+                    Some(_) if payload.is_some() => None,
+                    Some(none_bits) => Some(none_bits),
+                    None => Some(u128::from(index)),
+                };
+                if let Some(tag) = tag {
+                    let (_, tag_shape) = self.part(shape, 0);
+                    self.constant_write(tag, tag_shape, Destination::Memory(address));
+                }
                 if let Some(payload) = payload {
                     let (offset, _) = self.part(shape, index + 1);
                     self.write_part(payload, Address { offset: address.offset + offset, ..address });
@@ -2173,6 +2185,9 @@ impl Compiler<'_> {
                 let (offset, tag_shape) = self.part(shape, 0);
                 let at = Location::Memory(Address { offset: address.offset + offset, ..address });
                 self.load(tag_shape, at, Destination::Register(tag));
+                if let Some(none_bits) = self.niche(shape) {
+                    self.niche_compare(tag, tag_shape, none_bits);
+                }
                 Some(tag)
             }
             (Location::Register(register), Shape::Pointer) => {
@@ -2184,6 +2199,14 @@ impl Compiler<'_> {
             _ => None,
         };
         Scrutinee { location, shape, selector }
+    }
+
+    /// Turns the bits that a `?T` over a niche begins with into its variant: 1, `none`, where they are the niche.
+    fn niche_compare(&mut self, register: u32, shape: Shape, none_bits: u128) {
+        let Shape::Scalar(scalar) = shape else { panic!("a niche is an integer, not {shape:?}") };
+        let none_bits = self.constant(none_bits);
+        let at = self.emit(Opcode::Equal, scalar, register, register, none_bits);
+        self.bytecode.instructions[at as usize].immediate = true;
     }
 
     /// The scrutinee, a place read where it lies unless it is `guarded`: an arm's binding copies its payload before the
@@ -2243,8 +2266,8 @@ impl Compiler<'_> {
 struct Scrutinee {
     location: Location,
     shape: Shape,
-    /// The register that tells the patterns apart, a union's tag, whether an optional pointer is absent, or the value
-    /// itself; `None` for a value without bytes.
+    /// The register that tells the patterns apart, a union's tag, whether an optional pointer or a `?T` over a niche
+    /// is absent, or the value itself; `None` for a value without bytes.
     selector: Option<u32>,
 }
 

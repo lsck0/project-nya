@@ -205,6 +205,9 @@ crates/
     check/folding.rs        operators over untyped operands alone, folded on exact numbers, R-261
     check/shifts.rs         the shifts over scalars and vectors, and `1 << n` waiting for its place's type, R-116
     check/literals.rs       struct, union and storage literals, field defaults and the `meta` primitives a body calls
+    check/characters.rs     what type a character literal takes, R-100, and `char`, R-108
+    check/niches.rs         `@niche`, R-330: the mark, and the trap where a value would be the niche
+    check/string_switch.rs  a `switch` over a `String` as one over the index of its case, R-111
     check/slices.rs         a list where a slice is wanted, the constant without a name it is, R-280
     check/tail_calls.rs     the calls of a function to itself that may take its frame, R-390
     check/tuples.rs         tuples, R-213: the literal, `let` patterns and conversions part by part, R-279
@@ -12336,3 +12339,15 @@ Requirement ids point to where the rule lives now.
     22,410, `references` from 41,500 to 41,510 and `renames` from 41,490 to 41,500: 10 allocator calls for 1,000 more
     items, while `files`, `nested_counts` and `errors` fell by 10, 5 and 20, which fits tables growing at other sizes.
     Rejected: `u32` or `u64` chosen in the prelude by a condition on the target, as above.
+- 2026-12-31, a `switch` over a `String` is a hash table and one `switch` over an integer, decided by the agent, under
+  R-111 and the entry of 2026-12-22 that a table or a perfect hash passes. The checker builds a table of open addressing
+  with FNV-1a hashes, at most half full, and `string_case_find` of `language/core`, the new item `string_switch`, gives
+  the index of the case a text is. So the interpreter and the lowering need nothing of their own, and a text longer than
+  every case is told apart by its count. A string inside another pattern waits for P6 with the other nested patterns.
+  Rejected: a perfect hash, whose seed is a search that may not end, and a chain of comparisons.
+- 2026-12-31, `StringWalk` stands in the prelude of R-258, decided by the agent, under R-109, as `SliceWalk` and
+  `RangeInclusiveWalk` do: a `for` over a `String` walks with it.
+- 2026-12-31, the interpreter and the lowering read the bits of a declared `@niche` from `FunctionInput`, decided by the
+  agent, under R-330. A value that would be the niche is refused at compile time where it is a literal, and traps with
+  `tag` where it is made at run time, at the conversion or the literal of the struct. A niche that comes in from C is
+  not checked yet, R-329.

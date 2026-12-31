@@ -238,8 +238,15 @@ impl Lowerer<'_, '_> {
         // A union no variant of which can be built has no tag, and its payload ended the path, R-060.
         let Shape::Aggregate(aggregate) = shape else { return Some(Value::NONE) };
         let slot = self.builder.local(self.ir_type(shape));
-        let tag = self.builder.integer(self.tag_class(shape), u128::from(variant));
-        self.part_store(aggregate, slot, 0, tag);
+        // The payload of a `some` over a niche begins with bits that are none of `none`'s, R-330.
+        let tag = match self.input.niche(aggregate) {
+            Some(none) => payload.is_none().then_some(none),
+            None => Some(u128::from(variant)),
+        };
+        if let Some(tag) = tag {
+            let tag = self.builder.integer(self.tag_class(shape), tag);
+            self.part_store(aggregate, slot, 0, tag);
+        }
         if let Some(payload) = payload {
             self.part_store(aggregate, slot, variant + 1, payload);
         }
