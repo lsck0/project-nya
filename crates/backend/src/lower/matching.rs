@@ -542,9 +542,12 @@ impl Lowerer<'_, '_> {
             return TestedValue { value: self.subject_value(subject), class };
         };
         let class = self.tag_class(subject.shape);
-        let tag = self.builder.field(self.ir_type(subject.shape), subject.value, 0);
-        let value = self.builder.load(Type::class(class), tag);
-        let Some(none) = self.input.niche(aggregate) else { return TestedValue { value, class } };
+        let Some(none) = self.input.niche(aggregate) else {
+            let tag = self.builder.field(self.ir_type(subject.shape), subject.value, 0);
+            return TestedValue { value: self.builder.load(Type::class(class), tag), class };
+        };
+        let place = self.niche_place(aggregate, subject.value);
+        let value = self.builder.load(Type::class(class), place);
         let none = self.builder.integer(class, none);
         let is_none = self.builder.compare(Opcode::Equal, value, none);
         self.none_variant(is_none)

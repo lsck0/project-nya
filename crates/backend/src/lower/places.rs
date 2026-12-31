@@ -238,14 +238,19 @@ impl Lowerer<'_, '_> {
         // A union no variant of which can be built has no tag, and its payload ended the path, R-060.
         let Shape::Aggregate(aggregate) = shape else { return Some(Value::NONE) };
         let slot = self.builder.local(self.ir_type(shape));
-        // The payload of a `some` over a niche begins with bits that are none of `none`'s, R-330.
-        let tag = match self.input.niche(aggregate) {
-            Some(none) => payload.is_none().then_some(none),
-            None => Some(u128::from(variant)),
-        };
-        if let Some(tag) = tag {
-            let tag = self.builder.integer(self.tag_class(shape), tag);
-            self.part_store(aggregate, slot, 0, tag);
+        match self.input.niche(aggregate) {
+            // The payload of a `some` over a niche begins with bits that are none of `none`'s, R-330.
+            Some(none) if payload.is_none() => {
+                let class = self.tag_class(shape);
+                let none = self.builder.integer(class, none);
+                let place = self.niche_place(aggregate, slot);
+                self.builder.store(Type::class(class), place, none);
+            }
+            Some(_) => {}
+            None => {
+                let tag = self.builder.integer(self.tag_class(shape), u128::from(variant));
+                self.part_store(aggregate, slot, 0, tag);
+            }
         }
         if let Some(payload) = payload {
             self.part_store(aggregate, slot, variant + 1, payload);
@@ -259,6 +264,15 @@ impl Lowerer<'_, '_> {
         let (_, shape) = input.aggregate_parts(&input.aggregates[aggregate as usize])[part as usize];
         let address = self.builder.field(self.ir_type(Shape::Aggregate(aggregate)), place, part);
         self.value_store(shape, address, value);
+    }
+
+    /// Where the bits stand that tell the `none` of the option over a niche at `place`, R-330: its payload, or the first
+    /// field of the struct that is its payload.
+    pub(super) fn niche_place(&mut self, option: u32, place: Value) -> Value {
+        let input = self.input;
+        let (_, payload) = input.aggregate_parts(&input.aggregates[option as usize])[1];
+        let held = self.builder.field(self.ir_type(Shape::Aggregate(option)), place, 1);
+        if matches!(payload, Shape::Aggregate(_)) { self.builder.field(self.ir_type(payload), held, 0) } else { held }
     }
 
     /// The class of a union's tag, the first part of its layout.

@@ -366,12 +366,17 @@ impl LayoutParts {
 /// The type `add` gives each of an input's aggregates, in their order. An aggregate stands after those it holds.
 fn layouts_each(input: &FunctionInput, mut add: impl FnMut(LayoutParts) -> Type) -> Vec<Type> {
     let mut layouts = Vec::with_capacity(input.aggregates.len());
-    for layout in &input.aggregates {
+    for (index, layout) in input.aggregates.iter().enumerate() {
         let element = input.storage_element(layout);
         // One without parts is C's `long double`, `ir::Layout`.
         let held = if layout.is_long_double() { &[] } else { input.aggregate_parts(layout) };
         let mut parts: Vec<(u64, Type)> = Vec::with_capacity(held.len() + usize::from(element.is_some()));
         parts.extend(held.iter().map(|&(offset, part)| (offset, ir_type(part, &layouts))));
+        // An option over a niche is its payload, whose bits tell `none`, R-330: a tag beside it would be a second place
+        // in a shader, whose structs have no two members at one offset.
+        if input.niche(index as u32).is_some() {
+            parts[0].1 = Type::VOID;
+        }
         // A storage says what it repeats: a shader has no plain bytes, `Words::shape_of`, and C passes an array in a
         // struct by what its elements are, R-303.
         if let Some(element) = element {

@@ -281,6 +281,34 @@ const applied := fn($step: fn(n: u32) -> u32, value: u32) -> u32 { return step(v
     }
 }
 
+/// R-330: an option over a niche is its payload alone, so what tells `none` is read where it was written. Two members at
+/// one offset, a niche beside the payload that holds it, are two places in a shader, and `spirv-val` takes them.
+#[test]
+fn an_option_over_a_niche_is_one_member_in_a_shader() {
+    let head = "const gpu := scope \"std/gpu\";";
+    let types = "@niche(9) const Slot := distinct u32;
+@niche(9) const Key := struct { index: u32; };
+const slot_find := fn(value: u32) -> ?Slot { if value > 2 { return .none; } return Slot.(value); };
+const key_find := fn(value: u32) -> ?Key { if value > 2 { return .none; } return Key.{ index = value }; };
+const letter_find := fn(value: u32) -> ?char { if value > 2 { return .none; } return 'a'; };";
+    for (name, body) in [
+        ("niche_of_a_distinct", "return switch slot_find(value) { case .some(found): u32.(found); case .none: 7; };\n"),
+        ("niche_of_a_struct", "return switch key_find(value) { case .some(found): found.index; case .none: 7; };\n"),
+        ("niche_of_a_char", "return switch letter_find(value) { case .some(_): 1; case .none: 7; };\n"),
+    ] {
+        let program = helper_program(body).replacen(head, &format!("{head}\n{types}"), 1);
+        let shader = entry_lower(&program, "entry");
+        let code = shader_generate(&shader, codegen_spirv::Form::Combined);
+        let code = code.unwrap_or_else(|error| panic!("{name}: {error}"));
+        let structs: Vec<&str> = code.text.lines().filter(|line| line.contains("OpTypeStruct")).collect();
+        let member_count =
+            |line: &str| line.split("OpTypeStruct").nth(1).map_or(0, |ids| ids.split_whitespace().count());
+        assert!(!structs.is_empty(), "{name} holds the option in a struct:\n{}", code.text);
+        assert!(structs.iter().all(|line| member_count(line) == 1), "{name}: {structs:?}");
+        readers_take(name, &shader).unwrap_or_else(|error| panic!("{name}: {error}"));
+    }
+}
+
 /// What the lowering is not given: an entry whose marks have an error, one that reaches what no shader may, R-091, and
 /// a function that is no entry.
 #[test]
