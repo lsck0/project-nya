@@ -50,11 +50,12 @@ pub(super) struct Binding {
     passing: Passing,
 }
 
-/// Why a candidate does not take a use's arguments: their count, one of them by its index, a receiver's 0, a clause
-/// that does not hold, or a compile time parameter that nothing binds, by its index.
+/// Why a candidate does not take a use's arguments: their count, one of them by its index, a receiver's 0, with its
+/// parameter's type as far as it was bound, a clause that does not hold, or a compile time parameter that nothing binds,
+/// by its index.
 pub(super) enum Misfit {
     Count,
-    Argument(usize),
+    Argument { position: usize, wanted: Type },
     Requirement(Missed),
     Unbound(usize),
 }
@@ -329,10 +330,7 @@ impl BodyChecker<'_> {
         let mut bindings: Scratch<Binding> = Scratch::new();
         bindings.push(Binding { bound, passing: Passing::Exact });
         for position in 0..checked.arguments.len() {
-            bindings = self.argument_bindings(ask, position, bindings);
-            if bindings.is_empty() {
-                return Err(Misfit::Argument(position));
-            }
+            bindings = self.argument_bindings(ask, position, bindings)?;
         }
         let mut misfit = Misfit::Count;
         let before = fits.len();
@@ -383,34 +381,39 @@ impl BodyChecker<'_> {
                 let is_taken = |&found: &Passing| is_one || found != Passing::Converted;
                 closest = closest.into_iter().chain(found.filter(is_taken)).min();
             }
-            passing = passing.max(closest.ok_or(Misfit::Argument(position))?);
+            passing = passing.max(closest.ok_or(Misfit::Argument { position, wanted: parameter })?);
         }
         Ok(passing)
     }
 
     /// The bindings of a candidate that its argument at `position` leaves of those that the ones before it did. An
-    /// argument that may have several types fits exactly alone, R-282, and one of no type leaves all.
+    /// argument that may have several types fits exactly alone, R-282, and one of no type leaves all. Where none is left,
+    /// the misfit holds the parameter's type under the first of those before.
     pub(super) fn argument_bindings(
         &self,
         ask: &FitAsk<'_>,
         position: usize,
         before: Scratch<Binding>,
-    ) -> Scratch<Binding> {
+    ) -> Result<Scratch<Binding>, Misfit> {
         let FitAsk { checked, given, .. } = *ask;
         let signature = ask.signature();
         let types = &given[position];
         if types.is_empty() {
-            return before;
+            return Ok(before);
         }
         let parameter = signature.function().map_or(Type::ERROR, |function| function.parameters[position]);
         if let Some(taken) = signature.known_function_taken(self.db, parameter) {
             // A receiver is a value of the run, never the function a `$` parameter takes, R-185.
             if checked.form.is_place(position) {
-                return Scratch::new();
+                return Err(Misfit::Argument { position, wanted: parameter });
             }
             let mut bindings = before;
             bindings.retain_mut(|binding| self.known_function_bind(taken, checked.nodes[position], &mut binding.bound));
-            return bindings;
+            return if bindings.is_empty() {
+                Err(Misfit::Argument { position, wanted: parameter })
+            } else {
+                Ok(bindings)
+            };
         }
         // The shape `Unsigned` alone does not make a count one of the shifts of `std/core`, R-116.
         let is_core_shift = checked.form == UseForm::Shift
@@ -418,6 +421,7 @@ impl BodyChecker<'_> {
         let parameters = signature.function().map_or(&[][..], |function| &function.parameters);
         let widens = self.operand_widens(WidenAsk { form: checked.form, given, parameters, position });
         let is_one = is_one_but_for_writing(self.db, types);
+        let is_binding = signature.binding_positions.contains(&row_count(position));
         let mut bindings: Scratch<Binding> = Scratch::new();
         for binding in &before {
             for &written in types {
@@ -427,12 +431,17 @@ impl BodyChecker<'_> {
                 }
                 let mut bound = binding.bound.clone();
                 let taking = Taking { position, parameter, written, widens };
-                let passing = if checked.form.is_place(position) {
+                let mut passing = if checked.form.is_place(position) {
                     self.place_bind(checked, taking, &mut bound)
                 } else {
                     self.argument_bind(parameter, written, &mut bound)
-                        .or_else(|| self.unwritten_bind(taking, &mut bound))
                 };
+                if passing.is_none() && !is_binding {
+                    passing = self.bound_convert(checked, taking, &binding.bound);
+                }
+                if passing.is_none() && !checked.form.is_place(position) {
+                    passing = self.unwritten_bind(taking, &mut bound);
+                }
                 let is_taken = |&passing: &Passing| is_one || passing != Passing::Converted;
                 let Some(passing) = passing.filter(is_taken) else {
                     continue;
@@ -448,7 +457,24 @@ impl BodyChecker<'_> {
                 }
             }
         }
-        bindings
+        if bindings.is_empty() {
+            let wanted = parameter.substitute_bound(self.db, &before[0].bound);
+            return Err(Misfit::Argument { position, wanted });
+        }
+        Ok(bindings)
+    }
+
+    /// How a value converts into the type of a parameter that writes a `T` already bound, R-279: that type is judged as
+    /// one written out.
+    fn bound_convert(&self, checked: &Use, taking: Taking, bound: &[Option<Type>]) -> Option<Passing> {
+        let known = taking.parameter.substitute_bound(self.db, bound);
+        if known == taking.parameter || known.is_generic(self.db) {
+            return None;
+        }
+        if checked.form.is_place(taking.position) {
+            return self.place_bind(checked, Taking { parameter: known, ..taking }, &mut Vec::new());
+        }
+        self.value_bind(known, taking.written, &mut Vec::new())
     }
 
     /// A `*T` where a `*mut T` is wanted, which fits only if it could be written through.
@@ -546,7 +572,7 @@ impl BodyChecker<'_> {
         for (position, &parameter) in function.parameters.iter().enumerate() {
             let Some(taken) = signature.known_function_taken(self.db, parameter) else { continue };
             if bound[taken.index].is_none() && !self.named_function_bind(taken, checked.nodes[position], &mut bound) {
-                return Err(Misfit::Argument(position));
+                return Err(Misfit::Argument { position, wanted: parameter });
             }
         }
         let is_of_result_alone = |&index: &usize| {
@@ -620,7 +646,7 @@ impl BodyChecker<'_> {
                 None => self.untyped_passes(checked, position, parameter),
             };
             let Some(untyped_passing) = passes else {
-                return Err(Misfit::Argument(position));
+                return Err(Misfit::Argument { position, wanted: parameter });
             };
             passing = passing.max(untyped_passing);
         }
@@ -726,7 +752,7 @@ impl BodyChecker<'_> {
     pub(super) fn none_fits_report(&mut self, checked: &Use, given: &GivenTypes, misfits: &[CandidateMisfit]) {
         // A parameter of a mistaken type has its own error, and what it takes is not known.
         let is_unknown = |missed: &CandidateMisfit| {
-            let Misfit::Argument(position) = missed.misfit else { return false };
+            let Misfit::Argument { position, .. } = missed.misfit else { return false };
             let function = checked.candidates[missed.candidate].signature.function();
             function.is_some_and(|function| function.parameters[position].holds_error(self.db))
         };
@@ -840,12 +866,12 @@ impl BodyChecker<'_> {
                 (Code::ArgumentsInvalid, format!("this function takes {takes} arguments, given {count}"), span)
             }
             // The parameter's type that holds itself has its error, R-198.
-            Misfit::Argument(position) if is_cyclic(self.db, function.parameters[*position]) => return,
-            Misfit::Argument(position) => {
+            Misfit::Argument { position, .. } if is_cyclic(self.db, function.parameters[*position]) => return,
+            Misfit::Argument { position, wanted } => {
                 let at = self.fold_span(checked.nodes[*position]);
                 match self.ambiguous_binding(candidate, *position, &given[*position]) {
                     Some(message) => (Code::OverloadAmbiguous, message, at),
-                    None => (Code::TypeMismatch, self.argument_mismatch(checked, given, *position), at),
+                    None => (Code::TypeMismatch, self.argument_mismatch(checked, given, *position, *wanted), at),
                 }
             }
             Misfit::Requirement(missed) => {
@@ -867,16 +893,17 @@ impl BodyChecker<'_> {
                 let result = pattern_name(self.db, function.result, &candidate.signature.parameters);
                 error.with_help(format!("give what the call is bound to a type, its result being a `{result}`"))
             }
-            Misfit::Count | Misfit::Argument(_) | Misfit::Requirement(_) => error,
+            Misfit::Count | Misfit::Argument { .. } | Misfit::Requirement(_) => error,
         });
     }
 
-    /// What the one candidate of a use wants of an argument, and what stands there.
-    pub(super) fn argument_mismatch(&self, checked: &Use, given: &GivenTypes, position: usize) -> String {
+    /// What the one candidate of a use wants of an argument, `wanted` its parameter as far as it is bound, and what stands
+    /// there.
+    fn argument_mismatch(&self, checked: &Use, given: &GivenTypes, position: usize, wanted: Type) -> String {
         let signature = &checked.candidates[0].signature;
         let parameter = signature.function().map_or(Type::ERROR, |function| function.parameters[position]);
         let taken = signature.known_function_taken(self.db, parameter);
-        let pattern = taken.map_or(parameter, |taken| taken.wanted);
+        let pattern = taken.map_or(wanted, |taken| taken.wanted);
         let wanted = pattern_name(self.db, pattern, &signature.parameters);
         let when = if taken.is_some() { ", known at compile time" } else { "" };
         let shown = self.argument_shown(checked, given, position);
@@ -885,7 +912,21 @@ impl BodyChecker<'_> {
             Some(name) => format!("`{name}`, a {shown}"),
             None => shown,
         };
-        format!("expected `{wanted}`{when}, found {found}")
+        let because = self.binding_shown(signature, position).filter(|_| taken.is_none()).unwrap_or_default();
+        format!("expected `{wanted}`{when}, found {found}{because}")
+    }
+
+    /// Which earlier parameter bound a variable that the one at `position` names, R-120.
+    fn binding_shown(&self, signature: &Signature, position: usize) -> Option<String> {
+        let function = signature.function()?;
+        let parameter = function.parameters[position];
+        signature.parameters.iter().enumerate().find_map(|(index, declared)| {
+            let variable = Type::parameter(self.db, row_count(index));
+            let names = |written: &Type| written.names(self.db, variable);
+            let first = function.parameters[..position].iter().position(names).filter(|_| names(&parameter))?;
+            let [variable, first] = [declared.name, function.names[first]].map(|name| name_text(self.db, name));
+            Some(format!(": `{first}` says what `{variable}` is"))
+        })
     }
 
     /// The one error of a use whose only fit writes through an argument that cannot be written, which names the value
@@ -897,7 +938,9 @@ impl BodyChecker<'_> {
             && written.is_pointer(self.db)
         {
             if checked.candidates.len() == 1 {
-                let message = self.argument_mismatch(checked, given, position);
+                let function = checked.candidates[0].signature.function();
+                let wanted = function.map_or(Type::ERROR, |function| function.parameters[position]);
+                let message = self.argument_mismatch(checked, given, position, wanted);
                 self.error(Code::TypeMismatch, message, span, "called here");
                 return self.error_expression();
             }

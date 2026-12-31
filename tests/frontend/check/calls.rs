@@ -337,7 +337,8 @@ const same := fn(kept: $T, value: u32) -> u32 { return value; };
 const same_see := fn(kept: $T, value: *u32) -> u32 { return 1; };
 const same_each := fn(kept: $T, value: u32) -> u32 { return value; };
 const same_each := fn(kept: $T, value: b8) -> u32 { return 1; };
-const pair := fn(left: $T, right: T) -> u32 { return 1; };
+const pair := fn(left: $T, right: $T) -> u32 { return 1; };
+const wider := fn(left: $T, right: T) -> u32 { return 1; };
 
 const f := fn(hero: *Hero, n: u8, number: u32, truth: b8, big: u64, pointer: *u32, writing: *mut u32, narrow: *u8) {
     let y := STATEMENT;
@@ -407,10 +408,13 @@ fn a_direct_a_method_and_a_generic_call_convert_their_arguments_alike() {
     }
 }
 
-/// A `$T` is bound by the first argument that names it and by equality, R-051, so the second one never widens into it.
+/// A `$T` is bound by the first argument that names it and by equality, R-051, so a second `$T` never widens into it.
+/// What a parameter written `T` takes widens, R-279, as the table of `argument_judging.rs` holds.
 #[test]
 fn an_argument_never_widens_into_a_type_another_one_binds() {
     assert_eq!(converted_call("pair(number, number)"), (0, Vec::new(), String::new()));
     let refused = (1, vec![Code::TypeMismatch.to_string()], String::new());
     assert_eq!(converted_call("pair(number, n)"), refused);
+    assert_eq!(converted_call("wider(number, n)"), (0, Vec::new(), String::new()));
+    assert_eq!(converted_call("wider(n, number)"), refused);
 }

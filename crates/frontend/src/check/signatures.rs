@@ -210,6 +210,8 @@ pub struct Signature {
     pub parameters: Vec<CompileTimeParameter>,
     /// The parameters of a function written `T: type`, which a call gives a type, R-084.
     pub type_arguments: Vec<TypeArgument>,
+    /// The positions of a function's parameters that write a `$T`, which binds by equality alone, R-120.
+    pub binding_positions: Vec<u32>,
     pub requirements: Vec<Requirement>,
     pub item: Option<&'static str>,
     /// What `@shader` makes of a function, R-090.
@@ -235,6 +237,7 @@ impl Signature {
             kind: SignatureKind::Error,
             parameters: Vec::new(),
             type_arguments: Vec::new(),
+            binding_positions: Vec::new(),
             requirements: Vec::new(),
             item: None,
             shader: None,
@@ -475,6 +478,10 @@ pub(super) struct SignatureReader<'reader> {
     requirements: Vec<Requirement>,
     /// The `T: type` parameters of the function read last.
     type_arguments: Vec<TypeArgument>,
+    /// The parameters of the function read last that write a `$T`.
+    binding_positions: Vec<u32>,
+    /// Whether the type read last writes a `$T`.
+    writes_binding: bool,
     /// Whether a `$T` declares a parameter, as in a function's parameter types.
     declares: bool,
     reads_function_type: bool,
@@ -504,6 +511,8 @@ impl<'reader> SignatureReader<'reader> {
             declaration: None,
             requirements: Vec::new(),
             type_arguments: Vec::new(),
+            binding_positions: Vec::new(),
+            writes_binding: false,
             declares: false,
             folded: None,
             reads_function_type: false,
@@ -1003,6 +1012,7 @@ impl SignatureReader<'_> {
         if !self.declares {
             return self.parameter_misplaced_refuse(node, name);
         }
+        self.writes_binding = true;
         if let Some(declared) = self.parameter_find(name) {
             if declared.kind == kind {
                 return declared.meaning;
@@ -1689,6 +1699,10 @@ impl SignatureReader<'_> {
                     harness::not_supported("P2");
                 }
                 self.declares = is_generic || declares_around;
+                // A function type's own parameters write it for the parameter that it is the type of.
+                if is_generic {
+                    self.writes_binding = false;
+                }
                 let first = self.view.slot(parameter, 0);
                 let (name, parameter_type) = match (first, self.view.slot(parameter, 1)) {
                     (Some(marked), Some(written)) if self.view.kind(marked) == NodeKind::CompileTime => {
@@ -1702,6 +1716,9 @@ impl SignatureReader<'_> {
                     (Some(node), None) if is_type => (None, self.type_read(node)),
                     _ => harness::not_supported("P5"),
                 };
+                if self.writes_binding && is_generic {
+                    self.binding_positions.push(names.len() as u32);
+                }
                 if let Some(name) = name {
                     let span = self.view.token_span(name);
                     // A parameter's name in a function type is no local of the declaration.
@@ -2474,6 +2491,7 @@ pub(super) fn signature_copy_read<'read>(
         kind,
         parameters: reader.parameters,
         type_arguments: reader.type_arguments,
+        binding_positions: reader.binding_positions,
         requirements: reader.requirements,
         item,
         shader,

@@ -214,7 +214,7 @@ const max := fn(a: $T, b: T) -> T { return b; };
 const main := fn() { let c: s32 = 1; let f := max(c, "x"); };
 # range_mixed: N0009
 const main := fn() { for i in 0..5.5 { } };
-# bound_widens: ok, today N0009 N0009 N0009
+# bound_widens: ok
 const larger := fn(a: $T, b: T) -> T { return b; };
 const make := fn(T: type, v: T) -> T { return v; };
 const get := fn(u: ?$T, d: T) -> T { return d; };
@@ -222,7 +222,7 @@ const main := fn() {
     let x: u64 = 5; let y: u32 = 6; let z: u8 = 7; let o: ?u64 = 5; let a: u64 = larger(x, y);
     let b: u64 = make(u64, z); let c: u64 = get(o, y);
 };
-# bound_widens_right_only: ok, today N0009
+# bound_widens_right_only: ok
 const f := fn(left: $T, right: T) { };
 const main := fn() { let a: u32 = 1; let b: u8 = 2; f(a, b); };
 # bound_never_narrows: N0009
@@ -238,7 +238,7 @@ const main := fn() { let a: u8 = h(1, 2); let b: u8 = 1; let c: u8 = h(b, 2); le
 const f := fn(left: $T, right: T) -> R1 { return .{}; };
 const f := fn(left: u32, right: u8) -> R2 { return .{}; };
 const main := fn() { let a: u32 = 1; let b: u8 = 2; let r := f(a, b); is_2(r); };
-# bound_wraps: ok, today N0009
+# bound_wraps: ok
 const f := fn(left: ?$T, right: ?T) { };
 const main := fn() { let a: ?u32 = 1; let b: u32 = 2; let c: u8 = 3; f(a, b); f(a, .none); f(a, 3); f(a, c); };
 # bound_result_too_large: N0010, today N0009
