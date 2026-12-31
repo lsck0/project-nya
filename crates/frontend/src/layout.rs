@@ -442,6 +442,9 @@ pub(crate) fn declaration_passes_size_max(db: Db<'_>, instance: Instance) -> boo
 /// instance, a tuple, a union written in place or a storage, which whatever names it first reports. An instance of a
 /// type constructor that passes over any argument is the constructor's own error.
 pub(crate) fn type_passes_size_max(db: Db<'_>, written: Type) -> bool {
+    if written.as_scalar().is_some() {
+        return false;
+    }
     match written.key(db) {
         TypeKey::Instance { .. } => return is_too_deep(db, written) || instance_passes_size_max(db, written),
         TypeKey::Tuple(_) | TypeKey::Union(_) => {}
