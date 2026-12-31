@@ -188,6 +188,7 @@ fn std_core_marks_each_language_item_once() {
         "@ lang ( . fallible ) const Fallible . is_failure : fn ( value : * Self ) -> b8",
         "@ lang ( . literal_struct ) pub const type . ( . { _ } ) := fn ( T : type , literal : meta . Literal ) -> \
          meta . Code { return meta . storage_literal ( T , literal ) ; }",
+        "@ lang ( . test_tag ) pub const test := struct { }",
     ];
     for item in expected {
         assert_eq!(marked.iter().filter(|text| *text == item).count(), 1, "language/core.nl declares `{item}` once");

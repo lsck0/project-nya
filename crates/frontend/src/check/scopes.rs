@@ -1145,7 +1145,7 @@ fn declarations_found(db: Db<'_>, view: &View<'_>, scope: Scope, node: NodeIndex
 /// `declaration_names`' and the tags before the declaration, each used where it stands.
 fn declaration_names_and_tags(db: Db<'_>, declaration: Declaration) -> Vec<Use> {
     let mut uses = declaration_names(db, declaration);
-    uses.extend(declaration_tags(db, declaration).into_iter().filter_map(|tag| Some((tag, tag_span(db, tag)?))));
+    uses.extend(declaration_tags(db, declaration).filter_map(|tag| Some((tag, tag_span(db, tag)?))));
     uses
 }
 

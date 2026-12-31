@@ -54,6 +54,7 @@ mod signatures;
 mod slices;
 mod tags;
 mod tail_calls;
+mod test_functions;
 mod tuples;
 mod types;
 mod union_conversions;

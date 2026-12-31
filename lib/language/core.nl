@@ -1220,3 +1220,6 @@ requires T: Integer
     return .some(value);
 };
 
+/// The tag of a test, R-009: `nya test` runs the function it stands before.
+@lang(.test_tag)
+pub const test := struct {};

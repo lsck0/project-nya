@@ -2977,7 +2977,7 @@ impl SignatureReader<'_> {
             return None;
         }
         let fits = match (row.name, kind) {
-            ("void", SignatureKind::Struct(fields)) => fields.is_empty(),
+            ("void" | "test_tag", SignatureKind::Struct(fields)) => fields.is_empty(),
             ("noreturn", SignatureKind::Union(variants)) => variants.is_empty(),
             ("string", SignatureKind::Struct(fields)) => {
                 let byte_pointer = Type::scalar(Scalar::U8).pointer_to(self.db, false);
@@ -3029,7 +3029,7 @@ impl SignatureReader<'_> {
             (_, SignatureKind::Error) => return None,
             (
                 "void" | "noreturn" | "string" | "precedence" | "literal_struct" | "slice" | "option" | "fallible"
-                | "branch" | "result",
+                | "branch" | "result" | "test_tag",
                 _,
             ) => false,
             _ => harness::not_supported(row.phase),

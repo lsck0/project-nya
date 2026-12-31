@@ -31,7 +31,7 @@ use serde_json::{Map, Value};
 use crate::check::{
     self, Attached, Attachments, CheckedBody, Cycles, Entry, Found, FunctionInput, ImportInstance, ImportedFile,
     LanguageItems, MacroNames, Needs, Operators, ProgramScopes, ScopeHead, ScopePaths, ScopeTable, ShaderInput,
-    Signature, SignatureKind, SingleBroken, StatedConstant, Type, TypeKey, TypeParameters,
+    Signature, SignatureKind, SingleBroken, StatedConstant, TestFunction, Type, TypeKey, TypeParameters,
 };
 use crate::constant::ConstantData;
 use crate::constant_order::{self, ConstantFailures};
@@ -3940,6 +3940,13 @@ impl Database {
     pub fn root_unset_diagnostic(&self, root: SourceFile) -> Option<Diagnostic> {
         let unset = check::root_unset_error(self, root)?;
         self.diagnostics_move(unset.declaration, [&unset.error].into_iter()).into_iter().next()
+    }
+
+    /// The functions the program tags with `#test`, R-009, by name, once it checked.
+    pub fn test_functions(&self) -> Vec<TestFunction> {
+        let _owner = owner_enter(Owner::Check);
+        let _span = harness::probe!("test_functions");
+        check::test_functions_find(self)
     }
 
     /// The steps of one declaration's check: its signature, its clause and, unless it has none, its body.

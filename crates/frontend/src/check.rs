@@ -79,6 +79,7 @@ mod signatures;
 mod slices;
 mod tags;
 mod tail_calls;
+mod test_functions;
 mod tuples;
 mod types;
 mod union_conversions;
@@ -145,6 +146,8 @@ pub use signatures::{
     SignatureKind, TypeArgument, VariantSignature,
 };
 pub(crate) use signatures::{c_symbol_written, import_literal_error, signature_build};
+pub(crate) use test_functions::test_functions_find;
+pub use test_functions::{TestFunction, TestResult};
 pub(crate) use types::{NameWriting, levels_shown, type_text};
 pub use types::{Type, TypeKey, TypeList, type_name, type_pool_new, type_symbol};
 

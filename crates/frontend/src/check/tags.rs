@@ -8,6 +8,7 @@
 //! 4. `tag_find_call_check` turns `meta.tag_find(T, Tag)` into a read of the first tag of that type.
 
 use super::generics::{Members, members_of};
+use super::test_functions::test_misuse;
 use super::{BodyChecker, Db, Expression, Type, declaration_kind};
 use crate::database::{self as queries, Declaration, DeclarationKind, TAG_NAME_START};
 use crate::diagnostic::{Code, Diagnostic};
@@ -23,10 +24,29 @@ impl BodyChecker<'_> {
             _ => self.expression_check(node, None),
         };
         let written = self.type_of(value);
-        if written.is_error() || self.is_struct(written) {
+        if written.is_error() {
             return value;
         }
-        self.tag_not_struct_report(node, written)
+        if !self.is_struct(written) {
+            return self.tag_not_struct_report(node, written);
+        }
+        self.test_tag_check(node, written);
+        value
+    }
+
+    /// The rule of `#test`, R-009, for a tag of that type: it stands on a function whose return says how it went.
+    fn test_tag_check(&mut self, node: NodeIndex, written: Type) {
+        let marker = queries::language_item(self.db, "test_tag");
+        if written.as_named(self.db).is_none_or(|declaration| Some(declaration) != marker) {
+            return;
+        }
+        let Some(tagged) = self.holder.declaration(self.db).owner(self.db) else { return };
+        if tagged.owner(self.db).is_some() {
+            harness::not_supported("P7");
+        }
+        if let Some(message) = test_misuse(self.db, tagged) {
+            self.error(Code::ReturnInvalid, message, self.view.span(node), "no test");
+        }
     }
 
     /// The kind of the declaration a path names, `None` for any other expression.
@@ -112,8 +132,8 @@ impl BodyChecker<'_> {
 struct TagInError;
 
 /// The tags before the declaration itself, in source order.
-pub(super) fn declaration_tags(db: Db<'_>, declaration: Declaration) -> Vec<Declaration> {
+pub(crate) fn declaration_tags(db: Db<'_>, declaration: Declaration) -> impl Iterator<Item = Declaration> + use<> {
     let names = queries::body_declarations(db, declaration).names.clone();
-    let own = names.named(&TAG_NAME_START.to_string());
-    own.map(|position| names.ordered(position).declaration).collect()
+    let own = names.named(TAG_NAME_START.encode_utf8(&mut [0; 4]));
+    own.map(move |position| names.ordered(position).declaration)
 }
