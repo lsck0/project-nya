@@ -1608,7 +1608,9 @@ Ada's does, R-282, and never backtracks.
   1.0 } else { 2.0 });` being an `f32`. Its default is that of its operands, `f64` where one is no whole number,
   whichever side it stands on, and a comparison takes it at once, since its own type is a `b8`. A shift is open with
   them, `let bit: u8 = 1 << (if c { 2 } else { 3 });`, and has no default, nor has an operator over one, since no signed
-  number shifts, R-116, so without a place it is the error that `1 << n` is. The operators below an open one are walked
+  number shifts, R-116, so without a place it is the error that `1 << n` is. A division of whole numbers takes no
+  float, `let half: f64 = ({ 5 }) / 2;` being in error, since `5 / 2` folds to 2 in every place and a division of floats
+  is another number, 2.5. The operators below an open one are walked
   in the order that they were added, without recursion, since a chain has any length.
   Branches with a call in them that may have several types are no literal: they have those types, less the ones that
   another branch does not take, and are judged by them as the call alone is, as an argument, an operand or the source of

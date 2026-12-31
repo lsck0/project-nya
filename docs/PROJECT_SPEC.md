@@ -12046,7 +12046,9 @@ Requirement ids point to where the rule lives now.
   from folding is untyped as well, where R-261 speaks of folding alone, so `0.5 * (if c { 1.0 } else { 2.0 })` is what
   its place wants as `0.5 * 2.0` is. A shift is among them, `1 << (if c { 2 } else { 3 })`, R-116, but has no default,
   since no signed number shifts. What does not fold is computed in the type of its place, so each number must be one of
-  that type and `2 - ({ 300 })` over a `u16` traps, where `2 - 300` is the error at the number that it folds to. A typed
+  that type and `2 - ({ 300 })` over a `u16` traps, where `2 - 300` is the error at the number that it folds to. A
+  division of whole numbers is refused in the place of a float, `let a: f64 = ({ 5 }) / 2;`, since it would be 2.5 where
+  `5 / 2` folds to 2, and a conversion takes such branches as it takes a number, `u64.(if c { 1 } else { 2 })`. A typed
   operand beside untyped branches gives them its type: `v + (if c { 300 } else { 2 })` over a `u8` is the error at the
   `300` that `v + 300` is, and `v - (if c { 2 } else { 3 })`, which was an `s32`, is a `u8` as `v - 2` is, and can trap
   with `overflow`. `if c { v } else { .none }` is a `?T` whichever branch stands first, and so are the branches of a

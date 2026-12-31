@@ -458,7 +458,7 @@ impl BodyChecker<'_> {
         false
     }
 
-    fn operand_argument(&mut self, read: OperandRead, operator: NodeIndex) -> Argument {
+    pub(super) fn operand_argument(&mut self, read: OperandRead, operator: NodeIndex) -> Argument {
         match read.operand {
             Operand::Checked(value) => Argument::Place(self.operand_receiver(value, read.side, operator)),
             Operand::Use(waiting) => Argument::Use(waiting),

@@ -494,7 +494,15 @@ impl<'checker> BodyChecker<'checker> {
             return self.expression_check(value, Some(target));
         }
         // The one result of a value that waits that the target converts from is what it takes, R-282.
-        let operand = self.waiting_check(value, None);
+        let operand = self.operand_reach(Operand::Node(value));
+        // Untyped numbers in branches are of the target's type as one alone is.
+        if let Operand::Group { node, group } = operand
+            && let part = OpenPart::group(node, group)
+            && self.is_untyped_operand(operand)
+            && self.open_default(part).is_some_and(|_| self.open_takes(part, target, true))
+        {
+            return self.open_value(part, Some(target));
+        }
         let source = self.conversion_source(operand, target);
         let checked = self.operand_place(operand, source);
         let source = self.type_of(checked);
@@ -721,11 +729,9 @@ impl<'checker> BodyChecker<'checker> {
     /// What a tree of a folded chain came to: a number takes its type from its place, from the
     /// payload of an `@implicit` variant too, R-120, and any other operand has its own.
     fn chain_operand_check(&mut self, operand: Operand, root: FoldRef, expected: Option<Type>) -> u32 {
-        let is_number = match operand {
-            Operand::Negated { .. } => true,
-            Operand::Folded(folded) => matches!(self.untyped[folded as usize].value, FoldValue::Number(_)),
-            _ => false,
-        };
+        let is_folded = |folded: u32| matches!(self.untyped[folded as usize].value, FoldValue::Number(_));
+        let is_number = matches!(operand, Operand::Negated { .. })
+            || matches!(operand, Operand::Folded(folded) if is_folded(folded));
         let plan = expected.filter(|_| is_number).map(|expected| self.number_wrap_plan(root, expected));
         let built_type = plan.as_ref().map_or(expected, |plan| Some(plan.built_type));
         let checked = self.operand_place(operand, built_type);
@@ -902,9 +908,8 @@ impl<'checker> BodyChecker<'checker> {
         }
         let Folded::Operator(index) = root.get() else { panic!("an operator's tree is one") };
         let folded = self.folded.nodes[index as usize];
-        let read =
-            [OperandRead { operand: left, side: folded.left }, OperandRead { operand: right, side: folded.right }];
-        let read = read.map(|read| OperandRead { operand: self.operand_reach(read.operand), ..read });
+        let read = [(left, folded.left), (right, folded.right)]
+            .map(|(operand, side)| OperandRead { operand: self.operand_reach(operand), side });
         let written = OperatorWritten { name: symbol, operator };
         let open = self.untyped_operator_open(&read, root, written);
         open.unwrap_or_else(|| self.binary_symbol_operand(read, written))
@@ -1007,9 +1012,8 @@ impl<'checker> BodyChecker<'checker> {
         symbol: &str,
         operator: NodeIndex,
     ) -> u32 {
-        let takes_type = |operand: Operand| match operand {
-            Operand::Node(node) => self.takes_its_type(node),
-            operand => self.is_untyped_operand(operand),
+        let takes_type = |operand| {
+            self.is_untyped_operand(operand) || matches!(operand, Operand::Node(node) if self.takes_its_type(node))
         };
         let is_group = |operand| matches!(operand, Operand::Group { .. });
         let is_literal = [left, right].iter().all(|&operand| self.is_untyped_operand(operand) && !is_group(operand));

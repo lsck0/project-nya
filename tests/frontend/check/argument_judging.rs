@@ -1172,6 +1172,30 @@ const f := fn(c: b8, v: u32) {
 const mk := fn(a: s32) -> s32 { return a; };
 const mk := fn(a: u64) -> u64 { return a; };
 const f := fn(w: u8) { let a := w - mk(3); let b: f64 = 2 - mk(3); };
+# operand_branches_divide_whole: ok
+const take := fn(a: f64) -> u8 { return 1; };
+const take := fn(a: u16) -> u16 { return a; };
+const f := fn(c: b8) {
+    let a: u32 = ({ 7 }) / 2 * 2;
+    let d: f64 = ({ 5.0 }) / 2; let e := take(({ 5 }) / 2); let e_known: *u16 = &e;
+    let g: f64 = (if c { 5 / 2 } else { 1 }) * 2;
+};
+# operand_branches_divide_whole_into_no_float: N0015 N0015 N0015 N0015
+const f := fn(c: b8) {
+    let a: f64 = ({ 5 }) / 2; let b: f32 = 1 + 5 / (if c { 2 } else { 3 }); let d := ({ 5 }) / 2 + 0.5;
+    let e: f64 = ({ ({ 5 }) / 2 });
+};
+# branches_convert: ok
+const M := distinct u8;
+const S := struct { v: s32; };
+const S.(_) := fn(v: s32) -> S { return S.{ v = v }; };
+const f := fn(c: b8) {
+    let a := u64.(if c { 1 } else { 5_000_000_000 }); let a_known: *u64 = &a; let b := f32.(({ 1 }));
+    let b_known: *f32 = &b; let d := u8.(({ 1 }) + 2); let d_known: *u8 = &d; let e := M.(({ 1 }));
+    let g := S.(({ 1 }));
+};
+# branches_convert_out_of_range: N0011 N0010
+const f := fn(c: b8) { let a := u8.(if c { 300 } else { 1 }); let b := u8.(300); };
 "#;
 
 /// One program of the table.

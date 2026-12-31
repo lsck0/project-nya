@@ -233,7 +233,7 @@ impl BodyChecker<'_> {
 
     /// The parts of a tuple, the values of branches, or the operands of an operator and of those below it, but no count
     /// that has a type.
-    fn group_parts(&self, group: u32) -> Scratch<OpenPart> {
+    pub(super) fn group_parts(&self, group: u32) -> Scratch<OpenPart> {
         match self.open_values.groups[group as usize] {
             OpenGroup::Tuple { parts } => self.parts(parts).iter().copied().collect(),
             OpenGroup::Branches(OpenBranches { values, .. }) => {
@@ -280,7 +280,7 @@ impl BodyChecker<'_> {
                 return results.iter().filter_map(passes).filter(is_taken).min();
             }
             Argument::Group(group) => match self.open_values.groups[group as usize] {
-                OpenGroup::Operator { .. } if !is_number(self.db, wanted) => {}
+                OpenGroup::Operator { .. } if !self.is_built_as(group, wanted) => {}
                 // A shift of an untyped number is of an unsigned type, R-116, as a single candidate's error says.
                 OpenGroup::Operator { default: None, .. } if has_choice && !self.is_shift_count(wanted) => {}
                 OpenGroup::Operator { .. } | OpenGroup::Branches(_) => {
@@ -318,7 +318,11 @@ impl BodyChecker<'_> {
     fn is_built_as(&self, group: u32, written: Type) -> bool {
         match self.open_values.groups[group as usize] {
             OpenGroup::Tuple { .. } => written.tuple_parts(self.db).is_some(),
-            OpenGroup::Operator { .. } => written.is_error() || is_number(self.db, written),
+            OpenGroup::Operator { .. } => {
+                let number = written.as_number(self.db).filter(|scalar| !scalar.is_boolean());
+                written.is_error()
+                    || number.is_some_and(|scalar| scalar.is_integer() || !self.divides_whole(Argument::Group(group)))
+            }
             OpenGroup::Branches(_) => true,
         }
     }

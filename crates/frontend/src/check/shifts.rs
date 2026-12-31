@@ -3,7 +3,7 @@
 //!
 //! 1. `untyped_operator_open` keeps an operator that waits, and `operator_build` gives it the type that its place or
 //!    the operand beside it has.
-//! 2. `shift_open_report` says that nothing does.
+//! 2. `shift_untyped_error` says that nothing does.
 //! 3. `shift_check` chooses the declaration of a shift whose operands have their types, over scalars and vectors.
 
 use super::clauses::requirement_missed;
@@ -14,7 +14,7 @@ use super::operators::operators_find;
 use super::uses::{Argument, Scratch, UseName, is_integer, row_count};
 use super::{BodyChecker, Implementation, Owner, Type, prelude, prelude_broken};
 use crate::database::{self as queries, Declaration};
-use crate::diagnostic::{Applicability, Code, Diagnostic, Span};
+use crate::diagnostic::{Applicability, Code, Diagnostic};
 use crate::lang::Scalar;
 use crate::precedence::FoldRef;
 use crate::syntax::NodeIndex;
@@ -47,31 +47,34 @@ impl BodyChecker<'_> {
         let is_untyped = |read: &OperandRead| self.is_untyped_operand(read.operand);
         let is_counted = is_shift(symbol) && is_untyped(&operands[0]) && !is_untyped(&operands[1]);
         let is_open = operands.iter().all(is_untyped) && operands.iter().any(is_group);
-        if !CORE_SYMBOLS.contains(&symbol) || !(is_open || is_counted) {
+        if !CORE_SYMBOLS.contains(&symbol)
+            || !(is_open || is_counted)
+            || is_counted && self.is_shift_attached(symbol, operands[1].operand, operator)
+        {
             return None;
         }
         let mut parts: Scratch<OpenPart> = Scratch::new();
-        let mut defaults: Scratch<Option<Type>> = Scratch::new();
-        for read in &operands[..operands.len() - usize::from(is_counted)] {
-            let group = if let Operand::Group { group, .. } = read.operand { Some(group) } else { None };
-            let part = OpenPart { node: read.side, argument: group.map_or(Argument::Untyped, Argument::Group) };
+        for &read in &operands[..operands.len() - usize::from(is_counted)] {
+            let part = OpenPart { node: read.side, argument: self.operand_argument(read, operator) };
             let default = self.open_default(part);
             if !self.is_open_number(part, default) || is_shift(symbol) && !default.is_none_or(is_integer) {
                 return None;
             }
             parts.push(part);
-            defaults.push(default);
         }
         if is_counted {
-            if self.is_shift_attached(symbol, operands[1].operand, operator) {
-                return None;
-            }
             // A count that has a type keeps it, whatever the shift's becomes.
             let count = self.operand_value(operands[1].operand, None);
             parts.push(OpenPart { node: operands[1].side, argument: Argument::Value(count) });
         }
-        let is_told = !is_shift(symbol) && defaults.iter().all(Option::is_some);
+        let is_told = !is_shift(symbol) && parts.iter().all(|&part| self.open_default(part).is_some());
         let default = self.defaults_join(parts.iter().copied()).filter(|_| is_told);
+        let is_whole = |part: OpenPart| self.open_default(part).is_some_and(is_integer);
+        if !default.is_none_or(is_integer)
+            && parts.iter().any(|&part| is_whole(part) && self.divides_whole(part.argument))
+        {
+            return None;
+        }
         let operands = self.parts_push(&parts);
         let group = self.group_push(OpenGroup::Operator { operator, operands, default });
         if COMPARISONS.contains(&symbol) {
@@ -87,6 +90,19 @@ impl BodyChecker<'_> {
         default.map_or_else(is_taken, |default| is_number(self.db, default))
     }
 
+    /// Whether an open value divides whole numbers, `({ 5 }) / 2`, whose quotient is another over floats, R-261.
+    pub(super) fn divides_whole(&self, argument: Argument) -> bool {
+        let Argument::Group(group) = argument else { return false };
+        let is_division = |&below: &u32| {
+            let OpenGroup::Operator { operator, default, .. } = self.open_values.groups[below as usize] else {
+                return false;
+            };
+            self.view.token_text(operator) == "/" && default.is_none_or(is_integer)
+        };
+        self.operator_tree(group).iter().any(is_division)
+            || self.group_parts(group).iter().any(|part| self.divides_whole(part.argument))
+    }
+
     fn is_operator_group(&self, group: u32) -> bool {
         matches!(self.open_values.groups[group as usize], OpenGroup::Operator { .. })
     }
@@ -95,17 +111,12 @@ impl BodyChecker<'_> {
     /// attached to the type of its count.
     fn is_shift_attached(&mut self, symbol: &str, count: Operand, operator: NodeIndex) -> bool {
         let name = UseName::operator(symbol);
-        let mut counted = None;
+        let mut owners = [Some(Owner::Free), None];
         if let Operand::Checked(count) = count {
-            let written = self.type_of(count);
-            let base = written.pointee(self.db).map_or(written, |(pointee, _)| pointee);
-            counted = Owner::of(self.db, base);
+            owners[1] = Owner::of(self.db, self.pointee_or_self(self.type_of(count)));
         }
         self.is_attached_to_integer(&name, operator)
-            || [Some(Owner::Free), counted]
-                .into_iter()
-                .flatten()
-                .any(|owner| self.is_attached_beside_core(owner, &name, operator))
+            || owners.into_iter().flatten().any(|owner| self.is_attached_beside_core(owner, &name, operator))
     }
 
     /// The range of the operands of an operator, an empty one for a tuple and branches.
@@ -121,13 +132,10 @@ impl BodyChecker<'_> {
         tree.push(root);
         let mut next = 0;
         while let Some(&group) = tree.get(next) {
-            for part in self.parts(self.operator_operands(group)) {
-                if let Argument::Group(below) = part.argument
-                    && self.is_operator_group(below)
-                {
-                    tree.push(below);
-                }
-            }
+            let group_of =
+                |part: &OpenPart| if let Argument::Group(below) = part.argument { Some(below) } else { None };
+            let below = self.parts(self.operator_operands(group)).iter().filter_map(group_of);
+            tree.extend(below.filter(|&below| self.is_operator_group(below)));
             next += 1;
         }
         tree.sort_unstable();
@@ -153,7 +161,9 @@ impl BodyChecker<'_> {
                 {
                     built[index]
                 } else if written.is_none() && is_shift(symbol) {
-                    return self.shift_open_report(operator, part.node);
+                    let error = self.shift_untyped_error(operator, part.node);
+                    self.body.diagnostics.push(error);
+                    return self.error_expression();
                 } else {
                     self.open_value(part, written)
                 });
@@ -175,9 +185,7 @@ impl BodyChecker<'_> {
     /// that a program declares it means.
     pub(super) fn shift_untyped_report(&mut self, root: u32) -> u32 {
         let checked = &self.uses[root as usize];
-        let number = checked.nodes[0];
-        let written = self.tree_written(number).filter(|_| self.number_fits(number, Scalar::U64));
-        let error = self.shift_untyped_error(checked.site.named, written);
+        let error = self.shift_untyped_error(checked.site.named, checked.nodes[0]);
         let core = prelude(self.db);
         let is_declared = |&fit: &u32| {
             let candidate = checked.fits[fit as usize].candidate.map(|index| &checked.candidates[index]);
@@ -189,17 +197,9 @@ impl BodyChecker<'_> {
         self.error_expression()
     }
 
-    /// Reports the shift of the untyped number `shifted` that nothing gives a type.
-    pub(super) fn shift_open_report(&mut self, operator: NodeIndex, shifted: FoldRef) -> u32 {
+    /// The error of a shift of the untyped number `shifted` that nothing gives a type.
+    fn shift_untyped_error(&self, operator: NodeIndex, shifted: FoldRef) -> Diagnostic {
         let written = self.tree_written(shifted).filter(|_| self.number_fits(shifted, Scalar::U64));
-        let error = self.shift_untyped_error(operator, written);
-        self.body.diagnostics.push(error);
-        self.error_expression()
-    }
-
-    /// The error of a shift of an untyped number that nothing gives a type, `written` the number's place and text where
-    /// a `u64` holds it.
-    pub(super) fn shift_untyped_error(&self, operator: NodeIndex, written: Option<(Span, &str)>) -> Diagnostic {
         let symbol = self.view.token_text(operator);
         let message = format!("nothing here gives this `{symbol}` a type: the number it shifts is untyped");
         let error =

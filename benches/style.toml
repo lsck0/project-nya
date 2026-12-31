@@ -115,7 +115,7 @@
 "crates/frontend/src/check/function_values.rs" = 5
 "crates/frontend/src/check/generics.rs" = 4
 "crates/frontend/src/check/input.rs" = 7
-"crates/frontend/src/check/integers.rs" = 11
+"crates/frontend/src/check/integers.rs" = 9
 "crates/frontend/src/check/literals.rs" = 4
 "crates/frontend/src/check/names.rs" = 12
 "crates/frontend/src/check/operators.rs" = 2
