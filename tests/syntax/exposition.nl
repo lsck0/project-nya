@@ -1460,7 +1460,6 @@ const fors := fn(items: Slice(*u32), grid: u8[3][4], lines: Slice(*Line)) {
 };
 
 // A branch whose value is untyped, beside a typed one: R-061, R-261.
-// not checked yet: P1a
 const branches_joined := fn(size: u32, ready: b8) -> u32 {
     let joined := if ready { size } else { 1 };
     return joined;
