@@ -67,6 +67,13 @@ const COMMANDS: &[XtaskCommand] = &[
         run: |arguments| succeeded(change::budgets_run(arguments)),
     },
     XtaskCommand {
+        name: "checks",
+        forms: &[""],
+        summary: "run what the gate runs before it builds",
+        flags: &[],
+        run: ci::checks_only_run,
+    },
+    XtaskCommand {
         name: "ci",
         forms: &["fast", "full"],
         summary: "run the gate: fast before every commit, full at a finished feature",
@@ -185,6 +192,13 @@ const COMMANDS: &[XtaskCommand] = &[
         summary: "hold the sources to the rules of code style, by file no more often broken than in benches/style.toml",
         flags: &[CommandFlag { name: "--write", summary: "write today's counts into the table instead" }, PARENT_FLAG],
         run: |arguments| succeeded(style::style_run(arguments)),
+    },
+    XtaskCommand {
+        name: "test",
+        forms: &["[<target>...]"],
+        summary: "build nya and run the tests of the targets, printing the failures that are not open",
+        flags: &[],
+        run: ci::test_run,
     },
     XtaskCommand {
         name: "trace",

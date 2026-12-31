@@ -29,6 +29,13 @@ fn run_with(
     platform.processes.run(&command).expect("the process starts")
 }
 
+fn nya_path(platform: &Platform) -> String {
+    platform
+        .environment
+        .variable("NYA_BIN")
+        .expect("NYA_BIN is unset: `cargo xtask test shipped` builds nya and sets it")
+}
+
 fn variable(platform: &Platform, name: &str) -> String {
     platform.environment.variable(name).unwrap_or_else(|| panic!("the environment has {name}"))
 }
@@ -48,14 +55,14 @@ fn example_build(platform: &Platform, name: &str, asset: &str) -> PathBuf {
          build.grant_all(builder);\n}};\n"
     );
     platform.files.write(&project.join("build.nl"), build.as_bytes()).expect("build.nl writes");
-    let built = run(platform, PathBuf::from(variable(platform, "NYA_BIN")), &["build", &project.to_string_lossy()]);
+    let built = run(platform, PathBuf::from(nya_path(platform)), &["build", &project.to_string_lossy()]);
     assert_eq!(built.code, Some(0), "nya build {name}: {}", String::from_utf8_lossy(&built.stderr));
     project.join("out/bin").join(name)
 }
 
 /// Builds `source` as `directory/main.nl` and returns its executable.
 fn program_build(platform: &Platform, name: &str, directory: &Path, source: &[u8]) -> PathBuf {
-    let nya = platform.environment.variable("NYA_BIN").expect("NYA_BIN names the nya executable cargo xtask ci builds");
+    let nya = nya_path(platform);
     let path = directory.join("main.nl");
     platform.files.write(&path, source).expect("the program writes");
     let built = run(platform, PathBuf::from(&nya), &["build", &path.to_string_lossy()]);

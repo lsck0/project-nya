@@ -1224,8 +1224,10 @@ struct WatchSession {
 
 impl WatchSession {
     fn start(platform: &Platform, path: &Path) -> Self {
-        let program =
-            platform.environment.variable("NYA_BIN").expect("NYA_BIN names the nya executable `cargo xtask ci` builds");
+        let program = platform
+            .environment
+            .variable("NYA_BIN")
+            .expect("NYA_BIN is unset: `cargo xtask test shaders` builds nya and sets it");
         let command = ProcessCommand {
             program: PathBuf::from(program),
             arguments: ["watch", &path.display().to_string(), "-format", "json"].map(str::to_owned).to_vec(),

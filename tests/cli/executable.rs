@@ -32,10 +32,7 @@ fn assert_write_counts(source: &str) {
 
 /// The executable `$NYA_BIN` names.
 fn nya_path(platform: &Platform) -> String {
-    platform
-        .environment
-        .variable(NYA_BIN)
-        .unwrap_or_else(|| panic!("{NYA_BIN} names the nya executable, which cargo xtask ci builds before the tests"))
+    platform.environment.variable(NYA_BIN).expect("NYA_BIN is unset: `cargo xtask test cli` builds nya and sets it")
 }
 
 /// Writes `source` as `target/cli/programs/<name>/main.nl` and runs it with `$NYA_BIN run -format json`.
@@ -561,7 +558,7 @@ const CORE_OUTPUT: &str =
 #[test]
 fn a_full_standard_output_exits_3_and_a_closed_one_keeps_the_outcome() {
     let platform = Platform::real();
-    let nya = platform.environment.variable(NYA_BIN).expect("NYA_BIN names the nya executable cargo xtask ci builds");
+    let nya = nya_path(&platform);
     let shell = |script: &str| {
         let arguments = ["-c", script, "sh", &nya].map(str::to_owned).to_vec();
         platform
@@ -702,7 +699,7 @@ const main := fn() {
 #[test]
 fn an_argument_that_is_not_utf8_ends_in_one_summary() {
     let platform = Platform::real();
-    let nya = platform.environment.variable(NYA_BIN).expect("NYA_BIN names the nya executable cargo xtask ci builds");
+    let nya = nya_path(&platform);
     for (line, position, command) in [
         ("check $'\\xff' -format json", 2, serde_json::json!("check")),
         ("run ok.nl -format json -- $'a\\xffb'", 6, serde_json::json!("run")),

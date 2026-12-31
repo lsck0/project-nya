@@ -492,8 +492,6 @@ failed in a fresh clone, most likely for want of `cargo xtask archives`: a missi
   8; `r346_model_and_generator_read_no_checker`, `r346_model_c_twin_...`, the two `r346_planted_...`,
   `r007_parse_differential_...` and `r004_generated_programs_format_...`, which end with the stubs of the generator and
   the model. P1b: the five `r271_...`, which wait for the stub `hygiene`.
-- [ ] 145 tests panic where `NYA_BIN` is not set, so `cargo test` alone shows 18 false failures: say so in one line, or
-  build it. `cargo xtask test`, below, sets it.
 
 The gate says less than it seems:
 
@@ -568,16 +566,12 @@ Kinds that are missing, by worth:
 ### How the work itself goes
 
 - [ ] `cargo xtask ci fast` takes a median of 1,043 s over 28 runs, 474 to 2,311: tests that are not listed 27%, the
-  Neovim plugin 23%, the comparison with the parent 15%. Its checks that build nothing fail after 7 s and the run goes
-  on to its end, one of three slots taken. Stop there, and add `cargo xtask checks` for them alone,
-  `xtask/src/ci.rs:518` (WORKFLOW-1). At least five landing runs were lost to it.
+  Neovim plugin 23%, the comparison with the parent 15%.
 - [ ] The Neovim step runs `nya check` over 316 files, 300 of them the parked `lib/std`. `ci fast` takes the examples,
   `lib/language`, the fixtures and what changed, `ci full` all. It wants a dated entry, R-402 stays whole
   (WORKFLOW-4).
 - [ ] A change of documents alone runs the checks, `trace` and the documentation tests and prints what it left out
   (WORKFLOW-5).
-- [ ] `cargo xtask test <target>`: prints only the failures that are not open. Of 1,632 frontend tests 500 are open by
-  design, and each agent compares names by hand (WORKFLOW-6).
 - [ ] The verdicts of the parent are kept by commit, test and hash, since the parent does not change (GATES-6). Tests
   that pass are not run twice (GATES-5). The wrappers of a gate build side by side (GATES-8).
 - [ ] The hooks of the repository exist and are not installed: `cargo xtask hook install`, and a line in `ci fast` where

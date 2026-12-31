@@ -78,7 +78,7 @@ fn llvm_pinned() -> String {
 /// The `nya` executable `cargo xtask ci` builds, `$NYA_BIN`.
 fn nya_executable(platform: &Platform) -> PathBuf {
     let nya = platform.environment.variable("NYA_BIN").map(PathBuf::from);
-    nya.expect("NYA_BIN names the nya executable cargo xtask ci builds")
+    nya.expect("NYA_BIN is unset: `cargo xtask test fuzz` builds nya and sets it")
 }
 
 fn oracle_reports(platform: &Platform, repository: &Path, work: &str) -> Vec<ProbeReport> {
@@ -260,7 +260,7 @@ fn program_run(name: &str, source: &str) -> Result<Run, String> {
     let nya = platform
         .environment
         .variable(NYA_BIN)
-        .unwrap_or_else(|| panic!("{NYA_BIN} names the nya executable, which cargo xtask ci builds before the tests"));
+        .expect("NYA_BIN is unset: `cargo xtask test fuzz` builds nya and sets it");
     let path = Path::new(PROGRAM_DIRECTORY).join(name).join("main.nl");
     platform.files.write(&path, source.as_bytes()).expect("the program writes");
     let arguments = ["run", &path.to_string_lossy(), "-format", "json"].map(str::to_owned).to_vec();

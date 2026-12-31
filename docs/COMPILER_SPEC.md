@@ -705,7 +705,8 @@ when that flag is given, else by the platform's seed when the platform is simula
 implementations, and `Platform::simulated(seed, faults)` the seeded ones, both returning an owned platform. `main.rs`
 calls `cli::process_run` on `Platform::real()`, which reads its arguments through `Environment`, and `nya-sim` and the
 tests pass `cli::run` the simulated one; the editor and debugger connections are opened by their commands, never held in
-it. A test that spawns `nya` with `NYA_BIN` unset fails naming the variable.
+it. A test that spawns `nya` with `NYA_BIN` unset fails naming the variable and `cargo xtask test <target>`, which
+builds `nya` and sets it.
 
 The compiler's own builds have two profiles in `Cargo.toml`. Development, `dev`, is built for compile time and link
 speed: `incremental`, `codegen-units = 256`, `split-debuginfo = "unpacked"`, `debug = "line-tables-only"` for workspace

@@ -734,8 +734,12 @@ const CONSTANT_HITS_COUNTER: &str = "cache.constant_hits";
 
 /// The `nya` that `cargo xtask ci` builds, `NYA_BIN`, as an absolute path, since it runs in another directory.
 fn nya_binary(platform: &Platform) -> PathBuf {
-    let path =
-        PathBuf::from(platform.environment.variable("NYA_BIN").expect("NYA_BIN names the nya cargo xtask ci builds"));
+    let path = PathBuf::from(
+        platform
+            .environment
+            .variable("NYA_BIN")
+            .expect("NYA_BIN is unset: `cargo xtask test determinism` builds nya and sets it"),
+    );
     if path.is_absolute() {
         return path;
     }

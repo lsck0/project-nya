@@ -1024,11 +1024,15 @@ struct CaseResult {
 /// Every case runs, whatever its phase, each worker taking the next one.
 fn cases_run() -> Vec<CaseResult> {
     let real = Platform::real();
-    let nya = real.environment.variable("NYA_BIN").map(PathBuf::from);
+    let nya = real
+        .environment
+        .variable("NYA_BIN")
+        .expect("NYA_BIN is unset: `cargo xtask test golden` builds nya and sets it");
+    let nya = PathBuf::from(nya);
     let directory = Path::new(env!("CARGO_TARGET_TMPDIR")).join("golden-every");
     let cases = document_cases();
     let names: Vec<(String, String)> = cases.iter().map(|case| (case.id.clone(), case.hash.clone())).collect();
-    let run = move |case: Case| case_run_in(&case, nya.as_deref(), &directory);
+    let run = move |case: Case| case_run_in(&case, Some(&nya), &directory);
     let ended = map(&ThreadExecutor::new(real.environment.thread_count()), cases, Arc::new(run));
     let mut results = Vec::new();
     for ((id, hash), ended) in names.into_iter().zip(ended) {

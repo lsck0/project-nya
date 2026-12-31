@@ -4,12 +4,13 @@
 //!
 //! In goes the checkout; out comes one line, `ci: FAIL <step> <path or test> <message>`, for every failure, and at the
 //! end `ci: PASS` or `ci: FAIL <count>`. `ci_run` enters the devenv and `fence` with `environment_enter`, and
-//! `Ci::steps_run` then runs these steps in this order. A failure stops no later step.
+//! `Ci::steps_run` then runs these steps in this order. A failure of step 2 ends the run before it waits or builds; any
+//! other stops no later step.
 //!
 //! 1. Read what the run rests on: `parent_resolve`, `phase_read`, `gate_budgets_select`, `inputs_read`.
-//! 2. Check what needs no build: `formatting_check`, `cargo xtask lines`, `loosened_rules_check`,
+//! 2. Check what needs no build, `checks_run`: `formatting_check`, `cargo xtask lines`, `loosened_rules_check`,
 //!    `not_supported_calls_check`, `markers_check`, `tool_versions_check`, `cargo xtask structure`,
-//!    `cargo xtask archives --pins`.
+//!    `cargo xtask archives --pins`, `cargo xtask trace`.
 //! 3. Wait for one of the machine's few slots: `slot_wait`.
 //! 4. Judge the debug build: `clippy_check`, `nya_build`, `tests_run`, `nvim_plugin_test`, `tests_beside_await`.
 //! 5. Under `full`, judge the release build: `nya_build`, `reference_machine_detect`, `cargo xtask archives --check`,
@@ -20,6 +21,9 @@
 //! 7. Keep what the run saw of the listed tests and the golden cases: `passes_mark`, `golden_passes_mark`,
 //!    `open_tests_list`.
 //! 8. Say how the phase stands and what the run took: `timebox_check`, `part_times_print`, `tests_left_out_print`.
+//!
+//! `checks_only_run` is `cargo xtask checks`, steps 1 and 2 alone, and `test_run` is `cargo xtask test`, the tests of step
+//! 4 and step 7 for the targets it is given.
 //!
 //! A step the Plan brings later prints `ci: skip <step>`; one that cannot run fails.
 
@@ -47,7 +51,7 @@ use crate::trace::{
 use crate::tree_writes::TreeTimes;
 use crate::{
     BUDGETS_PATH, Failures, ListedTest, PHASES, PROJECT_SPEC_PATH, REQUIREMENTS_PATH, SlowMark, TODO_PATH,
-    listed_tests_parse, phase_index, toml_parse,
+    arguments_end, listed_tests_parse, phase_index, toml_parse,
 };
 
 const EXIT_USAGE: u8 = 2;
@@ -146,6 +150,8 @@ pub const TARGET_LINE: &str = "ci: ran ";
 /// The package of the `[[test]]` targets.
 const TESTS_PACKAGE: &str = "nya-tests";
 const GOLDEN_TARGET: &str = "golden";
+/// The target whose programs link the C libraries that `cargo xtask archives` builds.
+const SHIPPED_TARGET: &str = "shipped";
 /// How many of a command's last lines a failure shows, and how many characters of each.
 const STDERR_LINES_MAX: usize = 12;
 const STDERR_LINE_LENGTH_MAX: usize = 300;
@@ -233,13 +239,31 @@ pub fn ci_run(arguments: &[String]) -> Result<ExitCode, Failures> {
     if let Some(code) = environment_enter()? {
         return Ok(code);
     }
-    let xtask = xtask_path()?;
-    let root = checkout_root()?;
-    let mut ci = Ci::new(root, "cargo".into(), xtask, mode, None, variables_inherited());
-    if let Ok(cache) = std::env::var(COMPILER_CACHE_VARIABLE) {
-        ci.environment_set(WRAPPER_VARIABLE, &cache);
+    let mut ci = Ci::of_checkout(mode)?;
+    let ended = ci.steps_run();
+    Ok(ci.verdict_print(ended, ""))
+}
+
+/// `checks`: what the gate runs before it builds.
+pub fn checks_only_run(arguments: &[String]) -> Result<ExitCode, Failures> {
+    arguments_end("checks", arguments)?;
+    if let Some(code) = environment_enter()? {
+        return Ok(code);
     }
-    Ok(if ci.run() { ExitCode::SUCCESS } else { ExitCode::FAILURE })
+    let mut ci = Ci::of_checkout(Mode::Fast)?;
+    let ended = ci.checks_alone_run();
+    Ok(ci.verdict_print(ended, "checks "))
+}
+
+/// `test [<target>...]`: the tests of the targets on the development build, or, without one, those `ci fast` runs.
+pub fn test_run(arguments: &[String]) -> Result<ExitCode, Failures> {
+    if let Some(code) = environment_enter()? {
+        return Ok(code);
+    }
+    let mut ci = Ci::of_checkout(Mode::Fast)?;
+    ci.prints_open = false;
+    let ended = ci.targets_run(arguments);
+    Ok(ci.verdict_print(ended, "test "))
 }
 
 /// Runs this `cargo xtask` command again inside the devenv and under `fence`'s memory, CPU and IO caps, whichever it is
@@ -328,7 +352,8 @@ fn checkout_root() -> Result<PathBuf, Failures> {
 
 /// `passing` holds the listed tests that passed in one build at least, by id, and `golden_passing` the unlisted cases of
 /// the golden document that passed in every build that ran them. `clauses_skipped` and `scaling_said` hold
-/// the `ci: skip <test> wall time` and `ci: scaling` lines printed, each once.
+/// the `ci: skip <test> wall time` and `ci: scaling` lines printed, each once. `prints_open` is whether each open test has
+/// a line of its own beside the file that lists them.
 struct Ci {
     root: PathBuf,
     cargo: PathBuf,
@@ -344,6 +369,7 @@ struct Ci {
     passing: BTreeSet<String>,
     golden_passing: Option<BTreeSet<String>>,
     open: Vec<OpenTest>,
+    prints_open: bool,
     /// The slow tests that run beside the steps after they began, until `tests_beside_await`.
     beside: Vec<BesideRun>,
     clauses_skipped: BTreeSet<String>,
@@ -410,6 +436,14 @@ struct GateTest {
 }
 
 impl RunInputs {
+    /// The targets named, or, without a name, those that run on the development build.
+    fn targets_named(&self, names: &[String]) -> Vec<&TestTarget> {
+        if names.is_empty() {
+            return self.tier(false).targets;
+        }
+        self.plan.targets.iter().filter(|target| names.contains(&target.name)).collect()
+    }
+
     /// The tests of the targets that run on the development build, or in release.
     fn tier(&self, release: bool) -> TestRun<'_> {
         let runs = |target: &&TestTarget| {
@@ -482,6 +516,15 @@ impl Outcome {
 }
 
 impl Ci {
+    /// The run over the checkout this command was called from.
+    fn of_checkout(mode: Mode) -> Result<Self, Failures> {
+        let mut ci = Self::new(checkout_root()?, "cargo".into(), xtask_path()?, mode, None, variables_inherited());
+        if let Ok(cache) = std::env::var(COMPILER_CACHE_VARIABLE) {
+            ci.environment_set(WRAPPER_VARIABLE, &cache);
+        }
+        Ok(ci)
+    }
+
     fn new(
         root: PathBuf,
         cargo: PathBuf,
@@ -504,6 +547,7 @@ impl Ci {
             passing: BTreeSet::new(),
             golden_passing: None,
             open: Vec::new(),
+            prints_open: true,
             beside: Vec::new(),
             clauses_skipped: BTreeSet::new(),
             scaling_said: BTreeSet::new(),
@@ -517,15 +561,17 @@ impl Ci {
         }
     }
 
-    /// Every step, then the last line: whether the run passed.
-    fn run(&mut self) -> bool {
-        if let Err(failures) = self.steps_run() {
+    /// The last line of a run, whether it passed; `command` is empty for the gate's own.
+    fn verdict_print(&mut self, ended: Result<(), Failures>, command: &str) -> ExitCode {
+        if let Err(failures) = ended {
             self.failures_add(failures);
         }
-        let passed = self.failures == 0;
-        let last = if passed { "ci: PASS".to_owned() } else { format!("ci: FAIL {}", self.failures) };
-        self.print(&last);
-        passed
+        if self.failures > 0 {
+            self.print(&format!("ci: {command}FAIL {}", self.failures));
+            return ExitCode::FAILURE;
+        }
+        self.print(&format!("ci: {command}PASS"));
+        ExitCode::SUCCESS
     }
 
     /// Runs every step in order; an error is a file the whole run rests on, which ends it.
@@ -535,20 +581,11 @@ impl Ci {
         self.gate_budgets_select(&phase);
         let inputs = self.inputs_read(&phase)?;
 
-        self.formatting_check();
-        self.xtask_command_run(&["commits"]);
-        self.xtask_command_run(&["gitleaks"]);
-        self.xtask_command_run(&["typos"]);
-        self.xtask_command_run(&["documents", "--parent", &parent]);
-        self.xtask_command_run(&["lines", "--parent", &parent]);
-        self.loosened_rules_check(&parent);
-        self.not_supported_calls_check(phase.index, &inputs.tests);
-        self.markers_check(&inputs.temporaries);
-        self.tool_versions_check(&inputs.budgets);
-        self.xtask_command_run(&["structure"]);
-        self.xtask_command_run(&["style", "--parent", &parent]);
-        self.xtask_command_run(&["archives", "--pins"]);
-        self.part_end("checks");
+        self.checks_run(&parent, &phase, &inputs);
+        if self.failures > 0 {
+            self.print("ci: stopped before the first build, `cargo xtask checks` runs what ran so far");
+            return Ok(());
+        }
 
         // Held until every step has run.
         let _slot = self.slot_wait()?;
@@ -604,6 +641,43 @@ impl Ci {
         Ok(())
     }
 
+    fn checks_alone_run(&mut self) -> Result<(), Failures> {
+        let parent = self.parent_resolve()?;
+        let phase = self.phase_read()?;
+        let inputs = self.inputs_read(&phase)?;
+        self.checks_run(&parent, &phase, &inputs);
+        Ok(())
+    }
+
+    /// The tests of the targets named, on the development build with the `nya` they spawn; without a name those that
+    /// the gate runs on that build. The passes of the full tier, which the gate judges in release, are not marked.
+    fn targets_run(&mut self, names: &[String]) -> Result<(), Failures> {
+        let phase = self.phase_read()?;
+        let mut inputs = self.inputs_read(&phase)?;
+        let targets = &inputs.plan.targets;
+        if let Some(name) = names.iter().find(|name| !targets.iter().any(|target| target.name == **name)) {
+            let known: Vec<&str> = targets.iter().map(|target| target.name.as_str()).collect();
+            let message = format!("is no test target of {MANIFEST_PATH}: {}", known.join(", "));
+            return Err(Failures::one("test", name, message));
+        }
+        self.nya_build(false, &inputs.plan);
+        if names.iter().any(|name| name == SHIPPED_TARGET) {
+            self.xtask_command_run(&["archives"]);
+        }
+        if self.failures > 0 {
+            return Ok(());
+        }
+        let run = TestRun { targets: inputs.targets_named(names), units: names.is_empty(), ..inputs.tier(false) };
+        self.tests_run(&run, &inputs.plan);
+        self.tests_beside_await(phase.index);
+        let targets = &inputs.plan.targets;
+        inputs.tests.retain(|test| !target_is_full(targets, &test.function.target));
+        self.passes_mark(&inputs)?;
+        self.golden_passes_mark()?;
+        self.open_tests_list();
+        Ok(())
+    }
+
     // ------------------------------------------------------------------------------------------------------------ read
 
     /// The commit the change is measured against, resolved before any step runs, since the bench step's ratchet or
@@ -653,6 +727,25 @@ impl Ci {
     }
 
     // ------------------------------------------------------------------------------------------ checks without a build
+
+    fn checks_run(&mut self, parent: &str, phase: &CurrentPhase, inputs: &RunInputs) {
+        self.formatting_check();
+        self.xtask_command_run(&["commits"]);
+        self.xtask_command_run(&["gitleaks"]);
+        self.xtask_command_run(&["typos"]);
+        self.xtask_command_run(&["documents", "--parent", parent]);
+        self.xtask_command_run(&["lines", "--parent", parent]);
+        self.loosened_rules_check(parent);
+        self.not_supported_calls_check(phase.index, &inputs.tests);
+        self.markers_check(&inputs.temporaries);
+        self.tool_versions_check(&inputs.budgets);
+        self.xtask_command_run(&["structure"]);
+        self.xtask_command_run(&["style", "--parent", parent]);
+        self.xtask_command_run(&["archives", "--pins"]);
+        // Without a test that failed: what is wrong with the lists themselves.
+        self.xtask_command_run(&["trace", "--mode", self.mode.name()]);
+        self.part_end("checks");
+    }
 
     fn formatting_check(&mut self) {
         let outcome = self.cargo_outcome(&["fmt", "--all", "--check"]);
@@ -1069,7 +1162,7 @@ impl Ci {
             Verdict::Stopped => {
                 self.failing.push(test.id.clone());
                 let reason = format!("stopped after {} s", self.open_limit.as_secs());
-                self.print(&format!("ci: open {}, {reason}", test.id));
+                self.open_print(&format!("{}, {reason}", test.id));
                 self.open.push(OpenTest { id: test.id.clone(), phase: test.phase.clone(), reason });
             }
             Verdict::Missing => self.fail(step, &test.id, "is listed but does not exist"),
@@ -1079,7 +1172,7 @@ impl Ci {
                 let failed = FailedTest { target, name, output };
                 let is_gate = self.environment_holds("NYA_GATE");
                 let Some(reason) = test_failure_reason(test, current, is_gate) else {
-                    self.print(&format!("ci: open {}", test.id));
+                    self.open_print(&test.id);
                     let reason = reason_lines(&failed, OPEN_REASON_LINES_MAX).join(" ");
                     let reason = reason.chars().take(STDERR_LINE_LENGTH_MAX).collect();
                     return self.open.push(OpenTest { id: test.id.clone(), phase: test.phase.clone(), reason });
@@ -1087,6 +1180,12 @@ impl Ci {
                 self.fail(step, &test.id, reason);
                 self.failed_test_explain(step, &failed);
             }
+        }
+    }
+
+    fn open_print(&mut self, test: &str) {
+        if self.prints_open {
+            self.print(&format!("ci: open {test}"));
         }
     }
 
@@ -2043,7 +2142,8 @@ mod tests {
         let (_scratch, mut ci) = stand_in("ci-no-parent", Mode::Fast, "", "");
         fs::remove_dir_all(ci.root.join(".git")).expect("the scratch repository is there");
         write(&ci.root, ".git", "gitdir: gone\n");
-        assert!(!ci.run());
+        let ended = ci.steps_run();
+        assert_eq!(ci.verdict_print(ended, ""), ExitCode::FAILURE);
         assert!(ci.printed[0].starts_with("ci: FAIL ci git_rev-parse "), "{:?}", ci.printed);
         assert_eq!(ci.printed.last().map(String::as_str), Some("ci: FAIL 1"));
         assert!(calls(&ci, "cargo").is_empty() && calls(&ci, "xtask").is_empty());
@@ -2548,7 +2648,10 @@ mod tests {
         write(&root, TODO_PATH, "phase: P0\nstarted: 2026-12-22\ntimebox_days: 100000\ngate: P0\n\n");
         write(&root, MANIFEST_PATH, "[package]\nname = \"scratch\"\n");
         write(&root, REQUIREMENTS_PATH, "[R-001]\ntests = []\n");
-        write(&root, BUDGETS_PATH, "[tools]\n[reference_machine]\ncpu = \"no such machine\"\n");
+        write(&root, BUDGETS_PATH, &format!("{}[reference_machine]\ncpu = \"no such machine\"\n", tools_table()));
+        for searched in MARKER_ROOTS {
+            write(&root, &format!("{searched}/a.rs"), "");
+        }
         write(&root, PROJECT_SPEC_PATH, "");
         let parent = scratch.commit("first");
         write(&root, "file", "");
@@ -2569,6 +2672,7 @@ mod tests {
             "structure".to_owned(),
             format!("style --parent {parent}"),
             "archives --pins".to_owned(),
+            "trace --mode full".to_owned(),
             "archives --check".to_owned(),
             "fuzz-smoke".to_owned(),
             "bench --check".to_owned(),
@@ -2592,13 +2696,24 @@ mod tests {
         assert_eq!(not_run_line(std::iter::empty()), None);
     }
 
-    /// Commits the files a run reads before its first step.
+    /// The `[tools]` of the checkout, whose versions the devenv holds, for a scratch tree that passes each check.
+    fn tools_table() -> String {
+        let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("..").join(BUDGETS_PATH);
+        let budgets = toml_parse(BUDGETS_PATH, &fs::read_to_string(path).expect("the budgets read"));
+        let tools = budgets.unwrap_or_default().remove("tools").expect("the budgets hold the tools");
+        format!("[tools]\n{tools}\n", tools = tools.as_table().expect("the tools are a table"))
+    }
+
+    /// Commits the files a run reads before its first step and the directories its checks search.
     fn project_commit(scratch: &Scratch) {
         let root = &scratch.0;
+        for searched in MARKER_ROOTS {
+            write(root, &format!("{searched}/a.rs"), "");
+        }
         write(root, TODO_PATH, "phase: P0\nstarted: 2026-12-22\ntimebox_days: 100000\n\n");
         write(root, MANIFEST_PATH, "[package]\nname = \"scratch\"\n");
         write(root, REQUIREMENTS_PATH, "[R-001]\ntests = []\n");
-        write(root, BUDGETS_PATH, "[tools]\n");
+        write(root, BUDGETS_PATH, &tools_table());
         write(root, PROJECT_SPEC_PATH, "");
         scratch.commit("first");
     }
@@ -2631,16 +2746,18 @@ mod tests {
             "style",
             "archives",
             "trace",
+            "trace",
             "parent",
             "budgets",
             "hash",
         ];
         assert_eq!(order, expected);
 
-        // A finding that stands from the start is one failure, however often it is found.
+        // A finding of both is one failure.
         let (scratch, mut ci) = stand_in("ci-twice", Mode::Fast, "", "echo \"ci: FAIL $1 x\"; exit 1");
         project_commit(&scratch);
-        assert!(ci.steps_run().is_ok());
+        ci.loosened_rules_check("none");
+        ci.loosened_rules_check("none");
         for check in ["hash", "budgets"] {
             let line = format!("ci: FAIL {check} x");
             assert_eq!(ci.printed.iter().filter(|printed| **printed == line).count(), 1, "{:?}", ci.printed);
@@ -2649,17 +2766,73 @@ mod tests {
         assert_eq!(ci.failures, failures, "{:?}", ci.printed);
     }
 
-    /// The checks that build nothing say what fails while the run still waits, and no build starts before its slot.
+    /// One check that fails ends the run after the others: it takes no slot, builds nothing and says how to run them
+    /// again. `cargo xtask checks` finds the same.
+    #[test]
+    fn steps_run_stops_at_a_check_that_fails_before_it_waits_or_builds() {
+        let body = "[ $1 = structure ] && { echo 'ci: FAIL structure x'; exit 1; }; exit 0";
+        let (scratch, mut ci) = stand_in("ci-stopped", Mode::Fast, "", body);
+        project_commit(&scratch);
+        assert!(ci.steps_run().is_ok());
+        assert!(!ci.root.join("slots").exists(), "the run took a slot");
+        assert_eq!(calls(&ci, "cargo"), ["fmt --all --check"]);
+        assert_eq!(calls(&ci, "xtask").last().map(String::as_str), Some("trace --mode fast"));
+        assert!(ci.printed.contains(&"ci: FAIL structure x".to_owned()), "{:?}", ci.printed);
+        let stopped = "ci: stopped before the first build, `cargo xtask checks` runs what ran so far";
+        assert_eq!(ci.printed.last().map(String::as_str), Some(stopped));
+
+        let (scratch, mut alone) = stand_in("ci-checks", Mode::Fast, "", body);
+        project_commit(&scratch);
+        let ended = alone.checks_alone_run();
+        assert_eq!(calls(&alone, "xtask").len(), calls(&ci, "xtask").len());
+        assert_eq!(alone.verdict_print(ended, "checks "), ExitCode::FAILURE);
+        assert_eq!(alone.printed.last().map(String::as_str), Some("ci: checks FAIL 1"));
+    }
+
+    /// `cargo xtask test t` runs that target alone over the `nya` it built, says what is not open and counts the rest.
+    #[test]
+    fn targets_run_gives_the_tests_their_nya_and_leaves_the_open_ones_to_the_file() {
+        let body = "case \"$*\" in\n\
+            build*) echo '{\"reason\":\"compiler-artifact\",\"executable\":\"/built/nya\"}' ;;\n\
+            *--no-run) ;;\n\
+            *'--exact'*'--skip'*) echo 'ci: ran nya-tests t-0'; echo 'test result: ok. 0 passed' ;;\n\
+            *) echo \"test open ... FAILED\"; echo \"test passed ... FAILED\"; echo $NYA_BIN > nya.log; exit 101 ;;\nesac";
+        let (scratch, mut ci) = stand_in("ci-test", Mode::Fast, body, "");
+        project_commit(&scratch);
+        let targets = "[[test]]\nname = \"t\"\npath = \"tests/t.rs\"\n[[test]]\nname = \"u\"\npath = \"tests/u.rs\"\n";
+        write(&ci.root, MANIFEST_PATH, targets);
+        let row = |name: &str, mark: &str| format!("{{ test = \"tests/t.rs::{name}\", phase = \"P1a\"{mark} }}");
+        let rows = format!("[R-1]\ntests = [{}, {}]\n", row("open", ""), row("passed", ", passed = true"));
+        write(&ci.root, REQUIREMENTS_PATH, &rows);
+        ci.prints_open = false;
+        assert!(ci.targets_run(&["t".to_owned()]).is_ok());
+        let once = "fails, and it passed once, as its row in tests/requirements.toml says";
+        let open = "ci: open 1 listed tests, P1a 1: target/ci-open.txt";
+        assert_eq!(ci.printed, [format!("ci: FAIL test tests/t.rs::passed {once}"), open.to_owned()]);
+        assert_eq!(ci.file_read("nya.log").ok(), Some("/built/nya\n".to_owned()));
+        assert!(calls(&ci, "cargo").iter().all(|call| !call.contains("--test u")), "{:?}", calls(&ci, "cargo"));
+        assert!(calls(&ci, "xtask").is_empty(), "{:?}", calls(&ci, "xtask"));
+
+        let unknown = ci.targets_run(&["v".to_owned()]).err().unwrap_or_default().lines;
+        assert_eq!(unknown, ["ci: FAIL test v is no test target of Cargo.toml: t, u"]);
+
+        write(&ci.root, MANIFEST_PATH, &targets.replace("\"u\"", "\"shipped\""));
+        assert!(ci.targets_run(&["shipped".to_owned()]).is_ok());
+        assert_eq!(calls(&ci, "xtask"), ["archives"]);
+    }
+
+    /// The checks that build nothing run while the run still waits, and no build starts before its slot.
     #[test]
     fn steps_run_checks_what_needs_no_build_before_it_waits_for_a_slot() {
-        let (scratch, mut ci) = stand_in("ci-slot", Mode::Fast, "", "echo \"ci: FAIL $1 x\"; exit 1");
+        let (scratch, mut ci) = stand_in("ci-slot", Mode::Fast, "", "echo \"ci: checked $1\"");
         project_commit(&scratch);
         let Some(queue) = &ci.queue else { panic!("the run has its own queue") };
         let Ok(held) = queue.ticket_take() else { panic!("the slot is free") };
         // Gives the slot back a while after the run has its ticket, and says how long the run waited at least.
         let ticket = queue.directory.join("1");
+        let begun = Instant::now();
         let release = std::thread::spawn(move || {
-            while !ticket.exists() {
+            while !ticket.exists() && begun.elapsed() < Duration::from_secs(30) {
                 std::thread::sleep(POLL);
             }
             let waits = Instant::now();
@@ -2674,9 +2847,9 @@ mod tests {
         let waiting = "ci: waiting until 1 earlier runs end, this machine works on 1 at once";
         let place = |wanted: &str| ci.printed.iter().position(|line| line == wanted).expect(wanted);
         for check in ["lines", "hash", "budgets", "structure"] {
-            assert!(place(&format!("ci: FAIL {check} x")) < place(waiting), "{check}: {:?}", ci.printed);
+            assert!(place(&format!("ci: checked {check}")) < place(waiting), "{check}: {:?}", ci.printed);
         }
-        assert!(place(waiting) < place("ci: FAIL trace x"), "{:?}", ci.printed);
+        assert!(place(waiting) < place("ci: checked parent"), "{:?}", ci.printed);
         assert_eq!(calls(&ci, "cargo")[0], "fmt --all --check");
         let worked: Duration = ci.times.iter().map(|time| time.duration).sum();
         assert!(worked + waited <= started.elapsed(), "no part counts the wait: {worked:?}");

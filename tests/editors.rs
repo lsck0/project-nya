@@ -596,7 +596,12 @@ fn checkout(platform: &Platform) -> PathBuf {
 
 /// The built `nya` that `cargo xtask ci` exports, absolute.
 fn nya_bin(platform: &Platform) -> PathBuf {
-    let path = PathBuf::from(platform.environment.variable("NYA_BIN").expect("cargo xtask ci exports NYA_BIN"));
+    let path = PathBuf::from(
+        platform
+            .environment
+            .variable("NYA_BIN")
+            .expect("NYA_BIN is unset: `cargo xtask test editors` builds nya and sets it"),
+    );
     if path.is_absolute() { path } else { checkout(platform).join(path) }
 }
 

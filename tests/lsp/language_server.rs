@@ -767,7 +767,10 @@ impl RefusedServer {
     /// before, and it exits 0. mimalloc reserves nothing ahead, so that a text of a few MB meets the limit.
     fn messages(&self, more_bytes: u64, more: &[Value]) -> Vec<Value> {
         let platform = Platform::real();
-        let nya = platform.environment.variable("NYA_BIN").expect("cargo xtask ci builds nya into NYA_BIN");
+        let nya = platform
+            .environment
+            .variable("NYA_BIN")
+            .expect("NYA_BIN is unset: `cargo xtask test lsp` builds nya and sets it");
         let write =
             |name: &str, bytes: &[u8]| platform.files.write(&self.directory.join(name), bytes).expect("written");
         let initialize = json!({ "processId": null, "rootUri": self.uri(""), "capabilities": {} });
@@ -921,7 +924,10 @@ fn stale_flagged(events: &[Value]) -> bool {
 /// Runs `ATTACHED_SCRIPT` over `PRICES` in `name` under the target's temporary directory and returns its sections.
 fn attached_run(name: &str) -> BTreeMap<String, Vec<String>> {
     let platform = Platform::real();
-    let nya = platform.environment.variable("NYA_BIN").expect("cargo xtask ci builds nya into NYA_BIN");
+    let nya = platform
+        .environment
+        .variable("NYA_BIN")
+        .expect("NYA_BIN is unset: `cargo xtask test lsp` builds nya and sets it");
     let directory = Path::new(env!("CARGO_TARGET_TMPDIR")).join(name);
     let source = directory.join("main.nl");
     let uri = format!("file://{}", source.display());
@@ -1891,7 +1897,9 @@ struct HostProcesses {
 
 impl HostProcesses {
     fn new(kill_at: Option<u64>) -> Self {
-        let nya = RealEnvironment::new().variable("NYA_BIN").expect("NYA_BIN names the nya that cargo xtask ci builds");
+        let nya = RealEnvironment::new()
+            .variable("NYA_BIN")
+            .expect("NYA_BIN is unset: `cargo xtask test lsp` builds nya and sets it");
         Self {
             nya: PathBuf::from(nya),
             kill_at,
