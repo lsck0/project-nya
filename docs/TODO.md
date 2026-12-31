@@ -499,7 +499,7 @@ The gate says less than it seems:
   --tier full`, come before the refactor goes on, so that the waves measure against a green base (WORKFLOW-9).
 - [ ] The listed tests of the full tier hold no `passed = true` yet: the next `cargo xtask ci full` writes them, to be
   committed. Until then one of them that breaks is found by `cargo xtask parent --tier full` alone.
-- [ ] 2,381 of the 3,207 golden cases do not pass and are in no list, A19: on 2026-12-26 1,471 reported a later phase,
+- [ ] 2,380 of the 3,207 golden cases do not pass and are in no list, A19: on 2026-12-26 1,471 reported a later phase,
   498 valid ones failed, mostly for want of `std`, 257 gave another diagnostic and 55 were accepted and should not be.
   The last two groups are faults to judge (TEST-STRATEGY-1).
 - [ ] Sixteen cases of P1a and P1b contradict the compiler, most by the place of an error: decide each
