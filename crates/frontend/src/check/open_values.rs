@@ -98,6 +98,16 @@ impl BodyChecker<'_> {
         self.argument_alone_read(argument)
     }
 
+    /// A part of a tuple or the value of a branch. A function of one type is a value of that type there, since no `$`
+    /// parameter takes it out of either; one that its place chooses, of several or a generic one, is open.
+    fn part_read(&mut self, node: FoldRef) -> OpenPart {
+        let mut argument = self.argument_read(node);
+        if matches!(argument, Argument::Untyped) && self.is_typed_function(node) {
+            argument = Argument::Value(self.fold_check(node, None));
+        }
+        OpenPart { node, argument }
+    }
+
     /// Whether a value is given by branches, a template's operand aside, which has a type.
     pub(super) fn is_branching(&self, node: NodeIndex) -> bool {
         let inner = self.node_named(node.into()).filter(|&inner| self.is_control(inner));
@@ -113,7 +123,7 @@ impl BodyChecker<'_> {
         let mut parts: Scratch<OpenPart> = Scratch::new();
         for part in nodes {
             let node = FoldRef::syntax(part);
-            parts.push(OpenPart { node, argument: self.argument_read(node) });
+            parts.push(self.part_read(node));
         }
         if parts.iter().any(|part| self.is_part_in_error(*part)) {
             return Argument::Value(self.error_expression());
@@ -364,9 +374,10 @@ impl BodyChecker<'_> {
                 OpenGroup::Tuple { parts } => self.tuple_build(part, parts, wanted),
                 OpenGroup::Branches { joined, values, .. } => {
                     let of_branches = wanted.or_else(|| self.open_default(part));
-                    self.branches_fill(values, of_branches, None);
-                    self.body.types[joined as usize] = of_branches.unwrap_or(Type::ERROR);
-                    self.body.converted[joined as usize] = of_branches.unwrap_or(Type::ERROR);
+                    // In error only where each value is, whose own error says why.
+                    let filled = self.branches_fill(values, of_branches, None).unwrap_or(Type::ERROR);
+                    self.body.types[joined as usize] = filled;
+                    self.body.converted[joined as usize] = filled;
                     joined
                 }
             },
@@ -408,7 +419,7 @@ impl BodyChecker<'_> {
     /// until the other branches are known.
     pub(super) fn branch_value(&mut self, join: usize, node: NodeIndex) -> BranchRead {
         let node = FoldRef::syntax(node);
-        let part = OpenPart { node, argument: self.argument_read(node) };
+        let part = self.part_read(node);
         let sees_block = self.names.len() > self.joins[join].name_count as usize || !self.hidden_names.is_empty();
         let value = if let Argument::Value(value) = part.argument {
             value
@@ -458,16 +469,29 @@ impl BodyChecker<'_> {
         JoinedValues::Typed(Some(joined))
     }
 
-    /// Fills the free rows of branches with their values of the type `wanted`, and converts the typed ones into it.
-    pub(super) fn branches_fill(&mut self, values: [u32; 2], wanted: Option<Type>, found: Option<BranchFound>) {
+    /// Fills the free rows of branches with their values of the type `wanted`, and converts the typed ones into it. Where
+    /// nothing says one, the first value that has a type says it for those after it. Returns the type.
+    pub(super) fn branches_fill(
+        &mut self,
+        values: [u32; 2],
+        mut wanted: Option<Type>,
+        found: Option<BranchFound>,
+    ) -> Option<Type> {
         let around = self.scope;
         // Where a value ends its path, its branch does, not what follows the branches.
         let path_ended = self.path_ended;
+        let mut ended: Option<Type> = None;
         for index in values[0]..values[1] {
             let BranchValue { part, row, scope, .. } = self.open_values.branches[index as usize];
             self.scope = scope;
             let reported = self.body.diagnostics.len();
             let value = self.open_value(part, wanted);
+            let given = self.type_of(value);
+            if given.is_never(self.db) {
+                ended = Some(given);
+            } else if !given.is_error() {
+                wanted = wanted.or(Some(given));
+            }
             if value != row {
                 self.row_fill(row, value);
             }
@@ -480,6 +504,7 @@ impl BodyChecker<'_> {
         }
         self.scope = around;
         self.path_ended = path_ended;
+        wanted.or(ended)
     }
 
     /// Moves a value into a row kept free for it.

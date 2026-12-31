@@ -2968,7 +2968,8 @@ impl Database {
 
     pub(crate) fn body_in_error_panic(&self, instance: Instance) -> ! {
         let name = self.declaration_key(instance.declaration(self)).name;
-        panic!("the body of `{name}` is in error and none is reported");
+        let row = self.instance_check(instance).row_in_error();
+        panic!("the body of `{name}` is in error and none is reported: {row}");
     }
 
     /// The bodies the program reads that did not check and wait for no later phase.

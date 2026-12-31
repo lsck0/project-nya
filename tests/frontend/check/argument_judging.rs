@@ -709,6 +709,42 @@ const main := fn() { let w: u64 = 1; g((1, w)); };
 # logic_open: ok
 const g := fn(a: b8) { }; const g := fn(a: String) { };
 const main := fn() { g(true and false); let x := true or false; let y: b8 = x; };
+# branch_function: ok
+const same := fn(value: s32) -> s32 { return value; };
+const other := fn(value: s32) -> s32 { return value + 1; };
+const id := fn(value: $T) -> T { return value; };
+const main := fn() {
+    let n: s32 = 1;
+    let f := if n == 1 { same } else { other };
+    let g := switch n == 1 { case true: { same }; case false: { fn(value: s32) -> s32 { return 3; } }; };
+    let h := block:here { if n == 1 { break here same; } let next := n; other };
+    let pair := (if n == 1 { same } else { other }, 1);
+    let through := id(if n == 1 { same } else { other });
+    let one: s32 = f(1) + g(1) + h(1) + through(1);
+};
+# branch_function_chosen: ok
+const same := fn(value: s32) -> s32 { return value; };
+const over := fn(value: s32) -> s32 { return value; };
+const over := fn(value: u64) -> u64 { return value; };
+const main := fn() {
+    let n: s32 = 1;
+    let f := if n == 1 { same } else { over };
+    let g := if n == 1 { over } else { same };
+    let h := if n == 1 { .none } else { same };
+    let one: s32 = f(1) + g(1);
+    let kept: ?fn(s32) -> s32 = h;
+};
+# branch_functions_overloaded: N0042 N0042
+const over := fn(value: s32) -> s32 { return value; };
+const over := fn(value: u64) -> u64 { return value; };
+const main := fn() { let n: s32 = 1; let f := if n == 1 { over } else { over }; };
+# branch_function_differs: N0009
+const same := fn(value: s32) -> s32 { return value; };
+const wide := fn(value: u64) -> u64 { return value; };
+const main := fn() { let n: s32 = 1; let f := if n == 1 { same } else { wide }; };
+# branch_function_compared: N0015
+const same := fn(value: s32) -> s32 { return value; };
+const main := fn() { let n: s32 = 1; let f := (if n == 1 { same } else { same }) == 1; };
 # logic_waiting_call: ok
 const t := fn(v: u32) -> b8 { return true; };
 const t := fn(v: u32) -> u64 { return 1; };

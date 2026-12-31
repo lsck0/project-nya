@@ -183,7 +183,9 @@ impl BodyChecker<'_> {
             match self.join_values_close(typed) {
                 JoinedValues::Typed(written) => found = written,
                 JoinedValues::Open(values) if reached => open = Some(values),
-                JoinedValues::Open(values) => self.branches_fill(values, None, None),
+                JoinedValues::Open(values) => {
+                    self.branches_fill(values, None, None);
+                }
             }
         }
         let joined = match join {

@@ -1139,6 +1139,12 @@ impl CheckedBody {
     pub fn is_clean(&self) -> bool {
         self.diagnostics.is_empty() && !self.types.contains(&Type::ERROR)
     }
+
+    /// The first row without a type, for the internal error of a body that is not clean and reports nothing.
+    pub(crate) fn row_in_error(&self) -> String {
+        let row = self.types.iter().position(|written| written.is_error()).unwrap_or_default();
+        format!("row {row}, {:?}, at its byte {}, has no type", self.expressions[row], self.sites[row])
+    }
 }
 
 /// The checker of one body. Its `uses` are the calls and operators that wait for the type of their place, R-282; those
