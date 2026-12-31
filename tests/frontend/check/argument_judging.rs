@@ -14,28 +14,28 @@ const HEADER: &str = "scope main;\n\nconst R1 := struct {};\nconst R2 := struct 
 /// the checker does not reach yet is followed by the one it gives today, `stop` where it stops at a later phase. A
 /// declaration starts at the margin.
 const TABLE: &str = r#"
-# index_generic: ok, today N0009 N0009 N0009
+# index_generic: ok
 const fill := fn(xs: Slice(*mut $T), v: T) { for x in xs { *x = v; } };
 const main := fn() { let mut a: u32[3] = .{ 1, 2, 3 }; fill(a[..], 7); fill(a[1..], 7); fill(a[0 .. 2], 7); };
-# index_overload_set: ok, today N0012
+# index_overload_set: ok
 const f := fn(xs: Slice(*mut u32)) -> R1 { return .{}; };
 const f := fn(xs: String) -> R2 { return .{}; };
 const main := fn() { let mut a: u32[3] = .{ 1, 2, 3 }; let r := f(a[..]); is_1(r); };
-# index_method_argument: ok, today N0009
+# index_method_argument: ok
 const S := struct { x: u32; };
 const S.f := fn(self: *S, xs: Slice(*mut u32)) { };
 const main := fn() { let mut a: u32[3] = .{ 1, 2, 3 }; let s := S.{ x = 1 }; s.f(a[..]); };
-# index_receiver: ok, today N0009
+# index_receiver: ok
 const Slice.put := fn(e: Slice(*mut u32), v: u32) { e[0] = v; };
 const main := fn() { let mut a: u32[3] = .{ 1, 2, 3 }; a[..].put(7); };
-# index_receiver_generic: ok, today N0009
+# index_receiver_generic: ok
 const Slice.put := fn(e: Slice(*mut $T), v: T) { e[0] = v; };
 const main := fn() { let mut a: u32[3] = .{ 1, 2, 3 }; a[..].put(7); };
-# index_receiver_struct: ok, today N0009
+# index_receiver_struct: ok
 const E := struct { h: u32; };
 const Slice.hurt := fn(es: Slice(*mut E), n: u32) { for e in es { e.h -= n; } };
 const main := fn() { let mut xs := E[2].{ .{ h = 5 }, .{ h = 6 } }; xs[..].hurt(1); };
-# index_optional_result: ok, today N0009
+# index_optional_result: ok
 const f := fn(a: *mut u32[3]) -> ?Slice(*mut u32) { return a[..]; };
 const main := fn() { let mut a: u32[3] = .{ 1, 2, 3 }; f(&mut a); };
 # index_reads_by_default: ok
@@ -44,10 +44,10 @@ const same := fn(xs: Slice($P)) -> Slice(P) { return xs; };
 const main := fn() { let mut a: u32[3] = .{ 1, 2, 3 }; let v := a[..]; let w: Slice(*u32) = v; reads(a[..]); };
 # index_reading_stays: N0009
 const main := fn() { let mut a: u32[3] = .{ 1, 2, 3 }; let v := a[..]; let w: Slice(*mut u32) = v; };
-# index_of_let_array_generic: N0025, today N0009
+# index_of_let_array_generic: N0034
 const fill := fn(xs: Slice(*mut $T), v: T) { };
 const main := fn() { let a: u32[3] = .{ 1, 2, 3 }; fill(a[..], 7); };
-# index_of_let_array_method: N0025, today N0009
+# index_of_let_array_method: N0034
 const Slice.put := fn(e: Slice(*mut u32), v: u32) { };
 const main := fn() { let a: u32[3] = .{ 1, 2, 3 }; a[..].put(7); };
 # index_both_read_and_write: ok
@@ -62,6 +62,27 @@ const main := fn() { let mut b := Board.{ x = 1 }; let k: u8 = 1; let v := b[k];
 # index_wrong_element: N0009
 const fill := fn(xs: Slice(*mut u64)) { };
 const main := fn() { let mut a: u32[3] = .{ 1, 2, 3 }; fill(a[..]); };
+# index_walked: ok
+const main := fn() {
+    let a: u32[3] = .{ 1, 2, 3 }; let mut b: u32[3] = .{ 1, 2, 3 }; let c := b[..];
+    for x in a[..] { let y: *u32 = x; } for x in b[..] { let y: *u32 = x; } for x in b { *x = 1; }
+};
+# index_walked_reads: N0034
+const main := fn() { let mut a: u32[3] = .{ 1, 2, 3 }; for x in a[..] { *x = 1; } };
+# index_of_let_array_converts: ok
+const f := fn(xs: Slice(*mut u32)) -> R1 { return .{}; };
+const f := fn(xs: ?Slice(*u32)) -> R2 { return .{}; };
+const main := fn() { let a: u32[3] = .{ 1, 2, 3 }; let r := f(a[..]); is_2(r); };
+# index_of_let_array_annotated: N0034
+const main := fn() { let a: u32[3] = .{ 1, 2, 3 }; let v: Slice(*mut u32) = a[..]; };
+# index_twice: ok
+const fill := fn(xs: Slice(*mut $T), v: T) { };
+const main := fn() {
+    let mut a: u32[3] = .{ 1, 2, 3 }; fill(a[..][1..], 7); let w: Slice(*mut u32) = a[1..][..];
+    let r: ?Slice(*u32) = a[..]; let o: ?Slice(*mut u32) = a[..];
+};
+# index_holds_pointers: ok
+const main := fn() { let mut n: u32 = 1; let ps: (*mut u32)[1] = .{ &mut n }; let p: *mut u32 = ps[0]; *p = 2; };
 # index_element_pointer_generic: ok
 const set := fn(p: *mut $T, v: T) { *p = v; };
 const main := fn() { let mut a: u32[3] = .{ 1, 2, 3 }; set(&mut a[0], 7); };
@@ -406,7 +427,7 @@ const main := fn() {
 const f := fn(xs: Slice(*mut u32)) { };
 const f := fn(xs: Slice(*u32)) { };
 const main := fn() { let mut a: u32[3] = .{ 1, 2, 3 }; f(a[..]); };
-# index_generic_pointer: ok, today N0009
+# index_generic_pointer: ok
 const f := fn(xs: Slice($P)) -> Slice(P) { return xs; };
 const main := fn() {
     let mut a: u32[3] = .{ 1, 2, 3 }; let r: Slice(*u32) = f(a[..]); let w: Slice(*mut u32) = f(a[..]);
@@ -472,7 +493,7 @@ fn cases() -> Vec<Case> {
     let overloads: String =
         (0..40).map(|index| format!("const D{index} := distinct u32;\n") + &make_of(index)).collect();
     let main = "const main := fn() { let x: D7 = make(make(1)); let y: D39 = make(1) + make(2); };\n";
-    cases.push(Case { name: "results_many".to_owned(), outcome: "stop".to_owned(), source: overloads + main });
+    cases.push(Case { name: "results_many".to_owned(), outcome: "N0015".to_owned(), source: overloads + main });
     cases
 }
 

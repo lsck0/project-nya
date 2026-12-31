@@ -21,7 +21,8 @@ use super::operators::{
 };
 use super::union_conversions::wrap_plans_find;
 use super::uses::{
-    Argument, CallSite, Fit, FitFunction, GivenTypes, Passing, Scratch, Use, UseForm, UseName, WidenAsk, row_count,
+    Argument, CallSite, Fit, FitFunction, GivenTypes, Passing, Scratch, Use, UseForm, UseName, WidenAsk,
+    is_one_but_for_writing, row_count,
 };
 use super::values::is_cyclic;
 use super::{
@@ -69,7 +70,7 @@ pub(super) struct CandidateMisfit {
 #[derive(Clone, Copy)]
 pub(super) struct FitAsk<'ask> {
     pub(super) checked: &'ask Use,
-    pub(super) given: &'ask [GivenTypes],
+    pub(super) given: &'ask GivenTypes,
     pub(super) expected: Option<Type>,
     pub(super) index: usize,
 }
@@ -146,7 +147,7 @@ impl BodyChecker<'_> {
     /// The functions that each type a waiting receiver may have has attached under a name, R-282.
     pub(super) fn waiting_candidates(&self, waiting: u32, name: &str) -> Scratch<Candidate> {
         let mut candidates: Scratch<Candidate> = Scratch::new();
-        for given in self.uses[waiting as usize].results() {
+        for &given in &self.uses[waiting as usize].results() {
             for candidate in self.method_candidates(self.pointee_or_self(given), name).iter() {
                 if !candidates.iter().any(|known| known.declaration == candidate.declaration) {
                     candidates.push(candidate.clone());
@@ -351,7 +352,7 @@ impl BodyChecker<'_> {
         &self,
         checked: &Use,
         signature: &Signature,
-        given: &[GivenTypes],
+        given: &GivenTypes,
     ) -> Result<Passing, Misfit> {
         let function = signature.function().ok_or(Misfit::Count)?;
         // A core shift takes a count that is no other type than one, R-116.
@@ -364,6 +365,7 @@ impl BodyChecker<'_> {
             if types.is_empty() {
                 continue;
             }
+            let is_one = is_one_but_for_writing(self.db, types);
             let widens =
                 self.operand_widens(WidenAsk { form: checked.form, given, parameters: &function.parameters, position });
             let mut closest: Option<Passing> = None;
@@ -378,7 +380,7 @@ impl BodyChecker<'_> {
                     self.argument_bind(parameter, written, &mut unbound)
                         .or_else(|| self.unwritten_bind(taking, &mut unbound))
                 };
-                let is_taken = |&found: &Passing| types.len() == 1 || found != Passing::Converted;
+                let is_taken = |&found: &Passing| is_one || found != Passing::Converted;
                 closest = closest.into_iter().chain(found.filter(is_taken)).min();
             }
             passing = passing.max(closest.ok_or(Misfit::Argument(position))?);
@@ -415,6 +417,7 @@ impl BodyChecker<'_> {
             && signature.function().is_some_and(|shift| matches!(shift.implementation, Implementation::Intrinsic(_)));
         let parameters = signature.function().map_or(&[][..], |function| &function.parameters);
         let widens = self.operand_widens(WidenAsk { form: checked.form, given, parameters, position });
+        let is_one = is_one_but_for_writing(self.db, types);
         let mut bindings: Scratch<Binding> = Scratch::new();
         for binding in &before {
             for &written in types {
@@ -430,7 +433,7 @@ impl BodyChecker<'_> {
                     self.argument_bind(parameter, written, &mut bound)
                         .or_else(|| self.unwritten_bind(taking, &mut bound))
                 };
-                let is_taken = |&passing: &Passing| types.len() == 1 || passing != Passing::Converted;
+                let is_taken = |&passing: &Passing| is_one || passing != Passing::Converted;
                 let Some(passing) = passing.filter(is_taken) else {
                     continue;
                 };
@@ -720,7 +723,7 @@ impl BodyChecker<'_> {
     // ------------------------------------------------------------------------------------------ a use that nothing fits
 
     /// The one error of a use that no candidate takes: at the argument when there is one candidate, else at the use.
-    pub(super) fn none_fits_report(&mut self, checked: &Use, given: &[GivenTypes], misfits: &[CandidateMisfit]) {
+    pub(super) fn none_fits_report(&mut self, checked: &Use, given: &GivenTypes, misfits: &[CandidateMisfit]) {
         // A parameter of a mistaken type has its own error, and what it takes is not known.
         let is_unknown = |missed: &CandidateMisfit| {
             let Misfit::Argument(position) = missed.misfit else { return false };
@@ -755,7 +758,7 @@ impl BodyChecker<'_> {
         let is_core = |candidate: &Candidate| Some(candidate.declaration.file(self.db)) == core;
         if checked.form == UseForm::Shift
             && checked.candidates.iter().all(is_core)
-            && let ([value], [count]) = (given[0].as_slice(), given[1].as_slice())
+            && let ([value], [count]) = (&given[0], &given[1])
         {
             self.shift_count_report(operator_shown(&checked.name), [*value, *count], checked.site.named);
             return;
@@ -792,7 +795,7 @@ impl BodyChecker<'_> {
     }
 
     /// The error of a use that no function takes, with those that a program declares.
-    pub(super) fn operands_refused_report(&mut self, checked: &Use, given: &[GivenTypes]) {
+    pub(super) fn operands_refused_report(&mut self, checked: &Use, given: &GivenTypes) {
         let core = prelude(self.db);
         let shown: Vec<String> =
             (0..checked.arguments.len()).map(|position| self.argument_shown(checked, given, position)).collect();
@@ -823,7 +826,7 @@ impl BodyChecker<'_> {
     }
 
     /// The error of a call whose one function does not take its arguments, at the first that it does not.
-    pub(super) fn misfit_report(&mut self, checked: &Use, given: &[GivenTypes], misfit: &Misfit) {
+    pub(super) fn misfit_report(&mut self, checked: &Use, given: &GivenTypes, misfit: &Misfit) {
         let candidate = &checked.candidates[0];
         let span = checked.site.span;
         let Some(function) = candidate.signature.function() else { return };
@@ -869,7 +872,7 @@ impl BodyChecker<'_> {
     }
 
     /// What the one candidate of a use wants of an argument, and what stands there.
-    pub(super) fn argument_mismatch(&self, checked: &Use, given: &[GivenTypes], position: usize) -> String {
+    pub(super) fn argument_mismatch(&self, checked: &Use, given: &GivenTypes, position: usize) -> String {
         let signature = &checked.candidates[0].signature;
         let parameter = signature.function().map_or(Type::ERROR, |function| function.parameters[position]);
         let taken = signature.known_function_taken(self.db, parameter);
@@ -887,7 +890,7 @@ impl BodyChecker<'_> {
 
     /// The one error of a use whose only fit writes through an argument that cannot be written, which names the value
     /// and no candidate, R-282.
-    pub(super) fn unwritable_report(&mut self, checked: &Use, given: &[GivenTypes], position: usize) -> u32 {
+    pub(super) fn unwritable_report(&mut self, checked: &Use, given: &GivenTypes, position: usize) -> u32 {
         let span = self.fold_span(checked.nodes[position]);
         let place = self.argument_place(checked.arguments[position]);
         if let [written] = given[position][..]

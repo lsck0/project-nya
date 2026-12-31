@@ -815,13 +815,6 @@ impl Type {
     pub fn narrows_to(self, db: Db<'_>, to: Type) -> bool {
         self.narrowed(db) == Some(to)
     }
-
-    /// Whether a place wanting this type wants a writing pointer or a slice of one, so an index in it takes the
-    /// writing overload, R-278.
-    pub fn wants_writing(self, db: Db<'_>) -> bool {
-        let writes = |written: Type| matches!(written.key(db), TypeKey::Pointer { mutable: true, .. });
-        writes(self) || self.as_declared(db).is_some_and(|(_, arguments)| arguments.types(db).any(writes))
-    }
 }
 
 /// What `type_text` has still to write, the next part last.

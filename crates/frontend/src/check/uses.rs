@@ -17,7 +17,7 @@
 
 use std::cell::RefCell;
 use std::collections::BTreeMap;
-use std::ops::{Deref, DerefMut};
+use std::ops::{Deref, DerefMut, Index};
 use std::sync::{Arc, Mutex, MutexGuard, Once, PoisonError};
 
 use super::calls::{Candidate, Receiver};
@@ -188,7 +188,7 @@ pooled! {
     Type => types,
     Option<Type> => bounds,
     Fit => fits,
-    GivenTypes => givens,
+    Owner => owners,
     Binding => bindings,
     Attached => attached,
     SourceFile => files,
@@ -303,86 +303,49 @@ where
     }
 }
 
-/// The most types that one argument may have before the choice.
-const GIVEN_MAX: usize = 24;
-
-/// The types an argument may have: none for an untyped one, and several for a use whose fits differ in their results.
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+/// The types each argument of a use may have, one after the other: none for an untyped one, and several for a use whose
+/// fits differ in their results.
+#[derive(Default)]
 pub(super) struct GivenTypes {
-    len: u8,
-    types: [Type; GIVEN_MAX],
+    types: Scratch<Type>,
+    /// Where the types of each argument end.
+    ends: Scratch<u32>,
 }
 
 impl GivenTypes {
-    pub(super) const fn new() -> Self {
-        Self { len: 0, types: [Type::ERROR; GIVEN_MAX] }
+    pub(super) fn new() -> Self {
+        Self::default()
     }
 
-    pub(super) fn one(written: Type) -> Self {
-        let mut given = Self::new();
-        given.push(written);
-        given
-    }
-
-    pub(super) fn push(&mut self, written: Type) {
-        if usize::from(self.len) == GIVEN_MAX {
-            harness::not_supported("P2");
-        }
-        self.types[usize::from(self.len)] = written;
-        self.len += 1;
-    }
-
-    pub(super) fn extend<Written>(&mut self, written: Written)
-    where
-        Written: IntoIterator<Item = Type>,
-    {
-        written.into_iter().for_each(|written| self.push(written));
-    }
-
-    pub(super) fn as_slice(&self) -> &[Type] {
-        self
-    }
-
-    pub(super) fn retain<Keep>(&mut self, keep: Keep)
-    where
-        Keep: Fn(&Type) -> bool,
-    {
-        let kept: Self = self.iter().copied().filter(|written| keep(written)).collect();
-        *self = kept;
-    }
-}
-
-impl Deref for GivenTypes {
-    type Target = [Type];
-    fn deref(&self) -> &[Type] {
-        &self.types[..usize::from(self.len)]
-    }
-}
-
-impl FromIterator<Type> for GivenTypes {
-    fn from_iter<Types>(written: Types) -> Self
+    /// Adds the types of the next argument.
+    pub(super) fn argument_add<Types>(&mut self, types: Types)
     where
         Types: IntoIterator<Item = Type>,
     {
-        let mut given = Self::new();
-        given.extend(written);
-        given
+        self.types.extend(types);
+        self.ends.push(row_count(self.types.len()));
+    }
+
+    pub(super) fn len(&self) -> usize {
+        self.ends.len()
+    }
+
+    /// The types of each argument.
+    pub(super) fn iter(&self) -> impl Iterator<Item = &[Type]> {
+        (0..self.len()).map(|position| &self[position])
+    }
+
+    /// Whether no argument has a type.
+    pub(super) fn has_none(&self) -> bool {
+        self.types.is_empty()
     }
 }
 
-impl IntoIterator for GivenTypes {
-    type Item = Type;
-    type IntoIter = std::iter::Take<std::array::IntoIter<Type, GIVEN_MAX>>;
-    fn into_iter(self) -> Self::IntoIter {
-        self.types.into_iter().take(usize::from(self.len))
-    }
-}
-
-impl<'given> IntoIterator for &'given GivenTypes {
-    type Item = &'given Type;
-    type IntoIter = std::slice::Iter<'given, Type>;
-    fn into_iter(self) -> Self::IntoIter {
-        self.iter()
+impl Index<usize> for GivenTypes {
+    type Output = [Type];
+    fn index(&self, position: usize) -> &[Type] {
+        let start = position.checked_sub(1).map_or(0, |before| self.ends[before]);
+        &self.types[start as usize..self.ends[position] as usize]
     }
 }
 
@@ -605,8 +568,10 @@ struct ChoiceAbove {
 
 /// Pass two over the uses below one root, by their indices ascending, so that arguments stand before their use. Its
 /// `allowed` fits are those still allowed of each use of `tree`: all, or those whose literals took their defaults.
+/// `converts` says whether a value of a type stands where another is wanted by a conversion.
 struct FitChooser<'uses> {
     db: Db<'uses>,
+    converts: &'uses dyn Fn(Type, Type) -> bool,
     uses: &'uses [Use],
     tree: &'uses [u32],
     allowed: Scratch<Scratch<u32>>,
@@ -620,13 +585,18 @@ impl BodyChecker<'_> {
     /// A use over checked arguments: the call where one candidate takes them, or an operand that waits for its place.
     /// `expected` is the type its place is known to want, from which a function binds what its result alone names.
     pub(super) fn use_check(&mut self, mut checked: Use, expected: Option<Type>) -> Operand {
-        let given = self.arguments_given(&checked);
+        let mut given = self.arguments_given(&checked);
         if let Some(refused) = self.count_refused(&checked, &given) {
             return Operand::Checked(refused);
         }
         checked.fits = self.fits_find(&checked, &given, expected);
-        self.receiver_pair_pick(&mut checked);
-        let Some(closest) = checked.fits.first() else {
+        // Only where nothing takes what can be read is the view that cannot be written tried, for its error.
+        if checked.fits.is_empty() && self.has_unwritable_view(&checked) {
+            given = self.arguments_typed(&checked, true);
+            checked.fits = self.fits_find(&checked, &given, expected);
+        }
+        self.receiver_pair_pick(&mut checked, &given);
+        let Some(closest) = checked.fits.iter().min_by_key(|fit| fit.passing) else {
             let misfits = self.misfits_find(&checked, &given, expected);
             self.none_fits_report(&checked, &given, &misfits);
             return Operand::Checked(self.error_expression());
@@ -643,14 +613,38 @@ impl BodyChecker<'_> {
         Operand::Use(row_count(self.uses.len()) - 1)
     }
 
-    pub(super) fn arguments_given(&self, checked: &Use) -> Scratch<GivenTypes> {
-        let arguments = checked.arguments.iter().zip(&checked.nodes);
-        let mut given: Scratch<GivenTypes> =
-            arguments.map(|(&argument, &node)| self.types_given(argument, node)).collect();
-        if self.counts_untyped(checked)
-            && let [shifted] = given[0][..]
-        {
-            given[1].extend(self.scalar_read(shifted).filter(|&shifted| is_integer(shifted)));
+    pub(super) fn arguments_given(&self, checked: &Use) -> GivenTypes {
+        self.arguments_typed(checked, false)
+    }
+
+    /// Whether an argument that waits is an index whose writing view cannot be written.
+    fn has_unwritable_view(&self, checked: &Use) -> bool {
+        checked.arguments.iter().any(|argument| {
+            let Argument::Use(waiting) = *argument else { return false };
+            self.uses[waiting as usize].fits.iter().any(|fit| matches!(fit.passing, Passing::Unwritable(_)))
+        })
+    }
+
+    /// The types of the arguments, those of a view that cannot be written among them where `with_unwritable`.
+    fn arguments_typed(&self, checked: &Use, with_unwritable: bool) -> GivenTypes {
+        let mut given = GivenTypes::new();
+        for (position, (&argument, &node)) in checked.arguments.iter().zip(&checked.nodes).enumerate() {
+            if position == 1
+                && self.counts_untyped(checked)
+                && let [shifted] = given[0]
+            {
+                given.argument_add(self.scalar_read(shifted).filter(|&shifted| is_integer(shifted)));
+                continue;
+            }
+            match argument {
+                Argument::Value(value) => given.argument_add([self.type_of(value)]),
+                Argument::Place(receiver) => given.argument_add([self.receiver_type(receiver)]),
+                Argument::Untyped => given.argument_add(self.known_function_type(node)),
+                Argument::Open(_) => given.argument_add([]),
+                Argument::Use(index) => {
+                    given.argument_add(self.uses[index as usize].results_of(with_unwritable).iter().copied());
+                }
+            }
         }
         given
     }
@@ -678,7 +672,7 @@ impl BodyChecker<'_> {
     }
 
     /// The error of a count that the type of the integer it shifts does not hold.
-    fn count_refused(&mut self, checked: &Use, given: &[GivenTypes]) -> Option<u32> {
+    fn count_refused(&mut self, checked: &Use, given: &GivenTypes) -> Option<u32> {
         if !self.counts_untyped(checked) {
             return None;
         }
@@ -691,19 +685,8 @@ impl BodyChecker<'_> {
         Some(self.error_expression())
     }
 
-    /// The types an argument has before the choice.
-    pub(super) fn types_given(&self, argument: Argument, node: FoldRef) -> GivenTypes {
-        match argument {
-            Argument::Value(value) => GivenTypes::one(self.type_of(value)),
-            Argument::Place(receiver) => GivenTypes::one(self.receiver_type(receiver)),
-            Argument::Untyped => self.known_function_type(node).into_iter().collect(),
-            Argument::Open(_) => GivenTypes::new(),
-            Argument::Use(index) => self.uses[index as usize].results(),
-        }
-    }
-
     /// The candidates the arguments fit, those of the first tier that leaves any.
-    pub(super) fn fits_find(&self, checked: &Use, given: &[GivenTypes], expected: Option<Type>) -> Scratch<Fit> {
+    pub(super) fn fits_find(&self, checked: &Use, given: &GivenTypes, expected: Option<Type>) -> Scratch<Fit> {
         let mut fits: Scratch<Fit> = Scratch::new();
         let ask = FitAsk { checked, given, expected, index: 0 };
         for index in 0..checked.candidates.len() {
@@ -717,16 +700,17 @@ impl BodyChecker<'_> {
         if checked.writing && fits.iter().any(writes) {
             fits.retain(writes);
         }
-        // The writing one of a pair is out where nothing writes, R-278, however exactly it fits, and of what the first
-        // tier leaves, the reading ones are taken: "anything else reads".
+        // Of the places an index names the reading ones are taken, which `receiver_again` reaches to be written, R-278.
         let is_reading_index = !checked.writing && checked.is_index(self.db);
         if is_reading_index {
-            self.paired_writing_drop(checked, &mut fits);
+            self.paired_writing_judge(checked, &mut fits);
         }
-        let reads = |fit: &Fit| !writes(fit);
+        let reads = |fit: &Fit| !writes(fit) || !fit.function.result.is_pointer(self.db);
         let is_exact = |fit: &Fit| fit.passing == Passing::Exact;
+        // The writing view of what cannot be written stays, since a place that takes it alone has its error.
+        let is_kept = |fit: &Fit| is_exact(fit) || is_reading_index && matches!(fit.passing, Passing::Unwritable(_));
         if fits.iter().any(is_exact) {
-            fits.retain(is_exact);
+            fits.retain(is_kept);
             if is_reading_index && fits.iter().any(reads) {
                 fits.retain(reads);
             }
@@ -761,17 +745,24 @@ impl BodyChecker<'_> {
         fits
     }
 
-    /// Drops each fit that writes through a pointer where another fit reads what it writes and differs in nothing else.
-    fn paired_writing_drop(&self, checked: &Use, fits: &mut Scratch<Fit>) {
+    /// Drops each fit of an index that writes through a pointer where another fit reads what it writes, differs in
+    /// nothing else and names the same place. Of two views the reading one fits as exactly as the writing one.
+    fn paired_writing_judge(&self, checked: &Use, fits: &mut Scratch<Fit>) {
         let mut index = 0;
         while index < fits.len() {
             let writing = &fits[index];
-            let is_paired = fits.iter().any(|reading| checked.reads_what_writes(self.db, reading, writing));
-            if is_paired {
-                fits.remove(index);
-            } else {
+            let reads = |reading: &Fit| checked.reads_what_writes(self.db, reading, writing);
+            let Some(reading) = fits.iter().position(reads) else {
                 index += 1;
+                continue;
+            };
+            let [result, read] = [writing, &fits[reading]].map(|fit| fit.function.result);
+            if result.is_pointer(self.db) || result == read {
+                fits.remove(index);
+                continue;
             }
+            fits[reading].passing = fits[reading].passing.min(writing.passing);
+            index += 1;
         }
     }
 
@@ -779,7 +770,7 @@ impl BodyChecker<'_> {
     pub(super) fn misfits_find(
         &self,
         checked: &Use,
-        given: &[GivenTypes],
+        given: &GivenTypes,
         expected: Option<Type>,
     ) -> Vec<CandidateMisfit> {
         let mut misfits = Vec::new();
@@ -794,7 +785,7 @@ impl BodyChecker<'_> {
 
     /// Whether a fit takes two joined operands as they are but for a pointer that narrows, since joining widened them
     /// already, and writes through none that it widened, which stands in a temporary and is no `mut` place, R-185.
-    fn takes_joined(&self, fit: &Fit, given: &[GivenTypes], joined: &[GivenTypes]) -> bool {
+    fn takes_joined(&self, fit: &Fit, given: &GivenTypes, joined: &GivenTypes) -> bool {
         let pointee = |written: Type| written.pointee(self.db).map_or(written, |(pointee, _)| pointee);
         fit.function.parameters.iter().enumerate().all(|(position, &parameter)| {
             let is_written = parameter.pointee(self.db).is_some_and(|(_, mutable)| mutable);
@@ -805,21 +796,26 @@ impl BodyChecker<'_> {
 
     /// The types of two operands joined into the one that the other widens to, R-031, or into the reading pointer of a
     /// `*mut T` beside a `*T`, R-283; `None` where either has no one type or neither widens.
-    fn operands_join(&self, form: UseForm, given: &[GivenTypes]) -> Option<[GivenTypes; 2]> {
-        let [left, right] = given else { return None };
-        let (&[left], &[right]) = (left.as_slice(), right.as_slice()) else { return None };
-        if form != UseForm::Operator {
+    fn operands_join(&self, form: UseForm, given: &GivenTypes) -> Option<GivenTypes> {
+        if form != UseForm::Operator || given.len() != 2 {
             return None;
         }
+        let (&[left], &[right]) = (&given[0], &given[1]) else { return None };
+        let joined = |left: Type, right: Type| {
+            let mut joined = GivenTypes::new();
+            joined.argument_add([left]);
+            joined.argument_add([right]);
+            joined
+        };
         if left.narrows_to(self.db, right) || right.narrows_to(self.db, left) {
             let reading = if left.narrows_to(self.db, right) { right } else { left };
-            return Some([GivenTypes::one(reading), GivenTypes::one(reading)]);
+            return Some(joined(reading, reading));
         }
         let [left_read, right_read] = [left, right].map(|written| self.scalar_read(written).unwrap_or(written));
         if left_read.widens_to(right_read) {
-            return Some([GivenTypes::one(right_read), GivenTypes::one(right)]);
+            return Some(joined(right_read, right));
         }
-        right_read.widens_to(left_read).then(|| [GivenTypes::one(left), GivenTypes::one(left_read)])
+        right_read.widens_to(left_read).then(|| joined(left, left_read))
     }
 
     /// The scalar a value is or points to.
@@ -838,7 +834,7 @@ impl BodyChecker<'_> {
         if form != UseForm::Operator || given.len() != 2 {
             return true;
         }
-        let other = match given[1 - position].as_slice() {
+        let other = match &given[1 - position] {
             [] => return true,
             [only] => *only,
             // One that may have several types fits exactly, so it has its parameter's.
@@ -853,8 +849,8 @@ impl BodyChecker<'_> {
 
     /// Whether an operator is attached to a scalar that no operand has, so that only a literal's class brought it
     /// beside an operand of a known type.
-    pub(super) fn is_brought_by_literal(&self, checked: &Use, candidate: usize, given: &[GivenTypes]) -> bool {
-        if !checked.form.is_operator() || given.iter().all(|types| types.is_empty()) {
+    pub(super) fn is_brought_by_literal(&self, checked: &Use, candidate: usize, given: &GivenTypes) -> bool {
+        if !checked.form.is_operator() || given.has_none() {
             return false;
         }
         let Some(Owner::Scalar(owner)) = checked.candidates[candidate].owner(self.db) else { return false };
@@ -864,8 +860,9 @@ impl BodyChecker<'_> {
 
     /// Of functions of one name that differ in their receiver's pointer, whose results are no reading and writing pair,
     /// the one that the receiver's place picks, R-194: `walk` over a `mut` array gives `*mut` entries.
-    fn receiver_pair_pick(&self, checked: &mut Use) {
-        if checked.form != UseForm::Method || checked.fits.len() < 2 {
+    /// One that may be read or written, a view, picks none: it reads where nothing else writes, R-278.
+    fn receiver_pair_pick(&self, checked: &mut Use, given: &GivenTypes) {
+        if checked.form != UseForm::Method || checked.fits.len() < 2 || given[0].len() > 1 {
             return;
         }
         let picks = |reading: &Fit, writing: &Fit| {
@@ -905,6 +902,9 @@ impl BodyChecker<'_> {
         let wanted = expected.map(|written| Wanted { written, place: PlaceKind::Statement });
         match self.fits_choose(&tree, wanted) {
             Ok(chosen) => {
+                if let Some(refused) = self.unwritable_chosen(&tree, &chosen) {
+                    return refused;
+                }
                 let value = self.uses_build(&tree, &chosen);
                 if is_mistaken {
                     self.calls_mistaken.insert(value);
@@ -920,12 +920,38 @@ impl BodyChecker<'_> {
         }
     }
 
-    /// The one type a root gives where its place takes neither it nor a conversion of it, which no choice below mends.
+    /// The error of a chosen fit that writes what cannot be written, the first of a tree.
+    fn unwritable_chosen(&mut self, tree: &[u32], chosen: &[u32]) -> Option<u32> {
+        let (index, position) = tree.iter().zip(chosen).find_map(|(&index, &fit)| {
+            let Passing::Unwritable(position) = self.uses[index as usize].fits[fit as usize].passing else {
+                return None;
+            };
+            Some((index as usize, position as usize))
+        })?;
+        let checked = self.uses[index].taken();
+        let given = self.arguments_given(&checked);
+        Some(self.unwritable_report(&checked, &given, position))
+    }
+
+    /// The one type a root gives where its place takes neither it nor a conversion of it, which no choice below mends. Of
+    /// a reading and a writing one the error names the reading one.
     fn root_unwanted(&self, root: u32, expected: Option<Type>) -> Option<Undecided> {
         let checked = &self.uses[root as usize];
-        let [given] = checked.results()[..] else { return None };
-        let passes = given.is_never(self.db) || self.value_bind(expected?, given, &mut Vec::new()).is_some();
-        (!passes).then(|| Undecided::Unwanted { fits: (0..row_count(checked.fits.len())).collect() })
+        let (given, expected) = (checked.results(), expected?);
+        let passes = |&given: &Type| given.is_never(self.db) || self.value_converts(given, expected);
+        if !is_one_but_for_writing(self.db, &given) || given.iter().any(passes) {
+            return None;
+        }
+        let is_named = |&fit: &u32| {
+            let result = checked.fits[fit as usize].function.result;
+            !given.iter().any(|&reading| result.narrows_to(self.db, reading))
+        };
+        Some(Undecided::Unwanted { fits: (0..row_count(checked.fits.len())).filter(is_named).collect() })
+    }
+
+    /// Whether a value of a type stands where another is wanted, by a conversion too.
+    fn value_converts(&self, given: Type, wanted: Type) -> bool {
+        self.value_bind(wanted, given, &mut Vec::new()).is_some()
     }
 
     /// The uses of a tree, ascending: an argument was added before the use it stands in.
@@ -947,8 +973,14 @@ impl BodyChecker<'_> {
 
     /// The one fit left of each use of a tree.
     fn fits_choose(&self, tree: &[u32], wanted: Option<Wanted>) -> Result<Scratch<u32>, Undecided> {
-        let mut chooser = FitChooser::new(self.db, &self.uses, tree);
+        let converts = |given: Type, wanted: Type| self.value_converts(given, wanted);
+        let mut chooser = FitChooser::new(self.db, &self.uses, tree, &converts);
         let mut left = chooser.fits_pick(wanted)?;
+        if self.views_read(&mut chooser, &left)
+            && let Ok(read) = chooser.fits_pick(wanted)
+        {
+            left = read;
+        }
         if left.iter().any(|fits| fits.len() > 1)
             && self.literals_default(&mut chooser, &left)
             && let Ok(defaulted) = chooser.fits_pick(wanted)
@@ -959,6 +991,27 @@ impl BodyChecker<'_> {
             return Ok(left.into_iter().map(|fits| fits[0]).collect());
         }
         Err(chooser.undecided_find(left))
+    }
+
+    /// Allows only the reading view of each index whose place takes either, since "anything else reads", R-278. `false`
+    /// where there is none such.
+    fn views_read(&self, chooser: &mut FitChooser<'_>, left: &[Scratch<u32>]) -> bool {
+        let is_open = |(position, fits): (usize, &Scratch<u32>)| {
+            fits.len() > 1 && self.uses[chooser.tree[position] as usize].is_index(self.db)
+        };
+        if !left.iter().enumerate().any(is_open) {
+            return false;
+        }
+        let mut allowed: Scratch<Scratch<u32>> = left.iter().cloned().collect();
+        for (position, fits) in left.iter().enumerate().filter(|&(position, fits)| is_open((position, fits))) {
+            let checked = &self.uses[chooser.tree[position] as usize];
+            let fit = |index: u32| &checked.fits[index as usize];
+            allowed[position].retain(|&writing| {
+                let is_read = |&reading: &u32| checked.reads_what_writes(self.db, fit(reading), fit(writing));
+                !fits.iter().any(is_read)
+            });
+        }
+        chooser.allow(allowed)
     }
 
     /// Allows only the fits in which every literal that tells the fits left apart takes its default type, R-261, all
@@ -1239,6 +1292,16 @@ pub(super) fn is_integer(written: Type) -> bool {
     written.as_scalar().is_some_and(Scalar::is_integer)
 }
 
+/// Whether the types that an argument may have are one, but that one writes through the pointer that the other reads:
+/// it converts as one type does, where of several others none does, R-282.
+pub(super) fn is_one_but_for_writing(db: Db<'_>, types: &[Type]) -> bool {
+    match types {
+        [_] => true,
+        &[left, right] => left.narrows_to(db, right) || right.narrows_to(db, left),
+        _ => false,
+    }
+}
+
 /// Whether two results are one, or the second the first with its pointer writing, R-278.
 fn is_read_as(db: Db<'_>, reading: Type, writing: Type) -> bool {
     reading == writing || writing.narrows_to(db, reading)
@@ -1277,10 +1340,15 @@ impl Use {
         matches!(&first.signature.kind, SignatureKind::Attached(attached) if name_text(db, attached.name) == "_[_]")
     }
 
-    /// The types that its fits give, each once.
-    pub(super) fn results(&self) -> GivenTypes {
-        let mut results = GivenTypes::new();
-        for fit in &self.fits {
+    /// The types that its fits give, each once, but for that of a view that cannot be written.
+    pub(super) fn results(&self) -> Scratch<Type> {
+        self.results_of(false)
+    }
+
+    fn results_of(&self, with_unwritable: bool) -> Scratch<Type> {
+        let mut results: Scratch<Type> = Scratch::new();
+        let is_given = |fit: &&Fit| with_unwritable || !matches!(fit.passing, Passing::Unwritable(_));
+        for fit in self.fits.iter().filter(is_given) {
             if !results.contains(&fit.function.result) {
                 results.push(fit.function.result);
             }
@@ -1306,9 +1374,9 @@ impl Use {
 }
 
 impl<'uses> FitChooser<'uses> {
-    fn new(db: Db<'uses>, uses: &'uses [Use], tree: &'uses [u32]) -> Self {
+    fn new(db: Db<'uses>, uses: &'uses [Use], tree: &'uses [u32], converts: &'uses dyn Fn(Type, Type) -> bool) -> Self {
         let allowed = tree.iter().map(|&index| (0..row_count(uses[index as usize].fits.len())).collect()).collect();
-        Self { db, uses, tree, allowed, pairs: RefCell::default(), pairs_covered: RefCell::default() }
+        Self { db, converts, uses, tree, allowed, pairs: RefCell::default(), pairs_covered: RefCell::default() }
     }
 
     // --------------------------------------------------------------------------------------------- from the root down
@@ -1347,6 +1415,7 @@ impl<'uses> FitChooser<'uses> {
         let given = |fit: &u32| self.result(root, *fit);
         !fits.iter().any(|fit| self.passes(given(fit), wanted, PlaceKind::Statement))
             && fits.iter().any(|fit| given(fit) != given(&fits[0]))
+            && self.fits_converting(root, wanted).is_empty()
     }
 
     /// The fits of a use whose result its place takes: those of a type that passes, or, where none does and the use
@@ -1356,6 +1425,11 @@ impl<'uses> FitChooser<'uses> {
         let takes =
             |fit: &u32| wanted.is_none_or(|wanted| self.passes(self.result(index, *fit), wanted.written, wanted.place));
         let mut picked: Scratch<u32> = allowed.iter().copied().filter(takes).collect();
+        if picked.is_empty()
+            && let Some(wanted) = wanted
+        {
+            picked = self.fits_converting(index, wanted.written);
+        }
         if picked.is_empty() {
             picked.clone_from(allowed);
         }
@@ -1372,6 +1446,23 @@ impl<'uses> FitChooser<'uses> {
             })
         });
         picked
+    }
+
+    /// The fits of a use that gives a reading and a writing type whose result converts into what is wanted, the reading
+    /// one's where both do; none of a use that gives other types, R-282.
+    fn fits_converting(&self, index: u32, wanted: Type) -> Scratch<u32> {
+        let allowed = &self.allowed[self.position(index)];
+        let results = self.uses[index as usize].results_of(true);
+        if results.len() != 2 || !is_one_but_for_writing(self.db, &results) {
+            return Scratch::new();
+        }
+        let is_reading = |&result: &Type| results.iter().any(|other| other.narrows_to(self.db, result));
+        let mut converting: Scratch<u32> =
+            allowed.iter().copied().filter(|&fit| (self.converts)(self.result(index, fit), wanted)).collect();
+        if converting.iter().any(|&fit| is_reading(&self.result(index, fit))) {
+            converting.retain(|&fit| is_reading(&self.result(index, fit)));
+        }
+        converting
     }
 
     /// The fits of an argument that any of several fits of the use around it leaves, less those that a reading one
@@ -1421,6 +1512,7 @@ impl<'uses> FitChooser<'uses> {
                     let passes = |&given: &u32| self.passes(self.result(below, given), wanted.written, wanted.place);
                     !self.allowed[position].is_empty() && gave_one[position] != 0
                         || self.allowed[position].iter().any(passes)
+                        || !self.fits_converting(below, wanted.written).is_empty()
                 })
             });
             if fits.is_empty() {
@@ -1580,7 +1672,7 @@ pub(super) struct TreeBuilt<'tree> {
 /// and the position of the operand.
 pub(super) struct WidenAsk<'ask> {
     pub(super) form: UseForm,
-    pub(super) given: &'ask [GivenTypes],
+    pub(super) given: &'ask GivenTypes,
     pub(super) parameters: &'ask [Type],
     pub(super) position: usize,
 }

@@ -30,7 +30,6 @@ use super::clauses::requirement_missed;
 use super::generics::{environment_parameter, instance_function};
 use super::names::{Binding, Found, name_find};
 use super::signatures::KnownFunctionTaken;
-use super::uses::GivenTypes;
 use super::{
     Block, BodyChecker, CheckedBody, Db, Expression, FunctionSignature, Implementation, Local, Place, SITE_NONE,
     Signature, Statement, Type,
@@ -75,8 +74,7 @@ impl BodyChecker<'_> {
         };
         let parameters =
             wanted.as_function(self.db).map(|(parameters, _)| parameters.to_vec(self.db)).unwrap_or_default();
-        let given: Vec<GivenTypes> = parameters.into_iter().map(GivenTypes::one).collect();
-        self.operators_over(&name, &given, self.scope_at(node).file)
+        self.operators_over(&name, &parameters, self.scope_at(node).file)
             .into_iter()
             .map(|candidate| candidate.declaration)
             .collect()

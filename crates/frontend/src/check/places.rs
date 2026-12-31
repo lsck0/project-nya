@@ -266,8 +266,19 @@ impl BodyChecker<'_> {
     pub(super) fn index_operand(&mut self, node: NodeIndex, writing: bool) -> Indexed {
         let Some((object, arguments)) = self.index_pieces(node) else { return Indexed::Place(self.error_place()) };
         let start = self.expression_count();
-        // A call or a chain that waits is the receiver that waits, as before a method, R-282.
-        let receiver = match self.object_operand(object) {
+        // A call, a chain or an index that waits is the receiver that waits, as before a method, R-282.
+        let object_writing = writing || self.receivers_written.contains(&object);
+        let indexed = self.node_named(object.into()).filter(|&inner| self.view.kind(inner) == NodeKind::Index);
+        let object_read = match indexed.map(|inner| self.index_operand(inner, object_writing)) {
+            Some(Indexed::Waiting(waiting)) => Some(Operand::Use(waiting)),
+            Some(Indexed::Place(place)) => {
+                let reached = [start, self.expression_count()];
+                let receiver = Receiver { place, node: object, reached, writing: object_writing };
+                return self.index_reached(node, receiver, &arguments, writing);
+            }
+            None => self.object_operand(object),
+        };
+        let receiver = match object_read {
             None => self.receiver_reach(object, writing),
             Some(Operand::Use(waiting)) if !self.waiting_candidates(waiting, "_[_]").is_empty() => {
                 let site = CallSite { named: object, span: self.view.token_span(node), trap: self.index_site(node) };
@@ -287,6 +298,24 @@ impl BodyChecker<'_> {
             }
         };
         self.index_reached(node, receiver, &arguments, writing)
+    }
+
+    /// An index as a value: a view that its place chooses waits, R-278, and any other is what stands at its place.
+    pub(super) fn index_waiting(&mut self, node: NodeIndex) -> Operand {
+        let indexed = self.index_operand(node, false);
+        if let Indexed::Waiting(waiting) = indexed
+            && self.gives_values(waiting)
+        {
+            self.uses[waiting as usize].node = Some(node);
+            return Operand::Use(waiting);
+        }
+        let place = self.indexed_place(indexed);
+        Operand::Checked(self.place_value(place))
+    }
+
+    /// Whether an index that waits gives values, not pointers to the places that it names.
+    fn gives_values(&self, waiting: u32) -> bool {
+        self.uses[waiting as usize].fits.iter().all(|fit| !fit.function.result.is_pointer(self.db))
     }
 
     /// The indexed object and the index.

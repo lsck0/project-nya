@@ -64,55 +64,6 @@ impl OwnersAsked {
     }
 }
 
-/// The most owners that the operands of a use bring operators of: every type of two operands, and the free ones.
-const OWNERS_MAX: usize = 32;
-
-/// The owners whose operators of a name a use may mean, kept in the use's own frame.
-struct Owners {
-    len: u8,
-    items: [Owner; OWNERS_MAX],
-}
-
-impl Owners {
-    fn new() -> Self {
-        Self { len: 0, items: [Owner::Free; OWNERS_MAX] }
-    }
-
-    fn push(&mut self, owner: Owner) {
-        if usize::from(self.len) == OWNERS_MAX {
-            harness::not_supported("P2");
-        }
-        self.items[usize::from(self.len)] = owner;
-        self.len += 1;
-    }
-
-    fn extend<Items>(&mut self, owners: Items)
-    where
-        Items: IntoIterator<Item = Owner>,
-    {
-        owners.into_iter().for_each(|owner| self.push(owner));
-    }
-
-    fn iter(&self) -> std::slice::Iter<'_, Owner> {
-        self.items[..usize::from(self.len)].iter()
-    }
-
-    fn contains(&self, owner: &Owner) -> bool {
-        self.iter().any(|known| known == owner)
-    }
-}
-
-impl FromIterator<Owner> for Owners {
-    fn from_iter<Items>(items: Items) -> Self
-    where
-        Items: IntoIterator<Item = Owner>,
-    {
-        let mut owners = Self::new();
-        owners.extend(items);
-        owners
-    }
-}
-
 /// An operator as a body writes it: its symbol or its name, and the node of its token.
 #[derive(Clone, Copy)]
 pub(super) struct OperatorWritten<'name> {
@@ -221,14 +172,14 @@ impl BodyChecker<'_> {
         Some(Operand::Checked(self.error_expression()))
     }
 
-    fn is_enum_comparison(&self, name: &str, given: &[GivenTypes]) -> bool {
+    fn is_enum_comparison(&self, name: &str, given: &GivenTypes) -> bool {
         let is_comparison = matches!(name.trim_matches('_'), "==" | "!=" | "<" | "<=" | ">" | ">=");
         is_comparison && given.iter().flatten().any(|&written| self.enum_of_value(written).is_some())
     }
 
     /// Whether an operator that nothing is attached for has an operand that waits, and none that has lanes, the one type
     /// here that the language itself gives operators.
-    fn is_refused_whatever_waits(&self, checked: &Use, given: &[GivenTypes]) -> bool {
+    fn is_refused_whatever_waits(&self, checked: &Use, given: &GivenTypes) -> bool {
         let waits = checked.arguments.iter().any(|argument| matches!(argument, Argument::Use(_)));
         waits && !given.iter().flatten().any(|&written| self.lanes_read(written).is_some())
     }
@@ -360,21 +311,23 @@ impl BodyChecker<'_> {
 
     /// Whether the operands' types leave the choice open to more than the operators of `std/core` over one scalar type.
     fn is_choice_open(&mut self, name: &str, operands: &[OperandRead], operator: NodeIndex) -> bool {
-        let mut scalars = GivenTypes::new();
-        let mut distincts = GivenTypes::new();
-        let mut is_open = false;
         let symbol = name.trim_matches('_');
         let is_core = CORE_SYMBOLS.contains(&symbol);
         if is_core && self.is_of_lanes(symbol, operands) {
             return false;
         }
-        for read in operands {
+        // Its error is the only one.
+        if operands.iter().any(|read| self.is_operand_in_error(read.operand)) {
+            return false;
+        }
+        if !is_core {
+            return true;
+        }
+        let [mut scalars, mut distincts] = [[None; 2]; 2];
+        for (position, read) in operands.iter().enumerate() {
             let value = match read.operand {
                 Operand::Checked(value) => value,
-                Operand::Use(_) => {
-                    is_open = true;
-                    continue;
-                }
+                Operand::Use(_) => return true,
                 Operand::Node(_)
                 | Operand::Literal(_)
                 | Operand::Negated { .. }
@@ -384,35 +337,36 @@ impl BodyChecker<'_> {
                 }
             };
             let written = self.type_of(value);
-            // Its error is the only one.
-            if written.is_error() {
-                return false;
+            if let Some(scalar) = self.scalar_read(written) {
+                scalars[position] = Some(scalar);
+                continue;
             }
-            match self.scalar_read(written) {
-                Some(scalar) => scalars.push(scalar),
-                // A distinct number type has its base's operators, R-033, unless a program declares its own.
-                None if is_core && written.distinct_base(self.db).and_then(|base| base.as_scalar()).is_some() => {
-                    scalars.push(written.distinct_base(self.db).unwrap_or(written));
-                    distincts.push(written);
-                }
-                None => is_open = true,
+            // A distinct number type has its base's operators, R-033, unless a program declares its own.
+            let base = written.distinct_base(self.db).filter(|base| base.as_scalar().is_some());
+            if base.is_none() {
+                return true;
             }
+            scalars[position] = base;
+            distincts[position] = Some(written);
         }
-        if is_open || !is_core {
+        if let [Some(left), Some(right)] = scalars
+            && left != right
+            && !is_shift(symbol)
+        {
             return true;
         }
-        if !is_shift(symbol) && scalars.windows(2).any(|pair| pair[0] != pair[1]) {
+        let owned = scalars.into_iter().chain(distincts).flatten().filter_map(|written| Owner::of(self.db, written));
+        if owned.chain([Owner::Free]).any(|owner| self.is_attached_beside_core(owner, name, operator)) {
             return true;
         }
-        let shifts_integer =
-            matches!(operands[0].operand, Operand::Checked(_)) && scalars.first().copied().is_some_and(is_integer);
-        let owned = scalars.into_iter().chain(distincts).filter_map(|scalar| Owner::of(self.db, scalar));
-        let mut owners: Owners = owned.chain([Owner::Free]).collect();
         // The number that a shift moves may become any integer, and so may one it moves another value by, R-116, R-192.
-        if is_shift(symbol) && !shifts_integer {
-            owners.extend(Scalar::INTEGERS.iter().copied().map(Owner::Scalar));
-        }
-        owners.iter().any(|&owner| self.is_attached_beside_core(owner, name, operator))
+        let shifts_integer = matches!(operands[0].operand, Operand::Checked(_)) && scalars[0].is_some_and(is_integer);
+        is_shift(symbol) && !shifts_integer && self.is_attached_to_integer(name, operator)
+    }
+
+    /// Whether something other than `language/core` attaches an operator of the name to an integer type.
+    fn is_attached_to_integer(&mut self, name: &str, operator: NodeIndex) -> bool {
+        Scalar::INTEGERS.iter().any(|&scalar| self.is_attached_beside_core(Owner::Scalar(scalar), name, operator))
     }
 
     /// Whether an operator is the language's own over a vector or a matrix, R-045: beside another one or a scalar that it
@@ -447,14 +401,19 @@ impl BodyChecker<'_> {
     /// attached to the type of its count.
     pub(super) fn is_shift_attached(&mut self, symbol: &str, count: Operand, operator: NodeIndex) -> bool {
         let name = UseName::operator(symbol);
-        let mut owners: Owners = Scalar::INTEGERS.iter().copied().map(Owner::Scalar).collect();
-        owners.push(Owner::Free);
-        if let Operand::Checked(count) = count {
-            let written = self.type_of(count);
-            let base = written.pointee(self.db).map_or(written, |(pointee, _)| pointee);
-            owners.extend(Owner::of(self.db, base));
-        }
-        owners.iter().any(|&owner| self.is_attached_beside_core(owner, &name, operator))
+        let counted = match count {
+            Operand::Checked(count) => {
+                let written = self.type_of(count);
+                let base = written.pointee(self.db).map_or(written, |(pointee, _)| pointee);
+                Owner::of(self.db, base)
+            }
+            _ => None,
+        };
+        self.is_attached_to_integer(&name, operator)
+            || [Some(Owner::Free), counted]
+                .into_iter()
+                .flatten()
+                .any(|owner| self.is_attached_beside_core(owner, &name, operator))
     }
 
     /// Whether something other than `language/core` attaches an operator of the name to an owner, which the body asks
@@ -567,20 +526,24 @@ impl BodyChecker<'_> {
         nodes: &[FoldRef],
     ) -> Scratch<Candidate> {
         let OperatorWritten { name, operator } = written;
-        let types_of = |(&argument, &node): (&Argument, &FoldRef)| match argument {
-            Argument::Untyped | Argument::Open(_) => self.class_types(argument, node),
-            Argument::Value(_) | Argument::Place(_) | Argument::Use(_) => self.types_given(argument, node),
-        };
-        let given: Scratch<GivenTypes> = arguments.iter().zip(nodes).map(types_of).collect();
-        self.operators_over(name, &given, self.scope_at(operator).file)
+        let mut types: Scratch<Type> = Scratch::new();
+        for (&argument, &node) in arguments.iter().zip(nodes) {
+            match argument {
+                Argument::Untyped | Argument::Open(_) => self.class_types(argument, node, &mut types),
+                Argument::Value(value) => types.push(self.type_of(value)),
+                Argument::Place(receiver) => types.push(self.receiver_type(receiver)),
+                Argument::Use(waiting) => types.extend_from_slice(&self.uses[waiting as usize].results()),
+            }
+        }
+        self.operators_over(name, &types, self.scope_at(operator).file)
     }
 
-    /// The operators of a name that the types which each operand may have bring, and the free ones of the scope
+    /// The operators of a name that the types which the operands may have bring, and the free ones of the scope
     /// `free_in`, the one that wrote the operator.
-    pub(super) fn operators_over(&self, name: &str, given: &[GivenTypes], free_in: SourceFile) -> Scratch<Candidate> {
-        let mut owners = Owners::new();
+    pub(super) fn operators_over(&self, name: &str, types: &[Type], free_in: SourceFile) -> Scratch<Candidate> {
+        let mut owners: Scratch<Owner> = Scratch::new();
         owners.push(Owner::Free);
-        for &written in given.iter().flatten() {
+        for &written in types {
             let base = written.pointee(self.db).map_or(written, |(pointee, _)| pointee);
             let owner = Owner::of(self.db, base).filter(|_| !base.is_never(self.db));
             if let Some(owner) = owner.filter(|owner| !owners.contains(owner)) {
@@ -599,18 +562,22 @@ impl BodyChecker<'_> {
         candidates
     }
 
-    /// The types that an untyped operand's class brings operators of: every integer for an integer, whether or not it
-    /// holds the value, every other scalar that holds a number, and any other literal's default.
-    fn class_types(&self, argument: Argument, node: FoldRef) -> GivenTypes {
+    /// Adds the types that an untyped operand's class brings operators of: every integer for an integer, whether or not
+    /// it holds the value, every other scalar that holds a number, and any other literal's default.
+    fn class_types(&self, argument: Argument, node: FoldRef, types: &mut Vec<Type>) {
         let scalars = Scalar::ALL.iter().copied();
         if matches!(argument, Argument::Open(_)) {
-            return scalars.filter(|scalar| scalar.is_integer() && !scalar.is_signed()).map(Type::scalar).collect();
+            types.extend(scalars.filter(|scalar| scalar.is_integer() && !scalar.is_signed()).map(Type::scalar));
+            return;
         }
-        let is_of_integers = self.literal_default(node).is_some_and(is_integer);
+        let default = self.literal_default(node);
+        let is_of_integers = default.is_some_and(is_integer);
         let is_of_class = |scalar: Scalar| is_of_integers && scalar.is_integer() || self.number_fits(node, scalar);
-        let of_number: GivenTypes =
-            scalars.filter(|&scalar| !scalar.is_boolean() && is_of_class(scalar)).map(Type::scalar).collect();
-        if of_number.is_empty() { self.literal_default(node).into_iter().collect() } else { of_number }
+        let before = types.len();
+        types.extend(scalars.filter(|&scalar| !scalar.is_boolean() && is_of_class(scalar)).map(Type::scalar));
+        if types.len() == before {
+            types.extend(default);
+        }
     }
 
     /// The operands, one that waits chosen by the other where the language's own operator takes only one of its types

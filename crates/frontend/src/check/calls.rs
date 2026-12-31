@@ -393,7 +393,7 @@ impl BodyChecker<'_> {
         checked.candidates = self.type_candidates(self.result, "from_residual");
         checked.nodes.push(FoldRef::syntax(node));
         checked.arguments.push(Argument::Value(residual));
-        let (given, expected) = ([GivenTypes::one(self.type_of(residual))], Some(self.result));
+        let (given, expected) = (self.arguments_given(&checked), Some(self.result));
         let ask = FitAsk { checked: &checked, given: &given, expected, index: 0 };
         let takes = |index: usize| self.candidate_fits(&FitAsk { index, ..ask }, &mut Vec::new()).is_ok();
         if !(0..checked.candidates.len()).any(takes) {
@@ -911,7 +911,7 @@ impl BodyChecker<'_> {
     }
 
     /// What an argument is, for an error: its type, the ones it may have, or that it has none of its own.
-    pub(super) fn argument_shown(&self, checked: &Use, given: &[GivenTypes], position: usize) -> String {
+    pub(super) fn argument_shown(&self, checked: &Use, given: &GivenTypes, position: usize) -> String {
         let types: Vec<String> = given[position].iter().map(|&written| format!("`{}`", self.name(written))).collect();
         if !types.is_empty() {
             return types.join(" or ");

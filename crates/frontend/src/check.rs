@@ -2155,11 +2155,13 @@ impl BodyChecker<'_> {
                 self.path_find(node);
                 self.function_name_check(&functions, node, expected)
             }
-            // A place that wants a writing pointer or slice picks an index's writing overload, R-278.
-            NodeKind::Member | NodeKind::Index => {
-                let writing = expected.is_some_and(|expected| expected.wants_writing(self.db));
-                let place = self.place_check(node, writing);
+            NodeKind::Member => {
+                let place = self.place_check(node, false);
                 self.place_value(place)
+            }
+            NodeKind::Index => {
+                let indexed = self.index_waiting(node);
+                self.operand_place(indexed, expected)
             }
             NodeKind::Call => self.call_check(node, expected),
             NodeKind::Convert => self.convert_check(node),

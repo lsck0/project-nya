@@ -566,7 +566,7 @@ impl<'checker> BodyChecker<'checker> {
                 || self.operand_reads(source).any(|read| operators_find(self.db, "", target, read).0.count > 0)
         };
         let results = self.uses[waiting as usize].results();
-        let mut taken = results.into_iter().filter(converts);
+        let mut taken = results.iter().copied().filter(converts);
         taken.next().filter(|_| taken.next().is_none())
     }
 
@@ -706,6 +706,8 @@ impl<'checker> BodyChecker<'checker> {
             self.chain_operand(inner, expected)
         } else if kind == NodeKind::Form && !has_declared_type && !self.view.is_incomplete() {
             self.form_operand(inner)
+        } else if kind == NodeKind::Index && !has_declared_type {
+            self.index_waiting(inner)
         } else {
             return Operand::Checked(self.expression_check(node, expected));
         };
@@ -1159,18 +1161,17 @@ impl<'checker> BodyChecker<'checker> {
 
     /// The phase that brings the language's own operator over some types that the operands of a use may have, `None`
     /// where a use that no candidate takes is a mistake.
-    pub(super) fn operator_phase(&self, checked: &Use, given: &[GivenTypes]) -> Option<&'static str> {
+    pub(super) fn operator_phase(&self, checked: &Use, given: &GivenTypes) -> Option<&'static str> {
         if !checked.form.is_operator() {
             return None;
         }
         let symbol = checked.name.trim_matches('_');
-        match given {
-            [operands] if checked.name.ends_with('_') => {
-                operands.iter().find_map(|&operand| self.prefix_phase(symbol, operand))
+        match given.len() {
+            1 if checked.name.ends_with('_') => given[0].iter().find_map(|&operand| self.prefix_phase(symbol, operand)),
+            2 => {
+                let beside = |left| given[1].iter().find_map(|&right| self.comparison_phase(symbol, left, right));
+                given[0].iter().find_map(|&left| beside(left))
             }
-            [lefts, rights] => lefts
-                .iter()
-                .find_map(|&left| rights.iter().find_map(|&right| self.comparison_phase(symbol, left, right))),
             _ => None,
         }
     }
