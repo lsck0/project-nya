@@ -1,0 +1,526 @@
+//! How an argument is judged, R-186, R-261, R-278, R-279, R-282: one table of programs, each accepted or refused with
+//! its error. Which overload is chosen shows in its result, `R1` or `R2`, that `is_1` or `is_2` takes. Each program
+//! says the same with its declarations the other way around.
+
+use harness::sim::{Platform, Seed};
+
+use super::super::check::{SOURCE_PATH, check_run, platform_with_std};
+
+/// What stands before each program.
+const HEADER: &str = "scope main;\n\nconst R1 := struct {};\nconst R2 := struct {};\n\
+    const is_1 := fn(r: R1) { };\nconst is_2 := fn(r: R2) { };\n";
+
+/// Each program under `# <name>: <outcome>`: `ok`, or the codes of its errors in the order they stand. An outcome that
+/// the checker does not reach yet is followed by the one it gives today, `stop` where it stops at a later phase. A
+/// declaration starts at the margin.
+const TABLE: &str = r#"
+# index_generic: ok, today N0009 N0009 N0009
+const fill := fn(xs: Slice(*mut $T), v: T) { for x in xs { *x = v; } };
+const main := fn() { let mut a: u32[3] = .{ 1, 2, 3 }; fill(a[..], 7); fill(a[1..], 7); fill(a[0 .. 2], 7); };
+# index_overload_set: ok, today N0012
+const f := fn(xs: Slice(*mut u32)) -> R1 { return .{}; };
+const f := fn(xs: String) -> R2 { return .{}; };
+const main := fn() { let mut a: u32[3] = .{ 1, 2, 3 }; let r := f(a[..]); is_1(r); };
+# index_method_argument: ok, today N0009
+const S := struct { x: u32; };
+const S.f := fn(self: *S, xs: Slice(*mut u32)) { };
+const main := fn() { let mut a: u32[3] = .{ 1, 2, 3 }; let s := S.{ x = 1 }; s.f(a[..]); };
+# index_receiver: ok, today N0009
+const Slice.put := fn(e: Slice(*mut u32), v: u32) { e[0] = v; };
+const main := fn() { let mut a: u32[3] = .{ 1, 2, 3 }; a[..].put(7); };
+# index_receiver_generic: ok, today N0009
+const Slice.put := fn(e: Slice(*mut $T), v: T) { e[0] = v; };
+const main := fn() { let mut a: u32[3] = .{ 1, 2, 3 }; a[..].put(7); };
+# index_receiver_struct: ok, today N0009
+const E := struct { h: u32; };
+const Slice.hurt := fn(es: Slice(*mut E), n: u32) { for e in es { e.h -= n; } };
+const main := fn() { let mut xs := E[2].{ .{ h = 5 }, .{ h = 6 } }; xs[..].hurt(1); };
+# index_optional_result: ok, today N0009
+const f := fn(a: *mut u32[3]) -> ?Slice(*mut u32) { return a[..]; };
+const main := fn() { let mut a: u32[3] = .{ 1, 2, 3 }; f(&mut a); };
+# index_reads_by_default: ok
+const reads := fn(xs: Slice(*u32)) { };
+const same := fn(xs: Slice($P)) -> Slice(P) { return xs; };
+const main := fn() { let mut a: u32[3] = .{ 1, 2, 3 }; let v := a[..]; let w: Slice(*u32) = v; reads(a[..]); };
+# index_reading_stays: N0009
+const main := fn() { let mut a: u32[3] = .{ 1, 2, 3 }; let v := a[..]; let w: Slice(*mut u32) = v; };
+# index_of_let_array_generic: N0025, today N0009
+const fill := fn(xs: Slice(*mut $T), v: T) { };
+const main := fn() { let a: u32[3] = .{ 1, 2, 3 }; fill(a[..], 7); };
+# index_of_let_array_method: N0025, today N0009
+const Slice.put := fn(e: Slice(*mut u32), v: u32) { };
+const main := fn() { let a: u32[3] = .{ 1, 2, 3 }; a[..].put(7); };
+# index_both_read_and_write: ok
+const f := fn(xs: Slice(*mut u32)) -> R1 { return .{}; };
+const f := fn(xs: Slice(*u32)) -> R2 { return .{}; };
+const main := fn() { let mut a: u32[3] = .{ 1, 2, 3 }; let r := f(a[..]); is_2(r); };
+# index_pair_differs_in_index: ok
+const Board := struct { x: u32; };
+const Board.(_[_]) := fn(b: *Board, i: u32) -> *u32 { return &b.x; };
+const Board.(_[_]) := fn(b: *mut Board, i: u8) -> *mut u32 { return &mut b.x; };
+const main := fn() { let mut b := Board.{ x = 1 }; let k: u8 = 1; let v := b[k]; b[k] = 3; };
+# index_wrong_element: N0009
+const fill := fn(xs: Slice(*mut u64)) { };
+const main := fn() { let mut a: u32[3] = .{ 1, 2, 3 }; fill(a[..]); };
+# index_element_pointer_generic: ok
+const set := fn(p: *mut $T, v: T) { *p = v; };
+const main := fn() { let mut a: u32[3] = .{ 1, 2, 3 }; set(&mut a[0], 7); };
+# index_element_value_generic: ok
+const same := fn(v: $T) -> T { return v; };
+const main := fn() { let mut a: u32[3] = .{ 1, 2, 3 }; let v: u32 = same(a[0]); };
+# literal_beside_pattern: ok, today stop
+const f := fn(a: String) -> R1 { return .{}; };
+const f := fn(a: Slice(*$T)) -> R2 { return .{}; };
+const main := fn() { let r := f("x"); is_1(r); };
+# literal_beside_pointer_pattern: ok, today stop
+const f := fn(a: u32) -> R1 { return .{}; };
+const f := fn(a: *$T) -> R2 { return .{}; };
+const main := fn() { let r := f(3); is_1(r); };
+# literal_beside_pattern_method: ok, today stop
+const S := struct { x: u32; };
+const S.f := fn(self: *S, a: u32) -> R1 { return .{}; };
+const S.f := fn(self: *S, a: *$T) -> R2 { return .{}; };
+const main := fn() { let s := S.{ x = 1 }; let r := s.f(3); is_1(r); };
+# boolean_beside_pattern: ok, today stop
+const f := fn(a: b8) -> R1 { return .{}; };
+const f := fn(a: *$T) -> R2 { return .{}; };
+const main := fn() { let r := f(true); is_1(r); };
+# literal_no_fit_pattern: N0012, today stop
+const f := fn(a: String) { };
+const f := fn(a: Slice(*$T)) { };
+const main := fn() { f(3); };
+# literal_pattern_alone: N0009, today stop
+const f := fn(a: Slice(*$T)) { };
+const main := fn() { f("x"); };
+# literal_pattern_optional: ok, today stop
+const f := fn(a: ?$T) -> T { return switch a { case .some(x): x; case .none: unreachable; }; };
+const g := fn(a: ?$T) -> ?T { return a; };
+const main := fn() { let x: ?s32 = g(3); let y: ?u8 = g(3); let z := g(3); let w: ?s32 = z; };
+# literal_ambiguous_generic: N0018
+const f := fn(a: s32) { };
+const f := fn(a: $T) { };
+const main := fn() { f(3); };
+# result_generic_argument: ok, today N0042 N0042
+const none := fn() -> ?$T { return .none; };
+const take := fn(a: ?u8) -> R1 { return .{}; };
+const take := fn(a: ?u16, b: u8) -> R2 { return .{}; };
+const main := fn() { let r := take(none()); is_1(r); let q := take(none(), 1); is_2(q); };
+# result_generic_argument_one: ok
+const none := fn() -> ?$T { return .none; };
+const take := fn(a: ?u8) { };
+const main := fn() { take(none()); };
+# result_generic_ambiguous: N0018, today N0042
+const none := fn() -> ?$T { return .none; };
+const take := fn(a: ?u8) { };
+const take := fn(a: ?u16) { };
+const main := fn() { take(none()); };
+# result_generic_alone: N0042
+const none := fn() -> ?$T { return .none; };
+const main := fn() { let x := none(); };
+# result_generic_method: ok, today N0009 N0009 N0009 N0042
+const S := struct { x: u32; };
+const S.id := fn(self: *S, a: $T) -> T { return a; };
+const S.some := fn(self: *S, a: $T) -> ?T { return a; };
+const S.none := fn(self: *S) -> ?$T { return .none; };
+const main := fn() {
+    let s := S.{ x = 1 }; let y: u64 = s.id(3); let z: u8 = s.id(200); let p: ?u8 = s.some(3);
+    let q: ?u8 = s.none();
+};
+# result_generic_method_too_large: N0010, today N0009
+const S := struct { x: u32; };
+const S.id := fn(self: *S, a: $T) -> T { return a; };
+const main := fn() { let s := S.{ x = 1 }; let z: u8 = s.id(300); };
+# pointer_binds_pointee: ok
+const larger := fn(a: $T, b: T) -> T { return b; };
+const main := fn() {
+    let x: u32 = 5; let q: u32 = 7; let p: *u32 = &q; let a: u32 = larger(x, p); let b: u32 = larger(p, x);
+};
+# pointer_in_loop: ok
+const S := struct(T: type) { v: T; };
+const S.add := fn(s: *mut S($T), x: T) { s.v = x; };
+const larger := fn(a: $T, b: T) -> T { return b; };
+const main := fn() {
+    let xs: u32[2] = .{ 1, 2 }; let mut s := S(u32).{ v = 1 }; let y: u32 = 3;
+    for x in xs { s.add(x); larger(x, 1); larger(y, x); }
+};
+# shape_constant_operand: ok
+const W := struct {};
+const W.bits: u32;
+const A := struct { v: u32; };
+const A.bits := 5;
+const h := fn(x: *$T) -> u32 requires T: W { let y: u32 = 3; return y + T.bits; };
+const main := fn() { let a := A.{ v = 1 }; h(&a); };
+# shape_constant_overload: ok
+const W := struct {};
+const W.bits: u32;
+const A := struct { v: u32; };
+const A.bits := 5;
+const kind := fn(x: u32) -> R1 { return .{}; };
+const kind := fn(x: s32) -> R2 { return .{}; };
+const f := fn(x: *$T) requires T: W { let k := T.bits; let r := kind(k); is_1(r); };
+const main := fn() { let a := A.{ v = 1 }; f(&a); };
+# shape_constant_float: ok
+const W := struct {};
+const W.scale: f32;
+const A := struct { v: u32; };
+const A.scale := 3;
+const h := fn(x: *$T) -> f32 requires T: W { let k := T.scale; let y: f32 = k; return y; };
+const main := fn() { let a := A.{ v = 1 }; h(&a); };
+# pointer_or_value_ambiguous: N0018
+const g := fn(a: *u32) { };
+const g := fn(a: u32) { };
+const main := fn() { let v: u32 = 3; g(&v); };
+# receiver_value_or_pointer: N0018
+const S := struct { x: u32; };
+const S.g := fn(self: S) { };
+const S.g := fn(self: *mut S) { };
+const main := fn() { let mut s := S.{ x = 1 }; s.g(); };
+# wrap_or_widen_ambiguous: N0018
+const S := struct { x: u32; };
+const S.g := fn(self: *S, a: ?u32, b: u8) { };
+const S.g := fn(self: *S, a: u64, b: u16) { };
+const main := fn() { let s := S.{ x = 1 }; let w: u8 = 5; s.g(3, w); };
+# wrap_is_no_exact_fit: ok
+const S := struct { x: u32; };
+const S.g := fn(self: *S, a: ?u32) -> R1 { return .{}; };
+const S.g := fn(self: *S, a: u64) -> R2 { return .{}; };
+const main := fn() { let s := S.{ x = 1 }; let r := s.g(3); is_2(r); };
+# bound_signedness: N0009
+const max := fn(a: $T, b: T) -> T { return b; };
+const main := fn() { let c: s32 = 1; let d: u32 = 1; let e := max(c, d); };
+# bound_text: N0009
+const max := fn(a: $T, b: T) -> T { return b; };
+const main := fn() { let c: s32 = 1; let f := max(c, "x"); };
+# range_mixed: N0009
+const main := fn() { for i in 0..5.5 { } };
+# bound_widens: ok, today N0009 N0009 N0009
+const larger := fn(a: $T, b: T) -> T { return b; };
+const make := fn(T: type, v: T) -> T { return v; };
+const get := fn(u: ?$T, d: T) -> T { return d; };
+const main := fn() {
+    let x: u64 = 5; let y: u32 = 6; let z: u8 = 7; let o: ?u64 = 5; let a: u64 = larger(x, y);
+    let b: u64 = make(u64, z); let c: u64 = get(o, y);
+};
+# bound_widens_right_only: ok, today N0009
+const f := fn(left: $T, right: T) { };
+const main := fn() { let a: u32 = 1; let b: u8 = 2; f(a, b); };
+# bound_never_narrows: N0009
+const f := fn(left: $T, right: T) { };
+const main := fn() { let a: u8 = 1; let b: u32 = 2; f(a, b); };
+# bound_twice_never_widens: N0009
+const h := fn(a: $T, b: $T) { };
+const main := fn() { let a: u32 = 1; let b: u8 = 2; h(a, b); };
+# bound_two_literals: ok
+const h := fn(a: $T, b: $T) -> T { return a; };
+const main := fn() { let a: u8 = h(1, 2); let b: u8 = 1; let c: u8 = h(b, 2); let d: u8 = h(2, b); };
+# bound_widens_is_second_tier: ok
+const f := fn(left: $T, right: T) -> R1 { return .{}; };
+const f := fn(left: u32, right: u8) -> R2 { return .{}; };
+const main := fn() { let a: u32 = 1; let b: u8 = 2; let r := f(a, b); is_2(r); };
+# bound_wraps: ok, today N0009
+const f := fn(left: ?$T, right: ?T) { };
+const main := fn() { let a: ?u32 = 1; let b: u32 = 2; let c: u8 = 3; f(a, b); f(a, .none); f(a, 3); f(a, c); };
+# bound_result_too_large: N0010, today N0009
+const make := fn(a: $T) -> ?T { return a; };
+const main := fn() { let z: ?u8 = make(300); };
+# nested_generic_result: ok, today N0009 N0009
+const id := fn(a: $T) -> T { return a; };
+const larger := fn(a: $T, b: T) -> T { return b; };
+const main := fn() { let x: u64 = 1; let y: u64 = larger(x, id(3)); let q: u64 = id(id(3)); };
+# branch_argument_bound: ok, today N0009
+const larger := fn(a: $T, b: T) -> T { return b; };
+const main := fn() { let x: u64 = 1; let c := true; let y: u64 = larger(x, if c { 1 } else { 2 }); };
+# branch_argument_overload: ok, today N0012
+const g := fn(a: u8) -> R1 { return .{}; };
+const g := fn(a: b8) -> R2 { return .{}; };
+const main := fn() { let c := true; let r := g(if c { 1 } else { 2 }); is_1(r); };
+# tuple_index: ok, today N0009
+const V := struct { x: u64; };
+const V.(_[_]) := fn(v: *V, at: (u64, u64)) -> u64 { return at.1; };
+const main := fn() { let v := V.{ x = 1 }; let x := v[(1, 2)]; };
+# tuple_index_generic: ok, today N0009
+const V := struct(T: type) { x: T; };
+const V.(_[_]) := fn(v: *V($T), at: (u64, u64)) -> u64 { return at.1; };
+const main := fn() { let v := V(u32).{ x = 1 }; let x := v[(1, 2)]; };
+# tuple_overload: ok, today N0012
+const f := fn(p: (u64, u64)) -> R1 { return .{}; };
+const f := fn(p: String) -> R2 { return .{}; };
+const main := fn() { let r := f((1, 2)); is_1(r); };
+# tuple_mixed: ok, today N0012
+const f := fn(p: (u64, u8)) -> R1 { return .{}; };
+const f := fn(p: String) -> R2 { return .{}; };
+const main := fn() { let n: u64 = 1; let r := f((n, 2)); is_1(r); };
+# tuple_too_large: N0012
+const f := fn(p: (u8, u8)) { };
+const f := fn(p: String) { };
+const main := fn() { f((1, 300)); };
+# tuple_ambiguous_defaults: ok
+const f := fn(p: (s32, s32)) -> R1 { return .{}; };
+const f := fn(p: (u8, u8)) -> R2 { return .{}; };
+const main := fn() { let r := f((1, 2)); is_1(r); };
+# tuple_ambiguous: N0018, today N0012
+const f := fn(p: (u16, u16)) { };
+const f := fn(p: (u8, u8)) { };
+const main := fn() { f((1, 2)); };
+# tuple_generic: ok
+const f := fn(p: ($A, $B)) -> A { return p.0; };
+const main := fn() { let n: u8 = 1; let x: u8 = f((n, 2)); let y := f((1, 2)); let z: s32 = y; };
+# distinct_two_waiting: ok, today N0015 N0015
+const A := distinct u32;
+const B := distinct u32;
+const make := fn(v: A) -> A { return v; };
+const make := fn(v: B) -> B { return v; };
+const main := fn() { let x: A = make(1) + make(2); let y: B = make(1) & make(2); };
+# distinct_one_waiting: ok, today N0015 N0015
+const A := distinct u32;
+const B := distinct u32;
+const make := fn(v: A) -> A { return v; };
+const make := fn(v: B) -> B { return v; };
+const main := fn() { let a: A = 1; let x := make(1) + a; let y := a + make(1); let z: A = x; let w: A = y; };
+# distinct_compound: ok, today N0015
+const A := distinct u32;
+const B := distinct u32;
+const make := fn(v: A) -> A { return v; };
+const make := fn(v: B) -> B { return v; };
+const main := fn() { let mut a: A = 1; a += make(1); };
+# distinct_prefix: ok, today N0015
+const A := distinct f32;
+const B := distinct f32;
+const make := fn(v: A) -> A { return v; };
+const make := fn(v: B) -> B { return v; };
+const main := fn() { let x: A = -make(1.0); };
+# distinct_base_beside: ok, today N0009
+const A := distinct u32;
+const make := fn(v: A) -> A { return v; };
+const make := fn(v: u32) -> u32 { return v; };
+const main := fn() { let x: A = make(1) + make(2); let y: u32 = make(1) + make(2); };
+# distinct_untold: N0018, today N0015
+const A := distinct u32;
+const B := distinct u32;
+const make := fn(v: A) -> A { return v; };
+const make := fn(v: B) -> B { return v; };
+const main := fn() { let x := make(1) + make(2); };
+# distinct_never_mixes: N0015
+const A := distinct u32;
+const B := distinct u32;
+const main := fn() { let a: A = 1; let b: B = 1; let x := a + b; };
+# distinct_never_base: N0015
+const A := distinct u32;
+const main := fn() { let a: A = 1; let b: u32 = 1; let x := a + b; };
+# distinct_wrong_place: N0009, today N0015
+const A := distinct u32;
+const B := distinct u32;
+const C := distinct u32;
+const make := fn(v: A) -> A { return v; };
+const make := fn(v: B) -> B { return v; };
+const main := fn() { let x: C = make(1) + make(2); };
+# distinct_comparison: ok
+const A := distinct u32;
+const B := distinct s8;
+const make := fn(v: A) -> A { return v; };
+const make := fn(v: String) -> B { return 1; };
+const main := fn() { let x: b8 = make(1) == make(2); };
+# distinct_free_base_not_inherited: N0015
+const A := distinct u32;
+@precedence(.add) const (_ <+> _) := fn(a: u32, b: u32) -> u32 { return a; };
+const main := fn() { let a: A = 1; let x := a <+> a; };
+# distinct_own_replaces: ok
+const A := distinct u32;
+const A.(_ + _) := fn(a: A, b: A) -> R1 { return .{}; };
+const main := fn() { let a: A = 1; let r := a + a; is_1(r); };
+# lanes_two_waiting: ok, today N0018 N0018 N0018 N0018
+const make := fn(v: f32) -> f32x4 { return .{ v, v, v, v }; };
+const make := fn(v: f64) -> f64x2 { return .{ v, v }; };
+const main := fn() { let x: f32x4 = make(1) + make(2); let y: f64x2 = make(1) * make(2); };
+# lanes_one_waiting: ok
+const make := fn(v: f32) -> f32x4 { return .{ v, v, v, v }; };
+const make := fn(v: f64) -> f64x2 { return .{ v, v }; };
+const main := fn() {
+    let a: f32x4 = .{ 1, 1, 1, 1 }; let x := make(1) + a; let y := a * make(1); let z: f32x4 = x; let w: f32x4 = y;
+};
+# lanes_scalar_waiting: ok, today N0015 N0015
+const make := fn(v: f32) -> f32x4 { return .{ v, v, v, v }; };
+const make := fn(v: f64) -> f64x2 { return .{ v, v }; };
+const main := fn() { let x: f32x4 = make(1) * 2; let y: f32x4 = 2 * make(1); };
+# lanes_default: ok
+const make := fn(v: f32) -> f32x4 { return .{ v, v, v, v }; };
+const make := fn(v: String) -> f64x2 { return .{ 1, 1 }; };
+const make := fn(v: f64) -> f64x2 { return .{ v, v }; };
+const main := fn() { let x := make(1.0) + make(2.0); let y: f64x2 = x; };
+# lanes_no_operator: N0015, today N0018 N0018
+const make := fn(v: f32) -> f32x4 { return .{ v, v, v, v }; };
+const make := fn(v: f64) -> f64x2 { return .{ v, v }; };
+const main := fn() { let x: f32x4 = make(1) & make(2); };
+# branch_typed_first: ok, today N0009
+const f := fn(v: u32) -> u32 { let x := if v == 3 { v } else { 0 }; return x; };
+const main := fn() { f(1); };
+# branch_typed_last: ok, today N0009 N0009
+const f := fn(v: u32) -> u32 { let x := if v == 3 { 0 } else { v }; return x; };
+const main := fn() { f(1); };
+# branch_switch: ok, today N0009 N0009
+const f := fn(v: u32) -> u32 { let x := switch v { case 0: 1; case 1: v; case _: 7; }; return x; };
+const main := fn() { f(1); };
+# branch_labelled: ok, today N0009 N0009
+const f := fn(v: u32) -> u32 { let x := block:s { if v == 9 { break s 1; } break s v; }; return x; };
+const main := fn() { f(1); };
+# branch_all_untyped: ok
+const main := fn() {
+    let c := true; let x := if c { 1 } else { 2 }; let y: s32 = x; let z: u8 = if c { 1 } else { 2 };
+};
+# branch_nested: ok, today N0009 N0009
+const f := fn(v: u32) -> u32 { let x := if v == 3 { if v == 4 { 1 } else { 2 } } else { v }; return x; };
+const main := fn() { f(1); };
+# branch_folded: ok, today N0009 N0009
+const f := fn(v: u32) -> u32 { let x := if v == 3 { 1 + 2 } else { v }; return x; };
+const main := fn() { f(1); };
+# branch_too_large: N0010, today N0009
+const f := fn(v: u8) { let x := if v == 3 { 300 } else { v }; };
+const main := fn() { f(1); };
+# branch_two_types: N0009
+const f := fn(v: u32, w: u64) { let x := if v == 3 { v } else { w }; };
+const main := fn() { f(1, 2); };
+# branch_text: N0009
+const f := fn(v: u32) { let x := if v == 3 { v } else { "a" }; };
+const main := fn() { f(1); };
+# branch_float: ok, today N0009
+const f := fn(v: f32) { let x := if v == 3 { v } else { 0 }; let y: f32 = x; };
+const main := fn() { f(1); };
+# branch_mixed_untyped: ok, today N0009
+const main := fn() { let c := true; let x := if c { 1 } else { 2.5 }; let y: f64 = x; };
+# logic_wrong_right: N0009
+const main := fn() { let x := true and 1; };
+# prefix_shift: N0042
+const f := fn(x: u32, n: u32) -> u32 { return x & (1 << n); };
+const main := fn() { f(1, 2); let n: u32 = 1; let y := 1 << n; };
+# lanes_untold: N0018, today N0018 N0018
+const make := fn(v: f32) -> f32x4 { return .{ v, v, v, v }; };
+const make := fn(v: f64) -> f64x2 { return .{ v, v }; };
+const main := fn() { let x := make(1) + make(2); };
+# lanes_matrix_waiting: ok, today N0018 N0018 N0018
+const make := fn(v: f32) -> f32x4x4 { let c: f32x4 = .{ v, v, v, v }; return .{ c, c, c, c }; };
+const make := fn(v: f64) -> f64x2x2 { let c: f64x2 = .{ v, v }; return .{ c, c }; };
+const main := fn() {
+    let a: f32x4 = .{ 1, 1, 1, 1 }; let x: f32x4 = make(1) * a; let y: f64x2x2 = make(1) * make(2);
+};
+# index_pair_one_result: ok
+const f := fn(xs: Slice(*mut u32)) { };
+const f := fn(xs: Slice(*u32)) { };
+const main := fn() { let mut a: u32[3] = .{ 1, 2, 3 }; f(a[..]); };
+# index_generic_pointer: ok, today N0009
+const f := fn(xs: Slice($P)) -> Slice(P) { return xs; };
+const main := fn() {
+    let mut a: u32[3] = .{ 1, 2, 3 }; let r: Slice(*u32) = f(a[..]); let w: Slice(*mut u32) = f(a[..]);
+    let v := f(a[..]); let q: Slice(*u32) = v;
+};
+# nested_generic_overload: ok, today N0012
+const id := fn(a: $T) -> T { return a; };
+const g := fn(a: u8) -> R1 { return .{}; };
+const g := fn(a: String) -> R2 { return .{}; };
+const main := fn() { let r := g(id(id(3))); is_1(r); let q := g(id("x")); is_2(q); };
+# nested_generic_default: ok
+const id := fn(a: $T) -> T { return a; };
+const g := fn(a: s32) -> R1 { return .{}; };
+const g := fn(a: u8) -> R2 { return .{}; };
+const main := fn() { let r := g(id(3)); is_1(r); let x := id(id(3)); let y: s32 = x; };
+# nested_generic_ambiguous: N0018, today N0012
+const id := fn(a: $T) -> T { return a; };
+const g := fn(a: u16) { };
+const g := fn(a: u8) { };
+const main := fn() { g(id(3)); };
+# nested_generic_too_large: N0012
+const id := fn(a: $T) -> T { return a; };
+const g := fn(a: u8) { };
+const g := fn(a: String) { };
+const main := fn() { g(id(300)); };
+# nested_generic_optional: ok, today N0009
+const pure := fn(a: $T) -> ?T { return a; };
+const other := fn(a: ?$T, b: ?T) -> ?T { return b; };
+const main := fn() { let p: ?u32 = 1; let r: ?u32 = other(p, pure(80)); };
+# nested_known_stays: N0009
+const id := fn(a: $T) -> T { return a; };
+const larger := fn(a: $T, b: T) -> T { return b; };
+const main := fn() { let x: u8 = 1; let w: u64 = 2; larger(x, id(w)); };
+# clause_drops_open: N0012
+const id := fn(a: $T) -> T requires T: Unsigned { return a; };
+const g := fn(a: s32) { };
+const g := fn(a: String) { };
+const main := fn() { g(id(3)); };
+# open_as_receiver: ok
+const s32.twice := fn(a: s32) -> s32 { return a * 2; };
+const id := fn(a: $T) -> T { return a; };
+const main := fn() { let x := id(3).twice(); let y: s32 = x; let z: s32 = id(3) + 4; };
+"#;
+
+/// One program of the table.
+struct Case {
+    name: String,
+    outcome: String,
+    source: String,
+}
+
+/// The programs of the table, and the one whose call has more result types than a table shows.
+fn cases() -> Vec<Case> {
+    let blocks = TABLE.split("\n# ").skip(1);
+    let mut cases: Vec<Case> = blocks
+        .map(|block| {
+            let (title, source) = block.split_once('\n').expect("a program stands under its title");
+            let (name, outcome) = title.split_once(": ").expect("a title holds the outcome");
+            let outcome = outcome.split_once(", today ").map_or(outcome, |(_, today)| today);
+            Case { name: name.to_owned(), outcome: outcome.to_owned(), source: format!("{source}\n") }
+        })
+        .collect();
+    let overloads: String =
+        (0..40).map(|index| format!("const D{index} := distinct u32;\n") + &make_of(index)).collect();
+    let main = "const main := fn() { let x: D7 = make(make(1)); let y: D39 = make(1) + make(2); };\n";
+    cases.push(Case { name: "results_many".to_owned(), outcome: "stop".to_owned(), source: overloads + main });
+    cases
+}
+
+fn make_of(index: u32) -> String {
+    format!("const make := fn(v: D{index}) -> D{index} {{ return v; }};\n")
+}
+
+/// The program with its declarations the other way around.
+fn reversed(source: &str) -> String {
+    let mut declarations: Vec<String> = Vec::new();
+    for line in source.lines() {
+        match declarations.last_mut() {
+            Some(declaration) if line.starts_with([' ', '}']) => {
+                declaration.push('\n');
+                declaration.push_str(line);
+            }
+            _ => declarations.push(line.to_owned()),
+        }
+    }
+    declarations.reverse();
+    declarations.join("\n") + "\n"
+}
+
+/// The outcome of a program as the table writes it, and the errors behind it.
+fn outcome(platform: &Platform, source: &str) -> (String, String) {
+    let (_, code, diagnostics) = check_run(platform, format!("{HEADER}{source}").as_bytes());
+    let errors = diagnostics.iter().filter(|diagnostic| diagnostic["severity"] == "error");
+    let codes: Vec<&str> = errors.filter_map(|diagnostic| diagnostic["code"].as_str()).collect();
+    let messages: Vec<&str> = diagnostics.iter().filter_map(|diagnostic| diagnostic["message"].as_str()).collect();
+    let outcome = match (code, codes.as_slice()) {
+        (0, []) => "ok".to_owned(),
+        (_, []) => "stop".to_owned(),
+        (_, codes) => codes.join(" "),
+    };
+    (outcome, messages.join("; "))
+}
+
+#[test]
+fn an_argument_is_judged_by_its_place_and_by_what_is_bound() {
+    let platform = platform_with_std(Seed(0));
+    let mut wrong: Vec<String> = Vec::new();
+    for case in cases() {
+        for (order, source) in [("as written", case.source.clone()), ("reversed", reversed(&case.source))] {
+            let (found, messages) = outcome(&platform, &source);
+            if found != case.outcome {
+                wrong.push(format!("{} {order}: wanted {}, found {found}: {messages}", case.name, case.outcome));
+            }
+        }
+    }
+    assert!(wrong.is_empty(), "{SOURCE_PATH}\n{}", wrong.join("\n"));
+}
