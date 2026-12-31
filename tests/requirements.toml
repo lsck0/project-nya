@@ -102,6 +102,18 @@ tests = [
     { test = "tests/frontend/build_loop.rs::r008_single_file_cannot_target_none", phase = "P5" },
 ]
 
+[R-009]
+tests = [
+    { test = "tests/cli/test_command.rs::r009_each_test_runs_alone_and_a_trap_ends_no_other", phase = "P7", passed = true },
+    { test = "tests/cli/test_command.rs::r009_a_test_that_returns_a_failure_fails_and_one_that_returns_none_passes", phase = "P7", passed = true },
+    { test = "tests/cli/test_command.rs::r009_a_test_that_returns_another_type_is_an_error_at_its_tag", phase = "P7", passed = true },
+    { test = "tests/cli/test_command.rs::r009_a_test_that_ends_its_process_has_not_passed_whatever_the_status", phase = "P7", passed = true },
+    { test = "tests/cli/test_command.rs::r009_a_test_with_parameters_waits_for_its_phase", phase = "P7", passed = true },
+    { test = "tests/cli/test_command.rs::r009_only_and_match_run_what_they_name_and_nothing_else", phase = "P7", passed = true },
+    { test = "tests/cli/test_command.rs::r009_what_a_later_phase_brings_is_refused", phase = "P7", passed = true },
+    { test = "tests/cli/test_command.rs::r009_a_build_holds_no_test", phase = "P7", passed = true },
+]
+
 [R-010]
 tests = [{ test = "tests/cli/commands.rs::r010_version_prints_commit_and_dirty_flag", phase = "P0", passed = true }]
 
@@ -2264,4 +2276,20 @@ tests = [
     { test = "tests/cli/commands.rs::r440_the_default_build_program_refuses_a_word_it_does_not_know_and_names_those_it_does", phase = "P5", passed = true },
     { test = "tests/cli/commands.rs::r440_the_words_of_the_command_table_are_those_of_the_default_build_program", phase = "P5", passed = true },
     { test = "tests/cli/commands.rs::r440_a_word_goes_to_the_project_s_build_program_or_the_default_one", phase = "P5", passed = true },
+]
+
+[R-443]
+tests = [
+    { test = "tests/cli/passed_tests.rs::r443_a_test_that_passed_once_and_fails_is_a_regression_and_another_is_none", phase = "P7", passed = true },
+    { test = "tests/cli/passed_tests.rs::r443_a_marked_test_that_is_gone_is_missing_until_its_line_is_removed", phase = "P7", passed = true },
+    { test = "tests/cli/passed_tests.rs::r443_a_test_without_its_tag_is_missing", phase = "P7", passed = true },
+    { test = "tests/cli/passed_tests.rs::r443_a_renamed_test_takes_its_mark_along_and_can_regress", phase = "P7", passed = true },
+    { test = "tests/cli/passed_tests.rs::r443_check_fails_on_a_passing_test_without_a_mark_and_writes_nothing", phase = "P7", passed = true },
+    { test = "tests/cli/passed_tests.rs::r443_marks_in_any_order_count_and_another_line_is_an_error_before_a_test_runs", phase = "P7", passed = true },
+    { test = "tests/cli/passed_tests.rs::r443_a_test_of_a_file_that_its_program_loads_no_more_is_missing", phase = "P7", passed = true },
+    { test = "tests/cli/passed_tests.rs::r443_each_program_of_a_project_judges_its_own_marks", phase = "P7", passed = true },
+    { test = "tests/cli/passed_tests.rs::r443_a_moved_root_takes_its_marks_along", phase = "P7", passed = true },
+    { test = "tests/cli/passed_tests.rs::r443_a_test_that_is_renamed_and_broken_at_once_is_missing_under_its_former_name", phase = "P7", passed = true },
+    { test = "tests/cli/passed_tests.rs::r443_one_mark_stands_for_every_kind_and_the_repro_names_the_one_that_failed", phase = "P7", passed = true },
+    { test = "tests/cli/passed_tests.rs::r443_what_a_run_says_and_writes_is_the_same_at_any_number_of_threads", phase = "P7", passed = true },
 ]

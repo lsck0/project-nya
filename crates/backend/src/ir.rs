@@ -1870,8 +1870,12 @@ fn entry_verify(module: &Module) -> Result<(), VerifyError> {
     let Some(function) = module.functions.get(entry as usize) else {
         return Err(module_error(module, "the entry is no function"));
     };
-    if !function.parameters().is_empty() || !function.result.is_void() {
-        return Err(module_error(module, "the entry takes no parameter and returns nothing"));
+    if function.parameters().is_empty() && function.result.is_void() {
+        return Ok(());
+    }
+    let status = Type::class(Class::U32);
+    if function.parameters() != [status.0] || function.result != status {
+        return Err(module_error(module, "the entry takes nothing and returns nothing, or a `u32` for a `u32`"));
     }
     Ok(())
 }

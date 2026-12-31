@@ -362,6 +362,31 @@ and a full disk were tried without a fault. No crash, no lost file.
 - [ ] As gates: random edits against a fresh server, which found nothing in 23 sessions and is 100 lines; a rename and
   its way back over a corpus; every request at every byte of a file.
 
+### Left of `nya test`, R-009 and R-443
+
+The core landed ahead of P7 on 2026-12-31: `#test` functions without parameters, `-only`, `-match`, `+check`, a process
+for each test and the marks of those that passed once. All below is refused as not supported yet or named here.
+
+- [ ] A test that never ends keeps the run waiting: the time limit of 60 s, `timeout` and the line about a test that
+  still runs need a process that `Processes` can end, `harness/src/sim.rs`, whose `run` takes no limit.
+- [ ] Refused until P7: a test with parameters, `coverage`, `affected`, `reference`, `mutants`, `-seed`, `-replay`,
+  `-input`, and `testing.Test` with its `cases`, `seed` and `timeout`. Doc examples are no tests yet, and `sim.run`,
+  `testing.main` and `testing.boundary`, R-334, have no root.
+- [ ] `testing.Test` is to become what the prelude's `#test` gives, the item `test` for `test_tag`: it needs `std/time`,
+  so the prelude would load 311 files for every program. Either the fields move or the loader reads a tag's file only
+  where the tag is used.
+- [ ] `#traps`, R-207: `std/test/tags.nl` names `meta.TrapKind`, which `std/meta` does not declare, N0008.
+- [ ] A failed test says that it returned a failure and neither which nor its trace, R-242, and `Result(void,
+  error.Error)` waits for P6. The rule on what a `#test` stands on is the checker's own until `testing.Test.check`
+  states it, R-175.
+- [ ] `s28_test_constant_false_assert_error` of the golden document passes since `assert` is no form yet, N0003 at the
+  same place. The case names no code; it is to name that of a constant false `assert` once there is one.
+- [ ] `#test` on a function in a body is refused as P7, though R-009 takes one wherever it stands.
+- [ ] No `assert` and no `testing.check` in a test before `std` checks: a test fails by a trap or a returned failure.
+- [ ] A directory as the target, P5: one run then judges the marks of every program in it.
+- [ ] `lower/test_root.rs` and the item `test_tag` go once `meta.tagged`, `meta.Declaration` and the root of `std/test`
+  stand, `temporary(test_root)`.
+
 ### The language server: is it fast enough
 
 To 100,000 lines, yes. At a million an edit just meets R-312's 50 ms or misses it. Measured on 2026-12-26 with a release

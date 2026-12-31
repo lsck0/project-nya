@@ -6,7 +6,9 @@ mod bind_command;
 pub mod commands;
 mod fix_command;
 mod format_command;
+mod passed_tests;
 pub mod queries;
+mod test_command;
 
 use std::borrow::Cow;
 use std::cell::Cell;
@@ -57,6 +59,7 @@ use nya_native::SignalWatch;
 use serde_json::{Map, Value, json};
 
 use crate::commands::{Invocation, Parsed, Usage};
+use crate::test_command::TestLine;
 
 /// The exit codes of R-337.
 pub const EXIT_SUCCESS: u8 = 0;
@@ -677,7 +680,7 @@ fn shell_quote(word: &str) -> String {
 /// The stages whose data each landed command can dump, R-378.
 fn dump_stages(command: &str) -> &'static [&'static str] {
     match command {
-        "check" => &[
+        "check" | "test" => &[
             "tokens",
             "syntax",
             "format",
@@ -828,6 +831,7 @@ fn command_run(
             *program = loaded.map(|(loaded, _)| loaded);
             exit_code
         }
+        "test" => test_command::test(TestLine { invocation, target, platform, executor, output }),
         "format" => format_command::format(invocation, platform, executor, output),
         "bind" => bind_command::bind(invocation, platform, executor, output),
         "fix" => fix_command::fix(invocation, target, platform, executor, output),
@@ -936,7 +940,7 @@ fn check(
             exit_code = EXIT_PROGRAM;
         }
     }
-    if exit_code == EXIT_SUCCESS && name != "check" {
+    if exit_code == EXIT_SUCCESS && matches!(name, "build" | "run") {
         let file = loaded.database.file(root).expect("the root file that checked is loaded");
         match loaded.database.entry_find(file) {
             Entry::Starts(_) => {}
@@ -966,11 +970,12 @@ fn check(
             return form_refuse(loaded, NotSupported(phase));
         }
         if dump == Some("codegen") {
-            // `nya check` has no executable, so it shows every function, and a build what its executable holds, R-014.
+            // `nya check` has no executable and `nya test` one that is no build's, so they show every function, and a
+            // build what its executable holds, R-014.
             let path_shown = |path: &Path| target.path_shown(path);
             let modules = match name {
-                "check" => lower::program_lower(&loaded, root, path_shown),
-                _ => lower::modules_lower(&loaded, root, &lower::entry_reach(&loaded, root), path_shown),
+                "check" | "test" => lower::program_lower(&loaded, root, path_shown),
+                _ => lower::modules_lower(&loaded, &lower::entry_reach(&loaded, root), path_shown),
             };
             for module in modules {
                 for item in module.items() {
@@ -1119,7 +1124,7 @@ fn build(
         return (exit_code, checked);
     };
     let reached = lower::entry_reach(loaded, root);
-    let modules = lower::modules_lower(loaded, root, &reached, |path| target.path_shown(path));
+    let modules = lower::modules_lower(loaded, &reached, |path| target.path_shown(path));
     assert!(modules.iter().any(|module| module.entry.is_some()), "the `main` of a program that checked lowers");
     let llvm_stage = invocation.text("compiler_dump").filter(|stage| matches!(*stage, "llvm" | "llvm_passes"));
     let mode = match invocation.kind_named() {

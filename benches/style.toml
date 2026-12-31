@@ -574,7 +574,6 @@
 "crates/backend/src/lower.rs" = 1
 "crates/backend/src/lower/matching.rs" = 3
 "crates/backend/src/lower/places.rs" = 2
-"crates/backend/src/lower/program.rs" = 1
 "crates/backend/src/lower/vectors.rs" = 2
 "crates/backend/src/trap_report.rs" = 12
 "crates/cli/src/bind_command.rs" = 2

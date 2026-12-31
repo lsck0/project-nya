@@ -190,7 +190,7 @@ sources = ["crates/frontend/src/completion.rs", "crates/frontend/src/editor.rs",
            "crates/frontend/src/rename.rs"]
 bench = "compile_frontend::editor"
 gate = "compile_frontend::editor"
-instructions = 9120135
+instructions = 8995034
 fuzz = "language_server"
 tests = { unit = "crates/frontend/src/completion.rs", property = "tests/properties.rs::hint_edits_write_the_types_the_checker_found", simulation = "tests/simulation/main.rs::language_server_schedules" }
 probes = ["editor.describe", "editor.hints", "completion.complete", "completion.call_help", "query.members", "query.placeholder"]
@@ -289,6 +289,7 @@ tests = ["tests/fuzz/main.rs"]
 lines = 4500
 paths = ["crates/cli/src/lib.rs", "crates/cli/src/commands.rs", "crates/cli/src/queries.rs",
          "crates/cli/src/format_command.rs", "crates/cli/src/fix_command.rs", "crates/cli/src/bind_command.rs",
+         "crates/cli/src/passed_tests.rs", "crates/cli/src/test_command.rs",
          "crates/cli/src/bin/**",
          "crates/nya/src/main.rs"]
 [component.harness]             # Line budgets: harness
@@ -306,7 +307,7 @@ paths = ["crates/frontend/src/loader.rs", "crates/frontend/src/project.rs", "cra
          "crates/frontend/src/checkout.rs", "crates/frontend/src/summary.rs", "crates/frontend/src/interface.rs",
          "crates/frontend/src/laws.rs"]
 [component.type_checker]        # Line budgets: type checker
-lines = 27090
+lines = 27220
 paths = ["crates/frontend/src/check.rs", "crates/frontend/src/check_ahead.rs", "crates/frontend/src/check_lowered.rs",
          "crates/frontend/src/lang.rs", "crates/frontend/src/layout.rs", "crates/frontend/src/exact.rs",
          "crates/frontend/src/check/**"]
@@ -341,7 +342,7 @@ paths = ["crates/backend/src/codegen_llvm.rs", "crates/backend/src/codegen_llvm/
 lines = 5000
 paths = ["crates/backend/src/codegen_spirv.rs", "crates/backend/src/codegen_spirv/**"]
 [component.linking]             # Line budgets: linking, targets, C import, packaging, runners
-lines = 6811
+lines = 6681
 paths = ["crates/backend/src/link.rs", "crates/backend/src/package.rs", "crates/backend/src/asm.rs",
          "crates/backend/src/c_import.rs", "crates/cli/src/runner.rs"]
 [component.bind]                # Line budgets: nya bind
@@ -455,7 +456,7 @@ instructions = 285883
 # The `check` row's program over a `language/core` of ten times the size, so what a declaration no program names costs.
 [bench.check_grown_std]
 bench = "compile_frontend::check_grown_std"
-instructions_per_byte = 327
+instructions_per_byte = 314
 
 # `nya check` whole over the generated program of 84,305 lines the compiler's speed is measured with, on one worker.
 [bench.check_program]
@@ -551,19 +552,19 @@ salsa_calls_per_handle_max = 28
 salsa_calls_per_deep_handle_max = 64
 
 [scaling.salsa]
-functions = 46640
-files = 68330
+functions = 46665
+files = 68250
 instances = 87765
-held_types = 26970
-captures = 24425
-signature_constants = 54685
-nested_counts = 80740
-held_generics = 22405
+held_types = 26950
+captures = 24435
+signature_constants = 54700
+nested_counts = 80735
+held_generics = 22400
 shaders = 19560
-errors = 16455
+errors = 16470
 requests = 48000
-references = 41470
-renames = 41460
+references = 41490
+renames = 41480
 
 [scaling.exempt]
 requests = 80000
@@ -2062,6 +2063,26 @@ rename_candidate_rate = 0.0
 "tests/frontend/expand.rs::r276_a_guard_is_ignored_by_the_coverage_check" = "cf352242ccb0e3e0b2c13e6e83fe7704"
 
 [gate.P7.tests]
+"tests/cli/test_command.rs::r009_a_test_that_returns_another_type_is_an_error_at_its_tag" = "2a069ac94f0fe4f60708d431df3b65e3"
+"tests/cli/test_command.rs::r009_what_a_later_phase_brings_is_refused" = "f1a1f4347437233bdce9d1b15cd52a35"
+"tests/cli/test_command.rs::r009_only_and_match_run_what_they_name_and_nothing_else" = "73e651e560fcd92e2c8f2dcbe26d2178"
+"tests/cli/test_command.rs::r009_each_test_runs_alone_and_a_trap_ends_no_other" = "7c79e3cf27e299dacedbc4a52dbc551c"
+"tests/cli/test_command.rs::r009_a_test_with_parameters_waits_for_its_phase" = "4c007730ad899576165ce404500b1eb6"
+"tests/cli/test_command.rs::r009_a_test_that_returns_a_failure_fails_and_one_that_returns_none_passes" = "50b87a214a836f1d02625c9e685d1b9e"
+"tests/cli/test_command.rs::r009_a_test_that_ends_its_process_has_not_passed_whatever_the_status" = "fa3763194c91720ba5f593f57724845b"
+"tests/cli/test_command.rs::r009_a_build_holds_no_test" = "081280e6998f929c59573a3a8b2a732e"
+"tests/cli/passed_tests.rs::r443_what_a_run_says_and_writes_is_the_same_at_any_number_of_threads" = "452518da0d92b32ad76c9da445450dc3"
+"tests/cli/passed_tests.rs::r443_one_mark_stands_for_every_kind_and_the_repro_names_the_one_that_failed" = "6d68271e75a4b4bf557530e55f1787b6"
+"tests/cli/passed_tests.rs::r443_marks_in_any_order_count_and_another_line_is_an_error_before_a_test_runs" = "1303b4f7da1a190a07e3e6f1807df18b"
+"tests/cli/passed_tests.rs::r443_each_program_of_a_project_judges_its_own_marks" = "6c3c0e3ecb30e5a6fdd071dc465eeb12"
+"tests/cli/passed_tests.rs::r443_check_fails_on_a_passing_test_without_a_mark_and_writes_nothing" = "1a4dcc2bcef6f24c240fecab316374ea"
+"tests/cli/passed_tests.rs::r443_a_test_without_its_tag_is_missing" = "df781901d7230879cee8787d077df3d2"
+"tests/cli/passed_tests.rs::r443_a_test_that_passed_once_and_fails_is_a_regression_and_another_is_none" = "d6b66c71a815ae0199bf51e6705d2e8d"
+"tests/cli/passed_tests.rs::r443_a_test_that_is_renamed_and_broken_at_once_is_missing_under_its_former_name" = "19e22cb25affa3493dd9b8f17223ce73"
+"tests/cli/passed_tests.rs::r443_a_test_of_a_file_that_its_program_loads_no_more_is_missing" = "3fc228139e142cc5672baeb5d034cfda"
+"tests/cli/passed_tests.rs::r443_a_renamed_test_takes_its_mark_along_and_can_regress" = "a4b13883f5403bbdbd241b7b18260a74"
+"tests/cli/passed_tests.rs::r443_a_moved_root_takes_its_marks_along" = "37dc7d4cfdacff874e9bcd1bd3d3c5f2"
+"tests/cli/passed_tests.rs::r443_a_marked_test_that_is_gone_is_missing_until_its_line_is_removed" = "dd9143a5db3fcf1503033cc3f2e0c79e"
 "tests/examples.rs::r178_hello_cli_greets_whom_its_flag_names" = "47c45a6b7960096cc5fd848bdc9779fb"
 "tests/backend/lower.rs::r277_an_underscore_index_in_a_body_is_a_hole" = "5f4143cd36f2f177ad5545471d214b92"
 "tests/backend/lower.rs::r045_a_vector_shift_trap_names_the_first_failing_lane" = "89a47d752e8f8458bfcfa908a816bc72"

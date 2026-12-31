@@ -180,10 +180,13 @@ const TEST_WORDS: &[Word] = &[
     DEV,
     RELEASE,
     PROFILE,
-    kind_word_new("coverage", "counting the lines the tests run"),
-    plain_word_new("affected", "only the tests that reach what changed since the last run"),
-    plain_word_new("reference", "in the interpreter's reference mode"),
-    plain_word_new("mutants", "test the tests with mutations of the code"),
+    Word { phase: Some("P7"), ..kind_word_new("coverage", "counting the lines the tests run") },
+    Word {
+        phase: Some("P7"),
+        ..plain_word_new("affected", "only the tests that reach what changed since the last run")
+    },
+    Word { phase: Some("P7"), ..plain_word_new("reference", "in the interpreter's reference mode") },
+    Word { phase: Some("P7"), ..plain_word_new("mutants", "test the tests with mutations of the code") },
 ];
 const RUN_KINDS: &[Word] = &[TEST_KIND, DEV, RELEASE, PROFILE];
 const TARGET: Flag = Flag {
@@ -250,14 +253,15 @@ pub const COMMANDS: &[Command] = &[
             TARGET,
             ONLY,
             MATCH,
-            flag("seed", FlagValue::Number("s"), "the one seed to run"),
-            flag("replay", FlagValue::Text("file"), "replay a recorded run"),
-            flag("input", FlagValue::Text("file"), "the input a property test replays"),
+            flag("check", FlagValue::Boolean, "mark nothing, and fail on a passing test without a mark"),
+            Flag { phase: Some("P7"), ..flag("seed", FlagValue::Number("s"), "the one seed to run") },
+            Flag { phase: Some("P7"), ..flag("replay", FlagValue::Text("file"), "replay a recorded run") },
+            Flag { phase: Some("P7"), ..flag("input", FlagValue::Text("file"), "the input a property test replays") },
         ],
         choices: ONLY_OR_MATCH,
         program_arguments: false,
         hidden: false,
-        phase: Some("P7"),
+        phase: None,
     },
     Command {
         name: "fuzz",
@@ -905,7 +909,7 @@ fn value_shown(value: FlagValue) -> String {
 }
 
 /// `; did you mean `x`?` for the closest of `candidates` within a third of the word's length, else nothing.
-fn suggestion<'name>(word: &str, candidates: impl IntoIterator<Item = &'name str>) -> String {
+pub(crate) fn suggestion<'name>(word: &str, candidates: impl IntoIterator<Item = &'name str>) -> String {
     let limit = word.chars().count().div_ceil(3).max(1);
     let closest = candidates
         .into_iter()

@@ -54,6 +54,10 @@ pub const EVENT_KINDS: &[EventKind] = &[
     EventKind { name: "difference", fields: &["file", "line", "column"] },
     EventKind { name: "dump", fields: &["stage"] },
     EventKind { name: "output", fields: &["stream", "text"] },
+    EventKind {
+        name: "test",
+        fields: &["symbol", "file", "line", "column", "outcome", "regression", "finding", "repro"],
+    },
     EventKind { name: "query", fields: &["kind", "answer"] },
     EventKind { name: "help", fields: &["text"] },
     EventKind { name: "version", fields: &["commit", "dirty", "built", "mode"] },

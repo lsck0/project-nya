@@ -36,11 +36,13 @@ mod places;
 mod program;
 mod scalars;
 mod shader;
+mod test_root;
 mod vectors;
 
 pub use program::{InstancesReached, entry_reach, module_name, modules_lower, program_libraries, program_lower};
 pub use scalars::opcode_of;
 pub use shader::{shader_lower, spirv_compile};
+pub use test_root::{TEST_FAILED, TEST_PASSED, TEST_RETURNED_LINE, test_root_lower, tests_reach};
 
 /// The machine class of a scalar.
 pub fn class_of(scalar: Scalar) -> Class {

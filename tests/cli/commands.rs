@@ -29,7 +29,7 @@ const COMMIT_HEX_LENGTH: usize = 40;
 const COMMANDS_LATER: &[&[&str]] = &[
     &["watch", SOURCE_PATH],
     &["doc"],
-    &["test", SOURCE_PATH],
+    &["test", SOURCE_PATH, "affected"],
     &["fuzz", SOURCE_PATH],
     &["bench", SOURCE_PATH],
     &["explain", "N0001"],
@@ -56,6 +56,9 @@ fn platform_real() -> (Platform, Arc<SimulatedConsole>) {
 /// Where the schema test builds a copy of hello, so no other test's build of `examples/hello` races its `out/`.
 const HELLO_PATH: &str = "target/cli_events/main.nl";
 const HELLO_SOURCE: &[u8] = include_bytes!("../../examples/hello/main.nl");
+/// The schema test's program with a test, in a directory of its own, since its marks go beside it.
+const TESTED_PATH: &str = "target/cli_events/tested/main.nl";
+const TESTED_SOURCE: &[u8] = b"scope main;\n\n#test\nconst passes := fn() { };\n\nconst main := fn() { };\n";
 
 /// Where the job crash test writes its projects, one per command and thread count.
 const CRASH_PROJECT_PATH: &str = "target/cli_crash";
@@ -203,12 +206,15 @@ fn every_event_kind_matches_the_schema() {
         &["query", "symbols", "main", "-format", "json"],
         &["frobnicate", "-format", "json"],
         &["run", HELLO_PATH, "-format", "json"],
+        &["test", TESTED_PATH, "-format", "json"],
     ];
     let mut seen = Vec::new();
     for line in lines {
-        let (platform, console) = if line[0] == "run" { platform_real() } else { platform_simulated() };
-        if line[0] == "run" {
+        let runs_program = ["run", "test"].contains(&line[0]);
+        let (platform, console) = if runs_program { platform_real() } else { platform_simulated() };
+        if runs_program {
             platform.files.write(Path::new(HELLO_PATH), HELLO_SOURCE).expect("the copy of hello writes");
+            platform.files.write(Path::new(TESTED_PATH), TESTED_SOURCE).expect("the tested program writes");
         } else {
             for (path, text) in
                 [("other.nl", "const x := 1;\n"), ("unformatted.nl", "scope unformatted;\nconst x:=1;\n")]

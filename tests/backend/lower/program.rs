@@ -15,7 +15,7 @@ use harness::sim::{Faults, Platform, Seed};
 
 use crate::module_run;
 
-const ROOT_PATH: &str = "/project/main.nl";
+pub const ROOT_PATH: &str = "/project/main.nl";
 const ROOT: &str = "scope main;
 
 const shapes := scope \"shapes\";
@@ -40,7 +40,7 @@ const LIMITS: &str = "scope limits;\n\npub const LIMIT := 1;\n\nconst _ := fn() 
     const _ := fn() { const h := fn() -> s32 { return 3; }; };\n";
 
 /// The program of `files`, the root among them at `ROOT_PATH`, over the checkout's `std/`.
-fn program_load(files: &[(&str, &str)]) -> Loaded {
+pub fn program_load(files: &[(&str, &str)]) -> Loaded {
     let platform = Platform::simulated(Seed(0), Faults::NONE);
     for (path, text) in files {
         platform.files.write(Path::new(path), text.as_bytes()).expect("the simulated file system writes");
@@ -62,7 +62,7 @@ fn program_load(files: &[(&str, &str)]) -> Loaded {
 /// The modules `nya build` makes of the program.
 fn executable_modules(loaded: &Loaded) -> Vec<Arc<Module>> {
     let root = Path::new(ROOT_PATH);
-    modules_lower(loaded, root, &entry_reach(loaded, root), |path| path.to_string_lossy().into_owned())
+    modules_lower(loaded, &entry_reach(loaded, root), |path| path.to_string_lossy().into_owned())
 }
 
 /// The names of the C libraries the link of `main` takes.

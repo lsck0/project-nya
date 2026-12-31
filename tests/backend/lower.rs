@@ -42,6 +42,7 @@ mod program;
 mod scalars;
 mod scope_parameters;
 pub mod shader;
+mod test_root;
 mod twins;
 mod values;
 mod vectors;

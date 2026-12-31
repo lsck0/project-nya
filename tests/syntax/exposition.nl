@@ -2219,7 +2219,6 @@ const c_used_callback := fn() {
 const test_plain := fn() {
     assert 1 + 1 == 2;
 };
-// not checked yet: P7
 #test
 const test_failing := fn() -> Result(void, union { empty; too_many: u32; }) {
     failing(1)!;

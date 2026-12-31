@@ -27,26 +27,26 @@ fn entry_declaration(loaded: &Loaded, root: &Path) -> Option<Declaration> {
 /// differential runs compare.
 pub fn program_lower(loaded: &Loaded, root: &Path, path_shown: impl Fn(&Path) -> String) -> Vec<Arc<Module>> {
     let _owner = owner_enter(Owner::Lower);
-    let reached = instances_reach(&loaded.database, functions_declared(&loaded.database));
-    modules_lower(loaded, root, &reached, path_shown)
+    let mut reached = instances_reach(&loaded.database, functions_declared(&loaded.database));
+    reached.entry = entry_declaration(loaded, root);
+    modules_lower(loaded, &reached, path_shown)
 }
 
 /// One module per scope that has a function to lower, a file and it under each set of arguments, in load order, its
 /// functions in source order and after them the instances the walk placed in it, `InstancesReached`; the root file's
-/// module carries the entry, its `main`. Each function's `function_code` is asked first, so the trace counts the query
-/// the build loop keys on, COMPILER_SPEC, Salsa. A trap names its file by what `path_shown` gives its path.
+/// module carries the entry, if `reached` holds one. Each function's `function_code` is asked first, so the trace
+/// counts the query the build loop keys on, COMPILER_SPEC, Salsa. A trap names its file by what `path_shown` gives its
+/// path.
 ///
 /// Over `entry_reach` it gives what an executable is made of, R-014: no object then names a C function that never runs,
 /// whose library is no part of the link, R-403.
 pub fn modules_lower(
     loaded: &Loaded,
-    root: &Path,
     reached: &InstancesReached,
     path_shown: impl Fn(&Path) -> String,
 ) -> Vec<Arc<Module>> {
     let _owner = owner_enter(Owner::Lower);
     let database = &loaded.database;
-    let entry_declaration = entry_declaration(loaded, root);
     let mut site_files = SiteFiles::new(database, path_shown);
     let mut modules = Vec::new();
     for file in scopes_loaded(loaded) {
@@ -60,7 +60,7 @@ pub fn modules_lower(
             }
             let Some(input) = database.instance_input(instance) else { continue };
             let declaration = instance.declaration(database);
-            if entry_declaration == Some(declaration) {
+            if reached.entry == Some(declaration) {
                 entry = Some(inputs.len() as u32);
             }
             inputs.push(input);
@@ -77,7 +77,8 @@ pub fn modules_lower(
     modules
 }
 
-/// What the bodies that run reach, without the sides that never run, R-197.
+/// What the bodies that run reach, without the sides that never run, R-197, and the function the root file's module
+/// enters, `None` where the program is entered elsewhere.
 pub struct InstancesReached {
     /// The instances with arguments and the functions of outlined files, in the order the walk reached them. An
     /// instance with arguments stands with the function that reached it first, so a function the walk never meets moves
@@ -85,6 +86,7 @@ pub struct InstancesReached {
     placed: Vec<PlacedInstance>,
     /// Every instance a body that runs names and the functions the walk started from, by `instance_index`.
     reached: BTreeSet<u32>,
+    entry: Option<Declaration>,
 }
 
 /// An instance and the file whose module holds its code.
@@ -132,13 +134,14 @@ fn scopes_loaded(loaded: &Loaded) -> Vec<SourceFile> {
 pub fn entry_reach(loaded: &Loaded, root: &Path) -> InstancesReached {
     let _owner = owner_enter(Owner::Lower);
     let database = &loaded.database;
-    let entry = entry_declaration(loaded, root).map(|entry| Instance::of(database, entry));
-    instances_reach(database, entry.into_iter().collect())
+    let entry = entry_declaration(loaded, root);
+    let start = entry.map(|entry| Instance::of(database, entry));
+    InstancesReached { entry, ..instances_reach(database, start.into_iter().collect()) }
 }
 
 /// Follows the bodies that run from `functions`, one function's whole reach before the next one's. A constant is
 /// followed where a body names it, since its value may hold a function.
-fn instances_reach(database: &Database, functions: Vec<Instance>) -> InstancesReached {
+pub(super) fn instances_reach(database: &Database, functions: Vec<Instance>) -> InstancesReached {
     let mut placed = Vec::new();
     let mut reached = BTreeSet::new();
     let mut waiting = Vec::new();
@@ -146,7 +149,12 @@ fn instances_reach(database: &Database, functions: Vec<Instance>) -> InstancesRe
         if !reached.insert(instance_index(function)) {
             continue;
         }
-        waiting.push(PlacedInstance { instance: function, file: function.declaration(database).file(database) });
+        let file = function.declaration(database).file(database);
+        let start = PlacedInstance { instance: function, file };
+        if !function.arguments(database).is_empty() || database.is_outlined(file) {
+            placed.push(start);
+        }
+        waiting.push(start);
         while let Some(caller) = waiting.pop() {
             for &callee in &database.instance_live(caller.instance).callees {
                 if !reached.insert(instance_index(callee)) {
@@ -163,7 +171,7 @@ fn instances_reach(database: &Database, functions: Vec<Instance>) -> InstancesRe
             }
         }
     }
-    InstancesReached { placed, reached }
+    InstancesReached { placed, reached, entry: None }
 }
 
 /// What the module of `file` lowers, those that lower to nothing among them: the functions of the file that are
