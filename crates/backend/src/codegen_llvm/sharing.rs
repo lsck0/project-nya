@@ -56,9 +56,9 @@ pub(super) struct PartSharing {
 }
 
 /// The sharing of each of `parts`, whose modules `modules` holds, or the record of a job that panicked. Only an
-/// optimized build, one with a `copied_instructions_max`, copies functions outside `std` and links any as internal; in
-/// every other a function's linkage follows from the function alone, so an edit of another file leaves the object as it
-/// is.
+/// optimized build, one with a `copied_instructions_max`, links functions as internal and copies those outside `std`
+/// that have no more instructions; in every other a function's linkage follows from the function alone, so an edit of
+/// another file leaves the object as it is.
 pub(super) fn parts_share(
     executor: &dyn Executor,
     modules: Vec<Arc<OrderedModule>>,

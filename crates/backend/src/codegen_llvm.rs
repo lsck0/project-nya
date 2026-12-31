@@ -177,8 +177,9 @@ pub struct CodegenOptions {
     /// Keeps each module's LLVM IR on both sides of LLVM's passes, for `-compiler_dump llvm` and `llvm_passes`.
     pub passes: bool,
     pub optimization: Optimization,
-    /// The most instructions a function outside `std` has that every module naming it takes a copy of; `None`
-    /// copies those of `std` alone and leaves every other function external.
+    /// The most instructions a function outside `std` has that every module naming it takes a copy of, where a function
+    /// no other module names is its module's own; `None` copies those of `std` alone and leaves every other one
+    /// external.
     pub copied_instructions_max: Option<u32>,
 }
 
@@ -195,9 +196,10 @@ impl CodegenOptions {
         }
     }
 
-    /// The host's target at `-O1`, the `dev` mode's options, R-069: a module per file, whose functions all stay external.
+    /// The host's target at `-O1`, the `dev` mode's options, R-069: a module per file, which copies functions of `std`
+    /// alone. What no other file names is its own, or LLVM would compile each function it inlines once more for nobody.
     pub fn dev() -> Self {
-        Self { optimization: Optimization::Less, ..Self::host() }
+        Self { optimization: Optimization::Less, copied_instructions_max: Some(0), ..Self::host() }
     }
 
     /// The host's target at `-O2`, the `release` mode's options, R-069; `text` is then the optimized module's

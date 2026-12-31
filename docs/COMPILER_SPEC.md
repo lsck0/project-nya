@@ -1839,10 +1839,15 @@ a constant, takes a copy of it, `linkonce_odr`, which LLVM drops once nothing ca
 the copies name in turn. A function no other module names is `internal`, so LLVM drops the unreached, inlines what is
 called once and passes no argument nothing reads; every other one is external. Both are read from the program's nya IR
 before any module is written, so the objects are byte-identical at any thread count, and a module's key in the cache of
-R-017 holds the hashes of its copies in every mode, and in `release` its functions' linkages. Modules without an entry
-among them are a part of a program, whose functions all stay external. `debug` and `dev` copy the `std` instances above
-and nothing else, a definition of one `linkonce_odr` too, and their other functions are external, since the functions
-other files call would else change a file's object, and ORC finds a function by its name. A copy lies in the section of
+R-017 holds the hashes of its copies in every mode, and in `release` and `dev` its functions' linkages. Modules without
+an entry among them are a part of a program, whose functions all stay external. `debug` and `dev` copy the `std`
+instances above and nothing else, a definition of one `linkonce_odr` too. In `dev` a function no other module names is
+`internal` as well, since `-O1` inlines within a file, and an external function is compiled once more after its last
+call is gone; an edit that begins or ends the calls of a function from other files changes the object of its file. The
+other functions of `debug`, and those of `dev` under ORC, are external, since the functions other files call would else
+change a file's object, and ORC finds a function by its name. So is, in every mode, a function that something outside
+the nya IR names, a `@c_export` function from P8 on. An `internal` function that stands keeps its name in the
+executable's symbols. A copy lies in the section of
 its module's other functions, in no group of its own: the linker binds the name to one copy, and the bytes of the others
 stay in the executable.
 

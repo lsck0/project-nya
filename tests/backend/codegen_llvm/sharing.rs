@@ -1,5 +1,5 @@
 //! The `release` build of R-069, `codegen_llvm/sharing.rs`: small functions inline across files, a function no other
-//! module names is its module's own, and every trap still names its site, R-121.
+//! module names is its module's own, in `dev` too, and every trap still names its site, R-121.
 
 use std::sync::Arc;
 
@@ -33,11 +33,11 @@ fn steps_write(name: &str) {
     Platform::real().files.write(&source, MAIN.as_bytes()).expect("it writes");
 }
 
-fn steps_objects(name: &str, executor: &dyn Executor) -> Vec<Object> {
+fn steps_objects(name: &str, executor: &dyn Executor, mode: CodegenOptions) -> Vec<Object> {
     steps_write(name);
     let platform = Platform::real();
     let modules = fuzz::differential::modules_lower(&platform, executor, &program_source(name)).expect("it lowers");
-    let options = CodegenOptions { text: true, passes: true, verify: true, ..CodegenOptions::release() };
+    let options = CodegenOptions { text: true, passes: true, verify: true, ..mode };
     modules_generate(executor, modules, &options).into_iter().map(|object| object.expect("it generates")).collect()
 }
 
@@ -52,7 +52,7 @@ fn definition<'text>(text: &'text str, prefix: &str) -> Option<&'text str> {
 
 #[test]
 fn a_small_function_of_another_file_inlines_and_its_trap_names_its_own_site() {
-    let objects = steps_objects("release_steps", &ThreadExecutor::new(1));
+    let objects = steps_objects("release_steps", &ThreadExecutor::new(1), CodegenOptions::release());
     let optimized = object(&objects, "main").text.as_deref().expect("text was asked");
     assert!(!optimized.contains("@\"steps.climb("), "climb inlines into main and leaves no copy: {optimized}");
     assert!(optimized.contains("call i64 @\"steps.mix("), "mix is past the limit and stays a call: {optimized}");
@@ -63,6 +63,24 @@ fn a_small_function_of_another_file_inlines_and_its_trap_names_its_own_site() {
     assert!(stderr.starts_with("trap: overflow at ") && stderr.ends_with("steps.nl:4:19\n"), "{stderr}");
     let symbols = elf_symbols(&Platform::real().files.read(&executable).expect("the executable reads"));
     assert!(!symbols.iter().any(|(name, _, _)| name.starts_with("steps.climb(")), "no copy is left: {symbols:?}");
+}
+
+/// The linkage a module's function has before the passes, or its type where it has none.
+fn linkage<'objects>(objects: &'objects [Object], module: &str, function: &str) -> &'objects str {
+    let before = object(objects, module).passes.as_ref().expect("both sides were asked").before.as_str();
+    let line = definition(before, function).expect("the module defines it");
+    line.split_whitespace().nth(1).expect("a linkage or a type")
+}
+
+/// A file inlines within itself at `-O1`, so what it inlines and nobody else names goes, and no other file has a copy.
+#[test]
+fn a_dev_build_keeps_no_function_that_only_its_own_file_names() {
+    let objects = steps_objects("dev_linkage", &ThreadExecutor::new(1), CodegenOptions::dev());
+    assert_eq!(linkage(&objects, "main", "main.main("), "internal", "only main's module names it");
+    assert_eq!(linkage(&objects, "steps", "steps.climb("), "i64", "main calls it where it is");
+    assert_eq!(linkage(&objects, "steps", "steps.mix("), "i64");
+    let main = object(&objects, "main").passes.as_ref().expect("both sides were asked");
+    assert_eq!(definition(&main.before, "steps.climb("), None, "main copies no function outside `std`");
 }
 
 /// Two files ask for one instance of a third's generic function, and the main one keeps to itself a function too large
@@ -101,16 +119,12 @@ fn a_dev_build_links_an_instance_two_files_need_and_keeps_the_names_of_its_own_f
 
 #[test]
 fn a_function_is_external_only_where_another_module_calls_it() {
-    let objects = steps_objects("release_linkage", &ThreadExecutor::new(1));
+    let objects = steps_objects("release_linkage", &ThreadExecutor::new(1), CodegenOptions::release());
     let before = |name| object(&objects, name).passes.as_ref().expect("both sides were asked").before.as_str();
-    let linkage = |module, function| {
-        let line = definition(before(module), function).expect("the module defines it");
-        line.split_whitespace().nth(1).expect("a linkage or a type").to_owned()
-    };
-    assert_eq!(linkage("main", "main.main("), "internal", "only main's module names it");
-    assert_eq!(linkage("steps", "steps.mix("), "i64", "main calls it where it is");
-    assert_eq!(linkage("steps", "steps.climb("), "linkonce_odr");
-    assert_eq!(linkage("main", "steps.climb("), "linkonce_odr");
+    assert_eq!(linkage(&objects, "main", "main.main("), "internal", "only main's module names it");
+    assert_eq!(linkage(&objects, "steps", "steps.mix("), "i64", "main calls it where it is");
+    assert_eq!(linkage(&objects, "steps", "steps.climb("), "linkonce_odr");
+    assert_eq!(linkage(&objects, "main", "steps.climb("), "linkonce_odr");
     assert_eq!(definition(before("main"), "steps.mix("), None, "main copies no large function");
 }
 
@@ -190,11 +204,19 @@ fn a_function_named_by_a_constants_data_alone_is_in_reach_of_its_module() {
     });
     let steps = module_of("steps", false, |symbols| sevens_function(symbols, LARGE_SYMBOL, 64));
     let small = module_of("small", false, |symbols| sevens_function(symbols, SMALL_SYMBOL, 1));
-    let texts = texts_before_passes(vec![main, steps, small], CodegenOptions::release());
-    let large = definition(&texts[1], "steps.large(").expect("its module defines it");
-    assert!(large.starts_with("define i32 "), "main's data names it from outside: {large}");
+    let modules = vec![main, steps, small];
+    for mode in [CodegenOptions::dev(), CodegenOptions::release()] {
+        let texts = texts_before_passes(modules.clone(), mode);
+        let large = definition(&texts[1], "steps.large(").expect("its module defines it");
+        assert!(large.starts_with("define i32 "), "main's data names it from outside: {large}");
+    }
+    let texts = texts_before_passes(modules.clone(), CodegenOptions::release());
     let copy = definition(&texts[0], "small.small(").expect("main copies the small one");
     assert!(copy.starts_with("define linkonce_odr i32 "), "{copy}");
+    let texts = texts_before_passes(modules, CodegenOptions::dev());
+    assert_eq!(definition(&texts[0], "small.small("), None, "`dev` copies functions of `std` alone");
+    let small = definition(&texts[2], "small.small(").expect("its module defines it");
+    assert!(small.starts_with("define i32 "), "main's data names it from outside: {small}");
 }
 
 /// Whatever holds the rest of a program without an entry, C code or another build, may name any function.
@@ -359,21 +381,25 @@ fn the_function_yield_calls_stays_external_for_the_modules_that_yield() {
     };
     let scheduler = void_function("scheduler", YIELD_SYMBOL.as_bytes(), &[Type::class(Class::U32)], false);
     let main = void_function("main", b"main.main() -> void", &[], true);
-    let options = CodegenOptions { passes: true, verify: true, ..CodegenOptions::release() };
     let modules = vec![Arc::new(scheduler), Arc::new(main)];
-    let generated = modules_generate(&ThreadExecutor::new(1), modules, &options);
-    let objects: Vec<Object> = generated.into_iter().map(|object| object.expect("it generates")).collect();
-    let text = object(&objects, "scheduler").passes.as_ref().expect("both sides were asked").before.as_str();
-    assert!(text.contains(&format!("define void @{YIELD_SYMBOL}(")), "external and defined: {text}");
+    for mode in [CodegenOptions::dev(), CodegenOptions::release()] {
+        let texts = texts_before_passes(modules.clone(), mode);
+        let text = &texts[0];
+        assert!(text.contains(&format!("define void @{YIELD_SYMBOL}(")), "external and defined: {text}");
+    }
 }
 
 #[test]
 fn release_objects_are_the_same_at_any_thread_count_and_schedule() {
-    let one = steps_objects("release_threads", &ThreadExecutor::new(1));
+    let one = steps_objects("release_threads", &ThreadExecutor::new(1), CodegenOptions::release());
     assert!(one.len() >= 2, "the program has a module per file");
-    assert_eq!(one, steps_objects("release_threads", &ThreadExecutor::new(8)));
+    assert_eq!(one, steps_objects("release_threads", &ThreadExecutor::new(8), CodegenOptions::release()));
     for seed in 0..8 {
-        assert_eq!(one, steps_objects("release_threads", &SimulatedExecutor::new(Seed(seed))), "schedule {seed}");
+        assert_eq!(
+            one,
+            steps_objects("release_threads", &SimulatedExecutor::new(Seed(seed)), CodegenOptions::release()),
+            "schedule {seed}"
+        );
     }
 }
 

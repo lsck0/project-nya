@@ -12004,3 +12004,13 @@ Requirement ids point to where the rule lives now.
   that the system takes back at once. The trace, the summary and the temporary files are done before it. `cli::run`,
   which the tests call in their own process, still drops the program, so they see a leak. Rejected: an exit at the end
   of the command, which would skip the line's summary and its trace.
+- 2026-12-31, a `dev` build ahead of time links a function that no other file names as `internal`, decided by the agent,
+  under R-014's ceiling of 1.5 times clang's compile time. It takes back the clause of the decisions of 2026-12-24 and
+  2026-12-31 that all its functions are external. `-O1` inlines, and with every function external LLVM compiled each
+  body once in its callers and once for itself: 72,520 lines cost 64,450M instructions, more than the 50,140M of
+  `release`, and 1.66 times those of clang at `-O1`, whose functions are `static`. Now they cost 48,340M, 1.24 times
+  clang's, and the build at 16 threads falls from 1,296 to 848 ms, 0.75 times clang's time, at a load of 43. The 19
+  programs of `benches/runtime_release` run 1.06 times the instructions of C at `-O1`, before 1.14. The price is one
+  object more to build where an edit begins or ends the calls of a function from other files. Rejected: a lower
+  threshold of the inliner, which compiles as fast or faster but runs `matrix` at 3.0 times C, where it was 2.0; and the
+  copies of `release`, for the reason that stands there.
