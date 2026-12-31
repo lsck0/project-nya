@@ -1264,9 +1264,9 @@ enum ProgramEnd {
     OutputLost,
 }
 
-/// `nya run`'s second half: runs the executable with the program's arguments on `nya`'s standard input, passes on what
-/// it writes as it comes, R-336, and returns how it ended, R-337, or why it did not start. `held` keeps the executable
-/// that this command linked in its place until it has started.
+/// `nya run`'s second half: runs the executable with the program's arguments on `nya`'s standard input and terminal,
+/// passes on what it writes to any other stream as it comes, R-336, and returns how it ended, R-337, or why it did not
+/// start. `held` keeps the executable that this command linked in its place until it has started.
 fn program_run(
     invocation: &Invocation,
     executable: &Path,
@@ -1302,8 +1302,9 @@ fn program_run(
         output_lost |= end == Some(StreamEnd::Failed);
         end.is_none()
     };
-    let run = StreamedRun { are_own: [false; 2], started: &mut started, receive: &mut receive };
+    let run = StreamedRun { are_own: output.streams_own(), started: &mut started, receive: &mut receive };
     let code = platform.processes.run_streamed(&command, run)?;
+    output.own_streams_written();
     for (stream, text) in waiting.iter().filter(|(_, text)| !text.is_empty()) {
         output.program(*stream, text);
     }
@@ -2126,6 +2127,23 @@ impl<'console> Output<'console> {
                 self.error_line_open.set(line_open);
             }
         }
+    }
+
+    /// The streams that the program under `nya run` writes itself, by `ProcessStream`: under `short` and `human` each
+    /// that is a terminal.
+    fn streams_own(&self) -> [bool; 2] {
+        if self.format == Format::Json {
+            return [false; 2];
+        }
+        [self.console.output_is_terminal(), self.console.error_is_terminal()]
+    }
+
+    /// The program wrote its own streams, and nobody saw whether it ended its last line, so the next message begins a
+    /// line of its own.
+    fn own_streams_written(&self) {
+        let [is_output_own, is_error_own] = self.streams_own();
+        self.output_line_open.set(self.output_line_open.get() || is_output_own);
+        self.error_line_open.set(self.error_line_open.get() || is_error_own);
     }
 
     fn error(&self, message: &str) {

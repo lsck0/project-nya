@@ -5625,13 +5625,15 @@ const main := fn() {
       stream the program left inside a line starts a new one, and under `json` its text, a byte that is not UTF-8 as
       U+FFFD. The bytes come as the program writes them, not at its end, under `run` the program reads `nya`'s own
       standard input, and a stream whose reader is gone, or that takes no more, is closed to the program too, so a
-      prompt and a pipe work as they do without `nya`. `nya test` says of a test that has run for 10 s, and again each
-      time that time has doubled, `<test symbol>: still running after <time>`, on standard error in every format and
-      never on stdout, since it is no event and no result. Events from parallel tests are written as each finishes, and
-      the summary lists failures sorted by symbol, so two runs compare. Colour in `human` follows `NO_COLOR` and
-      `FORCE_COLOR` as a program's does, R-317. A flag written with two dashes, `--format`, is a usage error whose hint
-      names `-format`. One module renders the three forms from one schema, and a CLI test checks every event kind
-      against it.
+      prompt and a pipe work as they do without `nya`. Under `run`, `short` and `human` a stream of `nya`'s that is a
+      terminal is the program's own, so it sees the terminal, its size and its colours, and nya's next line there
+      starts a new one whether the program left one open or not. `nya test` says of a test that has run for 10 s, and
+      again each time that time has doubled, `<test symbol>: still running after <time>`, on standard error in every
+      format and never on stdout, since it is no event and no result. Events from parallel tests are written as each
+      finishes, and the summary lists failures sorted by symbol, so two runs compare. Colour in `human` follows
+      `NO_COLOR` and `FORCE_COLOR` as a program's does, R-317. A flag written with two dashes, `--format`, is a usage
+      error whose hint names `-format`. One module renders the three forms from one schema, and a CLI test checks every
+      event kind against it.
 - [ ] **R-337** Every command exits with one of five codes: 0 on success; 1 when the program is wrong, an error
       diagnostic, a warning `nya check` was told to fail on, R-144, a failed test, a surviving mutant, R-323, a bench
       regression, a fuzz finding or a format difference; 2 on a usage error, an unknown flag, a bad path, a word the
@@ -5648,9 +5650,10 @@ const main := fn() {
       signal ended has no code of its own: it is one error diagnostic and exits 1, or 3 when a write of its output had
       failed, which closes the program's stream. `nya run` ends when the program does and waits for no process that the
       program left running: the streams that one still holds are closed, so its next write there ends it with `SIGPIPE`
-      or fails. A declared command that has not landed exits 2 with `not supported yet`, Failure modes in
-      `COMPILER_SPEC.md`. These are `nya`'s own outcomes: `nya run` and `nya watch` exit with the program's own code,
-      which for a `std/cli` program is one of R-242's, so a usage error is 2 from `nya` and 64 from a program.
+      or fails, but for a terminal, which it keeps as it would without `nya`. A declared command that has not landed
+      exits 2 with `not supported yet`, Failure modes in `COMPILER_SPEC.md`. These are `nya`'s own outcomes: `nya run`
+      and `nya watch` exit with the program's own code, which for a `std/cli` program is one of R-242's, so a usage
+      error is 2 from `nya` and 64 from a program.
 - [ ] **R-340** `nya query <kind>` answers from the queries the language server uses, warm when a server or `nya watch`
       runs, R-351, in the forms of R-336, every symbol written as its stable symbol, R-025: `type -at
       <file:line:column>`, the checked type, its span and the overload chosen; `definition -at <location>`, through

@@ -246,8 +246,6 @@ Wrong behaviour of a command:
   the cache of R-017.
 - [ ] `file.embed` calls a file of the same git repository foreign where there is no `build.nl`, `loader.rs:965`: say
   which root was taken and why (PROGRAMS-8).
-- [ ] A program under `nya run` never sees a terminal on its output, so colour, prompts and `std/terminal` cannot be
-  tried with it, R-336 (HARNESS-6).
 - [ ] `resolve::r186_return_type_overloads_carry_their_return_type_in_the_stable_symbol` expects one event for each
   write and fails when two arrive as one: join the texts first.
 

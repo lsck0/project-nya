@@ -11912,3 +11912,12 @@ Requirement ids point to where the rule lives now.
   `-compiler_trace` is whole however long the run was, and the file and standard error say how many events are gone.
   Rejected: a larger ring, 32 MiB a thread now, which only moves the length at which events go; and writing full rings
   to the file while the run goes on, whose writes would stand in the times that the trace shows.
+- 2026-12-31, a program under `nya run` has `nya`'s terminal, decided by the agent, under R-336, that prompts work as
+  they do without `nya`. Under `short` and `human` each of the two streams that is a terminal is the program's own, and
+  the other stays a pipe through `nya`, as both do under `json`, whose events need the bytes. This takes back the
+  rejection in the entry of 2026-12-23 on a program's streams. What it named is the price: `nya` does not see whether
+  the program ended its last line, so what `nya` says after it, which is nothing unless the program failed to start or a
+  signal ended it, begins a line of its own, and a blank one stands before it where the program did end its line. A
+  process that the program leaves running keeps the terminal, as it would without `nya`. Rejected: a pseudo-terminal
+  between the two, which docs/TODO.md thought of: it needs unsafe code for each system, shows a size that is wrong
+  between a change of the window and `nya`'s copy of it, and has `nya` pass on every mode the program sets.

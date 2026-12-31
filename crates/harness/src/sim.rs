@@ -963,6 +963,9 @@ pub trait Console: Send + Sync {
     fn output_write(&self, bytes: &[u8]);
     fn error_write(&self, bytes: &[u8]);
     fn output_is_terminal(&self) -> bool;
+    fn error_is_terminal(&self) -> bool {
+        false
+    }
     /// The first write to standard output that failed, `None` while every write went through or the reader closed the
     /// stream, whose bytes nobody waits for: a command that lost its output never exits 0, R-337.
     fn output_error(&self) -> Option<String>;
@@ -1428,6 +1431,10 @@ impl Console for RealConsole {
 
     fn output_is_terminal(&self) -> bool {
         std::io::stdout().is_terminal()
+    }
+
+    fn error_is_terminal(&self) -> bool {
+        std::io::stderr().is_terminal()
     }
 
     fn input_read(&self, buffer: &mut [u8]) -> io::Result<usize> {

@@ -694,6 +694,51 @@ const main := fn() {
     assert_eq!(code, Some(1), "a program that wrote nothing lost no output");
 }
 
+/// Where `nya` writes to a terminal the program does too, so colour, prompts and its size work, R-336; to a pipe it
+/// writes through `nya`, and under `json` always. What `nya` says after the program begins a line of its own.
+#[test]
+fn a_program_sees_a_terminal_where_nya_has_one() {
+    const ASKING: &str = "scope main;
+
+@c_import const system: fn(command: *u8) -> s32;
+@c_import const abort: fn() -> s32;
+
+const main := fn() {
+    let output := system(\"test -t 1 && printf 'output is one, ' || printf 'output is none, '\");
+    let error := system(\"test -t 2 && printf 'error is one, ' || printf 'error is none, '\");
+    let size := system(\"stty size <&2 | tr -d '\\n'\");
+    let never := abort();
+};
+";
+    let platform = Platform::real();
+    let nya = nya_path(&platform);
+    let path = Path::new(PROGRAM_DIRECTORY).join("terminal").join("main.nl");
+    platform.files.write(&path, ASKING.as_bytes()).expect("the program writes");
+    // `script` gives its command a terminal and passes on what arrives there.
+    let shell = |command: &str| {
+        let script = format!("script=${{NYA_PRLIMIT%prlimit}}script; {command}");
+        let arguments = ["-c", &script, "sh", &nya, &path.to_string_lossy()].map(str::to_owned).to_vec();
+        let output = platform
+            .processes
+            .run(&crate::process::core_limited(&ProcessCommand {
+                program: "bash".into(),
+                arguments,
+                directory: None,
+                environment: Vec::new(),
+            }))
+            .expect("the shell runs");
+        String::from_utf8_lossy(&output.stdout).replace("\r\n", "\n")
+    };
+    let both = shell("\"$script\" -qec \"stty rows 31 cols 97; '$1' run '$2' -format short\" /dev/null < /dev/null");
+    assert!(both.starts_with("output is one, error is one, 31 97\n"), "{both}");
+    assert!(both.contains("error[N0027]"), "{both}");
+    let error_alone = shell("\"$script\" -qec \"'$1' run '$2' -format short | cat\" /dev/null < /dev/null");
+    assert!(error_alone.starts_with("output is none, error is one, "), "{error_alone}");
+    let events = shell("\"$script\" -qec \"'$1' run '$2' -format json\" /dev/null < /dev/null");
+    assert!(events.contains("output is none, "), "{events}");
+    assert!(events.contains("error is none, "), "{events}");
+}
+
 /// An argument that is not UTF-8 is a usage error like any other: the summary is on standard output in the form the
 /// other arguments ask for, R-336.
 #[test]
