@@ -29,13 +29,13 @@ use salsa::{Durability, Setter as _};
 use serde_json::{Map, Value};
 
 use crate::check::{
-    self, Attached, Attachments, CheckedBody, Cycles, Found, FunctionInput, ImportInstance, ImportedFile,
+    self, Attached, Attachments, CheckedBody, Cycles, Entry, Found, FunctionInput, ImportInstance, ImportedFile,
     LanguageItems, MacroNames, Needs, Operators, ProgramScopes, ScopeHead, ScopePaths, ScopeTable, ShaderInput,
     Signature, SignatureKind, SingleBroken, StatedConstant, Type, TypeKey, TypeParameters,
 };
 use crate::constant::ConstantData;
 use crate::constant_order::{self, ConstantFailures};
-use crate::diagnostic::{Code, Diagnostic, FileId, Span};
+use crate::diagnostic::{Code, Diagnostic, FileId, LineIndex, Position, Span};
 use crate::expand::{
     self, Expanded, Expansion, Fault, Template, TemplateCopy, TemplateCycle, TemplateCycles, TemplateNeeds,
     TemplateTable,
@@ -3469,6 +3469,7 @@ impl Database {
     /// without the refused shaders that another file reports.
     fn signature_diagnostics(&self, declaration: Declaration, signature: &Signature) -> Vec<Diagnostic> {
         let mut diagnostics = signature.diagnostics.clone();
+        diagnostics.extend(check::entry_error(self, declaration, signature));
         if diagnostics.iter().any(|diagnostic| diagnostic.code == Code::ShaderInvalid) {
             let instance = Instance::of(self, declaration);
             self.refusals_reported_drop(instance, &self.instance_check(instance), &mut diagnostics);
@@ -3549,15 +3550,27 @@ impl Database {
         Some(self.diagnostic_moved(&error, self.declaration_start(declaration)?))
     }
 
-    /// Where a file declares `name` as a function type, `const main := fn();`, as a span of the file.
-    pub fn function_type_span(&self, file: SourceFile, name: &str) -> Option<Span> {
-        let names_type = |declaration: &Declaration| {
-            declaration_name(self, *declaration) == name && check::names_function_type(self, *declaration)
-        };
-        let declaration = self.declarations(file).iter().copied().find(names_type)?;
+    /// What `nya build` and `nya run` start of `root`, a file without an error, the error that nothing does as spans of
+    /// the file.
+    pub fn entry_find(&self, root: SourceFile) -> Entry {
+        match self.asked(|database| check::entry_find(database, root)) {
+            Entry::Missing(error, Some(meant)) => {
+                let start = self.declaration_start(meant).unwrap_or(0);
+                Entry::Missing(self.diagnostic_moved(&error, start), None)
+            }
+            Entry::Missing(error, None) => {
+                Entry::Missing(error.with_primary(Span::new(FileId(0), 0, 0), "the program's root file"), None)
+            }
+            started @ (Entry::Starts(_) | Entry::WaitsFor(..)) => started,
+        }
+    }
+
+    /// Where a declaration's name stands in its file.
+    pub fn declaration_name_place(&self, declaration: Declaration) -> Option<Position> {
         let start = self.declaration_start(declaration)?;
         let span = check::declaration_name_span(self, declaration)?;
-        Some(Span::new(FileId(0), span.start + start, span.end + start))
+        let source = self.text(declaration.file(self)).bytes();
+        Some(LineIndex::new(source).position(span.start + start))
     }
 
     /// Diagnostics positioned in a declaration's copy, moved into its file.

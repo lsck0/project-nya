@@ -1306,6 +1306,73 @@ fn run_of_a_main_without_a_body_points_at_it() {
     assert!(diagnostic["message"].as_str().is_some_and(|message| message.contains("no body")), "{diagnostic}");
 }
 
+/// The exit code and the diagnostics of `nya <command>` over a root file of `body` below its scope line.
+fn root_diagnostics(command: &str, body: &str) -> (u8, Vec<serde_json::Value>, String) {
+    let console = Arc::new(SimulatedConsole::new());
+    let platform = platform_simulated_with_std(console.clone());
+    let source = format!("scope main;\n\n{body}\n");
+    platform.files.write(Path::new(SOURCE_PATH), source.as_bytes()).expect("the simulated file system writes");
+    let line = [command, SOURCE_PATH, "-format", "json"];
+    let code = cli::run(&arguments(&line), &platform);
+    let events = json_run_check(&line, code, &console);
+    let diagnostics = events.into_iter().filter(|event| event["event"] == "diagnostic").collect();
+    (code, diagnostics, String::from_utf8_lossy(&console.error()).into_owned())
+}
+
+/// A `main` that no program starts with, R-242, is an error at its name, of `nya check` too, which an editor shows.
+#[test]
+fn a_main_of_another_type_is_an_error_at_its_name() {
+    let mains = [
+        ("const main := fn(count: u32) {};", "fn(u32) -> void"),
+        ("const main := fn() -> u32 { return 0; };", "fn() -> u32"),
+        ("const main := fn(count: u32) -> u32 { return count; };", "fn(u32) -> u32"),
+    ];
+    for (body, shown) in mains {
+        for command in ["check", "build", "run"] {
+            let (code, diagnostics, _) = root_diagnostics(command, body);
+            assert_eq!((code, diagnostics.len()), (EXIT_PROGRAM, 1), "nya {command} of {body}: {diagnostics:?}");
+            let diagnostic = &diagnostics[0];
+            assert_eq!(diagnostic["code"], "N0021", "{diagnostic}");
+            let span = &diagnostic["spans"][0];
+            assert_eq!((span["line"].as_u64(), span["column"].as_u64()), (Some(3), Some(7)), "{diagnostic}");
+            assert_eq!(span["text"], "main", "{diagnostic}");
+            let message = diagnostic["message"].as_str().unwrap_or_default();
+            assert!(message.contains(&format!("`{shown}`")), "{message}");
+        }
+    }
+}
+
+/// `nya check` asks no file for a `main`, R-008, and a run names the declaration that was meant to be one.
+#[test]
+fn a_run_without_main_points_at_what_was_meant_to_be_it() {
+    let mains = [("const Main := fn() {};", "Main", "rename"), ("const main := 3;", "main", "no function")];
+    for (body, name, said) in mains {
+        let (code, diagnostics, _) = root_diagnostics("check", body);
+        assert_eq!((code, diagnostics.len()), (0, 0), "nya check of {body}: {diagnostics:?}");
+        let (code, diagnostics, _) = root_diagnostics("run", body);
+        assert_eq!((code, diagnostics.len()), (EXIT_PROGRAM, 1), "nya run of {body}: {diagnostics:?}");
+        let diagnostic = &diagnostics[0];
+        assert_eq!((&diagnostic["code"], &diagnostic["spans"][0]["text"]), (&"N0021".into(), &name.into()));
+        assert!(diagnostic.to_string().contains(said), "{diagnostic}");
+    }
+}
+
+/// The forms of R-242 that a later phase starts check, and a run says which phase that is.
+#[test]
+fn a_main_that_gives_a_result_waits_for_its_phase() {
+    let result = "const Failed := union { bad; };\n\nconst main := fn() -> Result(void, Failed) {\n    \
+                  return .error(.bad);\n};";
+    let endless = "const main := fn() -> noreturn {\n    loop {}\n};";
+    for (body, place) in [(result, "main.nl:5:7"), (endless, "main.nl:3:7")] {
+        let (code, diagnostics, error) = root_diagnostics("check", body);
+        assert_eq!((code, diagnostics.len()), (0, 0), "{diagnostics:?} {error}");
+        let (code, diagnostics, error) = root_diagnostics("run", body);
+        assert_eq!((code, diagnostics.len()), (EXIT_USAGE, 0), "{diagnostics:?} {error}");
+        assert!(error.contains("not supported yet: P6, `main` whose return type is not `void` at "), "{error}");
+        assert!(error.contains(place), "{error}");
+    }
+}
+
 /// A root without `main` is one coded error at the root file, counted in the summary, R-337, R-380, also beside a value
 /// a later phase brings.
 #[test]

@@ -27,6 +27,7 @@ pub mod depth;
 mod dump;
 mod early_return;
 mod embed;
+mod entry;
 mod enums;
 mod folding;
 mod forms;
@@ -359,7 +360,7 @@ fn r057_scalar_c_import_calls_check() {
     let call = b"scope main;\n\n@c_import const write: fn(descriptor: s32, bytes: *u8, count: u64) -> s64;\n\nconst main := fn() {\n    let written := write(1, \"hi\\n\", 3);\n};\n";
     let (_, code, diagnostics) = check_run(&platform, call);
     assert_eq!((code, diagnostics.len()), (0, 0), "a scalar C call checks: {diagnostics:?}");
-    let wrong = b"scope main;\n\n@c_import const write: fn(descriptor: s32, bytes: *u8, count: u64) -> s64;\n\nconst main := fn(text: String) {\n    let written := write(text, \"hi\", 2);\n};\n";
+    let wrong = b"scope main;\n\n@c_import const write: fn(descriptor: s32, bytes: *u8, count: u64) -> s64;\n\nconst work := fn(text: String) {\n    let written := write(text, \"hi\", 2);\n};\n";
     let (_, code, diagnostics) = check_run(&platform, wrong);
     assert_eq!((code, diagnostics.len()), (1, 1), "a String for an s32 is one error: {diagnostics:?}");
     assert_eq!(diagnostics[0]["spans"][0]["line"].as_u64(), Some(6), "the error is at the argument");
@@ -386,7 +387,7 @@ fn a_c_import_of_a_symbol_the_compiler_keeps_is_refused_at_its_mark() {
 #[test]
 fn r106_string_literal_is_utf8_with_escapes_and_alone_takes_a_pointer() {
     let platform = platform_with_std(Seed(0));
-    let variable = b"scope main;\n\n@c_import const puts: fn(bytes: *u8) -> s32;\n\nconst main := fn(text: String) {\n    let written := puts(text);\n};\n";
+    let variable = b"scope main;\n\n@c_import const puts: fn(bytes: *u8) -> s32;\n\nconst work := fn(text: String) {\n    let written := puts(text);\n};\n";
     let (_, code, diagnostics) = check_run(&platform, variable);
     assert_eq!((code, diagnostics.len()), (1, 1), "only a literal takes *u8: {diagnostics:?}");
     assert_eq!(diagnostics[0]["spans"][0]["line"].as_u64(), Some(6), "the error is at the argument");
@@ -17580,7 +17581,7 @@ fn a_name_a_pattern_binds_is_not_missed() {
     let (_, code, diagnostics) = check_run(&platform, format!("{renamed}\n{own}").as_bytes());
     assert_eq!((code, codes_and_lines(&diagnostics)), (1, expected(&[("N0009", 6)])), "nor lost to an own function");
     let hole = "scope main;\n\nconst P := struct { x: u32; };\n\nconst (low, _) := bounds();\n\n\
-                const main := fn(p: P) {\n    p + p;\n};\n";
+                const work := fn(p: P) {\n    p + p;\n};\n";
     let (_, code, diagnostics) = check_run(&platform, hole.as_bytes());
     assert_eq!((code, diagnostics.len()), (1, 1), "a `_` binds no operator: {diagnostics:?}");
     assert_eq!(codes_and_lines(&diagnostics)[0].1, 8, "{diagnostics:?}");

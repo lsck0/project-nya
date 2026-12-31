@@ -145,11 +145,11 @@ const count_of := fn(T: type, count: u32) -> u32 requires T != b1 {
 #[test]
 fn an_entry_calls_a_function_of_types() {
     let programs = [
-        "const main := fn(image: Image(f32x4), depth: Image(f32)) {
+        "const work := fn(image: Image(f32x4), depth: Image(f32)) {
     let color := sampled(&image);
     let near := sampled(&depth);
 };",
-        "const main := fn(counts: Image(u32)) {
+        "const work := fn(counts: Image(u32)) {
     let made := image_of(counts.texel);
 };",
         "const main := fn() {
@@ -165,12 +165,12 @@ fn an_entry_calls_a_function_of_types() {
 fn a_function_of_types_that_denies_an_entry_is_one_error_at_the_call_or_the_type() {
     let refused = [
         (
-            "const main := fn(image: *Image(u32)) { let mixed := sampled(image); };",
+            "const work := fn(image: *Image(u32)) { let mixed := sampled(image); };",
             "`sampled` requires `is_sampled(Texel)`, which is false here",
         ),
-        ("const main := fn(image: *Image(u8)) {};", "`Image` requires `is_texel(Texel)`, which is false here"),
+        ("const work := fn(image: *Image(u8)) {};", "`Image` requires `is_texel(Texel)`, which is false here"),
         (
-            "const main := fn(small: u8) { let made := image_of(small); };",
+            "const work := fn(small: u8) { let made := image_of(small); };",
             "`image_of` requires `is_texel(Texel)`, which is false here",
         ),
         ("const main := fn() { let counted := count_of(b1, 3); };", "`count_of` requires `T != b1`"),
@@ -492,7 +492,7 @@ const Held := struct(T: type) { first: Wide(T); };",
     for declaration in declared {
         let source = format!(
             "scope main;\n\nconst is_wide := fn(T: type) -> b8 {{ return T == u64; }};\n{declaration}\n\
-             const main := fn(held: *Held(b8)) {{}};\n"
+             const work := fn(held: *Held(b8)) {{}};\n"
         );
         let (_, code, diagnostics) = check_run(&platform_with_std(Seed(0)), source.as_bytes());
         assert_eq!(code, 2, "{declaration}: {diagnostics:?}");

@@ -5,7 +5,7 @@ use std::collections::BTreeSet;
 use std::path::Path;
 use std::sync::Arc;
 
-use frontend::check::Implementation;
+use frontend::check::{Entry, Implementation};
 use frontend::database::{Database, Declaration, DeclarationKind, Instance, SourceFile, instance_index, name_text};
 use frontend::loader::{self, Layout, Loaded};
 use harness::meter::{Owner, owner_enter};
@@ -13,32 +13,14 @@ use harness::meter::{Owner, owner_enter};
 use super::{SiteFiles, module_lower};
 use crate::ir::Module;
 
-/// The function the root file's module enters, until the `root` item lands at P5.
-const ROOT_FUNCTION: &str = "main";
-
-/// Whether the declaration is the function a program enters, `main := fn()` with a body, whatever its body holds.
-fn is_entry(database: &Database, declaration: Declaration) -> bool {
-    declaration.owner(database).is_none()
-        && database.declaration_key(declaration).name == ROOT_FUNCTION
-        && database.declaration_signature(declaration).function().is_some_and(|function| {
-            let result = function.result.as_named(database);
-            function.implementation == Implementation::Body
-                && function.parameters.is_empty()
-                && result.is_some_and(|result| Some(result) == database.language_item("void"))
-        })
-}
-
-/// The root file's declaration the program enters.
+/// The root file's declaration the program enters, `main := fn()` with a body, whatever its body holds.
 fn entry_declaration(loaded: &Loaded, root: &Path) -> Option<Declaration> {
     let database = &loaded.database;
     let file = database.file(root).expect("the root file that checked is loaded");
-    let declarations = &database.file_summary(file).declarations;
-    declarations.iter().copied().find(|&declaration| is_entry(database, declaration))
-}
-
-/// Whether the root file declares the program's entry.
-pub fn entry_declared(loaded: &Loaded, root: &Path) -> bool {
-    entry_declaration(loaded, root).is_some()
+    match database.entry_find(file) {
+        Entry::Starts(declaration) => Some(declaration),
+        Entry::WaitsFor(..) | Entry::Missing(..) => None,
+    }
 }
 
 /// The modules of every function of the program, called or not: what `nya check -compiler_dump codegen` shows and the

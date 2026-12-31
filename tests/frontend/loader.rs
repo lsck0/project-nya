@@ -232,7 +232,7 @@ fn r021_std_and_project_root_paths_resolve() {
     let main = b"scope main;\n\nconst say := scope \"std/io\";\nconst shapes := scope \"geometry/shapes\";\n\nconst main := fn() {\n    let area := shapes.area(2, 3);\n    say.println(\"resolved\");\n};\n";
     let (_, code, diagnostics) = check_run(&platform, main);
     assert_eq!((code, diagnostics.len()), (0, 0), "std/io under std/, geometry/ from the root: {diagnostics:?}");
-    let wrong = b"scope main;\n\nconst say := scope \"std/io\";\nconst shapes := scope \"geometry/shapes\";\n\nconst main := fn(text: String, count: u32) {\n    let area := shapes.area(text, 3);\n    say.println(count);\n};\n";
+    let wrong = b"scope main;\n\nconst say := scope \"std/io\";\nconst shapes := scope \"geometry/shapes\";\n\nconst work := fn(text: String, count: u32) {\n    let area := shapes.area(text, 3);\n    say.println(count);\n};\n";
     let (_, code, diagnostics) = check_run(&platform, wrong);
     assert_eq!(code, 1, "{diagnostics:?}");
     let lines: Vec<Option<u64>> =

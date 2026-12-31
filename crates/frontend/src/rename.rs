@@ -17,7 +17,7 @@
 use std::ops::Range;
 use std::slice;
 
-use crate::check::{self, Implementation, SignatureKind};
+use crate::check::{self, ENTRY_NAME, Implementation, SignatureKind};
 use crate::completion::is_written_name;
 use crate::database::{Database, Declaration, DeclarationKind, ScopeTarget, SourceFile, name_text, supported};
 use crate::editor::{is_public, shown_place};
@@ -196,9 +196,6 @@ fn unresolved_reason(database: &Database, name: &str, place: Location) -> String
     let at = shown_place(database, place);
     format!("what `{name}` means at {at} is not known, so it could be left behind")
 }
-
-/// The function that a program's root file declares for its start, a project's `build.nl` among them, R-008.
-const ENTRY_NAME: &str = "main";
 
 /// Refuses a declaration whose name is an operator's, an attached function's, a C function's or the program's entry.
 fn own_name_check(database: &Database, declaration: Declaration, name: &str) -> Result<(), String> {

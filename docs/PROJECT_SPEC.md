@@ -218,6 +218,7 @@ crates/
     check/depth.rs          the errors of types and calls that instantiate themselves without end or too deep, R-311
     check/clauses.rs        `requires` clauses: what the entries ask, and those evaluated for each instance, R-082
     check/forms.rs          where a program holds the form of a later phase that refuses it
+    check/entry.rs          the `main` a program starts with, and the errors of one that starts none, R-242
     check/shapes.rs         shapes: whether a type has the fields, functions and constants one asks for, R-223
     check/input.rs          the lowering's input: shapes, layouts and conversions
     check/dump.rs           `-compiler_dump check`: a signature, a type's layout, a body's rows
@@ -11875,3 +11876,15 @@ Requirement ids point to where the rule lives now.
   change, and no regression showed. The parent's dependencies are built once more, for its own directory, which `cargo
   xtask same` shares. Rejected: the same directory with the parent's sources touched before each build, since the next
   build of the change would then take the parent's.
+- 2026-12-31, the error of a `main` that no program starts with, decided by the agent, under R-242 and R-008. A `main`
+  that takes parameters or returns what R-242 does not list is N0021 at its name in every command that checks its file,
+  `nya check` and the language server among them, where `nya check` passed it and `nya run` said at 1:1 that the file
+  declares none. Every file may be a program's root, so each is judged but those of the toolchain and a `build.nl`,
+  whose `main` takes a `Builder`. A `Main`, and a `main` that is no function, stay for `nya build` and `nya run`, which
+  point at the name, since R-008 has `nya check` require no `main`. One that returns `noreturn` or a `Result` of R-242
+  checks, and to start it is refused with its phase, P6, exit 2. A type that holds an error told elsewhere adds none.
+  Tests that gave the name `main` to a function with parameters, which no program starts, call it `work` now. Three of
+  them are frozen, `r021_std_and_project_root_paths_resolve`, `r057_scalar_c_import_calls_check` and
+  `r106_string_literal_is_utf8_with_escapes_and_alone_takes_a_pointer`: what they ask is as it was, and their hashes
+  change with the name. Rejected: a code of its own for the type, since both say that the root file holds nothing to
+  start with.

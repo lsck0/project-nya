@@ -22,10 +22,11 @@ use backend::codegen_llvm::{self, CodegenError, CodegenOptions, Object, REPORT_O
 use backend::link::{self, LinkError, executable_link, objects_write};
 use backend::lower;
 
-use frontend::check::form_find;
+use frontend::check::{Entry, form_find};
 use frontend::check_ahead;
 use frontend::database::{
-    self, Database, DeclarationKind, DeclarationSyntax, FormsMet, Instance, SourceFile, SourceText, supported,
+    self, Database, Declaration, DeclarationKind, DeclarationSyntax, FormsMet, Instance, SourceFile, SourceText,
+    supported,
 };
 use frontend::diagnostic::{
     Code, Diagnostic, FileId, LineIndex, Position, Severity, SourceView, Span, diagnostic_render, span_json,
@@ -892,12 +893,19 @@ fn check(
             exit_code = EXIT_PROGRAM;
         }
     }
-    if exit_code == EXIT_SUCCESS && name != "check" && !lower::entry_declared(&loaded, root) {
+    if exit_code == EXIT_SUCCESS && name != "check" {
         let file = loaded.database.file(root).expect("the root file that checked is loaded");
-        let main_without_body = loaded.database.function_type_span(file, "main");
-        let missing = Diagnostic::entry_missing(FileId(0), &root.to_string_lossy(), main_without_body);
-        root_report(&loaded, root, &missing, output);
-        exit_code = EXIT_PROGRAM;
+        match loaded.database.entry_find(file) {
+            Entry::Starts(_) => {}
+            Entry::WaitsFor(phase, main) => {
+                output.error(&format!("nya {name}: {}", main_refused_message(&loaded.database, phase, main)));
+                exit_code = EXIT_USAGE;
+            }
+            Entry::Missing(missing, _) => {
+                root_report(&loaded, root, &missing, output);
+                exit_code = EXIT_PROGRAM;
+            }
+        }
     }
     let dump = invocation.text("compiler_dump");
     match dump {
@@ -970,6 +978,16 @@ fn form_refused_message(database: &Database, NotSupported(phase): NotSupported) 
     let place = LineIndex::new(source).position(form.start);
     let path = database.path(form.file).display();
     format!("not supported yet: {phase}, `{shown}` at {path}:{}:{}", place.line, place.column)
+}
+
+/// What refuses a `main` of a return type of R-242 that a later phase starts.
+fn main_refused_message(database: &Database, phase: &str, main: Declaration) -> String {
+    let path = database.path(main.file(database)).display();
+    let place = database.declaration_name_place(main).unwrap_or(Position { line: 1, column: 1 });
+    format!(
+        "not supported yet: {phase}, `main` whose return type is not `void` at {path}:{}:{}",
+        place.line, place.column
+    )
 }
 
 /// Writes diagnostics whose spans index `files`.

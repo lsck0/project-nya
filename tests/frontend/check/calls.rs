@@ -25,7 +25,7 @@ fn string_literal_chooses_the_string_or_byte_pointer_overload_alone() {
 #[test]
 fn overload_choice_keeps_its_arguments_diagnostics() {
     let platform = platform_with_std(Seed(0));
-    let source = b"scope main;\n\nconst h := fn(value: u8) -> u8 {\n    return value;\n};\n\nconst g := fn(value: s8) -> s8 {\n    return value;\n};\n\nconst g := fn(value: b8) -> b8 {\n    return value;\n};\n\nconst main := fn(text: String) {\n    let wide := g(h(text));\n};\n";
+    let source = b"scope main;\n\nconst h := fn(value: u8) -> u8 {\n    return value;\n};\n\nconst g := fn(value: s8) -> s8 {\n    return value;\n};\n\nconst g := fn(value: b8) -> b8 {\n    return value;\n};\n\nconst work := fn(text: String) {\n    let wide := g(h(text));\n};\n";
     let (_, code, diagnostics) = check_run(&platform, source);
     assert_eq!(code, 1, "{diagnostics:?}");
     let found = codes_and_lines(&diagnostics);

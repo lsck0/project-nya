@@ -222,7 +222,7 @@ const Wrong.first := fn(wrong: *Wrong) -> u32 { return wrong.start; };
 #[test]
 fn a_type_attached_to_a_member_is_read_through_its_parameter() {
     let found = scope_check(&format!(
-        "{CONTAINERS}const main := fn(countdown: *Countdown, ruler: *Ruler) {{
+        "{CONTAINERS}const work := fn(countdown: *Countdown, ruler: *Ruler) {{
     let start: u32 = first_of(countdown);
     let first: Meter = first_of(ruler);
     let scale: Meter = scale_of(ruler);
@@ -243,7 +243,7 @@ const put := fn(holder: $T, item: T.Item) {};
 ";
     for (written, count) in [("u8", 0), ("u64", 1)] {
         let found = scope_check(&format!(
-            "{holder}const main := fn(item: {written}) {{
+            "{holder}const work := fn(item: {written}) {{
     put(Holder.{{ count = 1 }}, item);
 }};
 "
@@ -275,7 +275,7 @@ fn a_type_a_member_does_not_attach_is_one_error() {
     ];
     for (call, wanted) in refused {
         let found = scope_check(&format!(
-            "{CONTAINERS}const main := fn(bare: *Bare, wrong: *Wrong, countdown: *Countdown) {{
+            "{CONTAINERS}const work := fn(bare: *Bare, wrong: *Wrong, countdown: *Countdown) {{
     let given := {call};
 }};
 "

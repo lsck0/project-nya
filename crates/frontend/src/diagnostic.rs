@@ -213,7 +213,8 @@ pub enum Code {
     BodyMissing = 19,
     /// A field its struct does not declare.
     FieldUnknown = 20,
-    /// A program built or run whose root file declares no `main := fn()`, R-337.
+    /// A program built or run whose root file declares no `main := fn()`, R-337, or a `main` of a type that no program
+    /// starts with, R-242.
     EntryMissing = 21,
     /// A second operator of a precedence group that does not chain, `associativity = .none`, R-269.
     ChainInvalid = 22,
@@ -314,7 +315,7 @@ pub const CODES: &[CodeEntry] = &[
     CodeEntry { code: Code::OverloadAmbiguous, summary: "ambiguous overload" },
     CodeEntry { code: Code::BodyMissing, summary: "missing body" },
     CodeEntry { code: Code::FieldUnknown, summary: "unknown field" },
-    CodeEntry { code: Code::EntryMissing, summary: "missing main" },
+    CodeEntry { code: Code::EntryMissing, summary: "missing or wrong main" },
     CodeEntry { code: Code::ChainInvalid, summary: "operator does not chain" },
     CodeEntry { code: Code::ParenthesesNeeded, summary: "operators need parentheses" },
     CodeEntry { code: Code::PrecedenceInvalid, summary: "invalid precedence group" },
@@ -533,19 +534,6 @@ impl Diagnostic {
     pub fn read_failed(file: FileId, path: &str, error: &dyn fmt::Display) -> Self {
         let message = format!("`{path}` did not read: {error}");
         Self::error(Code::ReadFailed, message).with_primary(Span::new(file, 0, 0), "the read failed here")
-    }
-
-    /// N0021, R-337: the one diagnostic of a program built or run whose root file declares no `main := fn()`, at the
-    /// root file's start, or at a `main` that names a function type for want of a body.
-    pub fn entry_missing(file: FileId, path: &str, main_without_body: Option<Span>) -> Self {
-        if let Some(main) = main_without_body {
-            return Self::error(Code::EntryMissing, format!("`main` of `{path}` has no body to run"))
-                .with_primary(main, "a function type, without a body")
-                .with_help("give it one, `const main := fn() { ... };`");
-        }
-        Self::error(Code::EntryMissing, format!("`{path}` declares no `main := fn()` to run"))
-            .with_primary(Span::new(file, 0, 0), "the program's root file")
-            .with_help("declare `const main := fn() { ... };` in this file")
     }
 
     /// N0028, N0029 or N0027, R-337: the one diagnostic of a build or run that failed past the program's checks, at the

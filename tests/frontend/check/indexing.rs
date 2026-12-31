@@ -125,7 +125,7 @@ fn nested_receiver_rows(depth: usize) -> usize {
     let call = (0..depth).fold("0".to_owned(), |index, _| format!("bags[{index}].next()"));
     let source = with_meta(&format!(
         "const Bag := struct {{\n    size: u64;\n}};\n\nconst Bag.next := fn(bag: *mut Bag) -> u64 {{\n    \
-         return bag.size;\n}};\n\nconst main := fn(given: *mut Bag[2]) -> u64 {{\n    let mut bags: Bag[2] = *given;\n    \
+         return bag.size;\n}};\n\nconst work := fn(given: *mut Bag[2]) -> u64 {{\n    let mut bags: Bag[2] = *given;\n    \
          return {call};\n}};\n"
     ));
     let platform = platform_with_std(Seed(0));

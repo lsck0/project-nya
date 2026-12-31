@@ -52,6 +52,7 @@ mod depth;
 mod dump;
 mod early_return;
 mod embed;
+mod entry;
 mod enums;
 mod folding;
 mod forms;
@@ -87,6 +88,8 @@ pub(crate) use clauses::clause_diagnostics;
 pub(crate) use dead_arms::live_body_build;
 pub(crate) use depth::{callees_own, deep_calls_diagnostic, is_row_reported};
 pub(crate) use dump::declaration_item;
+pub use entry::{ENTRY_NAME, Entry};
+pub(crate) use entry::{entry_error, entry_find};
 pub use enums::{EnumSignature, EnumValue};
 pub(crate) use enums::{enum_value_names_build, has_enum_value};
 pub use forms::form_find;
@@ -138,7 +141,7 @@ pub use signatures::{
     AttachedSignature, FieldSignature, FunctionSignature, Implementation, OperatorSignature, Owner, Signature,
     SignatureKind, TypeArgument, VariantSignature,
 };
-pub(crate) use signatures::{c_symbol_written, import_literal_error, names_function_type, signature_build};
+pub(crate) use signatures::{c_symbol_written, import_literal_error, signature_build};
 pub(crate) use types::{NameWriting, levels_shown, type_text};
 pub use types::{Type, TypeKey, TypeList, type_name, type_pool_new, type_symbol};
 
