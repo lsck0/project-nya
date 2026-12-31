@@ -1593,7 +1593,9 @@ Ada's does, R-282, and never backtracks.
     number, R-116, a tuple with such a part, an `if`, a `switch`, a `loop` or a labelled block all of whose values are
     such, R-061, and a call whose result names a compile time parameter that only such an argument or nothing binds,
     `id(3)` and `none()`. Its typed parts are checked once, before the choice, and only what is open waits.
-  - Postponed: a function's name or a literal without parameter types, R-313, which takes no part.
+  - Postponed: a function's name or a literal without parameter types, R-313, which takes no part. As a part of a tuple
+    or the value of a branch, where no `$` parameter takes it, a function of one type is typed, and one of several or a
+    generic one open.
 - An open argument answers two questions, and nothing else is asked of it: whether it takes a type, and how, exactly or
   by a conversion; and its default type, R-261. A literal answers by its number, a tuple by each part, a join by each
   value, a call by its own candidates under that type as what its place wants. An answer of a call is kept by its use
@@ -1602,17 +1604,20 @@ Ada's does, R-282, and never backtracks.
   through neither, R-282. Branches that are an operand are untyped as a number is, R-061, and take the type of the
   operand beside them.
 - The value of a branch is read as an argument is. Where a branch has a type, the open values of the others take it as
-  they would a parameter's, and a `.name` that this type does not have makes it `?T`, R-120. An open value waits in its
-  block, its row kept free, until all branches are read. One that holds a `.{ ... }` waits only where its block declares
-  no name, since its own check would look them up when they are gone; elsewhere the literal needs its type written.
+  they would a parameter's, and a `.name` that this type does not have makes it `?T`, R-120. Where neither a branch nor
+  a default says one, the first value that turns out to have a type says it for the others, so branches are in error
+  only where one of their values is, whose own error says why. An open value waits in its block, its row kept free,
+  until all branches are read. One that holds a `.{ ... }` waits only where its block declares no name, since its own
+  check would look them up when they are gone; elsewhere the literal needs its type written.
 - A candidate is judged in this order, R-084, and drops out at the first that fails: the count of its parameters; the
   typed arguments, left to right, each binding the `$T` it meets first; what the place wants, for what the result names;
   the open arguments, left to right, each a `$T` still free by its default; the postponed ones; that nothing is left
   unbound, else it is a misfit as any other, never a stop; that each open argument takes its parameter's type; the
-  clauses. A parameter that writes `$T` again binds by equality alone, so `fn(a: $T, b: $T)` never widens. One that
-  writes the bound `T` is judged as the type it is bound to, by the conversions of the second tier too, R-279. Until P5
-  a `.{ ... }` that is to bind one itself, the anonymous struct of a `$T`, R-102, or the count of an `Array($T,
-  $count)`, R-051, ends the check as what is not supported yet.
+  clauses. A parameter that writes `$T` again binds by equality alone, so `fn(a: $T, b: $T)` never widens; a signature
+  keeps a bit for each parameter that does, the last of its 128 for all from there on, which then widen only where the
+  call converts them. One that writes the bound `T` is judged as the type it is bound to, by the conversions of the
+  second tier too, R-279. Until P5 a `.{ ... }` that is to bind one itself, the anonymous struct of a `$T`, R-102, or
+  the count of an `Array($T, $count)`, R-051, ends the check as what is not supported yet.
 - An index over a range gives a reading and a writing view, and both stay as types of the argument where the receiver
   can be written. Pass two takes the writing one only where the place takes no other: "anything else reads". That is a
   default of the reading view, taken over the whole expression after the places have dropped what they do not take and
@@ -1625,7 +1630,8 @@ Ada's does, R-282, and never backtracks.
   types stands in its place. So a use whose operands wait is decided in one place.
 - What a choice costs: each candidate reads each argument's types once, so a use costs the candidates times the types
   its arguments may have, and an open call costs that once for each type it is asked for. All lists are on loan from the
-  worker's pools, R-378, so a use calls the allocator only where a body holds more at once than any before it.
+  worker's pools, R-378, which a process fills for one kind of item when a program first needs it, so a use calls the
+  allocator only where a body holds more at once than any before it.
 - A node's fit is tried in tiers, each only when the one before left no candidate: exactly, an argument read through one
   pointer and a receiver passed by its address included, R-283, R-185; an operator's operands joined; the conversions.
   Each node that nothing fits is an error of its own, in evaluation order, and a use over an operand already in error
