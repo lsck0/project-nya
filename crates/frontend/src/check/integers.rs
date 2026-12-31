@@ -717,6 +717,8 @@ impl<'checker> BodyChecker<'checker> {
             self.form_operand(inner)
         } else if kind == NodeKind::Index && !has_declared_type {
             self.index_waiting(inner)
+        } else if kind == NodeKind::Member && !has_declared_type && self.member_index(inner).is_some() {
+            self.member_waiting(inner)
         } else {
             return Operand::Checked(self.expression_check(node, expected));
         };

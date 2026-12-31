@@ -72,3 +72,45 @@ const main := fn() { if COMPILED == 29 and right_count() == 29 { io.println("rig
 fn r061_open_branches_and_parts_evaluate_once_and_in_order_at_compile_time_and_at_run_time() {
     errors_run_prints("open_values", OPEN_VALUES, "right\n");
 }
+
+const OPERATORS: &str = r#"scope main;
+
+const io := scope "std/io";
+
+const Meters := distinct u32;
+const Feet := distinct f32;
+const Count := distinct f64;
+const Kind := enum { a; b; };
+const Other := enum { c; d; };
+const make := fn(value: Meters) -> Meters { return value; };
+const make := fn(value: Count) -> Count { return value; };
+const wide := fn(value: f32) -> f32x4 { return .{ value, value, value, value }; };
+const wide := fn(value: f64) -> f64x2 { return .{ value, value }; };
+const kind := fn(value: u8) -> Kind { return .b; };
+const kind := fn(value: u8) -> Other { return .c; };
+const fill := fn(values: Slice(*mut $T), value: T) { for slot in values { *slot = value; } };
+const set := fn(slot: *mut u32) { *slot = 9; };
+const (_ * _) := fn(count: s64, value: Meters) -> Meters { return value; };
+
+const right := fn() -> b8 {
+    let sum: Meters = make(1) + make(2) * 3;
+    let negative: Count = -make(4);
+    let lanes: f32x4 = wide(1) + wide(2) * 2;
+    let shifted: Meters = make(1) + 300;
+    let length: Feet = 3.0;
+    let mut values: u32[3] = .{ 1, 2, 3 };
+    fill(values[1..], 7);
+    set(values[..].start);
+    return u32.(sum) == 7 and f64.(negative) == -4.0 and lanes[3] == 5.0 and u32.(shifted) == 301
+        and f32.(length) * 0.5 == 1.5 and kind(1) == .b and .d != kind(1)
+        and values[0] == 9 and values[1] == 7 and values[2] == 7;
+};
+
+const COMPILED: b8 = right();
+const main := fn() { if COMPILED and right() { io.println("right"); } };
+"#;
+
+#[test]
+fn r282_operators_of_the_language_over_operands_that_wait_evaluate_as_over_typed_ones() {
+    errors_run_prints("waiting_operators", OPERATORS, "right\n");
+}

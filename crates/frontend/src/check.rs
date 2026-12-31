@@ -2167,8 +2167,8 @@ impl BodyChecker<'_> {
                 self.function_name_check(&functions, node, expected)
             }
             NodeKind::Member => {
-                let place = self.place_check(node, false);
-                self.place_value(place)
+                let member = self.member_waiting(node);
+                self.operand_place(member, expected)
             }
             NodeKind::Index => {
                 let indexed = self.index_waiting(node);

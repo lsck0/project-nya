@@ -11,8 +11,8 @@ use crate::refusals::nya_run;
 const HEADER: &str = "const R1 := struct {};\nconst R2 := struct {};\n\
     const is_1 := fn(r: R1) { };\nconst is_2 := fn(r: R2) { };\n";
 
-/// Each program under `# <name>: <outcome>`: `ok`, or the codes of its errors in the order they stand. A declaration
-/// starts at the margin.
+/// Each program under `# <name>: <outcome>`: `ok`, the codes of its errors in the order they stand, or `stop` where the
+/// checker ends at what a later phase builds. A declaration starts at the margin.
 const TABLE: &str = r#"
 # index_generic: ok
 const fill := fn(xs: Slice(*mut $T), v: T) { for x in xs { *x = v; } };
@@ -83,6 +83,35 @@ const main := fn() {
 };
 # index_holds_pointers: ok
 const main := fn() { let mut n: u32 = 1; let ps: (*mut u32)[1] = .{ &mut n }; let p: *mut u32 = ps[0]; *p = 2; };
+# view_beside_error: N0008
+const f := fn(p: String, v: Slice(*mut u8)) -> u32 { return 3; };
+const main := fn() { let path := missing(); let mut b: u8[4] = .{}; let x := f(path, b[..]); };
+# field_of_view: ok
+const f := fn(p: *mut u32) { };
+const g := fn(p: *mut u32) -> R1 { return .{}; };
+const g := fn(p: b8) -> R2 { return .{}; };
+const h := fn(p: *mut $T) -> T { return *p; };
+const o := fn(p: ?*mut u32) { };
+const main := fn() {
+    let mut a: u32[3] = .{};
+    f(a[..].start);
+    f((a[1..]).start);
+    is_1(g(a[..].start));
+    let x: u32 = h(a[..].start);
+    o(a[..].start);
+    o(.some(a[..].start));
+    let p: *mut u32 = a[..].start;
+    let n: u64 = a[..].count;
+};
+# field_of_view_reads: N0009
+const f := fn(p: *mut u32) { };
+const main := fn() { let mut a: u32[3] = .{}; let q := a[..].start; f(q); };
+# field_of_let_view: N0034 N0034
+const f := fn(p: *mut u32) { };
+const main := fn() { let a: u32[3] = .{}; f(a[..].start); let p: *mut u32 = a[..].start; };
+# field_of_view_unknown: N0020
+const f := fn(p: *mut u32) { };
+const main := fn() { let mut a: u32[3] = .{}; f(a[..].begin); };
 # index_element_pointer_generic: ok
 const set := fn(p: *mut $T, v: T) { *p = v; };
 const main := fn() { let mut a: u32[3] = .{ 1, 2, 3 }; set(&mut a[0], 7); };
@@ -106,6 +135,15 @@ const main := fn() { let s := S.{ x = 1 }; let r := s.f(3); is_1(r); };
 const f := fn(a: b8) -> R1 { return .{}; };
 const f := fn(a: *$T) -> R2 { return .{}; };
 const main := fn() { let r := f(true); is_1(r); };
+# literal_fields_generic: stop
+const f := fn(v: $T) { };
+const main := fn() { let x: u32 = 1; f(.{ x, y = x }); };
+# literal_positional_generic: N0042
+const f := fn(v: $T) { };
+const main := fn() { let x: u32 = 1; f(.{ x + 1, x + 2 }); };
+# literal_list_count: stop
+const f := fn(v: u32[$count]) { };
+const main := fn() { f(.{ 1, 2 }); };
 # literal_no_fit_pattern: N0012
 const f := fn(a: String) { };
 const f := fn(a: Slice(*$T)) { };
@@ -437,6 +475,16 @@ const B := distinct u8;
 const make := fn(v: A) -> A { return v; };
 const make := fn(v: B) -> B { return v; };
 const main := fn() { let y: B = make(1) + 300; };
+# distinct_converted_beside_free: ok
+const Feet := distinct f32;
+const Price := distinct s64;
+const (_ * _) := fn(count: s64, price: Price) -> R1 { return .{}; };
+const main := fn() {
+    let length: Feet = 3.0;
+    let m: f32 = f32.(length) * 0.3048;
+    let price: Price = 3;
+    is_1(3 * price);
+};
 # distinct_chain: ok
 const A := distinct u32;
 const B := distinct u32;
@@ -661,6 +709,10 @@ const main := fn() { let w: u64 = 1; g((1, w)); };
 # logic_open: ok
 const g := fn(a: b8) { }; const g := fn(a: String) { };
 const main := fn() { g(true and false); let x := true or false; let y: b8 = x; };
+# logic_waiting_call: ok
+const t := fn(v: u32) -> b8 { return true; };
+const t := fn(v: u32) -> u64 { return 1; };
+const main := fn() { let b := true; let r := b and t(1); };
 # logic_none: N0009
 const f := fn(c: b8) { let x := c and .none; };
 const main := fn() { f(true); };
@@ -845,7 +897,8 @@ fn an_argument_is_judged_by_its_place_and_by_what_is_bound() {
 
 #[test]
 fn the_functions_chosen_and_the_errors_are_the_same_on_each_count_of_threads() {
-    let cases = cases();
+    // A program that stops at a later phase would end the check of all.
+    let cases: Vec<Case> = cases().into_iter().filter(|case| case.outcome != "stop").collect();
     let mut files: Vec<(String, String)> = Vec::new();
     let mut imports = String::new();
     for (index, case) in cases.iter().enumerate() {

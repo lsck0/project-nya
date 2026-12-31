@@ -186,6 +186,9 @@ Correct programs refused:
   function has an instance, R-210, `check/names.rs`.
 - [ ] `lib/engine/ui/desktop/data_table.nl` binds `$State` four times over its own `State`, an error by R-210 as soon as
   the check reaches it.
+- [ ] `lib/engine/skeleton/index.nl:110` gives `hash.of` a `.{ ... }` whose values have no names, which no `$T` takes,
+  R-102: the tuple `( ... )` is meant. The error N0042 there does not offer it. `lib/std/bits.nl:229` gives a `b1` where
+  `and` takes a `b8`.
 - [ ] An operator attached to a generic type, `V.(_ + _)` over `V($T)`, is refused at its declaration, A92,
   `check/signatures.rs:881`; the index operators take the right path (PROGRAMS-4).
 - [ ] `x & ~(1 << n)` waits for `~`, which `language/core` does not declare over the scalars (PROGRAMS-12).
@@ -231,8 +234,6 @@ Found by writing `tests/syntax/exposition.nl`, LANGUAGE-1, section 7:
 
 - [ ] A range `a .. b` or `a ..= b` in a file that imports `std`, `std/sql`, `std/iter`, `std/gpu` or `std/text` is
   refused with "not supported yet: P5" at `lib/std/index/index.nl:14:20`, and works without the import.
-- [ ] A free `(_ * _)` over `(s64, Price)` in scope makes `f32.(length) * 0.3048` fail with "expected `f32`, found
-  `Feet`"; bound to a `let` first it works.
 - [ ] The checker refuses the `\` that joins two lines of a string, R-106, as an unknown escape; overloads of `T.(_)`,
   `(_ in _)`, `+%` and prefix `~`; a scope's own precedence groups, R-269; and `@niche` as an unknown mark. Each is
   built or told as a form of its phase.
@@ -470,7 +471,7 @@ Kinds that are missing, by worth:
   BACKEND-1 was missed. 460 random programs and 4,994 checks of 128 bit operators found no difference of `debug` and
   `release` (BACKEND-6, BACKEND-7).
 - [ ] The 40 programs of `programs`, 2,012 lines from sorts to a brainfuck interpreter, 39 run and right, as goldens
-  once the two entries on `a[..]` and `T` have landed: they would have caught A18, A24 and A92 (PROGRAMS).
+  now that `a[..]` and a bound `T` are judged: they would have caught A18, A24 and A92 (PROGRAMS).
 - [ ] A metamorphic test: a program and the same one with each waiting call bound to a typed local first give one
   result. BODIES-1 and BODIES-2 fall out of it at once.
 - [ ] Three more rules of that kind over the examples and the passing golden cases: CRLF for LF, one module or split
@@ -1270,7 +1271,7 @@ Types, calls and generics:
   bits out reports P3.
 - `Result`, `!` and `?`, R-035, R-036, P5: `Result.(_!)` takes no `meta.caller()` and calls no `propagated`; `or` and
   `or_error`, R-034; an error union inferred as `Result(T, _)`, R-253; conversions through the parts of an array or
-  struct, R-279; a bare `.none` arm, R-120; a `main` that returns a `Result`; the stopping path out of line; an
+  struct, R-279; a `main` that returns a `Result`; the stopping path out of line; an
   `induced` without `requires`, R-237.
 - Unions, R-118: `Shape.circle(...)` through its type reports P3 in a body; `const DOT := Shape.point;` and
   `Option(u32).none` are errors of a valid program. `r118_union_values_are_variants_and_payload_variants_are_functions`.
@@ -1553,12 +1554,10 @@ refactor's wave 5 ends.
   no error at the import, where R-270 wants the error at the import; its gate test is open.
 - A member lookup in a template's quote, `$walked.walk()`, takes the attachments of the expansion site as R-271 says;
   an operator the quote writes is the free one of the template's own scope.
-- An untyped literal alone binds a generic parameter to its default at once, R-261: with `id := fn(a: $T) -> T`,
-  `id(5) + w` over a `u64` and `let y: u8 = id(id(5))` are errors, where R-282's hole takes the type of its place.
+- A generic call that only a literal binds takes its default as an operand, R-261: with `id := fn(a: $T) -> T`,
+  `id(5) + w` over a `u64` is an error, where R-282's hole would take the type of the operand beside it.
 - A generic candidate over several arguments that wait has a fit for each choice of their types, and past 1,024 it is
   reported as not supported yet, P2: R-282 wants work that grows with the candidates, never with their combinations.
-- The right operand of `and` and `or` is an arm of the template's `switch`, which wants no type where the whole
-  expression stands in none: `let r := b and t(1)` with a `t` to `b8` and one to `u64` is ambiguous, R-101, R-282.
 - `lib/std/http/auth/attestation.nl:110` divides an `s64` by an `s64`, which R-116 refuses;
   `accounts/internal/moment.nl` has the right form. The file stands in the list of files of `std/` that do not check
   yet, as `moment.nl` and `crypto/totp.nl` do, whose `Ordered` the prelude lacks until `wip/std-prelude-2`.

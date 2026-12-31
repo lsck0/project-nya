@@ -201,6 +201,7 @@ pooled! {
     Option<Operand> => operands,
     OpenAnswer => open_answers,
     OpenPart => open_parts,
+    NodeIndex => members,
 }
 
 /// A vector on loan from its worker's pool, empty when taken and given back when dropped.
@@ -425,13 +426,15 @@ impl Deref for UseName {
 
 /// What a use writes, which decides how its arguments pass: a call `f(x)` of values, a method `x.f(y)` or an index
 /// `x[y]` whose first argument is the receiver, R-185, an operator `x + y` whose operands pass as receivers do, R-192,
-/// and join, R-031, and a shift `x << y` whose left operand keeps its type and never joins the count, R-116.
+/// and join, R-031, a shift `x << y` whose left operand keeps its type and never joins the count, R-116, and a field of
+/// a view that waits, `x[..].start`, R-278.
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(super) enum UseForm {
     Call,
     Method,
     Operator,
     Shift,
+    Member,
 }
 
 impl UseForm {
@@ -629,7 +632,8 @@ impl BodyChecker<'_> {
         }
         checked.fits = self.fits_wanted(&checked, &given, expected);
         // Only where nothing takes what can be read is the view that cannot be written tried, for its error.
-        if checked.fits.is_empty() && self.has_unwritable_view(&checked) {
+        let writes_unwritable = |fit: &Fit| matches!(fit.passing, Passing::Unwritable(_));
+        if checked.fits.iter().all(writes_unwritable) && self.has_unwritable_view(&checked) {
             given = self.arguments_typed(&checked, true);
             checked.fits = self.fits_find(&checked, &given, expected);
         }
@@ -1279,6 +1283,11 @@ impl BodyChecker<'_> {
 
     /// The operator that the language itself has over operands of the types that `function` takes.
     fn language_operator_build(&mut self, checked: &Use, function: &FitFunction, below: TreeBuilt<'_>) -> u32 {
+        if checked.form == UseForm::Member
+            && let [Argument::Use(waiting)] = checked.arguments[..]
+        {
+            return self.member_build(checked.site.named, below.row_of(waiting));
+        }
         let mut operands: Scratch<u32> = Scratch::new();
         for (position, &argument) in checked.arguments.iter().enumerate() {
             let node = checked.nodes[position];

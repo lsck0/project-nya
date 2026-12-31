@@ -1606,19 +1606,23 @@ Ada's does, R-282, and never backtracks.
   block, its row kept free, until all branches are read. One that holds a `.{ ... }` waits only where its block declares
   no name, since its own check would look them up when they are gone; elsewhere the literal needs its type written.
 - A candidate is judged in this order, R-084, and drops out at the first that fails: the count of its parameters; the
-  typed arguments, left to right, each binding the `$T` it meets first; what the place wants, for what the result
-  names; the open arguments, left to right, each a `$T` still free by its default; the postponed ones; that nothing is
-  left unbound, else it is a misfit as any other, never a stop; that each open argument takes its parameter's type; the
+  typed arguments, left to right, each binding the `$T` it meets first; what the place wants, for what the result names;
+  the open arguments, left to right, each a `$T` still free by its default; the postponed ones; that nothing is left
+  unbound, else it is a misfit as any other, never a stop; that each open argument takes its parameter's type; the
   clauses. A parameter that writes `$T` again binds by equality alone, so `fn(a: $T, b: $T)` never widens. One that
-  writes the bound `T` is judged as the type it is bound to, by the conversions of the second tier too, R-279.
+  writes the bound `T` is judged as the type it is bound to, by the conversions of the second tier too, R-279. Until P5
+  a `.{ ... }` that is to bind one itself, the anonymous struct of a `$T`, R-102, or the count of an `Array($T,
+  $count)`, R-051, ends the check as what is not supported yet.
 - An index over a range gives a reading and a writing view, and both stay as types of the argument where the receiver
   can be written. Pass two takes the writing one only where the place takes no other: "anything else reads". That is a
   default of the reading view, taken over the whole expression after the places have dropped what they do not take and
   before a literal takes its default. Where the receiver cannot be written the fit is the one that is unwritable, and
-  the error names the receiver, "`values` must be `let mut`".
+  the error names the receiver, "`values` must be `let mut`". A field of a view is of the view that its place takes,
+  `values[..].start` for a `*mut T` of the writing one, so it waits with the index as a use of its own.
 - An operator that no declaration writes is a candidate as one that a program declares: the operators that a distinct
-  type inherits, R-033, with that type in the place of its base, and the language's own over vectors and matrices,
-  R-045, each over the types its operands may have. So a use whose operands wait is decided in one place.
+  type inherits, R-033, with that type in the place of its base, the language's own over vectors and matrices, R-045,
+  and the comparisons of an enum, R-110, each over the types its operands may have. One that is declared for the same
+  types stands in its place. So a use whose operands wait is decided in one place.
 - What a choice costs: each candidate reads each argument's types once, so a use costs the candidates times the types
   its arguments may have, and an open call costs that once for each type it is asked for. All lists are on loan from the
   worker's pools, R-378, so a use calls the allocator only where a body holds more at once than any before it.

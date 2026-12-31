@@ -794,6 +794,9 @@ impl BodyChecker<'_> {
             waiting.candidates = candidates;
             waiting.nodes.extend(arguments.iter().copied().map(FoldRef::syntax));
             waiting.arguments = checked;
+            if self.is_argument_in_error(&waiting) {
+                return Operand::Checked(self.error_expression());
+            }
             return self.use_check(waiting, expected);
         }
         let values = checked.iter().filter_map(|argument| match *argument {

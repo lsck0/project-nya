@@ -625,10 +625,28 @@ impl BodyChecker<'_> {
         // One that the result does not name is told by no place, so it is the one that the error names.
         let mut unbound = (0..bound.len()).filter(|&index| bound[index].is_none());
         if let Some(first) = unbound.next() {
+            if (0..checked.nodes.len()).any(|position| self.is_literal_binding(ask, position, &bound)) {
+                harness::not_supported("P5");
+            }
             let named = [first].into_iter().chain(unbound).find(|&index| !result_names(index));
             return Err(Misfit::Unbound(named.unwrap_or(first)));
         }
         Ok(Completed { arguments: bound.iter().copied().flatten().collect(), passing, is_open })
+    }
+
+    /// Whether the argument at `position` is a `.{ ... }` that binds a parameter still free: one that names its fields a
+    /// `$T`, whose anonymous struct it makes, R-102, and a list the count of an `Array($T, $count)`, R-051.
+    fn is_literal_binding(&self, ask: &FitAsk<'_>, position: usize, bound: &[Option<Type>]) -> bool {
+        let literal = self.node_named(ask.checked.nodes[position]).filter(|&node| self.takes_its_type(node));
+        let Some(literal) = literal.filter(|&node| self.view.kind(node) == NodeKind::Literal) else { return false };
+        let Some(function) = ask.signature().function() else { return false };
+        let pattern = function.parameters[position].substitute_bound(self.db, bound);
+        let items = self.literal_items(literal);
+        if self.list_storage(pattern).is_some() {
+            return pattern.is_generic(self.db) && items.iter().all(|item| item.name.is_none());
+        }
+        let is_free = (0..bound.len()).any(|index| pattern == Type::parameter(self.db, row_count(index)));
+        is_free && !items.is_empty() && items.iter().all(|item| self.item_key(item).is_some())
     }
 
     /// The type an argument binds where nothing else did: a literal its default, R-261, a shift's count the type of the
@@ -853,7 +871,7 @@ impl BodyChecker<'_> {
                 format!("no overload of this function takes ({})", shown.join(", ")),
                 "called here",
             ),
-            (UseForm::Method, shown) => (
+            (UseForm::Method | UseForm::Member, shown) => (
                 Code::ArgumentsInvalid,
                 format!("no overload for {} takes {}", shown[0], shown[1..].join(", ")),
                 "called here",

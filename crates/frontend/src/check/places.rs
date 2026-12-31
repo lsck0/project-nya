@@ -8,7 +8,7 @@ use super::integers::Operand;
 use super::names::{Found, type_constant_seen};
 use super::operator_uses::OperatorWritten;
 use super::operators::operators_find;
-use super::uses::CallSite;
+use super::uses::{Argument, CallSite, Fit, FitFunction, Scratch, Use, UseForm, row_count};
 use super::{Block, BodyChecker, Expression, FieldSignature, Place, SITE_NONE, Statement, Type, scope_path};
 use crate::database::{self as queries, name_text};
 use crate::diagnostic::{Applicability, Code, Diagnostic, Span};
@@ -57,11 +57,12 @@ impl BodyChecker<'_> {
         self.place_of(checked)
     }
 
-    /// The value a place holds.
+    /// The value a place holds: a value itself, unless the place reads it as another type, as `same_bytes_push` does.
     pub(super) fn place_value(&mut self, place: u32) -> u32 {
+        let written = self.body.place_types[place as usize];
         match self.body.places[place as usize] {
-            Place::Value(value) => value,
-            _ => self.push_at(Expression::Read(place), self.body.place_types[place as usize], self.place_site(place)),
+            Place::Value(value) if self.type_of(value) == written => value,
+            _ => self.push_at(Expression::Read(place), written, self.place_site(place)),
         }
     }
 
@@ -109,7 +110,7 @@ impl BodyChecker<'_> {
     /// `object.name`: a declaration of a scope or a type, a field, or a type's parameter read as one, R-277.
     fn member_place(&mut self, node: NodeIndex, writing: bool) -> u32 {
         let Some(object) = self.view.slot(node, 0) else { return self.error_place() };
-        let (name, span) = self.member_name(node);
+        let (name, _) = self.member_name(node);
         // `T.zero`, a constant of the type a parameter stands for in this instance.
         let argument = self.type_argument_find(object);
         let of_argument = argument.map(|argument| type_constant_seen(self.db, self.scope.file, argument, name));
@@ -133,6 +134,12 @@ impl BodyChecker<'_> {
         }
         let start = self.expression_count();
         let object = self.place_check(object, writing);
+        self.member_reached(node, object, start)
+    }
+
+    /// The place of a member whose object is the place `object`, checked from the row `start` on.
+    fn member_reached(&mut self, node: NodeIndex, object: u32, start: u32) -> u32 {
+        let (name, span) = self.member_name(node);
         let written = self.body.place_types[object as usize];
         if written.is_never(self.db) {
             return object;
@@ -317,6 +324,93 @@ impl BodyChecker<'_> {
     /// Whether an index that waits gives values, not pointers to the places that it names.
     fn gives_values(&self, waiting: u32) -> bool {
         self.uses[waiting as usize].fits.iter().all(|fit| !fit.function.result().is_pointer(self.db))
+    }
+
+    /// A member as a value: a field of a view that its place chooses waits as the view does, R-278, and any other is what
+    /// stands at its place.
+    pub(super) fn member_waiting(&mut self, node: NodeIndex) -> Operand {
+        let Some(index) = self.member_index(node) else {
+            let place = self.place_check(node, false);
+            return Operand::Checked(self.place_value(place));
+        };
+        let start = self.expression_count();
+        let indexed = self.index_operand(index, false);
+        let members = self.members_below(node);
+        if let Indexed::Waiting(waiting) = indexed
+            && self.gives_values(waiting)
+            && let Some(fits) = self.member_fits(waiting, &members)
+        {
+            let (_, span) = self.member_name(node);
+            let mut member = Use::new(UseForm::Member, CallSite { named: node, span, trap: span.start });
+            member.nodes.push(FoldRef::syntax(index));
+            member.arguments.push(Argument::Use(waiting));
+            member.fits = fits;
+            member.node = Some(node);
+            self.uses.push(member);
+            return Operand::Use(row_count(self.uses.len()) - 1);
+        }
+        let mut place = self.indexed_place(indexed);
+        for &member in &members {
+            place = self.member_reached(member, place, start);
+        }
+        Operand::Checked(self.place_value(place))
+    }
+
+    /// The index whose value a member, or a member of a member, is of.
+    pub(super) fn member_index(&self, member: NodeIndex) -> Option<NodeIndex> {
+        let mut node = member;
+        while self.view.kind(node) == NodeKind::Member {
+            node = self.node_named(self.view.slot(node, 0)?.into())?;
+        }
+        (self.view.kind(node) == NodeKind::Index).then_some(node)
+    }
+
+    /// The members that `member` is written as, the one beside the index first.
+    fn members_below(&self, member: NodeIndex) -> Scratch<NodeIndex> {
+        let mut members: Scratch<NodeIndex> = Scratch::new();
+        let mut node = Some(member);
+        while let Some(member) = node.filter(|&node| self.view.kind(node) == NodeKind::Member) {
+            members.push(member);
+            node = self.view.slot(member, 0).and_then(|object| self.node_named(object.into()));
+        }
+        members.reverse();
+        members
+    }
+
+    /// What `members` name in each view that an index may give; `None` where they name no field or the same in all of
+    /// them, so that the place says nothing of the view.
+    fn member_fits(&self, waiting: u32, members: &[NodeIndex]) -> Option<Scratch<Fit>> {
+        let mut fits: Scratch<Fit> = Scratch::new();
+        for view in self.uses[waiting as usize].fits.iter() {
+            let mut result = view.function.result();
+            for &member in members {
+                result = self.field_type(member, result)?;
+            }
+            let function = FitFunction::Prefix { operand: [view.function.result()], result };
+            let passing = view.passing;
+            fits.push(Fit { candidate: None, arguments: Vec::new(), function, passing, is_open: false });
+        }
+        let first = fits.first()?.function.result();
+        fits.iter().any(|fit| fit.function.result() != first).then_some(fits)
+    }
+
+    /// The type of the field that a member names of a value of the type `object`, or of what it points to.
+    fn field_type(&self, member: NodeIndex, object: Type) -> Option<Type> {
+        let object = self.pointee_or_self(object);
+        let Members::Fields(fields) = members_of(self.db, object) else { return None };
+        let (name, _) = self.member_name(member);
+        let field = fields.iter().find(|field| name_text(self.db, field.name) == name)?;
+        (!self.is_layout_hidden(object)).then_some(field.field_type)
+    }
+
+    /// The value of a member of an index, `view` the value that was chosen for the index.
+    pub(super) fn member_build(&mut self, member: NodeIndex, view: u32) -> u32 {
+        let start = self.expression_count();
+        let mut place = self.place_of(view);
+        for &member in &self.members_below(member) {
+            place = self.member_reached(member, place, start);
+        }
+        self.place_value(place)
     }
 
     /// The indexed object and the index.
