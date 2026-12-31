@@ -152,27 +152,16 @@ const FLOAT_HEXADECIMAL_LONG := 0x1.FFFFFEp127;
 const FLOAT_NEGATIVE := -0.5;
 
 // Character literals, every escape: R-100, R-106.
-// not checked yet: P3
 const CHARACTER_PLAIN := 'a';
-// not checked yet: P3
 const CHARACTER_SCALAR_SHORT := '\u{20AC}';
-// not checked yet: P3
 const CHARACTER_NEWLINE := '\n';
-// not checked yet: P3
 const CHARACTER_TAB := '\t';
-// not checked yet: P3
 const CHARACTER_ZERO := '\0';
-// not checked yet: P3
 const CHARACTER_BACKSLASH := '\\';
-// not checked yet: P3
 const CHARACTER_QUOTE := '\'';
-// not checked yet: P3
 const CHARACTER_DOUBLE_QUOTE := '\"';
-// not checked yet: P3
 const CHARACTER_BYTE := '\x7F';
-// not checked yet: P3
 const CHARACTER_SCALAR := '\u{1F600}';
-// not checked yet: P3
 const CHARACTER_AS_BYTE: u8 = 'a';
 
 // Boolean literals: R-030.
@@ -185,7 +174,6 @@ const STRING_PLAIN := "plain";
 const STRING_ESCAPES := "newline \n tab \t zero \0 backslash \\ quote \" single \' scalar \u{1F600}";
 const STRING_LINES := "first line
 second line";
-// not checked yet: P3
 const STRING_JOINED := "one line, \
     written on two";
 const STRING_TO_C: *u8 = "a pointer to bytes a zero ends";
@@ -299,7 +287,6 @@ const vector_literals := fn() {
 };
 
 // Tuple literals and their fields: R-213, R-262.
-// not checked yet: P6, P3 first
 const tuple_literals := fn() -> (u32, b8) {
     let pair := (u32.(1), true);
     let nested := (pair, 'a');
@@ -1634,7 +1621,7 @@ const pattern_integers := fn(value: s32) -> String {
     };
 };
 
-// not checked yet: P3
+// not checked yet: P6
 const pattern_characters := fn(value: char) -> String {
     return switch value {
         case 'a': "plain";
@@ -1643,7 +1630,6 @@ const pattern_characters := fn(value: char) -> String {
     };
 };
 
-// not checked yet: P3
 const pattern_strings := fn(value: String) -> String {
     return switch value {
         case "one": "first";
@@ -1652,7 +1638,7 @@ const pattern_strings := fn(value: String) -> String {
 };
 
 // Constants and ranges, each with an end left out or in: R-212, R-278.
-// not checked yet: P3
+// not checked yet: P6
 const pattern_ranges := fn(value: u32, character: char) -> String {
     let letter := switch character {
         case 'a' ..= 'z': "small";
@@ -2032,7 +2018,6 @@ const MarkedSynchronizes := struct {
 const MarkedLinkSized := struct {
     count: u32 = 0;
 };
-// not checked yet: P3
 @niche(0)
 const MarkedNiche := distinct u32;
 // not checked yet: P6

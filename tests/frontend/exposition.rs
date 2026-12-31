@@ -284,6 +284,9 @@ fn mark_compare(file: &Exposition, declared: &Declared, told: &Told) -> Result<(
     Err(format!("its mark says {}, and the checker names {named}: {}", declared.phase_named, told.text.trim()))
 }
 
+/// The start of a declaration of the file that waits for P3.
+const HALVES: &str = "const vector_literals := fn() {";
+
 /// A mark that is wrong is seen: one above a declaration that checks, and one that names another phase than the checker.
 #[test]
 fn r004_a_wrong_mark_of_the_exposition_is_refused() {
@@ -303,10 +306,10 @@ fn r004_a_wrong_mark_of_the_exposition_is_refused() {
     assert_eq!(checks, "it checks, though its mark says not before P5");
     let expected = "its mark says P5, and the checker names P3";
     for standing in ["P5", "P6, P5 first"] {
-        let other = compared("const CHARACTER_PLAIN := 'a';", standing).expect_err("a character is P3's");
+        let other = compared(HALVES, standing).expect_err("an `f16` is P3's");
         assert!(other.starts_with(expected), "{other}");
     }
-    assert_eq!(compared("const CHARACTER_PLAIN := 'a';", "P6, P3 first"), Ok(()));
+    assert_eq!(compared(HALVES, "P6, P3 first"), Ok(()));
 }
 
 #[test]
