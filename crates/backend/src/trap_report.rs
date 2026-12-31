@@ -319,7 +319,9 @@ impl<'part> Traps<'part> {
     }
 
     /// Traps for `kind` at `place` when `is_failed`, an `i1`, is true, or always without one, which ends the block
-    /// being written; code after a conditional trap runs when it is false.
+    /// being written; code after a conditional trap runs when it is false, and stands right behind the branch, so that
+    /// a check that passes falls through. A condition that is the constant false, as of a constant divisor, writes
+    /// nothing.
     pub fn trap_write(
         &mut self,
         writer: &mut ModuleWriter<'_>,
@@ -327,10 +329,15 @@ impl<'part> Traps<'part> {
         kind: TrapKind,
         place: &TrapPlace<'_>,
     ) -> Result<(), NativeError> {
+        if let Some(is_failed) = is_failed
+            && writer.integer_constant_bits(is_failed)? == Some(0)
+        {
+            return Ok(());
+        }
         let trap = writer.block_create()?;
         let proceed = match is_failed {
             Some(is_failed) => {
-                let proceed = writer.block_create()?;
+                let proceed = writer.block_create_next()?;
                 writer.branch(is_failed, trap, proceed)?;
                 Some(proceed)
             }

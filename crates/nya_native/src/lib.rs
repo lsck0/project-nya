@@ -1594,6 +1594,13 @@ mod llvm {
             Ok(BlockId(entry_push(&mut self.blocks, block)))
         }
 
+        /// A new block right behind the one being written, which control falls into.
+        pub fn block_create_next(&mut self) -> Result<BlockId, NativeError> {
+            let written = self.builder.get_insert_block().ok_or_else(|| NativeError::new("no block was begun"))?;
+            let block = self.context.insert_basic_block_after(written, "block\0");
+            Ok(BlockId(entry_push(&mut self.blocks, block)))
+        }
+
         /// The address of a block of the body being written, for data of the module to name. LLVM inlines no function a
         /// block of which has its address taken, whether anything names it or not.
         pub fn block_address(&mut self, block: BlockId) -> Result<BlockAddressId, NativeError> {
@@ -1665,6 +1672,12 @@ mod llvm {
         /// An integer constant of `bits`, from the low bits of `value`.
         pub fn integer_constant(&mut self, bits: u32, value: u128) -> Result<ValueId, NativeError> {
             self.lanes_constant(ValueType::Integer(bits), &[value])
+        }
+
+        /// The bits of a constant scalar integer of up to 64 bits, `None` for any other value.
+        pub fn integer_constant_bits(&self, value: ValueId) -> Result<Option<u64>, NativeError> {
+            let BasicValueEnum::IntValue(integer) = self.value(value)? else { return Ok(None) };
+            Ok(integer.get_zero_extended_constant())
         }
 
         /// A constant scalar or vector from the bits of each lane, low bits first, a scalar's as its one lane.

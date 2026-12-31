@@ -11993,3 +11993,9 @@ Requirement ids point to where the rule lives now.
   P3 first` says that the checker stops at a form of P3 in a declaration that waits for P6. `.nc` and `.ns` files are
   read as nya source until P8 reads them, and the test fails once a command does. Rejected: the whole file with one mark
   taken away, where the first form of a later phase hides all others.
+- 2026-12-31, how a branch and a check are written for `-O0`, decided by the agent, under R-294 and the ceiling of a
+  `debug` program in R-014. FastISel took the byte of each `b1` through a register, a compare with zero and a jump over
+  a jump, and wrote the overflow check of a division by 10. A compare is now written again beside the branch or the
+  check that reads it, the code after a check follows it, and a check that a constant cannot fail is left out. Every
+  check that can fail stands, with its kind and its line. Rejected: a compare moved to its branch, since a value that
+  something else reads would need its byte all the same, and FastISel drops the one that nothing reads.

@@ -1876,7 +1876,11 @@ each program's C twin a second time with both flags and reports the ratio of the
 
 A `b1` value is an `i8` holding 0 or 1, and an `i1` lives only between a compare or an overflow flag and its branch or
 its byte, combined with others on the way by `and`, `or`, `xor` and `select` where a conversion or a range has two ends;
-a `b1` read from memory keeps its low bit. A nya prototype takes and returns an 8- or 16-bit class as `i32`, widened by
+a `b1` read from memory keeps its low bit. A branch or a check that reads a compare of its own block is written the
+compare once more, a check of integers its opposite, since FastISel makes one compare and one jump of the pair and drops
+the byte nothing else reads; a check of floats reads the byte, whose opposite is true for a NaN. The code after a check
+stands right behind it, so a check that passes jumps nowhere, and a check that a constant divisor or count cannot fail
+is not written. A nya prototype takes and returns an 8- or 16-bit class as `i32`, widened by
 its sign at the call or the return and truncated on the other side, since FastISel lowers no narrower parameter on
 `x86_64` and no narrower result on `aarch64`. On `aarch64`, whose FastISel takes the overflow intrinsics and divisions
 at `i32` and `i64` alone, and on `wasm64`, narrow checked arithmetic and division run at `i32`, a result that truncation

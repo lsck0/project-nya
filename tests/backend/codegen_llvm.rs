@@ -1007,6 +1007,113 @@ fn a_module_knows_of_the_trap_of_its_one_conversion() {
     assert!(trapping > 100 && silent > 100, "{trapping} conversions trap and {silent} do not");
 }
 
+/// The LLVM IR of a module whose one function takes two values of `class` and writes `body`.
+fn row_text<Body>(class: Class, body: Body) -> String
+where
+    Body: FnOnce(&mut FunctionBuilder) -> Value,
+{
+    let mut rows = RowsModule { symbols: Symbols::default(), functions: Vec::new() };
+    let class_type = Type::class(class);
+    rows.function("row", &[class_type, class_type], class_type, |builder, _| body(builder));
+    let object =
+        generate_one(Module { name: "one".to_owned(), symbols: rows.symbols, functions: rows.functions, entry: None });
+    object.unwrap_or_else(|error| panic!("the row generates: {error}")).text.expect("text was asked")
+}
+
+/// How many traps a function of the row's module writes, the report's own apart.
+fn traps_count(text: &str) -> usize {
+    let start = text.find("@rows.row(").or_else(|| text.find("@\"rows.row\"(")).expect("the row is defined");
+    let function = text[start..].split("\n}").next().unwrap_or_default();
+    function.matches("call void @llvm.trap()").count()
+}
+
+/// A division or a shift by a constant writes the checks that the constant can fail and no other, R-294: the test of a
+/// constant would be four instructions of each one at `-O0`.
+#[test]
+fn a_constant_divisor_or_count_is_checked_only_for_what_it_can_fail() {
+    let divisions = [
+        (Class::U32, 10, 0, "no zero"),
+        (Class::S32, 10, 0, "neither zero nor minus one"),
+        (Class::S32, u128::MAX, 1, "minus one overflows"),
+        (Class::S64, u128::MAX, 1, "minus one overflows"),
+        (Class::S8, u128::MAX, 1, "minus one overflows"),
+        (Class::U8, u128::MAX, 0, "255 is no minus one"),
+        (Class::U32, 0, 1, "zero traps"),
+        (Class::S32, 0, 1, "zero traps"),
+    ];
+    for opcode in [Opcode::Divide, Opcode::Remainder] {
+        for (class, divisor, traps, reason) in divisions {
+            let text = row_text(class, |builder| {
+                let divisor = builder.integer(class, divisor);
+                builder.binary(opcode, Type::class(class), builder.parameter(0), divisor)
+            });
+            assert_eq!(traps_count(&text), traps, "{} {} by {divisor}: {reason}\n{text}", opcode.name(), class.name());
+        }
+        let text = row_text(Class::S32, |builder| {
+            builder.binary(opcode, Type::class(Class::S32), builder.parameter(0), builder.parameter(1))
+        });
+        assert_eq!(traps_count(&text), 2, "a divisor that is read is checked for both\n{text}");
+    }
+    for (count, traps) in [(3, 0), (31, 0), (32, 1)] {
+        let text = row_text(Class::U32, |builder| {
+            let count = builder.integer(Class::U8, count);
+            builder.binary(Opcode::ShiftLeft, Type::class(Class::U32), builder.parameter(0), count)
+        });
+        assert_eq!(traps_count(&text), traps, "a shift by {count}\n{text}");
+    }
+}
+
+/// A branch jumps on the compare it reads, and a check on its opposite with the code after it right behind, so that
+/// FastISel writes one compare and one jump for each, R-294. A check of floats reads the byte, whose opposite holds for
+/// a NaN too.
+#[test]
+fn a_branch_and_a_check_jump_on_the_compare_they_read() {
+    let compares = [
+        (Opcode::Equal, ["eq", "eq"], ["ne", "ne"]),
+        (Opcode::NotEqual, ["ne", "ne"], ["eq", "eq"]),
+        (Opcode::CompareLess, ["ult", "slt"], ["uge", "sge"]),
+        (Opcode::CompareLessEqual, ["ule", "sle"], ["ugt", "sgt"]),
+        (Opcode::CompareGreater, ["ugt", "sgt"], ["ule", "sle"]),
+        (Opcode::CompareGreaterEqual, ["uge", "sge"], ["ult", "slt"]),
+    ];
+    let compare_before_branch = |text: &str| {
+        let lines: Vec<&str> = text.lines().collect();
+        let branch = lines.iter().position(|line| line.contains("br i1 ")).expect("the row branches");
+        (lines[branch - 1].to_owned(), lines[branch].to_owned(), lines[branch + 2].to_owned())
+    };
+    for (opcode, held, failed) in compares {
+        for (index, class) in [Class::U64, Class::S16].into_iter().enumerate() {
+            let class_type = Type::class(class);
+            let text = row_text(class, |builder| {
+                let holds = builder.compare(opcode, builder.parameter(0), builder.parameter(1));
+                let done = builder.label();
+                builder.branch(holds, (done.block(), &[builder.parameter(0)]), (done.block(), &[builder.parameter(1)]));
+                builder.label_begin(done, &[class_type]);
+                builder.argument(0)
+            });
+            let (compare, ..) = compare_before_branch(&text);
+            assert!(compare.contains(&format!("icmp {} i{}", held[index], class.bits())), "{compare}\n{text}");
+
+            let text = row_text(class, |builder| {
+                let holds = builder.compare(opcode, builder.parameter(0), builder.parameter(1));
+                builder.check(holds, TrapKind::Bounds, None);
+                builder.parameter(0)
+            });
+            let (compare, branch, after) = compare_before_branch(&text);
+            assert!(compare.contains(&format!("icmp {} i{}", failed[index], class.bits())), "{compare}\n{text}");
+            let (_, proceed) = branch.rsplit_once("label %").expect("the branch names two blocks");
+            assert!(after.starts_with(&format!("{proceed}:")), "the code after a check stands behind it\n{text}");
+        }
+    }
+    let text = row_text(Class::F32, |builder| {
+        let holds = builder.compare(Opcode::CompareLess, builder.parameter(0), builder.parameter(1));
+        builder.check(holds, TrapKind::Bounds, None);
+        builder.parameter(0)
+    });
+    let (compare, ..) = compare_before_branch(&text);
+    assert!(compare.contains("icmp eq i8"), "a NaN fails the check\n{text}");
+}
+
 /// What of one LLVM instruction FastISel does not select on every target: a 128-bit intrinsic, an `f16`, an atomic, the
 /// value of the loop LLVM may write for one, `%newloaded`, among them, a fused multiply-add and a call that replaces
 /// its frame. `is_unselected` adds the vectors, the conversions, `wasm64`'s `f64` compare and, off `x86_64`, the

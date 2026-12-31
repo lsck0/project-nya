@@ -1298,14 +1298,12 @@ impl<'part, 'writer, 'context> PartWriter<'part, 'writer, 'context> {
             Opcode::BitOr => self.integer_binary_write(function, instruction, IntegerOperation::Or).map(Some),
             Opcode::BitXor => self.integer_binary_write(function, instruction, IntegerOperation::Xor).map(Some),
             Opcode::BitNot => self.bit_not_write(function, instruction).map(Some),
-            Opcode::Equal => self.compare_write(function, instruction, Comparison::Equal).map(Some),
-            Opcode::NotEqual => self.compare_write(function, instruction, Comparison::NotEqual).map(Some),
-            Opcode::CompareLess => self.compare_write(function, instruction, Comparison::Less).map(Some),
-            Opcode::CompareLessEqual => self.compare_write(function, instruction, Comparison::LessOrEqual).map(Some),
-            Opcode::CompareGreater => self.compare_write(function, instruction, Comparison::Greater).map(Some),
-            Opcode::CompareGreaterEqual => {
-                self.compare_write(function, instruction, Comparison::GreaterOrEqual).map(Some)
-            }
+            Opcode::Equal
+            | Opcode::NotEqual
+            | Opcode::CompareLess
+            | Opcode::CompareLessEqual
+            | Opcode::CompareGreater
+            | Opcode::CompareGreaterEqual => self.compare_write(function, instruction).map(Some),
             Opcode::ReduceAnd => self.reduce_and_write(function, instruction).map(Some),
             Opcode::ReduceOr => self.reduce_or_write(function, instruction).map(Some),
             Opcode::FloatAdd => self.float_binary_write(function, instruction, FloatOperation::Add).map(Some),
@@ -1338,10 +1336,10 @@ impl<'part, 'writer, 'context> PartWriter<'part, 'writer, 'context> {
             Opcode::TailCall => self.tail_call_write(function, index, instruction).map(no_value),
             Opcode::Yield => self.yield_write(function, instruction).map(no_value),
             Opcode::Asm => instruction.opcode.not_supported(),
-            Opcode::Check => self.check_write(function, instruction, trap_place).map(no_value),
+            Opcode::Check => self.check_write(function, index, trap_place).map(no_value),
             Opcode::Trap => self.trap_row_write(function, instruction, trap_place).map(no_value),
             Opcode::Jump => self.jump_write(function, instruction).map(no_value),
-            Opcode::Branch => self.branch_write(function, instruction).map(no_value),
+            Opcode::Branch => self.branch_write(function, index).map(no_value),
             Opcode::Switch => self.switch_write(function, instruction).map(no_value),
             Opcode::Return => self.return_write(function, instruction).map(no_value),
         }
@@ -1676,7 +1674,7 @@ impl<'part, 'writer, 'context> PartWriter<'part, 'writer, 'context> {
         self.division_write(instruction.opcode, divided_type, dividend, divisor)
     }
 
-    /// The lanes a division has no value for.
+    /// The lanes a division has no value for. A constant divisor other than minus one overflows for no dividend.
     fn division_faults(
         &mut self,
         divided_type: Type,
@@ -1688,7 +1686,9 @@ impl<'part, 'writer, 'context> PartWriter<'part, 'writer, 'context> {
         let writer = &mut *self.writer;
         let zero = writer.splat_constant(lanes_type, 0)?;
         let by_zero = writer.compare(Predicate::Equal, divisor, zero)?;
-        if !lane.is_signed() {
+        let divisor_constant = writer.integer_constant_bits(divisor)?;
+        let is_minus_one_excluded = divisor_constant.is_some_and(|bits| bits != u64::MAX >> (64 - lane.bits()));
+        if !lane.is_signed() || is_minus_one_excluded {
             return Ok(DivisionFaults { by_zero, overflows: None });
         }
         // The minimum by minus one: both differences are zero, so one compare asks for both.
@@ -1789,19 +1789,55 @@ impl<'part, 'writer, 'context> PartWriter<'part, 'writer, 'context> {
         &mut self,
         function: &LlvmFunction<'part>,
         instruction: &Instruction,
-        comparison: Comparison,
     ) -> Result<ValueId, NativeError> {
+        let comparison = Comparison::from_opcode(instruction.opcode).ok_or_else(|| invalid("a compare of no order"))?;
         let left = function.operand(instruction.operands[0])?;
         let right = function.value(instruction.operands[1])?;
-        let lane = left.value_type.lane();
-        let bit = if lane.is_some_and(Class::is_float) {
-            self.writer.float_compare(float_compare(comparison), left.value, right)?
-        } else {
-            // A `ptr` compares as its address, unsigned.
-            let is_signed = lane.is_some_and(Class::is_signed);
-            self.writer.compare(predicate(comparison, is_signed), left.value, right)?
-        };
+        let bit = self.comparison_write(comparison, left, right)?;
         self.i1_to_b1(bit, instruction.type_word)
+    }
+
+    /// The `i1` of a comparison, one per lane.
+    fn comparison_write(
+        &mut self,
+        comparison: Comparison,
+        left: Operand,
+        right: ValueId,
+    ) -> Result<ValueId, NativeError> {
+        let lane = left.value_type.lane();
+        if lane.is_some_and(Class::is_float) {
+            return self.writer.float_compare(float_compare(comparison), left.value, right);
+        }
+        // A `ptr` compares as its address, unsigned.
+        let is_signed = lane.is_some_and(Class::is_signed);
+        self.writer.compare(predicate(comparison, is_signed), left.value, right)
+    }
+
+    /// The `i1` that says whether the scalar `b1` that the branch or check at `index` reads is `wanted`.
+    ///
+    /// FastISel makes one compare and jump of a branch and the compare right before it, and drops a compare whose byte
+    /// nothing reads. So a compare of the same block is written once more for the branch, which reads the byte of any
+    /// other condition, and of floats that are not to compare: the negation of an ordered compare is an unordered one.
+    fn condition_write(
+        &mut self,
+        function: &LlvmFunction<'part>,
+        index: u32,
+        wanted: bool,
+    ) -> Result<ValueId, NativeError> {
+        let condition = function.instruction_at(index).operands[0];
+        if let Some((comparison, compare)) = function.compare_in_block(index, Value(condition)) {
+            let left = function.operand(compare.operands[0])?;
+            let right = function.value(compare.operands[1])?;
+            if wanted {
+                return self.comparison_write(comparison, left, right);
+            }
+            if !left.value_type.lane().is_some_and(Class::is_float) {
+                return self.comparison_write(comparison.negated(), left, right);
+            }
+        }
+        let zero = self.writer.integer_constant(value_bits(Class::B1), 0)?;
+        let is_wanted = if wanted { Predicate::NotEqual } else { Predicate::Equal };
+        self.writer.compare(is_wanted, function.value(condition)?, zero)
     }
 
     /// A `b1` of a compare's `i1`: a scalar one is its byte, R-294, and a vector of them stays one `i1` per lane.
@@ -2386,13 +2422,11 @@ impl<'part, 'writer, 'context> PartWriter<'part, 'writer, 'context> {
     fn check_write(
         &mut self,
         function: &LlvmFunction<'part>,
-        instruction: &Instruction,
+        index: u32,
         trap_place: &TrapPlace<'_>,
     ) -> Result<(), NativeError> {
-        let holds = function.value(instruction.operands[0])?;
-        let kind = function.trap_kind_required(instruction)?;
-        let zero = self.writer.integer_constant(value_bits(Class::B1), 0)?;
-        let failed = self.writer.compare(Predicate::Equal, holds, zero)?;
+        let kind = function.trap_kind_required(function.instruction_at(index))?;
+        let failed = self.condition_write(function, index, false)?;
         self.trap_write(Some(failed), kind, trap_place)
     }
 
@@ -2437,20 +2471,13 @@ impl<'part, 'writer, 'context> PartWriter<'part, 'writer, 'context> {
         Ok(())
     }
 
-    fn branch_write(&mut self, function: &LlvmFunction<'part>, instruction: &Instruction) -> Result<(), NativeError> {
-        let condition = function.value(instruction.operands[0])?;
-        let edges = function.edges_required(instruction)?;
+    fn branch_write(&mut self, function: &LlvmFunction<'part>, index: u32) -> Result<(), NativeError> {
+        let edges = function.edges_required(function.instruction_at(index))?;
         let blocks = self.edge_argument_blocks_create(function, &edges)?;
         let [then, otherwise] = blocks.as_slice() else { return Err(invalid("a branch without its two edges")) };
-        let holds = self.b1_to_i1(condition)?;
+        let holds = self.condition_write(function, index, true)?;
         self.writer.branch(holds, *then, *otherwise)?;
         self.edge_argument_blocks_write(function, &edges, &blocks)
-    }
-
-    /// The `i1` a branch reads, of a scalar `b1`, which is a byte.
-    fn b1_to_i1(&mut self, value: ValueId) -> Result<ValueId, NativeError> {
-        let zero = self.writer.integer_constant(value_bits(Class::B1), 0)?;
-        self.writer.compare(Predicate::NotEqual, value, zero)
     }
 
     fn switch_write(&mut self, function: &LlvmFunction<'part>, instruction: &Instruction) -> Result<(), NativeError> {
@@ -2664,6 +2691,18 @@ impl<'module> LlvmFunction<'module> {
         &self.source.instructions[index as usize]
     }
 
+    /// The compare that gives `condition`, where it stands before the instruction at `index` in the same block.
+    fn compare_in_block(&self, index: u32, condition: Value) -> Option<(Comparison, &'module Instruction)> {
+        let compare_index = condition.as_instruction().filter(|&compare_index| compare_index < index)?;
+        let blocks_begun = self.source.blocks.partition_point(|block| block.instructions_start <= index);
+        let block = &self.source.blocks[blocks_begun - 1];
+        if compare_index < block.instructions_start {
+            return None;
+        }
+        let compare = self.instruction_at(compare_index);
+        Some((Comparison::from_opcode(compare.opcode)?, compare))
+    }
+
     fn operand(&self, operand: u32) -> Result<Operand, NativeError> {
         let found = match Value(operand).as_argument() {
             Some(argument) => self.argument(argument),
@@ -2784,6 +2823,32 @@ enum Comparison {
     LessOrEqual,
     Greater,
     GreaterOrEqual,
+}
+
+impl Comparison {
+    fn from_opcode(opcode: Opcode) -> Option<Self> {
+        const COMPARISONS: [(Opcode, Comparison); 6] = [
+            (Opcode::Equal, Comparison::Equal),
+            (Opcode::NotEqual, Comparison::NotEqual),
+            (Opcode::CompareLess, Comparison::Less),
+            (Opcode::CompareLessEqual, Comparison::LessOrEqual),
+            (Opcode::CompareGreater, Comparison::Greater),
+            (Opcode::CompareGreaterEqual, Comparison::GreaterOrEqual),
+        ];
+        COMPARISONS.iter().find(|(compare, _)| *compare == opcode).map(|(_, comparison)| *comparison)
+    }
+
+    /// The one that holds where this one does not, of integers.
+    fn negated(self) -> Self {
+        match self {
+            Self::Equal => Self::NotEqual,
+            Self::NotEqual => Self::Equal,
+            Self::Less => Self::GreaterOrEqual,
+            Self::LessOrEqual => Self::Greater,
+            Self::Greater => Self::LessOrEqual,
+            Self::GreaterOrEqual => Self::Less,
+        }
+    }
 }
 
 struct IntegerOperands {
