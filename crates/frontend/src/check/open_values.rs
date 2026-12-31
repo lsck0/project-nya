@@ -436,7 +436,7 @@ impl BodyChecker<'_> {
     }
 
     /// Binds what a pattern names from the types that a value may have, where each that passes binds the same.
-    fn results_bind(&self, results: &[Type], pattern: Type, bound: &mut Vec<Option<Type>>) {
+    fn results_bind(&self, results: &[Type], pattern: Type, bound: &mut [Option<Type>]) {
         let mut found: Option<Scratch<Option<Type>>> = None;
         for &given in results {
             let mut tried: Scratch<Option<Type>> = bound.iter().copied().collect();

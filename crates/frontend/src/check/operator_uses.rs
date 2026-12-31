@@ -79,8 +79,23 @@ pub(super) struct OperatorWritten<'name> {
 
 impl BodyChecker<'_> {
     /// `left symbol right` over operands already reached, which waits where they leave several operators.
-    pub(super) fn binary_symbol_operand(&mut self, read: [OperandRead; 2], written: OperatorWritten<'_>) -> Operand {
+    pub(super) fn binary_symbol_operand(
+        &mut self,
+        mut read: [OperandRead; 2],
+        written: OperatorWritten<'_>,
+    ) -> Operand {
         let OperatorWritten { name: symbol, operator } = written;
+        // Branches with a call in them have a type of their own where they do not take the one beside them.
+        for position in 0..2 {
+            if let Operand::Group { node, group } = read[position].operand
+                && let Operand::Checked(beside) = read[1 - position].operand
+                && let part = OpenPart::group(node, group)
+                && self.holds_call(part)
+                && self.open_passes(part, self.pointee_or_self(self.type_of(beside)), false).is_none()
+            {
+                read[position].operand = Operand::Checked(self.open_value(part, None));
+            }
+        }
         let [left, right] = read.map(|read| read.operand);
         if let (Operand::Checked(left), Operand::Checked(right)) = (left, right)
             && [left, right].into_iter().all(|value| self.type_of(value).is_never(self.db))
@@ -277,30 +292,19 @@ impl BodyChecker<'_> {
 
     /// An operand with a type of its own, checked, or a use that waits; one that takes its type from the choice is left.
     pub(super) fn operand_reach(&mut self, operand: Operand) -> Operand {
-        match operand {
-            Operand::Node(node) if self.is_branching(node) => {
-                let part = OpenPart { node: node.into(), argument: self.argument_read(node.into()) };
-                // A pointer is read as an operand's own is, R-283.
-                if let Argument::Group(group) = part.argument
-                    && !self.open_default(part).is_some_and(|default| default.is_pointer(self.db))
-                {
-                    return Operand::Group { node: node.into(), group };
-                }
-                Operand::Checked(self.open_value(part, None))
-            }
-            Operand::Node(node) if !self.takes_its_type(node) => {
-                let operand = self.waiting_check(node, None);
-                self.operand_close(operand)
-            }
-            operand @ (Operand::Checked(_)
-            | Operand::Node(_)
-            | Operand::Literal(_)
-            | Operand::Negated { .. }
-            | Operand::Folded(_)
-            | Operand::Open(_)
-            | Operand::Group { .. }
-            | Operand::Use(_)) => self.operand_close(operand),
+        let Operand::Node(node) = operand else { return self.operand_close(operand) };
+        if !self.is_branching(node) {
+            let reached = if self.takes_its_type(node) { operand } else { self.waiting_check(node, None) };
+            return self.operand_close(reached);
         }
+        let part = OpenPart { node: node.into(), argument: self.argument_read(node.into()) };
+        // A pointer is read as an operand's own is, R-283.
+        if let Argument::Group(group) = part.argument
+            && !self.open_default(part).is_some_and(|default| default.is_pointer(self.db))
+        {
+            return Operand::Group { node: node.into(), group };
+        }
+        Operand::Checked(self.open_value(part, None))
     }
 
     /// Whether the operands' types leave the choice open to more than the operators of `std/core` over one scalar type.
