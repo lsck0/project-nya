@@ -40,7 +40,7 @@ use crate::change::{
 use crate::commands::command_usage;
 use crate::failed_tests::{FailedTest, failed_tests_read, output_keep, reason_lines};
 use crate::passes::{
-    GOLDEN_PASSING_PATH, OpenTest, golden_mark, golden_passes_read, open_tests_line, open_tests_write,
+    GOLDEN_PASSING_PATH, OpenTest, golden_mark, golden_passes_read, list_replace, open_tests_line, open_tests_write,
     requirements_mark,
 };
 use crate::queue::{POLL, Queue, Ticket};
@@ -350,8 +350,8 @@ fn checkout_root() -> Result<PathBuf, Failures> {
 
 // ----------------------------------------------------------------------------------------------------------------- run
 
-/// `passing` holds the listed tests that passed in one build at least, by id, and `golden_passing` the unlisted cases of
-/// the golden document that passed in every build that ran them. `clauses_skipped` and `scaling_said` hold
+/// `passing` holds the listed tests that passed in one build at least, by id, and `golden_passing` the cases of the
+/// golden document off its list that passed in every run of them, `None` before the first. `clauses_skipped` and `scaling_said` hold
 /// the `ci: skip <test> wall time` and `ci: scaling` lines printed, each once. `prints_open` is whether each open test has
 /// a line of its own beside the file that lists them.
 struct Ci {
@@ -368,6 +368,8 @@ struct Ci {
     failing: Vec<String>,
     passing: BTreeSet<String>,
     golden_passing: Option<BTreeSet<String>>,
+    /// How many processes ran every case of the golden document.
+    golden_runs: usize,
     open: Vec<OpenTest>,
     prints_open: bool,
     /// The slow tests that run beside the steps after they began, until `tests_beside_await`.
@@ -546,6 +548,7 @@ impl Ci {
             failing: Vec::new(),
             passing: BTreeSet::new(),
             golden_passing: None,
+            golden_runs: 0,
             open: Vec::new(),
             prints_open: true,
             beside: Vec::new(),
@@ -921,7 +924,11 @@ impl Ci {
             let listed: Vec<&GateTest> =
                 listed.iter().copied().filter(|test| test.function.target == target.name).collect();
             let alone = self.target_runs_alone(&target.name, plan);
+            let golden_runs = self.golden_runs;
             let verdicts = self.tests_judge(run.release, &target.name, &listed, alone, plan.current);
+            if target.name == GOLDEN_TARGET && self.golden_runs == golden_runs {
+                self.fail(run.step, GOLDEN_TARGET, "did not say that it ran every case, `ci: golden ran <n> cases`");
+            }
             for (test, verdict) in listed.iter().zip(verdicts) {
                 self.verdict_report(run.step, test, verdict, plan.current);
             }
@@ -970,9 +977,6 @@ impl Ci {
         let outcome = self.cargo_outcome(&unlisted_arguments(run));
         self.skipped_wall_time_print(&outcome.stdout);
         self.scaling_lines_print(&outcome.stdout);
-        if run.targets.iter().any(|target| target.name == GOLDEN_TARGET) {
-            self.golden_passes_keep(golden_passes_read(&outcome.stdout));
-        }
         let started = targets_started(&outcome.stdout);
         let failed = if outcome.succeeded() { Vec::new() } else { failed_tests_read(&outcome.stdout) };
         for test in &failed {
@@ -991,7 +995,9 @@ impl Ci {
         self.failures_add(failures);
     }
 
-    fn golden_passes_keep(&mut self, passes: BTreeSet<String>) {
+    fn golden_passes_keep(&mut self, stdout: &str) {
+        let Some(passes) = golden_passes_read(stdout) else { return };
+        self.golden_runs += 1;
         self.golden_passing = Some(match self.golden_passing.take() {
             None => passes,
             Some(before) => &before & &passes,
@@ -1112,6 +1118,7 @@ impl Ci {
         let ended = self.cargo_limited_command(limit, test, names).output();
         let outcome = Outcome::from_ended(Path::new("timeout"), ended);
         self.skipped_wall_time_print(&outcome.stdout);
+        self.golden_passes_keep(&outcome.stdout);
         outcome
     }
 
@@ -1390,8 +1397,7 @@ impl Ci {
             return Ok(());
         }
         let marked = requirements_mark(&self.file_read(REQUIREMENTS_PATH)?, &first_passes);
-        fs::write(self.root.join(REQUIREMENTS_PATH), marked)
-            .map_err(|error| Failures::one("passed", REQUIREMENTS_PATH, error))?;
+        list_replace(&self.root, REQUIREMENTS_PATH, &marked)?;
         for test in first_passes {
             self.print(&format!("ci: passed {test}, marked in {REQUIREMENTS_PATH}"));
         }
@@ -1404,8 +1410,7 @@ impl Ci {
             return Ok(());
         }
         let listed = golden_mark(&self.file_read(GOLDEN_PASSING_PATH)?, &passing);
-        fs::write(self.root.join(GOLDEN_PASSING_PATH), listed)
-            .map_err(|error| Failures::one("passed", GOLDEN_PASSING_PATH, error))?;
+        list_replace(&self.root, GOLDEN_PASSING_PATH, &listed)?;
         self.print(&format!("ci: passed {} golden cases more, listed in {GOLDEN_PASSING_PATH}", passing.len()));
         Ok(())
     }
@@ -2384,26 +2389,40 @@ mod tests {
         assert_eq!(judged(Mode::Fast, "P1a"), open);
     }
 
-    /// `full` runs the document on two builds: a case counts as passing where both say so.
+    /// `full` runs the document on two builds: a case counts as passing where both say so. A run that says of no case
+    /// that it ran is a failure in each build, though its test passes.
     #[test]
     fn golden_cases_that_pass_on_every_build_are_listed() {
-        let body = "case \"$*\" in\n*--release*) ;;\n*) echo 'ci: golden passes s02_debug' ;;\nesac\n\
-            echo 'ci: ran nya-tests golden-0'\necho 'ci: golden passes s03_both'\necho 'test result: ok. 1 passed'";
-        for (modes, listed) in
-            [(&[false][..], "s01_old\ns02_debug\ns03_both\n"), (&[false, true], "s01_old\ns03_both\n")]
-        {
-            let (_scratch, mut ci) = stand_in("ci-golden", Mode::Full, body, "");
-            write(&ci.root, GOLDEN_PASSING_PATH, "# Cases.\ns01_old\n");
+        let body = "case \"$*\" in\n*--no-run) exit ;;\n*--release*) ;;\n*) echo 'ci: golden passes s02_debug bb' ;;\n\
+            esac\necho 'ci: ran nya-tests golden-0'\necho 'ci: golden passes s03_both cc'\n\
+            echo 'ci: golden ran 3 cases'\necho 'test golden ... ok'\necho 'test result: ok. 1 passed'";
+        let judged = |body: &str, builds: &[bool]| {
+            let (scratch, mut ci) = stand_in("ci-golden", Mode::Full, body, "");
+            write(&ci.root, GOLDEN_PASSING_PATH, "# Cases.\ns01_old aa\n");
             let golden = TestTarget { name: GOLDEN_TARGET.to_owned(), path: String::new(), tier: Tier::Both };
-            for release in modes {
+            let function = TestFunction { target: GOLDEN_TARGET.to_owned(), name: "golden".to_owned() };
+            let listed = [GateTest { function, ..gate_test("golden", "P0") }];
+            for release in builds {
                 let targets = vec![&golden];
-                let run = TestRun { step: "test", release: *release, units: false, targets, listed: &[], skipped: &[] };
-                ci.tests_unlisted_run(&run);
+                let run =
+                    TestRun { step: "test", release: *release, units: false, targets, listed: &listed, skipped: &[] };
+                ci.tests_run(&run, &plan(&[]));
             }
             assert!(ci.golden_passes_mark().is_ok());
-            assert_eq!(ci.file_read(GOLDEN_PASSING_PATH).ok(), Some(format!("# Cases.\n{listed}")));
+            let listed = ci.file_read(GOLDEN_PASSING_PATH).unwrap_or_default();
+            drop(scratch);
+            (ci, listed)
+        };
+        for (builds, listed) in
+            [(&[false][..], "s01_old aa\ns02_debug bb\ns03_both cc\n"), (&[false, true], "s01_old aa\ns03_both cc\n")]
+        {
+            let (ci, list) = judged(body, builds);
+            assert_eq!(list, format!("# Cases.\n{listed}"));
             assert_eq!(ci.failures, 0, "{:?}", ci.printed);
         }
+        let (silent, _) = judged(&body.replace("ci: golden ran 3 cases", ""), &[false, true]);
+        let untold = "ci: FAIL test golden did not say that it ran every case, `ci: golden ran <n> cases`";
+        assert_eq!(silent.printed, [untold; 2]);
     }
 
     /// The slow test waits for a file that a test after it writes, so it passes only where both run at once.

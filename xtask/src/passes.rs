@@ -5,15 +5,17 @@
 //! 3. `open_tests_write` writes the open ones, each with why it failed, to a file under `target/`.
 //! 4. `open_tests_line` counts them by phase.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::path::Path;
 
-use crate::PHASES;
+use crate::{Failures, PHASES};
 
 pub const GOLDEN_PASSING_PATH: &str = "tests/golden/passing.txt";
-/// What `tests/golden.rs` prints before the id of a case that passes and is not listed.
+/// What `tests/golden.rs` prints before the id and the hash of a case that passes and is not listed.
 const GOLDEN_PASSES: &str = "ci: golden passes ";
+/// What it prints before the count of the cases it ran, all of them.
+const GOLDEN_RAN: &str = "ci: golden ran ";
 const OPEN_PATH: &str = "target/ci-open.txt";
 const TEST_KEY: &str = "test = \"";
 
@@ -62,13 +64,22 @@ fn row_find(line: &str) -> Option<Row<'_>> {
     Some(Row { test, end: start + row.len(), is_marked: row.contains("passed = ") })
 }
 
-/// The ids that a `passing.txt` lists.
-pub fn golden_listed(text: &str) -> BTreeSet<&str> {
-    text.lines().filter(|line| !line.is_empty() && !line.starts_with('#')).collect()
+/// The lines of a `passing.txt` that list a case, `<id> <hash>`.
+fn golden_listed(text: &str) -> impl Iterator<Item = &str> {
+    text.lines().filter(|line| !line.is_empty() && !line.starts_with('#'))
 }
 
-/// The cases that the golden document's runner says pass and are not listed.
-pub fn golden_passes_read(stdout: &str) -> BTreeSet<String> {
+/// The hash of each case that a `passing.txt` lists, by id.
+pub fn golden_hashes(text: &str) -> BTreeMap<&str, &str> {
+    golden_listed(text).map(|line| line.split_once(' ').unwrap_or((line, ""))).collect()
+}
+
+/// The cases that the golden document's runner says pass and are not listed, `<id> <hash>` each; `None` where it does
+/// not say that it ran them.
+pub fn golden_passes_read(stdout: &str) -> Option<BTreeSet<String>> {
+    if !stdout.contains(GOLDEN_RAN) {
+        return None;
+    }
     let mut passes = BTreeSet::new();
     for line in stdout.lines() {
         // libtest may have started it on the line of the test's name.
@@ -76,15 +87,23 @@ pub fn golden_passes_read(stdout: &str) -> BTreeSet<String> {
             passes.insert(case.to_owned());
         }
     }
-    passes
+    Some(passes)
 }
 
 /// `text`, a `passing.txt`, with the cases added, its comment first and the ids sorted.
 pub fn golden_mark(text: &str, cases: &BTreeSet<String>) -> String {
-    let mut listed = golden_listed(text);
+    let mut listed: BTreeSet<&str> = golden_listed(text).collect();
     listed.extend(cases.iter().map(String::as_str));
     let comment = text.lines().filter(|line| line.starts_with('#'));
     comment.chain(listed).map(|line| format!("{line}\n")).collect()
+}
+
+/// Puts `text` in the place of the file `path` of the root at once: a run that is killed leaves the old file or the new
+/// one, and never a part of the list that says what may not fail again.
+pub fn list_replace(root: &Path, path: &'static str, text: &str) -> Result<(), Failures> {
+    let written = root.join(format!("{path}.new"));
+    let ended = fs::write(&written, text).and_then(|()| fs::rename(&written, root.join(path)));
+    ended.map_err(|error| Failures::one("passed", path, error))
 }
 
 /// Writes the open tests by phase and gives the path of the file from the root.
@@ -137,13 +156,15 @@ mod tests {
 
     #[test]
     fn golden_mark_adds_the_cases_the_runner_named() {
-        let stdout = "test golden_a ... ci: golden passes s02_two\nci: golden passes s01_one\nok\n";
-        let cases = golden_passes_read(stdout);
+        let stdout = "test golden_a ... ci: golden passes s02_two bb\nci: golden passes s01_one aa\n\
+                      ci: golden ran 4 cases\nok\n";
+        let cases = golden_passes_read(stdout).expect("the cases ran");
         assert_eq!(
-            golden_mark("# Cases.\ns01_two\ns02_one\n", &cases),
-            "# Cases.\ns01_one\ns01_two\ns02_one\ns02_two\n"
+            golden_mark("# Cases.\n\ns01_two cc\ns02_one dd\n", &cases),
+            "# Cases.\ns01_one aa\ns01_two cc\ns02_one dd\ns02_two bb\n"
         );
-        assert_eq!(golden_mark("# Cases.\ns01_one\n", &BTreeSet::new()), "# Cases.\ns01_one\n");
+        assert_eq!(golden_mark("# Cases.\ns01_one aa\n", &BTreeSet::new()), "# Cases.\ns01_one aa\n");
+        assert_eq!(golden_passes_read("test golden_a ... ci: golden passes s02_two bb\nok\n"), None);
     }
 
     #[test]

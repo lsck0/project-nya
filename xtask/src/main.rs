@@ -374,7 +374,7 @@ fn unlisted_hashes_push(now: &FrozenGate, failures: &mut Failures) {
 }
 
 /// A test of `parent` that `now` drops, retags, rehashes or no longer marks passed carries a dated decision naming it,
-/// and so does a golden case it no longer lists.
+/// and so does a golden case it no longer lists, or lists with another text.
 fn frozen_change_check(parent: &FrozenGate, now: &FrozenGate, decides: impl Fn(&str) -> bool) -> Failures {
     let mut failures = Failures::default();
     let listed: BTreeMap<&str, &ListedTest> = now.tests.iter().map(|test| (test.id.as_str(), test)).collect();
@@ -386,11 +386,16 @@ fn frozen_change_check(parent: &FrozenGate, now: &FrozenGate, decides: impl Fn(&
             failures.push("frozen", &before.id, format!("{change} without a dated Decisions entry naming it"));
         }
     }
-    let passing = passes::golden_listed(&now.golden_passing);
-    for case in passes::golden_listed(&parent.golden_passing).difference(&passing) {
+    let passing = passes::golden_hashes(&now.golden_passing);
+    for (case, hash) in passes::golden_hashes(&parent.golden_passing) {
+        let change = match passing.get(case) {
+            None => "dropped from",
+            Some(hash_now) if *hash_now != hash => "rehashed in",
+            Some(_) => continue,
+        };
         if !decides(case) {
             let path = passes::GOLDEN_PASSING_PATH;
-            failures.push("frozen", case, format!("dropped from {path} without a dated Decisions entry naming it"));
+            failures.push("frozen", case, format!("{change} {path} without a dated Decisions entry naming it"));
         }
     }
     failures
@@ -1381,13 +1386,16 @@ mod tests {
     }
 
     #[test]
-    fn frozen_check_needs_a_decision_for_a_golden_case_no_longer_listed() {
+    fn frozen_check_needs_a_decision_for_a_golden_case_dropped_or_changed() {
         let listing = |text: &str| FrozenGate { golden_passing: text.to_owned(), ..gate(&[]) };
-        let parent = listing("# Cases.\ns01_one\ns02_two\n");
-        assert!(frozen_lines(&listing("s01_one\ns02_two\ns03_three\n"), &parent, "").is_empty());
+        let parent = listing("# Cases.\ns01_one aa\ns02_two bb\n");
+        assert!(frozen_lines(&listing("s01_one aa\ns02_two bb\ns03_three cc\n"), &parent, "").is_empty());
         let dropped = "s02_two dropped from tests/golden/passing.txt without a dated Decisions entry naming it";
-        assert_eq!(frozen_lines(&listing("s01_one\n"), &parent, ""), [dropped]);
-        assert!(frozen_lines(&listing("s01_one\n"), &parent, "s02_two").is_empty());
+        assert_eq!(frozen_lines(&listing("s01_one aa\n"), &parent, ""), [dropped]);
+        assert!(frozen_lines(&listing("s01_one aa\n"), &parent, "s02_two").is_empty());
+        let changed = listing("s01_one aa\ns02_two dd\n");
+        assert_eq!(frozen_lines(&changed, &parent, ""), [dropped.replace("dropped from", "rehashed in")]);
+        assert!(frozen_lines(&changed, &parent, "s02_two").is_empty());
     }
 
     #[test]

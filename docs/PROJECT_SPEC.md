@@ -1781,12 +1781,16 @@ and `wasm64-web`, R-287's target tests, R-207; a broken pipe's exit 141, a faile
 under `NO_COLOR`, `FORCE_COLOR` and a terminal, R-317's tests over the simulated `FileSystem` with faults; and the
 language server's mark on every `@allocates` use, the LSP suite, R-193.
 
-A case that passes is held whatever its phase. `tests/golden/passing.txt` lists the ids of those that pass, and
-`golden_document_cases_that_passed_once_still_pass` runs every case of the document on all threads, fails where a
-listed one fails or is no case, and prints `ci: golden passes <case>` for one that passes and is not listed. `cargo
-xtask ci` adds those to the list as its last change, under `full` where both builds pass them, and says `ci: passed <n>
-golden cases more`; the list is committed with the change that made them pass. `cargo xtask hash --check` fails a
-change that takes a case off the list without a dated Decisions entry naming it.
+A case that passes is held whatever its phase. `tests/golden/passing.txt` lists those that pass, each with the hash of
+its text but for its requirements and its phase, which no run reads. `golden_document_cases_that_passed_once_still_pass`
+runs every case of the document on all threads, fails where a listed one fails, has another text or is no case, and
+prints `ci: golden passes <case> <hash>` for one that passes and is not listed. It ends in `ci: golden ran <n> cases`, and
+a run of the target without that line fails, so nobody takes a test that never ran for one that found nothing new. A
+case that the compiler answers with `not supported yet: P<n>` does not pass, in either test of the document, though the
+exit code be the one it expects. `cargo xtask ci` adds the cases to the list as its last change, under `full` where both
+builds pass them, and says `ci: passed <n> golden cases more`; the list is committed with the change that made them
+pass. `cargo xtask hash --check` fails a change that takes a case off the list, or gives it another hash there, without
+a dated Decisions entry naming it.
 
 `cargo xtask test [<target>...]` is the gate's own step for some targets, for the work before a landing: it builds `nya`
 for the development build, and the C archives before `shipped`, sets `NYA_BIN` and runs the tests of the targets named,
@@ -11824,12 +11828,14 @@ Requirement ids point to where the rule lives now.
   would leave behind. Rejected: a mark written by hand, which says what somebody believes; and a mark for a test whose
   wall-time clause did not run, which has not passed whole.
 - 2026-12-31, the golden cases that pass are held whatever their phase, decided by the agent, under the principle of the
-  golden document that every use case is one that runs: `tests/golden/passing.txt` lists them, 826 of 3,207 cases, each
+  golden document that every use case is one that runs: `tests/golden/passing.txt` lists them, 819 of 3,207 cases, each
   run of the gate adds what passes for the first time, and one that fails again is a failure. Two cases of P0 ran before
-  and the others guarded nothing. The target `golden` runs in both modes, since all cases take 28 to 45 s on the
-  threads of the reference machine, 28 s of them the one case that uses up its budget of steps. Rejected: the phase of
-  each such case moved to P0, which would say that P0 delivers it; and cases that report a later phase or fail kept as a
-  list of their own, since a list of what is wrong has to be mended with every change.
+  and the others guarded nothing. A case answered with `not supported yet` is not among them: eight had passed on the
+  exit code 2 of a command that is not there. Each stands with the hash of its text, since an id alone holds nothing
+  once the case itself may be made to ask for less. The target `golden` runs in both modes, since all cases take 28 to
+  45 s on the threads of the reference machine, 28 s of them the one case that uses up its budget of steps. Rejected:
+  the phase of each such case moved to P0, which would say that P0 delivers it; and cases that report a later phase or
+  fail kept as a list of their own, since a list of what is wrong has to be mended with every change.
 - 2026-12-31, a red listed test of the current phase fails the run of its gate, decided by the agent, under the exit
   criteria of the Plan: such a run, `cargo xtask ci full` with `gate: <phase>` in `docs/TODO.md`, printed `ci: open` and
   passed, so a phase could end over its own red tests. Outside that run they stay open, since they are written before

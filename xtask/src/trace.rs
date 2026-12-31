@@ -94,25 +94,46 @@ impl Mode {
     }
 }
 
-/// `<command> --mode <fast|full> [--failing <id>...]`, the ids being the listed tests that ran in this `cargo xtask ci`
-/// run and failed.
+/// The listed tests that ran in a `cargo xtask ci` run and failed, by id, for each build they failed in.
+#[derive(Clone, Default, PartialEq, Eq, Debug)]
+pub struct FailingTests {
+    pub in_debug: BTreeSet<String>,
+    pub in_release: BTreeSet<String>,
+}
+
+impl FailingTests {
+    pub fn contains(&self, id: &str) -> bool {
+        self.in_debug.contains(id) || self.in_release.contains(id)
+    }
+
+    pub fn of_build(&self, release: bool) -> &BTreeSet<String> {
+        if release { &self.in_release } else { &self.in_debug }
+    }
+}
+
+/// `<command> --mode <fast|full> [--failing <id>...] [--failing-release <id>...]`.
 pub struct Arguments {
     pub mode: Mode,
-    pub failing: BTreeSet<String>,
+    pub failing: FailingTests,
 }
 
 pub fn arguments_parse(command: &str, arguments: &[String]) -> Result<Arguments, Failures> {
     let usage = || Failures::one("xtask", command, command_usage(command));
-    let [mode_flag, mode, rest @ ..] = arguments else { return Err(usage()) };
+    let [mode_flag, mode, ids @ ..] = arguments else { return Err(usage()) };
     if mode_flag != "--mode" {
         return Err(usage());
     }
     let mode = Mode::parse(mode).ok_or_else(usage)?;
-    let failing = match rest {
-        [] => BTreeSet::new(),
-        [failing_flag, ids @ ..] if failing_flag == "--failing" => ids.iter().cloned().collect(),
-        _ => return Err(usage()),
-    };
+    let mut failing = FailingTests::default();
+    let mut build = None;
+    for word in ids {
+        match word.as_str() {
+            "--failing" => build = Some(&mut failing.in_debug),
+            "--failing-release" => build = Some(&mut failing.in_release),
+            flag if flag.starts_with("--") => return Err(usage()),
+            _ => _ = build.as_mut().ok_or_else(usage)?.insert(word.clone()),
+        }
+    }
     Ok(Arguments { mode, failing })
 }
 
@@ -1116,14 +1137,14 @@ mod tests {
 
     #[test]
     fn arguments_parse_reads_mode_and_failing_ids() {
-        let Ok(parsed) = arguments_parse("trace", &strings(&["--mode", "full", "--failing", "a", "b"])) else {
-            panic!("parses")
-        };
+        let words = strings(&["--mode", "full", "--failing", "a", "b", "--failing-release", "b", "c"]);
+        let Ok(parsed) = arguments_parse("trace", &words) else { panic!("parses") };
         assert_eq!(parsed.mode, Mode::Full);
-        assert_eq!(parsed.failing.into_iter().collect::<Vec<_>>(), ["a", "b"]);
+        assert_eq!(parsed.failing.of_build(false).iter().collect::<Vec<_>>(), ["a", "b"]);
+        assert_eq!(parsed.failing.of_build(true).iter().collect::<Vec<_>>(), ["b", "c"]);
         let Ok(fast) = arguments_parse("trace", &strings(&["--mode", "fast"])) else { panic!("parses") };
-        assert_eq!((fast.mode, fast.failing.len()), (Mode::Fast, 0));
-        for wrong in [&["--mode", "sample"][..], &["fast"], &[], &["--mode", "fast", "--other"]] {
+        assert_eq!((fast.mode, fast.failing), (Mode::Fast, FailingTests::default()));
+        for wrong in [&["--mode", "sample"][..], &["fast"], &[], &["--mode", "fast", "--other"], &["--mode", "fast", "a"]] {
             let Err(failures) = arguments_parse("parent", &strings(wrong)) else { panic!("{wrong:?} parses") };
             assert_eq!(failures.lines, [format!("ci: FAIL xtask parent {}", command_usage("parent"))], "{wrong:?}");
         }
