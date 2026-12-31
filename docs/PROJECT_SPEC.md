@@ -11685,3 +11685,6 @@ Requirement ids point to where the rule lives now.
   the trap's block, as at `-O2`, since `-O1` inlines too, and values share no stack slot, which its passes read best.
   ORC under `nya run` stays with P4 for both modes. Rejected: `-O0` under the name `dev`, a result that says less than
   the word does, and the copies of `release`, which its hot reload would have to follow.
+- 2026-12-31, any word after a `.` in the name of an attached function, decided by the agent, under R-257: `const
+  Clock.or := fn` declares `or` of `Clock`, and `clock.or(other)` calls it, where the first name of a path is never a
+  reserved word. Rejected: a list of the words an attached function may have.

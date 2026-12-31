@@ -744,20 +744,21 @@ where
         at = inner;
     }
     let mut are_names = true;
-    let mut name_found = |name: TokenIndex| {
-        are_names &= tree.tokens.kind(name) == TokenKind::Identifier;
-        found(name);
-    };
     while tree.kind(at) == NodeKind::Member {
-        name_found(tree.last_token(at));
+        // After `.` any word is a name, `game.last.or`, R-257.
+        let name = tree.last_token(at);
+        let kind = tree.tokens.kind(name);
+        are_names &= kind == TokenKind::Identifier || kind.is_keyword();
+        found(name);
         let Some(before) = tree.slot(at, 0) else { return false };
         at = before;
     }
     if tree.kind(at) != NodeKind::Identifier {
         return false;
     }
-    name_found(tree.main_token(at));
-    are_names
+    let name = tree.main_token(at);
+    found(name);
+    are_names && tree.tokens.kind(name) == TokenKind::Identifier
 }
 
 /// A name a declaration gives another and the path it names, as `NameEntry::target` writes it.

@@ -492,8 +492,8 @@ failed in a fresh clone, most likely for want of `cargo xtask archives`: a missi
   `r007_parse_differential_...` and `r004_generated_programs_format_...`, which end with the stubs of the generator and
   the model.
 - [ ] P1b, the compiler against the test: `r278_slicing_is_indexing_with_a_range` and `r277_the_empty_slice_...`, which
-  `a[..]` in Bugs may explain; `r257_a_dot_spaced_on_its_left_...`, `r257_a_symbol_run_...` and
-  `r257_any_word_after_a_dot_...`. Judge each: test or compiler. The five `r271_...` wait for the stub `hygiene`.
+  `a[..]` in Bugs may explain; `r257_a_dot_spaced_on_its_left_...` and `r257_a_symbol_run_...`.
+  Judge each: test or compiler. The five `r271_...` wait for the stub `hygiene`.
 - [ ] 145 tests panic where `NYA_BIN` is not set, so `cargo test` alone shows 18 false failures: say so in one line, or
   build it. `cargo xtask test`, below, sets it.
 
@@ -1827,9 +1827,9 @@ named here and on one named here that checks clean:
 `sql/index.nl`, `sql/syntax.nl`, `start.nl`, `terminal.nl`, `test/index.nl`, `test/invariant.nl`, `test/property.nl`,
 `test/report.nl`, `test/run.nl`, `test/source.nl`, `test/tags.nl`, `text/bidi.nl`, `text/casing.nl`, `text/hole.nl`,
 `text/index.nl`, `text/lexer.nl`, `text/number.nl`, `text/value.nl`, `thread.nl`, `time/index.nl`, `time/rate.nl`,
-`time/zone.nl`, `trace.nl`, `types.nl`, `url.nl`, `uuid.nl`, `validate.nl`, `version.nl`, `workflow/inspect.nl`,
-`workflow/kind.nl`, `workflow/model.nl`, `workflow/queue.nl`, `workflow/run.nl`, `workflow/schedule.nl`,
-`workflow/worker.nl`.
+`time/zone.nl`, `trace.nl`, `types.nl`, `url.nl`, `uuid.nl`, `validate.nl`, `version.nl`, `wire.nl`,
+`workflow/inspect.nl`, `workflow/kind.nl`, `workflow/model.nl`, `workflow/queue.nl`, `workflow/run.nl`,
+`workflow/schedule.nl`, `workflow/worker.nl`.
 
 The test reads `std/` as one program without the C bindings, and two kinds of mistake do not count in it. A binding
 that is missing is no mistake of the file that imports it: `nya check` over `crypto/ecdsa`, `crypto/rsa`,
