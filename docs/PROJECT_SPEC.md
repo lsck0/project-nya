@@ -1709,17 +1709,17 @@ committed with the change that made the test pass. From then on a failure of the
 `ci: FAIL <test> fails, and it passed once, ...`. A run marks no test that failed in one of its builds, or that
 `slow_while_open` still marks. One that left its clause of wall time out is marked `passed = "all but wall time"`, which
 holds all but the clause: where the clause ran and the test failed, it runs once more without it, and is `ci: open` if
-it passes then and fails the run if not. A run that sees the clause hold too writes `true` in its place. `cargo xtask
-hash --check` fails a change that takes a mark away without a dated Decisions entry naming the test, as it fails one
-that drops or renames the test, so a mark ends only by a decision. A test that moved, or was renamed and kept its body,
-takes its mark along by hand, and `cargo xtask parent` fails its new row without it, whatever entry names the old test.
-Marks the parent lacks are no change of a rule, so branches that hold different ones are judged alike.
+it passes then and fails the run if not. A run that left the clause out nowhere and saw it hold writes `true` in its
+place, which a target of both builds never gets, since the development build always leaves it out. `cargo xtask hash
+--check` fails a change that takes a mark away without a dated Decisions entry naming the test, as it fails one that
+drops or renames the test, so a mark ends only by a decision. A test that moved, or was renamed and kept its body, takes
+its mark along by hand, and `cargo xtask parent` fails its new row without it, whatever entry names the old test. Marks
+the parent lacks are no change of a rule, so branches that hold different ones are judged alike.
 
 A listed test without a mark is one that no run saw pass: it is open, or belongs to the full tier, whose passes `cargo
 xtask ci full` alone marks and which `cargo xtask parent --tier full` judges against the parent until then. Nobody keeps
-a list of the open ones by hand. Each run writes those it saw
-fail to `target/ci-open.txt`, by phase, each with the start of its panic, and counts them in one line, `ci: open <n>
-listed tests, P0 <n>, ...: target/ci-open.txt`.
+a list of the open ones by hand. Each run writes those it saw fail to `target/ci-open.txt`, by phase, each with the
+start of its panic, and counts them in one line, `ci: open <n> listed tests, P0 <n>, ...: target/ci-open.txt`.
 
 `[tools]` grows with the phase whose harness column first runs a tool, and that tool joins `devenv.nix` in the phase
 before: `spirv-val`, lavapipe, Chromium and Firefox before P3, the runners of R-287 before P8; `neovim` 0.13.0 is in
