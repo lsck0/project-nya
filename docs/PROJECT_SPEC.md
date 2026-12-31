@@ -431,6 +431,7 @@ tests/
   fuzz/shifts.rs            the shifts in the interpreter over the edge-value corpus, R-116
   backend/codegen_spirv/run.c  runs a shader through SDL's GPU API without a window, on lavapipe, R-406
   device.rs                 builds run.c and runs it on lavapipe, included by backend/ and shaders.rs, no target
+  frontend/exposition.rs    syntax/exposition.nl and the files beside it, read and checked as their marks say, R-004
   frontend/cycles.rs        cycles entered from several threads at once, R-198, R-015
   frontend/refusals.rs      what refused programs say and in which order, at each count of threads, R-015
   frontend/std_sources.rs   std's sources lexed, their items, operators, conversions and groups held to the specs
@@ -11663,10 +11664,11 @@ Requirement ids point to where the rule lives now.
   misplaced scope line moves it as written. Rejected: an error for each `\`, which says one thing twice.
 - 2026-12-30, what a completion replaces around padding, decided by the agent, under the principles of R-122: the whole
   name, wherever in it the cursor stands. Behind a `\` that no name follows yet the place ends with the `\` or at the
-  cursor, and a reserved word behind it counts as no rest of the name, though the lexer joins the two: in `if si\ and
-  ready` the `and` stays while `si` is completed. `r122_a_padded_name_is_offered_joined_and_completed_as_a_whole` puts
-  the cursor at every byte and is hashed again. A quotation of source keeps its padding, since it shows what stands in
-  the file. Rejected: a completion that ends at the cursor inside padding, which leaves half of the old name behind.
+  cursor, and a reserved word behind it counts as no rest of the name unless the cursor touches it, though the lexer
+  joins the two: in `if si\ and ready` the `and` stays while `si` is completed.
+  `r122_a_padded_name_is_offered_joined_and_completed_as_a_whole` puts the cursor at every byte and is hashed again. A
+  quotation of source keeps its padding, since it shows what stands in the file. Rejected: a completion that ends at the
+  cursor inside padding, which leaves half of the old name behind.
 - 2026-12-30, scope parameters are built now, ahead of their phase P5 and of the refactor, by the designer: "I run 2
   special work trees on the shorthand case and if syntax and then on scope parameters (ie scope name(config: asdf =...
   );". A file under arguments is a `SourceFile` of its own, interned by the source input and the arguments, beside the
@@ -11981,3 +11983,12 @@ Requirement ids point to where the rule lives now.
   may be one, where the file has a constant `x`. An interface keeps its types, since `nya bind` states each. The library
   and the examples are written in the new form. Rejected: a pass over the formatted text, whose lists would have been
   broken for the longer spelling.
+- 2026-12-31, the test of the exposition file, decided by the agent, under the principles of R-004 and of the designer's
+  "we can use this to regression test too": each declaration of `exposition.nl`, `scope_line.nl` and `interface.ni` is
+  read alone below the file's scope line by the parser, the formatter and the tree-sitter grammar, and checked beside
+  the declarations without a mark and the marked ones it names, since two that need each other can be judged only
+  together. A mark that is wrong is a failure in either direction, and every kind of node and token has to stand in a
+  file. Where the checker names the phase that brings a form, the mark names the same one, and `// not checked yet: P6,
+  P3 first` says that the checker stops at a form of P3 in a declaration that waits for P6. `.nc` and `.ns` files are
+  read as nya source until P8 reads them, and the test fails once a command does. Rejected: the whole file with one mark
+  taken away, where the first form of a later phase hides all others.

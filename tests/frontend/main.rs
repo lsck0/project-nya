@@ -13,6 +13,7 @@ mod diagnostic;
 mod editor;
 mod exact;
 mod expand;
+mod exposition;
 mod format;
 mod importers;
 mod instances;

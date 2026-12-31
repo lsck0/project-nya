@@ -783,10 +783,17 @@ cpu_hours = 2
 "tests/checklist.rs::r378_bench_check_fails_planted_regression" = "cf7bb6df66ee5a22ee7717106dadd0c2"
 
 [gate.P1a.tests]
-"tests/frontend/check.rs::r102_a_constant_has_the_type_before_its_literal_without_its_value" = "856b3c73a7b95d106f05756410d067a2"
 "tests/properties.rs::r102_a_literal_means_the_same_with_its_type_before_it" = "8e65e65c6f54735771ac79ebf1445926"
+"tests/frontend/exposition.rs::r004_a_wrong_mark_of_the_exposition_is_refused" = "2a38539011aed4b47079506278c241e3"
 "tests/frontend/format.rs::r102_format_shortens_a_repeated_name_only_where_it_builds" = "3086b3148ae707ecf8fce37dd131ca38"
 "tests/frontend/format.rs::r102_format_moves_a_declared_type_before_its_literal_unless_it_cannot_stand_there" = "84a7d11986916192a23d882c9b7f3415"
+"tests/frontend/exposition.rs::r102_format_rewrites_each_other_legal_spelling_to_the_one_form" = "b86de223aa54412f760cc7add39baced"
+"tests/frontend/exposition.rs::r004_the_exposition_shows_every_kind_of_node_and_every_word_and_symbol" = "73e493a5b8b1bcffc3aca31d26a7e95c"
+"tests/frontend/exposition.rs::r004_the_exposition_checks_clean_without_its_marked_forms_and_each_of_them_is_refused" = "cf68b3ea01a98852136b5cc2a449028e"
+"tests/frontend/exposition.rs::r004_no_mark_of_the_exposition_names_a_finished_phase" = "d31b6169273b275c944c085de08fb421"
+"tests/frontend/exposition.rs::r004_each_form_of_the_exposition_parses_and_formats_as_its_mark_says" = "0b094ebe60884739b8cf89824bb70d74"
+"tests/frontend/exposition.rs::r004_configuration_and_serialization_files_hold_the_syntax_of_the_language" = "4f23256b6bd8a24cb67b286fbc166cf3"
+"tests/frontend/check.rs::r102_a_constant_has_the_type_before_its_literal_without_its_value" = "856b3c73a7b95d106f05756410d067a2"
 "tests/lsp/rename.rs::r122_every_byte_of_a_padded_name_is_the_name" = "4346b3a7a84c385886b7d03ec7c85e10"
 "tests/lsp/completion.rs::r122_a_name_whose_padding_is_being_written_takes_no_line_and_no_word_behind_it" = "8ef9a043329fd2a5cfcc4704a9db7cd9"
 "tests/properties.rs::r122_a_program_with_padded_names_means_what_the_joined_one_does" = "c138a84447a13dffe1295f6e79e56073"

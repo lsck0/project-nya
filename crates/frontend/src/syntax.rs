@@ -41,6 +41,8 @@ macro_rules! token_kinds {
         }
 
         impl TokenKind {
+            pub const ALL: &[Self] = &[$(Self::$plain,)* $(Self::$keyword,)*];
+
             /// Every reserved word's text, R-122, in declaration order.
             pub const KEYWORD_TEXTS: &[&str] = &[$($text,)*];
 
@@ -1329,6 +1331,8 @@ macro_rules! node_kinds {
         }
 
         impl NodeKind {
+            pub const ALL: &[Self] = &[$(Self::$kind,)*];
+
             /// The kind's name in dumps, snake case.
             pub fn name(self) -> &'static str {
                 match self {
@@ -5294,7 +5298,7 @@ impl<'source> Parser<'source> {
         let word = self.form_word_read(true);
         self.stack.push(word);
         if leading == TokenKind::Unroll && self.kind_here() == TokenKind::For {
-            let word = self.form_word_read(false);
+            let word = self.form_word_read(true);
             self.stack.push(word);
         }
         let mut form = FormRead {

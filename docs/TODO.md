@@ -8,7 +8,7 @@ designer_days: 0
 
 Phase P0, timebox 28 days. Weeks 1 to 4 of the first four weeks are on `master`, and parts of P1a, P1b, P2, P3, P5, P6,
 P8 and P10 landed ahead of their phases. Every branch that was parked has landed, the short forms of `case` and `if`,
-padded names and scope parameters last, on 2026-12-30 and 2026-12-31. Five branches are open, see Open branches. On
+padded names and scope parameters last, on 2026-12-30 and 2026-12-31. What is open stands under Open branches. On
 2026-12-26 the whole compiler, every spec, the book, the tests and the tooling were read and tried in 19 areas; this
 file is what came of it, and the raw reports with their programs are in `.git/findings-2026-12-26/`, one file an area,
 on this machine alone.
@@ -68,9 +68,8 @@ place and its test. Steps 1 to 4 are small changes and make the refactor safe; s
    files that its lanes would then share:
    - `case pattern: statement;`, `case pattern: { ... };` and `case name @ pattern:`, R-046, R-212, are done. Of the
      form of `@` the designer said: "maybe we needa improve on that syntax down the line... but add it so far."
-   - `let a := Type.{ ... }` for `let a: Type = .{ ... }`, about 2,550 places, and `defer call();` without a
-     block, which `nya format` folds.
-   - The test that reads `tests/syntax/exposition.nl`, below.
+   - `let a := Type.{ ... }` for `let a: Type = .{ ... }`, which `nya format` writes, is done. `defer call();` without
+     a block, which it is to fold, is not.
 5. **Ground of the refactor**, wave 0: the corpus that reaches every function, `salsa.bookkeeping_ns`, circles from the
    syntax alone, the line budgets under Accepted on 2026-12-26, and the measurement on a quiet machine. Each may change
    what the waves do, so none is skipped.
@@ -115,35 +114,13 @@ The designer's answers stand in the specs, PROJECT_SPEC, Decisions. What each as
 - [ ] `cargo xtask ci night` and the reduced budget of `ci full`, `cargo xtask lines` with the ceiling of 1.5 for tests
   and tooling, 1.42 today, and the raise of 2%.
 
-### `tests/syntax/exposition.nl`
-
-By the designer, 2026-12-26: "create a syntax exposition file, that contains ALL OF THE SYNTAX and syntax variants.
-basically all of legal syntax. we can use this to regression test too." The file stands, 385 declarations, 212 of them
-marked for a later phase, and beside it one small file for each thing that cannot stand in it: `scope_line.nl`,
-`interface.ni`, `configuration.nc`, `serialization.ns`, and `spellings.nl` with `spellings.formatted`. Left:
-
-- [ ] Its test, in `tests/frontend/`, listed under R-004: each declaration at file scope is read alone. One without a
-  mark parses, and `nya format` leaves it as it is; one under `// not yet: P<n>` is refused. So a form that lands makes
-  the test fail until its mark goes, and one that breaks is seen at once. The tree-sitter grammar reads the same pieces
-  and agrees. Without both marks the file checks clean; each piece under `// not checked yet: P<n>`, with what it needs,
-  is refused, but for `operators_range`, which waits for the entry on ranges under Bugs; no mark names a finished phase.
-- [ ] The same for the files beside it. `spellings.nl` formatted equals `spellings.formatted`, which fails today on
-  `let v: T = .{ ... }` and on `x = x`, see Bugs. The `.nc` and `.ns` files were compared with the formatter as nya
-  source, since nothing reads them before P8; there a list's structs stand one per line, R-408, where `nya format` joins
-  two short ones.
-- `@intrinsic` and `@lang` are legal in the library only and stand there.
-- [ ] A form that enters a spec enters the file in the same change; a check compares the node kinds of the parser with
-  those the file reaches, and names one that is missing.
-
 ### Open branches
 
 Each in a worktree under `.claude/worktrees/`, on this machine alone until it lands; an entry goes when its branch does:
 
 - `test/exposition`: the test that reads `tests/syntax/exposition.nl` and the files beside it.
 - `fix/circle-edits`: what `nya lsp` shows after an edit that makes a circle, and what scope parameters left under Bugs.
-- `fix/option-order`: `Option` declares `none` first, R-034, and the red tests of P1a and P1b.
 - `fix/argument-judging`: step 2 of Order of work, one design for how an argument is judged.
-- `fix/gate-truth`: step 3, a gate that says what is true, the tests of `tests/cli` in the fast gate first.
 
 On `origin` `master` is the only branch. Unfinished compiler work is kept under `refs/parked/1225/`, on this
 machine alone, each with its name, and `.git/branch-backup-2026-12-25/` holds a bundle. `git log master..<ref>` says
@@ -531,8 +508,6 @@ Kinds that are missing, by worth:
   result. BODIES-1 and BODIES-2 fall out of it at once.
 - [ ] Three more rules of that kind over the examples and the passing golden cases: CRLF for LF, one module or split
   ones, dead code added. Three bugs of the last days were of these (TEST-STRATEGY-11).
-- [ ] `tests/syntax/exposition.nl`, every legal form of the language in one file, by the designer's order. The test that
-  reads it is in Order of work.
 - [ ] Each `nya` block of the specs and of the book parsed, and those that are whole programs run. Five of 93 blocks of
   the specs failed on the day of this review, and three pages of the book called forms planned that run
   (COMPILER-SPEC-12, LANGUAGE-1, LANGUAGE-2).

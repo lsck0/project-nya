@@ -2,8 +2,9 @@
 //! docs/LANGUAGE_SPEC.md that brings the form.
 //!
 //! A line `// not yet: P<n>` marks the declaration under it as one the parser refuses until phase n, and
-//! `// not checked yet: P<n>` as one that parses and that the checker refuses until phase n. Every other declaration
-//! parses, is formatted and checks clean.
+//! `// not checked yet: P<n>` as one that parses and that the checker refuses until phase n. With `, P<m> first` behind it
+//! the checker stops at a form of phase m that stands in it too. Every other declaration parses, is formatted and checks
+//! clean.
 
 // The scope line, and the marks that follow it: R-238, R-229, R-270.
 scope exposition;
@@ -298,7 +299,7 @@ const vector_literals := fn() {
 };
 
 // Tuple literals and their fields: R-213, R-262.
-// not checked yet: P6
+// not checked yet: P6, P3 first
 const tuple_literals := fn() -> (u32, b8) {
     let pair := (u32.(1), true);
     let nested := (pair, 'a');
@@ -772,7 +773,7 @@ const limited_calls := fn()
 limit calls 1
 {};
 
-// not checked yet: P5
+// not checked yet: P9
 const limited_both := fn(count: u32) -> u32
 requires count < 32
 limit depth 32 and calls 1000
@@ -879,6 +880,13 @@ const Entity.is_alive := fn(entity: *Entity) -> b8 {
 pub const Entity.damage := fn(entity: *mut Entity, amount: u32) {
     entity.health -= amount;
 };
+// Any word may follow the `.`, a reserved one too: R-257.
+const Entity.or := fn(entity: Entity, other: Entity) -> Entity {
+    return if entity.is_alive() { entity } else { other };
+};
+const attached_word := fn(entity: Entity, other: Entity) -> Entity {
+    return entity.or(other);
+};
 const Slice.wounded := fn(entities: Slice(*Entity)) -> u64 {
     return entities.count;
 };
@@ -968,7 +976,7 @@ const operators_boolean := fn(ready: b8, open: b8) {
     let neither := not ready;
 };
 
-// not checked yet: P5
+// not checked yet: P2
 const operators_inverting := fn(bits: u32) -> u32 {
     return ~bits;
 };
@@ -990,7 +998,7 @@ const operators_membership := fn(value: u32) {
     let outside := not (value in 1 .. 5);
 };
 
-// not checked yet: P6
+// not checked yet: P6, P5 first
 const operators_test := fn(value: u32, found: ?u32) {
     let present := found is .some(_);
     let small := value is 0 ..= 9;
@@ -1163,7 +1171,6 @@ const operators_used := fn(price: Price) {
     let sum := 3 * price + -price <+> price;
     let contained := 5 in price;
 };
-// not checked yet: P2
 const operators_used_postfix := fn(price: Price) -> ?s64 {
     return price?;
 };
@@ -1181,7 +1188,6 @@ const operators_used_group := fn(price: Price) -> Price {
 const operators_used_group_of_scope := fn(price: Price) -> Price {
     return price :> price;
 };
-// not checked yet: P2
 const operators_used_word := fn(price: Price) -> Price {
     return raise (shout price) by 3;
 };
@@ -1207,7 +1213,7 @@ const conversions := fn(length: Feet) {
 const Digits := struct {
     items: u8[4] = .{};
 };
-// not checked yet: P2
+// not checked yet: P5
 const Digits.(.{ _ }) := fn(literal: meta.Literal) -> meta.Code {
     return meta.storage_literal(Digits, literal);
 };
@@ -1281,7 +1287,7 @@ const guards := fn(ready: b8, found: ?u32) -> u32 {
 // Padding inside names, so that they line up; both spellings are one name: R-122.
 const padded_names := fn(position_x: u32) -> u32 {
     let distance_x := position_x + 1;
-    let size\    _x := 2;
+    let size\    _x: u32 = 2;
     return distance\ _x + size_x;
 };
 
@@ -1410,7 +1416,7 @@ const whiles := fn(walk: *mut SliceWalk(*u32), ready: b8) {
 };
 
 // `for` over a range, a slice, an array written to, no name, a pattern, a label, the name as a label: R-059, R-230.
-// not checked yet: P6
+// not checked yet: P6, P3 first
 const fors := fn(items: Slice(*u32), grid: u8[3][4], lines: Slice(*Line)) {
     let mut values := u32[3].{ 1, 2, 3 };
     for index in 0 .. 3 {
@@ -1521,7 +1527,7 @@ const arms_spliced := fn(value: u32, $arms: meta.Code) -> meta.Code {
 };
 
 // `unroll for` with a label: R-230, R-275.
-// not yet: P5
+// not checked yet: P5
 const unrolled_labelled := fn(line: *Line) {
     unroll for:fields field in meta.fields(Line) {
         break fields;
@@ -1674,12 +1680,20 @@ const pattern_names := fn(value: u32) -> u32 {
 const pattern_whole := fn(shape: Shape) -> Shape {
     return switch shape {
         case whole @ .circle(radius): if radius > 1 { whole } else { .point };
-        case whole @ .rectangle(.{ width, .. }): if width > 1 { whole } else { .point };
+        case whole @ .rectangle: whole;
         case .point: .point;
     };
 };
 
 const pattern_whole_inside := fn(found: ?Shape) -> ?Shape {
+    return switch found {
+        case .some(whole @ .circle(_)): whole;
+        case .some(_), .none: .none;
+    };
+};
+
+// not checked yet: P6
+const pattern_whole_struct := fn(found: ?Shape) -> ?Shape {
     return switch found {
         case .some(whole @ .circle(_)): whole;
         case .some(whole @ .rectangle(inner @ .{ width = 3, .. })): if inner.height > 1 { whole } else { .none };
@@ -1866,7 +1880,7 @@ const templates_used := fn(found: ?u32) -> u32 {
 };
 
 // Macros: an expression with its source, code in a `quote`, a hole in a literal, code built by parts: R-251, R-255.
-// not checked yet: P5
+// not checked yet: P5, P2 first
 const checked := fn(condition: meta.Expression, site: meta.Location = meta.caller()) {
     if not meta.value(b8, condition) {
         io.println(f"{site.line}: {meta.source(condition)}");
@@ -1928,7 +1942,7 @@ const Bounds := struct {
     maximum: f32 = 1;
 };
 const TIGHT := Bounds.{ minimum = 0.4, maximum = 0.6 };
-// not checked yet: P5
+// not checked yet: P2
 const bounded_by := fn(maximum: f32 = 1) -> Bounds {
     return .{ maximum };
 };

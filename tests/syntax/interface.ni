@@ -30,7 +30,6 @@ pub const Flags := struct {
 };
 
 // A union without a tag.
-// not checked yet: P8
 @c_union
 pub const Number := union {
     integer: s32;
