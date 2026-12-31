@@ -508,6 +508,10 @@ The gate says less than it seems:
   stubs that end in "not supported", though all they compare runs today. `interpret` comes first: it is the net under
   the refactor, since `cargo xtask same` cannot see a fault both compilers have (GATES-4, COMPILER-SPEC-6).
 - [ ] The mutation step fails from P2 on, since nobody wrote it (GATES-12).
+- [ ] The count of `scaling.harness.files` depends on the build. Every clean build of `0161fe315` gives 10580, and one
+  worktree, since removed, gave 10540 in its run of the gate on what became that commit; the calls that no item adds
+  differ by 2 as well. Other hashes of the crates change nothing. Unproven: what an incremental build inlines, since the
+  tests build at `opt-level = 1`. Until it is known, a row is lowered from a clean build alone.
 - [ ] About 14 tests of wall time pass without measuring what their clause says (GATES-9). The ratchet of `benches/`
   lets a row grow 21% in steps (GATES-10).
 - [ ] Stages without a row of their own: `render`, and `speedup_8` for `check_ahead`, `codegen` and `load`; it is 0 for

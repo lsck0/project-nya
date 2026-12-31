@@ -2201,6 +2201,23 @@ mod tests {
         assert_eq!(ci.failing, ["tests/t.rs::bad", "tests/t.rs::past", "tests/t.rs::dies"]);
     }
 
+    #[test]
+    fn a_risen_row_of_the_scaling_gate_fails_the_run_beside_its_open_law() {
+        let body = "case \"$*\" in\n\
+            *--no-run) ;;\n\
+            *'--exact law') echo 'test law ... FAILED'; exit 101 ;;\n\
+            *--skip*) echo 'ci: ran nya-tests t-0'; echo 'ci: scaling harness.files 7 now 9'\n\
+                echo 'test rows ... FAILED'; echo 'failures:'; echo; echo '---- rows stdout ----'; echo; echo 'failures:'\n\
+                echo '    rows'; echo; echo 'test result: FAILED. 0 passed; 1 failed'; exit 101 ;;\n\
+            *) exit 1 ;;\nesac";
+        let (_scratch, mut ci) = stand_in("ci-scaling", Mode::Fast, body, "");
+        listed_run(&mut ci, &[gate_test("law", "P1a")], &plan(&[]));
+        assert!(ci.printed.contains(&"ci: scaling harness.files 7 now 9".to_owned()), "{:?}", ci.printed);
+        assert!(ci.printed.contains(&"ci: FAIL test rows failed".to_owned()), "{:?}", ci.printed);
+        assert!(ci.printed.contains(&"ci: open tests/t.rs::law".to_owned()), "{:?}", ci.printed);
+        assert_eq!(ci.failures, 1);
+    }
+
     /// The marked test sleeps with a child that ignores the milder signal: under `fast` both end at the limit and it is
     /// open, while the tests beside it keep their results. No other test is stopped, however long it sleeps: not one
     /// without the mark, nor one whose phase has passed, nor any under `full`.
