@@ -1071,7 +1071,7 @@ requires T: Addable
 /// its last.
 @precedence(.range)
 pub const char.(_ ..= _) := fn(start: char, end: char) -> RangeInclusive(char) {
-    return RangeInclusive(char).{ start = start, end = end };
+    return RangeInclusive(char).{ start, end };
 };
 @precedence(.range)
 pub const (_ ..) := fn(start: $T) -> RangeFrom(T)
@@ -1311,7 +1311,7 @@ pub const StringWalk.next := fn(walk: *mut StringWalk) -> Option(char) {
     }
     walk.at = meta.element(walk.at, width);
     walk.left = walk.left - width;
-    return .some(char.{ scalar = scalar });
+    return .some(char.{ scalar });
 };
 /// How many bytes of UTF-8 a character has, by its first one.
 const character_width := fn(first_byte: u32) -> u64 {
@@ -1409,7 +1409,7 @@ requires T: Integer
 /// A run of characters walks by scalar value and steps over the surrogates, R-108.
 pub const RangeInclusive.walk := fn(range: RangeInclusive(char)) -> RangeInclusiveWalk(char) {
     let done := range.start > range.end;
-    return RangeInclusiveWalk(char).{ at = range.start, end = range.end, done = done };
+    return RangeInclusiveWalk(char).{ at = range.start, end = range.end, done };
 };
 pub const RangeInclusiveWalk.next := fn(walk: *mut RangeInclusiveWalk(char)) -> Option(char) {
     if walk.done {
