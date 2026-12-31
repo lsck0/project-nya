@@ -4,7 +4,9 @@
 
 use std::path::Path;
 
-use backend::bind::{Binding, INTERFACE_DIRECTORY, INTERFACE_EXTENSION, TARGETS, WRAPPERS_EXTENSION, header_bind};
+use backend::bind::{
+    Binding, INTERFACE_DIRECTORY, INTERFACE_EXTENSION, NamedHeader, TARGETS, WRAPPERS_EXTENSION, header_bind_as,
+};
 use frontend::diagnostic::{Format, LineIndex, Severity, SourceView};
 use harness::jobs::Executor;
 use harness::sim::{Platform, Replacement, file_replace};
@@ -28,7 +30,8 @@ pub(crate) fn bind(invocation: &Invocation, platform: &Platform, executor: &dyn 
         return EXIT_USAGE;
     }
     let header = platform.files.canonicalize(&header).unwrap_or(header);
-    let binding = match header_bind(platform, executor, &header) {
+    let binding = match header_bind_as(platform, executor, NamedHeader { path: &header, name: invocation.text("name") })
+    {
         Ok(binding) => binding,
         Err(error) => {
             output.error(&format!("nya bind: {error}"));

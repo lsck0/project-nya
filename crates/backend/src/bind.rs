@@ -342,7 +342,7 @@ impl TargetBinding {
 /// Why nothing was bound before clang ran.
 #[derive(Clone, PartialEq, Eq, Debug)]
 pub enum BindError {
-    /// The header's stem names no scope, R-306.
+    /// The header's stem, or the name given for it, is the name of no `.ni` file, R-306.
     Name(String),
     /// A path clang cannot be given.
     Path(String),
@@ -352,7 +352,11 @@ impl std::fmt::Display for BindError {
     fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
             Self::Name(stem) => {
-                write!(formatter, "`{stem}` names no scope, which is a letter or `_`, then those and digits")
+                write!(
+                    formatter,
+                    "`{stem}` names no scope, which is a lowercase letter or `_`, then those and digits, no word \
+                    of the language and no name that Windows reserves: `-name` gives another"
+                )
             }
             Self::Path(path) => write!(formatter, "`{path}` is no path an `#include` can hold"),
         }
@@ -361,12 +365,22 @@ impl std::fmt::Display for BindError {
 
 impl std::error::Error for BindError {}
 
-/// The scope a header's binding states: its file stem in lowercase, R-306.
-fn scope_name(header: &Path) -> Result<String, BindError> {
-    let stem = header.file_stem().unwrap_or_default().to_string_lossy().to_ascii_lowercase();
-    let is_name = stem.bytes().all(|byte| byte.is_ascii_alphanumeric() || byte == b'_')
+/// Whether Windows takes `name` for a device, R-306.
+fn is_reserved_by_windows(name: &str) -> bool {
+    let port = name.strip_prefix("com").or_else(|| name.strip_prefix("lpt"));
+    matches!(name, "con" | "prn" | "aux" | "nul") || port.is_some_and(|port| matches!(port.as_bytes(), [b'1'..=b'9']))
+}
+
+/// The scope a header's binding states: the name given for it, else its file stem in lowercase, R-306.
+fn scope_name(header: &Path, named: Option<&str>) -> Result<String, BindError> {
+    let stem = match named {
+        Some(name) => name.to_owned(),
+        None => header.file_stem().unwrap_or_default().to_string_lossy().to_ascii_lowercase(),
+    };
+    let is_name = stem.bytes().all(|byte| byte.is_ascii_lowercase() || byte.is_ascii_digit() || byte == b'_')
         && !stem.starts_with(|first: char| first.is_ascii_digit())
         && !stem.is_empty()
+        && !is_reserved_by_windows(&stem)
         && TokenKind::keyword(stem.as_bytes()).is_none();
     if is_name { Ok(stem) } else { Err(BindError::Name(stem)) }
 }
@@ -377,13 +391,28 @@ fn include_root(header: &Path) -> &Path {
     own.ancestors().find(|directory| directory.ends_with(INCLUDE_DIRECTORY)).unwrap_or(own)
 }
 
-/// Binds the header at the absolute path `header` for every target of R-012.
+/// Binds the header at the absolute path `header` for every target of R-012, as the scope of its stem.
 pub fn header_bind(platform: &Platform, executor: &dyn Executor, header: &Path) -> Result<Binding, BindError> {
+    header_bind_as(platform, executor, NamedHeader { path: header, name: None })
+}
+
+/// The absolute path of a header, and the scope to bind it as where that is not its stem.
+pub struct NamedHeader<'header> {
+    pub path: &'header Path,
+    pub name: Option<&'header str>,
+}
+
+/// `header_bind` as the scope that is named.
+pub fn header_bind_as(
+    platform: &Platform,
+    executor: &dyn Executor,
+    NamedHeader { path: header, name: named }: NamedHeader<'_>,
+) -> Result<Binding, BindError> {
     let _owner = owner_enter(Owner::Bind);
     let _span = harness::probe!("bind");
     // As clang names each file it asks for.
     let header = &path_normalize(platform.files.as_ref(), Path::new("/"), header);
-    let stem = scope_name(header)?;
+    let stem = scope_name(header, named)?;
     let path_text = |path: &Path| match path.to_str() {
         Some(text) if !text.contains(['"', '\n', '\0']) => Ok(text.to_owned()),
         _ => Err(BindError::Path(path.display().to_string())),
@@ -413,7 +442,7 @@ pub fn header_bind(platform: &Platform, executor: &dyn Executor, header: &Path) 
     let mut binding = findings.binding;
     read.paths.clear();
     drop(read);
-    binding.interfaces = interfaces_write(&targets, header, &stem);
+    binding.interfaces = interfaces_write(&targets, &NamedHeader { path: header, name: named }, &stem);
     binding.targets = targets;
     Ok(binding)
 }
@@ -498,7 +527,7 @@ impl Findings<'_> {
 }
 
 /// The interface most targets share and one per target that differs, R-304.
-fn interfaces_write(targets: &[TargetBinding], header: &Path, stem: &str) -> Vec<Interface> {
+fn interfaces_write(targets: &[TargetBinding], header: &NamedHeader<'_>, stem: &str) -> Vec<Interface> {
     let mut groups: Vec<((String, &str), Vec<&'static str>)> = Vec::new();
     for target in targets.iter().filter(|target| target.errors.is_empty()) {
         let body = (target.body(), target.wrappers.as_str());
@@ -509,11 +538,14 @@ fn interfaces_write(targets: &[TargetBinding], header: &Path, stem: &str) -> Vec
     }
     // The first of the largest groups.
     let Some(common) = (0..groups.len()).rev().max_by_key(|&index| groups[index].1.len()) else { return Vec::new() };
-    let included = header.strip_prefix(include_root(header)).unwrap_or(header).to_string_lossy();
-    let header = header.file_name().unwrap_or_default().to_string_lossy();
+    let included = header.path.strip_prefix(include_root(header.path)).unwrap_or(header.path).to_string_lossy();
+    let mut command = format!("nya bind {}", header.path.file_name().unwrap_or_default().to_string_lossy());
+    if let Some(name) = header.name {
+        command = format!("{command} -name {name}");
+    }
     let mut interfaces = Vec::new();
     let mut write = |name: &str, (body, wrappers): &(String, &str), pairs: &[&str]| {
-        let origin = format!("Written by `nya bind {header}`, never by hand, for {}.", pairs.join(", "));
+        let origin = format!("Written by `{command}`, never by hand, for {}.", pairs.join(", "));
         let text = interface_format(&format!("{}scope {stem};\n{body}", comment_wrap("//!", &origin)), stem);
         interfaces.push(Interface { file_name: format!("{name}.{INTERFACE_EXTENSION}"), text });
         if !wrappers.is_empty() {
@@ -1794,10 +1826,12 @@ mod tests {
 
     #[test]
     fn a_header_names_its_scope_and_root() {
-        assert_eq!(scope_name(Path::new("/c/SDL.h")), Ok("sdl".to_owned()));
-        for refused in ["/c/9p.h", "/c/a-b.h", "/c/struct.h"] {
-            assert!(scope_name(Path::new(refused)).is_err(), "{refused} names no scope");
+        assert_eq!(scope_name(Path::new("/c/SDL.h"), None), Ok("sdl".to_owned()));
+        assert_eq!(scope_name(Path::new("/c/a-b.h"), Some("a_b")), Ok("a_b".to_owned()));
+        for refused in ["/c/9p.h", "/c/a-b.h", "/c/struct.h", "/c/CON.h", "/c/lpt9.h"] {
+            assert!(scope_name(Path::new(refused), None).is_err(), "{refused} names no scope");
         }
+        assert_eq!(scope_name(Path::new("/c/com0.h"), None), Ok("com0".to_owned()));
         assert_eq!(include_root(Path::new("/c/include/SDL3/SDL.h")), Path::new("/c/include"));
         assert_eq!(include_root(Path::new("/c/src/lua.h")), Path::new("/c/src"));
     }

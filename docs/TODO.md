@@ -247,7 +247,6 @@ Wrong behaviour of a command:
 
 `nya bind` and clang:
 
-- [ ] A header named with a `-` or a second `.` cannot be bound at all, 287 of 2,746: a `-name` option (SPIRV-BIND-15).
 - [ ] clang's driver gives `riscv64-android` `+v`, `+b` and more, and `clang_arguments` of the binder only `+m`, `+a`,
   `+f`, `+d` and `+c`, so a header with `#ifdef __riscv_vector` binds differently there.
 - [ ] `clang` still comes from `PATH` in `benches/runtime_release.rs`, `tests/device.rs`, `tests/c_abi/aggregate.rs` and

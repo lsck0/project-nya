@@ -55,6 +55,36 @@ fn bind_reports_on_the_stream_of_its_form_and_writes_nothing_on_an_error() {
     assert_eq!((code, error.as_str()), (2, "nya bind: `absent.h` is no C header\n"));
 }
 
+/// A header whose own name is no scope's is bound under the name that `-name` gives, R-227.
+#[test]
+fn bind_names_the_scope_of_a_header_whose_name_is_none() {
+    let platform = platform_with_clang_headers();
+    write(&platform, "/project/my-lib.1.h", "#define LIMIT 4\nstatic inline int limit(void) { return LIMIT; }\n");
+    write(&platform, "/project/con.h", "#define LIMIT 4\n");
+    let (code, error, _) = bind(&platform, "my-lib.1.h", "human");
+    assert_eq!(code, 2);
+    assert!(error.contains("`my-lib.1` names no scope"), "{error}");
+    assert!(error.contains("`-name`"), "{error}");
+    let run = |name: &str| cli::run(&["bind", "my-lib.1.h", "-name", name].map(str::to_owned), &platform);
+    assert_eq!(run("my_lib"), 0);
+    let written = |name: &str| {
+        let text = platform.files.read(&Path::new("/project/vendor").join(name)).expect("the bound file reads");
+        String::from_utf8(text.to_vec()).expect("the bound file is UTF-8")
+    };
+    assert!(written("my_lib.ni").contains("scope my_lib;"), "the file states the name");
+    for file in ["my_lib.ni", "my_lib.inline.c"] {
+        assert!(written(file).contains("Written by `nya bind my-lib.1.h -name my_lib`,"), "{file} names its command");
+    }
+    for refused in ["my-lib", "MyLib", "con", "aux", "com1", "lpt9", "struct"] {
+        assert_eq!(run(refused), 2, "`{refused}` is held to the rule of a file's name, R-306");
+    }
+    let (code, error, _) = bind(&platform, "con.h", "human");
+    assert_eq!(code, 2, "Windows reserves the name of the header");
+    assert!(error.contains("`con` names no scope"), "{error}");
+    let left = platform.files.exists(Path::new("/project/vendor/con.ni"));
+    assert!(!left, "a refused bind writes nothing");
+}
+
 /// The codes only `nya bind` gives have a header as their golden, `<code>.h`, R-145, rendered as `nya check` renders the
 /// others; `NYA_BLESS=1` writes each `.expected`.
 #[test]

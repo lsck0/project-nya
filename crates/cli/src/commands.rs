@@ -378,7 +378,11 @@ pub const COMMANDS: &[Command] = &[
         summary: "write the .ni interface of a C header",
         positionals: &[positional("header", true, false)],
         words: &[],
-        flags: &[],
+        flags: &[flag(
+            "name",
+            FlagValue::Text("scope"),
+            "the interface's scope and file, by default the header's name",
+        )],
         choices: &[],
         program_arguments: false,
         hidden: false,

@@ -11930,3 +11930,10 @@ Requirement ids point to where the rule lives now.
   imports it, where it said that no file stands there. R-057 spoke of functions alone, while R-304 binds an `extern
   const` variable as an `@c_import` of its type: R-057 names it now, from P8, with the linking of C, and its error says
   so. Rejected: to leave such a variable out of a binding until then, since a `.ni` is checked in and read again later.
+- 2026-12-31, `nya bind -name`, decided by the agent, under R-227 and R-306: the scope and the file of an interface take
+  the name it gives, held to the rule of R-306 for the name of an `.ni` file, `[a-z_][a-z0-9_]*`, no word of the
+  language and none of the names that Windows reserves, and so is the stem of a header in lowercase, so `con.h` needs a
+  `-name`. The files say the command with it, since it is what writes them again. It is there since 287 of 2,746 system
+  headers have a stem that is none, a `-` or a second `.` in it, and could not be bound. Rejected: the name in
+  lowercase, which writes another file than the one that was asked for, and a `_` in place of each such character, which
+  gives two headers one name without a word.

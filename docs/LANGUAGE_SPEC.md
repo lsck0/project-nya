@@ -4137,7 +4137,8 @@ pub const version_get := fn() -> Version {
       The fields of a `@c_union` have no defaults.
 
       The files are written under `vendor/`, R-227, named by the header's file stem in lowercase, R-306, so `SDL.h`
-      gives `vendor/sdl.ni`, and a `<...>` include resolves against the header's include root, the nearest directory
+      gives `vendor/sdl.ni`. `nya bind my-lib.h -name my_lib` gives `vendor/my_lib.ni`, since a stem with a `-` or a
+      `.` is no scope's name. A `<...>` include resolves against the header's include root, the nearest directory
       above it named `include` or else its own directory, before the C headers `nya` ships for the target, R-013. A
       `.ni` holds the declarations of the bound header and of every header under its include root that it includes,
       directly or through another, so `SDL.h`'s binding holds all of SDL; a declaration of a header outside that root,
@@ -5423,7 +5424,7 @@ the editor computes what the build computes.
 | `nya explain <code> \| +list`                               | the long explanation of a diagnostic, or every code                  |
 | `nya debug [path] [kind] [-target t] [-record file \| -replay file] [-- args]` | debug adapter, breakpoints and probes; run and record every effect, or replay a recording, R-165 |
 | `nya crash <report>`                                        | render a crash report's frames and locals from the debug file        |
-| `nya bind <header.h>`                                       | write the `.ni` interface of a C header                              |
+| `nya bind <header.h> [-name n]`                             | write the `.ni` interface of a C header                              |
 | `nya update <package>`                                      | move a git import's submodule to the commit its `@` names now        |
 | `nya lsp`                                                   | language server over stdio                                           |
 | `nya mcp`                                                   | the query table, check, test and fix over MCP on stdio, R-340        |
