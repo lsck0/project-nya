@@ -2463,7 +2463,7 @@ party.retain(fn(entity) entity.health >= 20);
 let nodes := root.walk() |> iter.count();
 ```
 
-- [ ] **R-059** `for` walks any value whose type attaches `walk`, R-185, R-194: a range, a slice, an array, a `String`,
+- [x] **R-059** `for` walks any value whose type attaches `walk`, R-185, R-194: a range, a slice, an array, a `String`,
       a tree. It is the prelude template `(for _ in _ {_})`, R-275, over `walk` and `next` in a core `loop`, R-267, and
       an iterator's own `walk` returns itself. `a .. b` is no syntax of the language: `language/core` declares `(_ ..
       _)` over every `Addable` type, the numbers and the vectors, returning a `Range(T)` that walks where `T` is an
@@ -2662,7 +2662,7 @@ let query := sql"select t.id, g.name from todos t left join tags g on g.todo_id 
       with `std/math`'s constant, `3 + 4 * math.i`. Its primary span starts at that first wrong byte, a decimal's
       leading `0` at that `0`; a hex float without its `p`, `0x1.8`, has no wrong byte and stands at the literal's first
       byte, a certain fix inserting `p0` at its end, and a prefix without digits, `0x`, stands there too.
-- [ ] **R-100** `'c'` is a character constant of one Unicode scalar value or one escape, untyped like an integer
+- [x] **R-100** `'c'` is a character constant of one Unicode scalar value or one escape, untyped like an integer
       literal. Its escapes are R-106's and `\x00` to `\x7F`, so `'\u{1F600}'` and `'\x7F'` are characters, and `'ab'` is
       a compile error, never C's `int`. A character literal is an integer literal of its scalar value for typing, R-310,
       with two differences: where nothing gives a type it is a `char`, and into `u8` it must be ASCII. So `'a'` takes
@@ -2781,7 +2781,7 @@ io.println(f"visits: {visits} of {QUEUE_COUNT_MAX:>4}");
 let line := text.join(memory, parts);
 ```
 
-- [ ] **R-106** `"..."` is the one string literal, and its type is `String`. The compiler checks its bytes are valid
+- [x] **R-106** `"..."` is the one string literal, and its type is `String`. The compiler checks its bytes are valid
       UTF-8, stores them read-only in the executable, and puts a zero byte after them, outside the count, so a string
       literal, and only a literal, also takes the type `*u8` where one is expected, as an untyped literal takes its
       place's type, R-261; a `String` value passes through `.bytes().start`. The escapes are `\n`, `\t`, `\0`, `\\`,
@@ -2827,9 +2827,9 @@ let line := text.join(memory, parts);
       over `Integer` and over `char`, the second stepping by scalar value and skipping U+D800 to U+DFFF. `char` attaches
       no `(_ .. _)`, so a run of characters is written with `..=`. A character literal takes `char` from the compiler,
       which writes its scalar value into the field, R-100, R-401.
-- [ ] **R-109** `for character in line` walks a `String` as `char`s. Its bytes are `line.bytes()`, a `Slice(*u8)` like
+- [x] **R-109** `for character in line` walks a `String` as `char`s. Its bytes are `line.bytes()`, a `Slice(*u8)` like
       any other slice.
-- [ ] **R-111** A `switch` over a `String` takes string literal cases and is compiled to a lookup built at compile time.
+- [x] **R-111** A `switch` over a `String` takes string literal cases and is compiled to a lookup built at compile time.
 - [ ] **R-112** There is no concatenation operator, since joining allocates. `text.join(memory, parts) -> Result(String,
       arena.OutOfMemory)` joins into an arena, failing as a push does, R-107, R-188.
 - [ ] **R-209** Formatting is one form, `f"..."`, R-281: a function that prints or logs takes a `String`,
