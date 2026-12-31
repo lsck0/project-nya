@@ -55,19 +55,31 @@ pub(super) struct PartSharing {
     pub(super) linkages: Vec<SymbolLinkage>,
 }
 
-/// The sharing of each of `parts`, whose modules `modules` holds, or the record of a job that panicked. Only an
-/// optimized build, one with a `copied_instructions_max`, links functions as internal and copies those outside `std`
-/// that have no more instructions; in every other a function's linkage follows from the function alone, so an edit of
-/// another file leaves the object as it is.
+/// What a build shares, `CodegenOptions`' two settings of these names.
+#[derive(Clone, Copy)]
+pub(super) struct SharingRule {
+    links_internal: bool,
+    copied_instructions_max: Option<u32>,
+}
+
+impl SharingRule {
+    pub(super) fn of(options: &CodegenOptions) -> Self {
+        Self { links_internal: options.links_internal, copied_instructions_max: options.copied_instructions_max }
+    }
+}
+
+/// The sharing of each of `parts`, whose modules `modules` holds, or the record of a job that panicked. Only a build
+/// that links functions as internal reads who names one; in every other a function's linkage follows from the function
+/// alone, so an edit of another file leaves the object as it is.
 pub(super) fn parts_share(
     executor: &dyn Executor,
     modules: Vec<Arc<OrderedModule>>,
     parts: &[Arc<ModulePart>],
-    copied_instructions_max: Option<u32>,
+    rule: SharingRule,
 ) -> Result<Vec<PartSharing>, PanicRecord> {
     let _span = harness::probe!("codegen.share", parts.len() as u64);
-    let names = Arc::new(names_collect(executor, &modules, copied_instructions_max)?);
-    let program = Arc::new(symbols_resolve(executor, modules, names, copied_instructions_max)?);
+    let names = Arc::new(names_collect(executor, &modules, rule)?);
+    let program = Arc::new(symbols_resolve(executor, modules, names, rule)?);
 
     let reaching = program.clone();
     let work = Arc::new(move |part: Arc<ModulePart>| part_reach(&reaching, &part));
@@ -148,17 +160,17 @@ impl Names {
     }
 }
 
-/// The definitions of `modules` that others may name: all in an optimized build, the copied ones in any other.
+/// The definitions of `modules` that others may name: all where one that none names is internal, else the copied ones.
 fn names_collect(
     executor: &dyn Executor,
     modules: &[Arc<OrderedModule>],
-    copied_instructions_max: Option<u32>,
+    rule: SharingRule,
 ) -> Result<Names, PanicRecord> {
     let items = (0..).zip(modules.iter().cloned()).collect();
     let work = Arc::new(move |(module, ordered): (u32, Arc<OrderedModule>)| {
         let mut lists = vec![Vec::new(); NAME_LISTS];
         for &function in &ordered.order {
-            if copied_instructions_max.is_none() && !is_copied(&ordered, function, None) {
+            if !rule.links_internal && !is_copied(&ordered, function, rule.copied_instructions_max) {
                 continue;
             }
             let hash = xxh3_64(ordered.module.function_name(function));
@@ -186,7 +198,7 @@ struct Program {
     /// Whether a module has the entry. Without one the modules are a part of a program, whose rest may name any
     /// function.
     is_whole: bool,
-    copied_instructions_max: Option<u32>,
+    rule: SharingRule,
 }
 
 impl Program {
@@ -195,7 +207,7 @@ impl Program {
     }
 
     fn is_copied(&self, place: FunctionPlace) -> bool {
-        is_copied(&self.modules[place.module as usize], place.function, self.copied_instructions_max)
+        is_copied(&self.modules[place.module as usize], place.function, self.rule.copied_instructions_max)
     }
 }
 
@@ -204,7 +216,7 @@ fn symbols_resolve(
     executor: &dyn Executor,
     modules: Vec<Arc<OrderedModule>>,
     names: Arc<Names>,
-    copied_instructions_max: Option<u32>,
+    rule: SharingRule,
 ) -> Result<Program, PanicRecord> {
     let yield_function = names.find(YIELD_SYMBOL.as_bytes());
     let work = Arc::new(move |ordered: Arc<OrderedModule>| {
@@ -212,8 +224,8 @@ fn symbols_resolve(
         let mut places = Vec::with_capacity(symbols.entries.len());
         for symbol in &symbols.entries {
             let name = symbols.symbol_bytes(*symbol);
-            // Without a maximum the names known are those of `std` and the prelude alone.
-            let may_be_known = copied_instructions_max.is_some() || is_of_std(name);
+            // Where neither setting asks for more, the names known are those of `std` and the prelude alone.
+            let may_be_known = rule.links_internal || rule.copied_instructions_max.is_some() || is_of_std(name);
             let is_sought = symbol.kind == SymbolKind::Function && may_be_known;
             places.push(if is_sought { names.find(name) } else { None });
         }
@@ -221,7 +233,7 @@ fn symbols_resolve(
     });
     let symbols = map(executor, modules.clone(), work).into_iter().collect::<Result<Vec<_>, _>>()?;
     let is_whole = modules.iter().any(|ordered| ordered.module.entry.is_some());
-    Ok(Program { modules, symbols, yield_function, is_whole, copied_instructions_max })
+    Ok(Program { modules, symbols, yield_function, is_whole, rule })
 }
 
 // ----------------------------------------------------------------------------------------------- what a part names
@@ -307,10 +319,10 @@ struct Uses {
 
 const _: () = assert!(size_of::<Uses>() == 2);
 
-/// What other LLVM modules do with each definition, by module and function; nothing without a `copied_instructions_max`,
-/// where a function's linkage follows from the function alone.
+/// What other LLVM modules do with each definition, by module and function; nothing where no function is internal,
+/// since a function's linkage then follows from the function alone.
 fn uses_merge(program: &Program, reaches: &[Reach]) -> Vec<Vec<Uses>> {
-    if program.copied_instructions_max.is_none() {
+    if !program.rule.links_internal {
         return Vec::new();
     }
     let function_counts = program.modules.iter().map(|ordered| ordered.module.functions.len());
@@ -341,7 +353,7 @@ fn part_sharing(program: &Program, uses: &[Vec<Uses>], part: &ModulePart, reach:
 
 /// How the module that defines a function links it.
 fn function_linkage(program: &Program, uses: &[Vec<Uses>], place: FunctionPlace) -> SymbolLinkage {
-    if program.copied_instructions_max.is_none() {
+    if !program.rule.links_internal {
         return if program.is_copied(place) { SymbolLinkage::Copied } else { SymbolLinkage::External };
     }
     let used = uses[place.module as usize][place.function as usize];
@@ -371,7 +383,7 @@ impl SharingWalk {
 
     /// Walks the program under `options` and counts the copies its LLVM modules take.
     pub fn copies(&self, executor: &dyn Executor, options: &CodegenOptions) -> Result<usize, PanicRecord> {
-        let shared = parts_share(executor, self.modules.clone(), &self.parts, options.copied_instructions_max)?;
+        let shared = parts_share(executor, self.modules.clone(), &self.parts, SharingRule::of(options))?;
         Ok(shared.iter().map(|part| part.copies.len()).sum())
     }
 }
@@ -429,7 +441,8 @@ mod tests {
         let first: Vec<String> = (0..200).map(|index| format!("first.f{index}")).collect();
         let first: Vec<&str> = first.iter().map(String::as_str).collect();
         let modules = [module_with(&first, 0), module_with(&["second.f"], 0)];
-        let names = names_collect(&ThreadExecutor::new(1), &modules, Some(32)).expect("no job panics");
+        let names = names_collect(&ThreadExecutor::new(1), &modules, SharingRule::of(&CodegenOptions::dev()))
+            .expect("no job panics");
         for (module, ordered) in (0..).zip(&modules) {
             for function in 0..ordered.module.functions.len() as u32 {
                 let found = names.find(ordered.module.function_name(function));

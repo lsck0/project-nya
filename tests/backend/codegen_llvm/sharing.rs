@@ -14,18 +14,23 @@ use harness::sim::{Platform, Seed};
 use super::{CALLEE_SYMBOL, closure_module, elf_symbols, holder_module, options_for};
 use crate::{executable_run, program_build, program_source};
 
-/// Another file's functions: one that traps in reach of the inliner, and one past the size a module copies.
+/// Another file's functions: one that traps in reach of the inliner, one past the size a module copies, and one that is
+/// a trap alone.
 fn steps_source() -> String {
     let rounds = "    value = value ^ ((value & 65535) + 7);\n".repeat(40);
     format!(
         "scope steps;\n\npub const climb := fn(height: u64, step: u64) -> u64 {{\n    return height + step;\n}};\n\n\
-         pub const mix := fn(seed: u64) -> u64 {{\n    let mut value := seed & 255;\n{rounds}    return value;\n}};\n"
+         pub const mix := fn(seed: u64) -> u64 {{\n    let mut value := seed & 255;\n{rounds}    return value;\n}};\n\n\
+         const meta := scope \"std/meta\";\n\npub const fail := fn() -> noreturn {{ meta.trap(.unreachable, \
+         \"now\"); }};\n"
     )
 }
 
-const MAIN: &str = "scope main;\n\nconst steps := scope \"steps\";\n\n@c_import(.{ library = \"c\" }) const rand: fn() -> \
-                    u32;\n\nconst main := fn() {\n    let mut height := steps.mix(u64.(rand()));\n    loop {\n        \
-                    height = steps.climb(height, 1152921504606846976);\n    }\n};\n";
+const MAIN: &str = "scope main;\n\nconst steps := scope \"steps\";\n\n\
+                    @c_import(.{ library = \"c\" }) const rand: fn() -> u32;\n\n\
+                    const main := fn() {\n    let mut height := steps.mix(u64.(rand()));\n    \
+                    if height == 1 { steps.fail(); }\n    \
+                    loop {\n        height = steps.climb(height, 1152921504606846976);\n    }\n};\n";
 
 fn steps_write(name: &str) {
     let source = program_source(name);
@@ -79,8 +84,11 @@ fn a_dev_build_keeps_no_function_that_only_its_own_file_names() {
     assert_eq!(linkage(&objects, "main", "main.main("), "internal", "only main's module names it");
     assert_eq!(linkage(&objects, "steps", "steps.climb("), "i64", "main calls it where it is");
     assert_eq!(linkage(&objects, "steps", "steps.mix("), "i64");
+    assert_eq!(linkage(&objects, "steps", "steps.fail("), "void", "a trap alone counts no instruction and is no copy");
     let main = object(&objects, "main").passes.as_ref().expect("both sides were asked");
-    assert_eq!(definition(&main.before, "steps.climb("), None, "main copies no function outside `std`");
+    for function in ["steps.climb(", "steps.mix(", "steps.fail("] {
+        assert_eq!(definition(&main.before, function), None, "main copies no function outside `std`: {function}");
+    }
 }
 
 /// Two files ask for one instance of a third's generic function, and the main one keeps to itself a function too large

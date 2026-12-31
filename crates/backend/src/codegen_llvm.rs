@@ -46,7 +46,7 @@ use nya_native::{
     Ordering, OverflowOperation, POINTER_BYTES, Predicate, TargetOptions, ValueId, ValueType,
 };
 pub use sharing::SharingWalk;
-use sharing::{PartSharing, SymbolLinkage, parts_share};
+use sharing::{PartSharing, SharingRule, SymbolLinkage, parts_share};
 
 use crate::c_import::{CSignatureTable, ModuleSignatures, c_abi_error};
 use crate::ir::frame::{Frame, FrameScratch, FrameSlot, Held};
@@ -177,9 +177,10 @@ pub struct CodegenOptions {
     /// Keeps each module's LLVM IR on both sides of LLVM's passes, for `-compiler_dump llvm` and `llvm_passes`.
     pub passes: bool,
     pub optimization: Optimization,
-    /// The most instructions a function outside `std` has that every module naming it takes a copy of, where a function
-    /// no other module names is its module's own; `None` copies those of `std` alone and leaves every other one
-    /// external.
+    /// Whether a function that no other module of a whole program names is its module's own, else external.
+    pub links_internal: bool,
+    /// The most instructions a function outside `std` has that every module naming it takes a copy of; `None` copies
+    /// those of `std` alone.
     pub copied_instructions_max: Option<u32>,
 }
 
@@ -192,6 +193,7 @@ impl CodegenOptions {
             text: false,
             passes: false,
             optimization: Optimization::None,
+            links_internal: false,
             copied_instructions_max: None,
         }
     }
@@ -199,7 +201,7 @@ impl CodegenOptions {
     /// The host's target at `-O1`, the `dev` mode's options, R-069: a module per file, which copies functions of `std`
     /// alone. What no other file names is its own, or LLVM would compile each function it inlines once more for nobody.
     pub fn dev() -> Self {
-        Self { optimization: Optimization::Less, copied_instructions_max: Some(0), ..Self::host() }
+        Self { optimization: Optimization::Less, links_internal: true, ..Self::host() }
     }
 
     /// The host's target at `-O2`, the `release` mode's options, R-069; `text` is then the optimized module's
@@ -207,6 +209,7 @@ impl CodegenOptions {
     pub fn release() -> Self {
         Self {
             optimization: Optimization::Default,
+            links_internal: true,
             copied_instructions_max: Some(COPIED_INSTRUCTIONS_MAX),
             ..Self::host()
         }
@@ -326,7 +329,7 @@ pub fn modules_generate(
     let split = modules_split(ordered);
     let accepted: Vec<Arc<ModulePart>> = split.parts.iter().flatten().cloned().collect();
     let can_trap = split.modules.iter().any(|module| module.can_trap);
-    let sharings = match parts_share(executor, split.modules, &accepted, options.copied_instructions_max) {
+    let sharings = match parts_share(executor, split.modules, &accepted, SharingRule::of(options)) {
         Ok(sharings) => sharings,
         Err(record) => return vec![Err(CodegenError::crashed("the program", record))],
     };
