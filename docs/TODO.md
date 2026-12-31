@@ -259,8 +259,6 @@ Wrong behaviour of a command:
 - [ ] `-compiler_trace` loses events without a word once a thread wrote 1,048,576 of them: a check of 225,000 lines on
   one thread keeps no `parse` event, and counters come out too small. Totals beside the ring, and the number lost in the
   file and on standard error. A107 (HARNESS-8).
-- [ ] `nya run main.nl -- -compiler_threads 1` sizes the compiler by an argument of the program,
-  `crates/nya/src/main.rs:27` (STYLE-2).
 - [ ] `resolve::r186_return_type_overloads_carry_their_return_type_in_the_stable_symbol` expects one event for each
   write and fails when two arrive as one: join the texts first.
 

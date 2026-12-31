@@ -373,10 +373,7 @@ fn language_server_command(
         receiver.iter().for_each(|message| frame_write(&console, &message));
         return Ok(code);
     }
-    let threads = match invocation.number("compiler_threads") {
-        Some(threads) => usize::try_from(threads).unwrap_or(usize::MAX),
-        None => platform.environment.thread_count(),
-    };
+    let threads = threads_wanted(invocation, platform);
     let executor: Arc<dyn Executor> =
         Arc::new(ThreadExecutor::try_new_most(threads.max(SERVER_THREADS_MIN), SERVER_THREADS_MIN)?);
     let transport = ThreadExecutor::try_new(TRANSPORT_THREADS)?;
@@ -601,11 +598,29 @@ fn executor_build(invocation: &Invocation, platform: &Platform, seed: Seed) -> i
     if invocation.number("compiler_seed").is_some() || platform.simulated {
         return Ok(Box::new(SimulatedExecutor::with_clock(seed, platform.clock.clone())));
     }
-    let threads = match invocation.number("compiler_threads") {
+    Ok(Box::new(ThreadExecutor::try_new_most(threads_wanted(invocation, platform), 1)?))
+}
+
+/// The threads a line asks for: `-compiler_threads`, by default the environment's thread count up to
+/// `THREAD_COUNT_MAX`.
+fn threads_wanted(invocation: &Invocation, platform: &Platform) -> usize {
+    match invocation.number("compiler_threads") {
         Some(threads) => usize::try_from(threads).unwrap_or(usize::MAX),
-        None => platform.environment.thread_count().min(THREAD_COUNT_MAX),
-    };
-    Ok(Box::new(ThreadExecutor::try_new_most(threads, 1)?))
+        None => threads_of_host(platform),
+    }
+}
+
+fn threads_of_host(platform: &Platform) -> usize {
+    platform.environment.thread_count().min(THREAD_COUNT_MAX)
+}
+
+/// The threads the command line of this process asks for, the host's count where it is no line to run.
+pub fn process_threads_wanted(platform: &Platform) -> usize {
+    let arguments = platform.environment.arguments().unwrap_or_default();
+    match commands::parse(&arguments, platform.environment.as_ref()) {
+        Ok(Parsed::Run(invocation)) => threads_wanted(&invocation, platform),
+        Ok(Parsed::Help(_)) | Err(_) => threads_of_host(platform),
+    }
 }
 
 /// Records in the trace that the run has fewer threads than it asked for, and how many are missing.

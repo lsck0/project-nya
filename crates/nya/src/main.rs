@@ -26,13 +26,6 @@ const BUILD: BuildMetadata = BuildMetadata {
 /// prints the arena's counters at the end.
 const ARENA_VARIABLE: &str = "NYA_LLVM_ARENA";
 
-/// The workers a run will have: `-compiler_threads`, or the host's count, so that each has a slice of the arena.
-fn workers_wanted(platform: &Platform) -> usize {
-    let arguments = platform.environment.arguments().unwrap_or_default();
-    let flag = arguments.windows(2).find(|pair| pair[0] == "-compiler_threads");
-    flag.and_then(|pair| pair[1].parse().ok()).unwrap_or_else(|| platform.environment.thread_count())
-}
-
 /// The settings for `threads` workers and the calling thread, from the words of `NYA_LLVM_ARENA`, separated by spaces or
 /// commas: `off`, `protect`, `forget` and `stats`; `None` where they say off, and any other word as the error.
 fn arena_settings(words: Option<&str>, threads: usize) -> Result<Option<ArenaSettings>, &str> {
@@ -55,7 +48,7 @@ fn arena_settings(words: Option<&str>, threads: usize) -> Result<Option<ArenaSet
 fn main() -> ExitCode {
     let platform = Platform::real();
     let words = platform.environment.variable(ARENA_VARIABLE);
-    match arena_settings(words.as_deref(), workers_wanted(&platform)) {
+    match arena_settings(words.as_deref(), cli::process_threads_wanted(&platform)) {
         Ok(Some(settings)) => arena_prepare(settings),
         Ok(None) => {}
         Err(word) => {
@@ -75,7 +68,27 @@ fn main() -> ExitCode {
 
 #[cfg(test)]
 mod tests {
+    use std::sync::Arc;
+
+    use harness::sim::{Faults, Seed, SimulatedEnvironment};
+
     use super::*;
+
+    /// The words behind `--` are the program's, R-001, so none of them sizes the compiler.
+    #[test]
+    fn the_workers_come_from_the_line_and_never_from_the_programs_arguments() {
+        let workers = |line: &str| {
+            let arguments = line.split(' ').map(str::to_owned).collect();
+            let environment = Arc::new(SimulatedEnvironment::new(arguments, Vec::new(), 8));
+            cli::process_threads_wanted(&Platform { environment, ..Platform::simulated(Seed(0), Faults::NONE) })
+        };
+        assert_eq!(workers("run main.nl"), 8);
+        assert_eq!(workers("run main.nl -compiler_threads 3"), 3);
+        assert_eq!(workers("run main.nl -- -compiler_threads 1"), 8);
+        assert_eq!(workers("run main.nl -compiler_threads 3 -- -compiler_threads 1"), 3);
+        assert_eq!(workers("run main.nl -/compiler_threads 1"), 8);
+        assert_eq!(workers("run main.nl -frobnicate"), 8);
+    }
 
     /// The words of `NYA_LLVM_ARENA` become slices, `protect` doubling them, and `off` leaves the arena out.
     #[test]
