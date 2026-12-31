@@ -34,6 +34,7 @@ mod number;
 mod sharing;
 mod wasm;
 
+use frontend::lang::CNumbers;
 use frontend::layout::FRAME_BYTES_MAX;
 use harness::crash::PanicRecord;
 use harness::jobs::{Executor, map};
@@ -92,6 +93,8 @@ pub enum LinkerFlavor {
 pub struct Target {
     pub name: &'static str,
     pub triple: &'static str,
+    /// The widths of C's number types there, R-304.
+    pub c_numbers: &'static CNumbers,
     pub object_format: ObjectFormat,
     pub linker_flavor: LinkerFlavor,
     /// The directory of the row's shipped C archives under the toolchain's `archives/`, R-403.
@@ -108,6 +111,7 @@ const fn elf(name: &'static str, triple: &'static str, archives_directory: &'sta
     Target {
         name,
         triple,
+        c_numbers: CNumbers::of_target(name),
         object_format: ObjectFormat::Elf,
         linker_flavor: LinkerFlavor::Gnu,
         archives_directory,

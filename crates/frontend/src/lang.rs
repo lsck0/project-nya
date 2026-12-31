@@ -26,6 +26,16 @@ pub(crate) const fn name_prefix(name: &str) -> u64 {
     u64::from_be_bytes(prefix)
 }
 
+/// `left == right` where a constant is computed.
+const fn names_are_equal(left: &str, right: &str) -> bool {
+    let (left, right) = (left.as_bytes(), right.as_bytes());
+    let mut index = 0;
+    while index < left.len() && index < right.len() && left[index] == right[index] {
+        index += 1;
+    }
+    index == left.len() && index == right.len()
+}
+
 // ---------------------------------------------------------------------------------------------------------- scalars
 
 /// A scalar the checker types, R-030, R-043: `b8`, the integers, and `f32` and `f64`, which float literals take, R-262.
@@ -199,8 +209,8 @@ impl fmt::Display for Scalar {
 
 // ------------------------------------------------------------------------------------------------- C's number types
 
-/// C's number types on one target, the `pair` that `-target` names, R-012, R-304, each signed one's unsigned twin being as wide. A test holds every row to what
-/// clang says of its target.
+/// C's number types on one target, the `pair` that `-target` names, R-012, R-304, each signed one's unsigned twin being
+/// as wide. A test holds every row to what clang says of its target.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub struct CNumbers {
     pub pair: &'static str,
@@ -264,6 +274,18 @@ pub const C_NUMBERS: &[CNumbers] = &[
 impl CNumbers {
     pub fn find(pair: &str) -> Option<&'static Self> {
         C_NUMBERS.iter().find(|numbers| numbers.pair == pair)
+    }
+
+    /// The row of a target of the compiler's own tables, where a pair without one does not build.
+    pub const fn of_target(pair: &str) -> &'static Self {
+        let mut row = 0;
+        while row < C_NUMBERS.len() {
+            if names_are_equal(C_NUMBERS[row].pair, pair) {
+                return &C_NUMBERS[row];
+            }
+            row += 1;
+        }
+        panic!("the target has no row in `C_NUMBERS`")
     }
 
     /// The row of the machine `nya` runs on, the first on a host R-012 has no target for.
@@ -1071,8 +1093,8 @@ fn intrinsic_scalar_parse(name: &str) -> Result<Scalar, IntrinsicProblem> {
 /// A `meta` primitive P1b reaches, the row `meta` primitives of COMPILER_SPEC, Intrinsics, or a compile time type of
 /// the row below it: what `std/meta` declares without a body, and the checker answers. `meta.c_union_read(T, value)`,
 /// R-227, is `CUnionRead`, and `c_fn(fn(...) -> R)`, the address of a C function, a type which `language/core`
-/// declares, R-201, is `CFunction`, as `meta.c_type` is `CType` there; `file.embed(path)`, R-105, which `std/file` declares, is `Embed`, and
-/// `gpu.spirv(entry)`, R-093, which `std/gpu` declares, `Spirv`.
+/// declares, R-201, is `CFunction`, as `meta.c_type` is `CType` there; `file.embed(path)`, R-105, which `std/file`
+/// declares, is `Embed`, and `gpu.spirv(entry)`, R-093, which `std/gpu` declares, `Spirv`.
 #[repr(u8)]
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
 pub enum Primitive {

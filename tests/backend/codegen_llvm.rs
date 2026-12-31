@@ -3484,6 +3484,14 @@ fn wasm_import_signature<'bytes>(object: &'bytes [u8], name: &str) -> Option<(&'
     None
 }
 
+/// Each target `nya` generates code for has the widths of C's number types that its own pair names, R-304.
+#[test]
+fn every_target_row_has_its_own_c_numbers() {
+    for target in backend::codegen_llvm::TARGETS {
+        assert_eq!(target.c_numbers.pair, target.name);
+    }
+}
+
 /// Hello compiles, without running, to an object of each file for every row of the target table, R-012; the link of a
 /// row other than the host's is P8's. FastISel hands on none of it, Windows' argument lowering on `x86_64` counted
 /// apart, R-294, and `wasm64` imports `write` with C's signature, the call reaching it by no bridge.

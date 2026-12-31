@@ -258,7 +258,9 @@ bool part_add(llvm::Type *type, uint64_t offset, Answer &answer) {
     } else if (type->isIntegerTy()) {
         // A `_Bool` is an `i1` to clang alone; its value is the byte holding 0 or 1.
         part.bits = std::max(type->getIntegerBitWidth(), 8u);
-    } else if (type->isHalfTy() || type->isFloatTy() || type->isDoubleTy() || type->isX86_FP80Ty() || type->isFP128Ty()) {
+    } else if (
+        type->isHalfTy() || type->isFloatTy() || type->isDoubleTy() || type->isX86_FP80Ty() || type->isFP128Ty()
+    ) {
         part.kind = PartKind::Float;
         part.bits = type->getPrimitiveSizeInBits().getFixedValue();
     } else {
