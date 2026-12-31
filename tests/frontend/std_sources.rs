@@ -178,7 +178,7 @@ fn std_core_marks_each_language_item_once() {
         declarations(&std_source("core")).into_iter().filter(|text| text.starts_with("@ lang (")).collect();
     let expected = [
         "@ lang ( . void ) pub const void := struct { }",
-        "@ lang ( . char ) @ niche ( 0x110000 ) pub const char := struct { scalar : u32 ; }",
+        "@ lang ( . char ) @ niche ( 0x110000 ) @ opaque pub const char := struct { scalar : u32 ; }",
         "@ lang ( . noreturn ) pub const noreturn := union { }",
         "@ lang ( . string ) pub const String := struct { start : * u8 ; count : meta . Count ; }",
         "@ lang ( . c_longdouble ) @ opaque pub const c_longdouble := struct { bytes : c_type ( \"long double\" ) ; }",

@@ -294,3 +294,13 @@ fn a_lone_character_literal_counts_as_its_scalar_value_in_a_declaration() {
     assert_eq!((code, messages.len()), (1, 1), "{messages:?}");
     assert!(messages[0].contains("one Unicode scalar value"), "{messages:?}");
 }
+
+/// R-100, R-108: a number becomes a `char` through `char.from` alone, so no program reaches the field that holds it.
+#[test]
+fn no_program_builds_a_character_from_its_field() {
+    for statement in
+        ["let made := char.{ scalar = 0xD800 };", "current.scalar = 0x110000;", "let scalar := letter.scalar;"]
+    {
+        error_of(statement, "`char` is `@opaque`");
+    }
+}

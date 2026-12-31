@@ -23,6 +23,7 @@ pub const String := struct {
 /// A Unicode scalar value, R-108: `char.from` checks one, and a character literal is one, R-100.
 @lang(.char)
 @niche(0x110000)
+@opaque
 pub const char := struct {
     scalar: u32;
 };
