@@ -79,6 +79,30 @@ pub const TARGETS: &[Target] = &[
     target("wasm64-web", "wasm64-unknown-unknown"),
 ];
 
+/// What clang's driver spells out of `riscv64-android`'s processor, each extension that another implies too.
+const ANDROID_RISCV_FEATURES: &[&str] = &[
+    "+m",
+    "+a",
+    "+f",
+    "+d",
+    "+c",
+    "+b",
+    "+v",
+    "+zba",
+    "+zbb",
+    "+zbs",
+    "+zve32f",
+    "+zve32x",
+    "+zve64d",
+    "+zve64f",
+    "+zve64x",
+    "+zvl128b",
+    "+zvl32b",
+    "+zvl64b",
+    "+unaligned-scalar-mem",
+    "+unaligned-vector-mem",
+];
+
 impl Target {
     /// `clang -cc1`'s arguments for a header whose `<...>` includes resolve against `include_root`: the language a C
     /// compiler reads by default, clang's resource headers and the target's C library, and nothing of the machine's.
@@ -96,6 +120,7 @@ impl Target {
             ("x86_64", "android") => (&["-target-cpu", "x86-64"], &["+sse4.2", "+popcnt", "+cx16"]),
             ("x86_64", _) => (&["-target-cpu", "x86-64"], &[]),
             ("aarch64", _) => (&["-target-abi", "aapcs"], &["+v8a", "+fp-armv8", "+neon"]),
+            ("riscv64", "android") => (&["-target-abi", "lp64d"], ANDROID_RISCV_FEATURES),
             ("riscv64", _) => (&["-target-abi", "lp64d"], &["+m", "+a", "+f", "+d", "+c"]),
             _ => (&["-target-cpu", "generic"], &[]),
         };

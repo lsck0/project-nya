@@ -1117,3 +1117,15 @@ fn r403_sdl_binding_is_its_headers() {
 fn r403_raylib_binding_is_its_headers() {
     binding_is_its_header(RAYLIB_HEADER, &["raylib.ni"]);
 }
+
+/// Each target's processor is the one clang's driver gives it: Android's riscv64 has the vector extension, R-304.
+#[test]
+fn a_header_sees_the_vector_extension_of_androids_riscv() {
+    let binding = bind_text(
+        "lanes",
+        "#if defined(__riscv_vector) && defined(__riscv_zbb)\n#define LANES 4\n#else\n#define LANES 1\n#endif\n",
+    );
+    assert!(text_of(&binding, "lanes.riscv64-android.ni").contains("pub const LANES: c_int = 4;"));
+    assert!(text_of(&binding, "lanes.ni").contains("pub const LANES: c_int = 1;"));
+    assert_eq!(binding.interfaces.len(), 2, "no other target has it");
+}
