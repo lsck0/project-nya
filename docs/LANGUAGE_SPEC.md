@@ -5120,21 +5120,21 @@ started.add(1, .relaxed);
       `error.Trace`, `String`, `char`, `Slice`, the `(.{ _ })` hook, the two literal hooks, `widen`, `types.converts`,
       `types.subtype`, `Fallible`, `Sendable`, `std.Context`, the executable's root, `meta.Location`, `meta.Trap`,
       `meta.TrapKind`, `meta.Kind`, the kinds of `meta.Code` and `meta.Node`, `testing.boundary`, `testing.Test`,
-      `tag.Key`, the precedence groups and their names, and the `@gpu` marks; `tail`, `todo` and `bench.keep` are no
-      items, since the compiler never finds them: `meta.tail_call`, `meta.hole` and the intrinsic `bench.keep` are what
-      it reads. An untyped literal in an annotation, `@c_import(.{ library = "c" })`, is a use of `literal_struct` like
-      any other. `from_residual` is found by name on the return type, R-236, as a shape's `induced`, a tag type's
-      `check` and a tag's `label` are, COMPILER_SPEC's Language items. These are items the compiler supplies:
-      `meta.TrapKind`, R-121, `meta.Kind`, R-279, the enums of a `meta.Code`'s and a `meta.Node`'s `kind`, R-255, R-244,
-      with `.block` and the statements' keywords, and the names of the precedence groups, R-269. No source declares or
-      marks a supplied item; a program reads one with a name, `meta.TrapKind` or `meta.Kind`, through its binding of
-      `std/meta` as any `pub` declaration there, and a declaration of that name in `std/meta` is the duplicate error
-      above, at the declaration. A type whose values the compiler builds and whose declaration writes no member,
-      `meta.Declaration` with its `.union`, stays an intrinsic, R-247. An item may have a native implementation, used
-      where it runs per node or before the interpreter exists, so P2's overload resolution applies `types.subtype` and
-      `types.converts` before P3's interpreter runs nya: its `std` body is then the reference, and a differential test
-      holds the two equal on generated inputs. A new item is a table row and a dated decision, so a search for `@lang`
-      lists every crossing `std` declares and the table's `supplied` rows the rest.
+      the prelude's `test`, `tag.Key`, the precedence groups and their names, and the `@gpu` marks; `tail`, `todo` and
+      `bench.keep` are no items, since the compiler never finds them: `meta.tail_call`, `meta.hole` and the intrinsic
+      `bench.keep` are what it reads. An untyped literal in an annotation, `@c_import(.{ library = "c" })`, is a use of
+      `literal_struct` like any other. `from_residual` is found by name on the return type, R-236, as a shape's
+      `induced`, a tag type's `check` and a tag's `label` are, COMPILER_SPEC's Language items. These are items the
+      compiler supplies: `meta.TrapKind`, R-121, `meta.Kind`, R-279, the enums of a `meta.Code`'s and a `meta.Node`'s
+      `kind`, R-255, R-244, with `.block` and the statements' keywords, and the names of the precedence groups, R-269.
+      No source declares or marks a supplied item; a program reads one with a name, `meta.TrapKind` or `meta.Kind`,
+      through its binding of `std/meta` as any `pub` declaration there, and a declaration of that name in `std/meta` is
+      the duplicate error above, at the declaration. A type whose values the compiler builds and whose declaration
+      writes no member, `meta.Declaration` with its `.union`, stays an intrinsic, R-247. An item may have a native
+      implementation, used where it runs per node or before the interpreter exists, so P2's overload resolution applies
+      `types.subtype` and `types.converts` before P3's interpreter runs nya: its `std` body is then the reference, and a
+      differential test holds the two equal on generated inputs. A new item is a table row and a dated decision, so a
+      search for `@lang` lists every crossing `std` declares and the table's `supplied` rows the rest.
 - [ ] **R-247** A function marked `@intrinsic("name")` has no body and lowers to the named backend operation, as
       `@c_import` lowers to a C call: wrapping and checked arithmetic, atomics, volatile access, target features. It
       runs at compile time where the interpreter implements it, R-077. Only `std` declares intrinsics. `std/meta`
@@ -5414,7 +5414,7 @@ the editor computes what the build computes.
 | `nya run [path] [kind] [-target t] [-- args]`               | build and run                                                        |
 | `nya watch [path] [kind] [test] [-target t] [-- args]`      | build, run and patch every saved change in `debug` and `dev`; `test` reruns the affected tests after each patch |
 | `nya check [path] [kind] [-target t]`                       | parse, check, run the `@check` functions and the message loop; `release` fails on warnings, R-144 |
-| `nya test [path] [kind\|coverage] [affected] [reference] [mutants] [-target t] [-only s \| -match x] [-seed s] [-replay file] [-input file]` | run every `#test` and doc example, or the one symbol `-only` names, or those `-match` finds, R-009 |
+| `nya test [path] [kind\|coverage] [affected] [reference] [mutants] [-target t] [-only s \| -match x] [-seed s] [-replay file] [-input file] [+check]` | run every `#test` and doc example, or the one symbol `-only` names, or those `-match` finds, R-009, and mark what passed, or with `+check` only compare, R-443 |
 | `nya fuzz [path] [kind] [-only s]`                          | run property tests coverage guided until a finding or the limit the build program states, R-166 |
 | `nya bench [path] [kind] [-only s \| -match x]`             | run `#bench` functions against the last run, R-167                   |
 | `nya format [paths] [+check]`                               | format in place, or fail on a difference; `-` formats stdin to stdout |
@@ -5620,7 +5620,9 @@ const main := fn() {
       `exit_code`, `counts`, `time_ms` and `trust`, and that of a command which can attach, R-351, `database`,
       `"attached"` or `"cold"`, and `stale: true` where an answer comes from a last good tree, R-340. Under `nya test`,
       `nya fuzz` and `nya bench`, `counts` holds `passed` and `failed`, the tests, inputs or benches that passed and
-      failed, beside any key a command adds. The program's own output under `run`, `watch` and `test` is an `output`
+      failed, beside any key a command adds. A `test` event carries `symbol`, `file`, `line`, `column`,
+      `outcome`, one of `passed`, `failed` and `missing`, `regression`, whether a test with a mark failed, R-443,
+      `finding` and `repro`. The program's own output under `run`, `watch` and `test` is an `output`
       event with its stream and test, never interleaved raw. `short` is one line per event, `file:line:column:
       severity[code]: message`, the frame form of R-242, with secondary spans as indented `note:` lines, `
       file:line:column: note: label`, and each help as an indented `help:` line; an `output` event is the program's
@@ -5638,25 +5640,25 @@ const main := fn() {
       error whose hint names `-format`. One module renders the three forms from one schema, and a CLI test checks every
       event kind against it.
 - [ ] **R-337** Every command exits with one of five codes: 0 on success; 1 when the program is wrong, an error
-      diagnostic, a warning `nya check` was told to fail on, R-144, a failed test, a surviving mutant, R-323, a bench
-      regression, a fuzz finding or a format difference; 2 on a usage error, an unknown flag, a bad path, a word the
-      build program does not know, R-440, a target pair that does not exist or a `nya fuzz` without a limit off a
-      terminal, two flags of one choice, R-001, a single-file program or a directory without a `build.nl` asking for
-      what only `build.nl` states, R-288, R-440, or a `-only` naming no test, R-009; 3 when the environment fails, a
-      missing runner or tool, a tool that dies, a file or an output that does not write, an unreachable host or a
-      refused credential; and 4 on an internal error, a compiler crash or memory the machine refuses, with its report
-      under `out/crash/compiler/`. In the language server either ends that check alone; `nya lsp` itself exits 0 after
-      `shutdown` and 1 when its client leaves without it, as the protocol asks. A missing runner is one error diagnostic
-      naming the target and the runner it needs, and exits 3, while `nya build` for that target, which needs no runner,
-      still writes `out/bin/`, R-287. A linker that refused the program's objects, a `@c_import` no library defines, is
-      the program's error and exits 1, and one that failed over anything else exits 3. A program under `nya run` that a
-      signal ended has no code of its own: it is one error diagnostic and exits 1, or 3 when a write of its output had
-      failed, which closes the program's stream. `nya run` ends when the program does and waits for no process that the
-      program left running: the streams that one still holds are closed, so its next write there ends it with `SIGPIPE`
-      or fails, but for a terminal, which it keeps as it would without `nya`. A declared command that has not landed
-      exits 2 with `not supported yet`, Failure modes in `COMPILER_SPEC.md`. These are `nya`'s own outcomes: `nya run`
-      and `nya watch` exit with the program's own code, which for a `std/cli` program is one of R-242's, so a usage
-      error is 2 from `nya` and 64 from a program.
+      diagnostic, a warning `nya check` was told to fail on, R-144, a failed or missing test, R-443, a surviving mutant,
+      R-323, a bench regression, a fuzz finding or a format difference; 2 on a usage error, an unknown flag, a bad path,
+      a word the build program does not know, R-440, a target pair that does not exist or a `nya fuzz` without a limit
+      off a terminal, two flags of one choice, R-001, a single-file program or a directory without a `build.nl` asking
+      for what only `build.nl` states, R-288, R-440, or a `-only` or `-match` naming no test, R-009, R-443; 3 when the
+      environment fails, a missing runner or tool, a tool that dies, a file or an output that does not write, an
+      unreachable host or a refused credential; and 4 on an internal error, a compiler crash or memory the machine
+      refuses, with its report under `out/crash/compiler/`. In the language server either ends that check alone; `nya
+      lsp` itself exits 0 after `shutdown` and 1 when its client leaves without it, as the protocol asks. A missing
+      runner is one error diagnostic naming the target and the runner it needs, and exits 3, while `nya build` for that
+      target, which needs no runner, still writes `out/bin/`, R-287. A linker that refused the program's objects, a
+      `@c_import` no library defines, is the program's error and exits 1, and one that failed over anything else exits
+      3. A program under `nya run` that a signal ended has no code of its own: it is one error diagnostic and exits 1,
+      or 3 when a write of its output had failed, which closes the program's stream. `nya run` ends when the program
+      does and waits for no process that the program left running: the streams that one still holds are closed, so its
+      next write there ends it with `SIGPIPE` or fails, but for a terminal, which it keeps as it would without `nya`. A
+      declared command that has not landed exits 2 with `not supported yet`, Failure modes in `COMPILER_SPEC.md`. These
+      are `nya`'s own outcomes: `nya run` and `nya watch` exit with the program's own code, which for a `std/cli`
+      program is one of R-242's, so a usage error is 2 from `nya` and 64 from a program.
 - [ ] **R-340** `nya query <kind>` answers from the queries the language server uses, warm when a server or `nya watch`
       runs, R-351, in the forms of R-336, every symbol written as its stable symbol, R-025: `type -at
       <file:line:column>`, the checked type, its span and the overload chosen; `definition -at <location>`, through
@@ -7023,6 +7025,34 @@ const indexing_past_the_end_traps := fn() {
       with `\n` on every target, Windows included. `testing.main` is a compile error outside `test` and `fuzz` builds,
       so a shipped program never carries its in-memory disk. That it needs nothing more is the acceptance test of R-160,
       R-175 and R-248.
+- [ ] **R-443** "Give nya lang the same implicit test check for regressions": `nya test` remembers by itself which tests
+      have passed, so one that passed once and fails now is told apart from one that never passed, and none of them is
+      lost without a word. A program's author writes nothing for it and switches nothing on. The marks are the lines of
+      `passed_tests.txt` at the project's root, R-442, one a test of a program, `<hash> <root> <name>`, in the order of
+      the names, committed with the program, so a fresh clone and a CI run know them. The root is the scope path of the
+      file whose program ran the test, `main`, so each program of a project knows its own tests. The name is the test's
+      stable symbol, R-025, without its return type, `main.adds()`, since a test that begins to return its failure is
+      the same test, and the hash that of the function's tokens without its name, 16 hexadecimal digits, which no
+      comment and no blank changes. A run marks each test it saw pass, which is one that returned, so a test that ends
+      its process by itself has failed whatever the status. It writes a changed hash anew, and writes the file only
+      where a line differs. A marked test that fails is a regression: it fails the run as every failed test does, exit
+      1, R-337, and its message says `fails, and it passed once` where another's says `fails`. A marked test that the
+      program no longer has, being deleted, renamed or without its `#test`, is `missing` and fails the run too, unless a
+      test without a mark has its hash: that is the same test under a new name or in another file, which takes the mark
+      over and is a regression when it fails. A test whose file the program loads no more is `missing` as well, and so
+      is one renamed and changed in one edit, under its former name. A test is given up on purpose by removing its line,
+      which the diff of the commit shows, and the message of a missing one says so. The marks of another program are
+      judged by that one's run, and this run counts them as `elsewhere` and names their roots on standard error, under
+      `json` in the count alone. A program whose root file is gone has no run, so the next run of any other judges its
+      marks, and its own test of the same name takes one over. `-only` and `-match` judge and mark the tests they select
+      and say nothing of the others; either that selects no test is a usage error, exit 2, naming the mark where the
+      test passed once. One mark stands for every build: a pass in any kind and for any target sets it, and a failure in
+      any is told with it, the words of the line in its `repro`, R-338, naming the build. `nya test +check` writes
+      nothing and fails, exit 1, where a test passes and has no line of its name, as `nya format +check` fails where it
+      would write, so a CI run neither changes the tree nor lets an unmarked test through. The lines are read in any
+      order and a name may stand twice, the last line then counting, so a merge that keeps both sides' lines is right; a
+      line of another form, a conflict marker among them, is an error that names it, and no test runs. Nothing about a
+      mark depends on the clock, on the order the tests ran in or on how many ran at once.
 - [ ] **R-207** A library, `std/test`, not the language: `#traps(.bounds)` beside `#test` runs the test in its own
       process and passes only when it ends in a trap of that `meta.TrapKind`, R-121. It skips the leak check, R-318,
       and its crash report is deleted when it passes. On `none` and `wasm64-web` the trap ends that run and the runner
