@@ -365,7 +365,12 @@ private:
                     is_joined = false;
                     continue;
                 }
-                if (!arguments->invokedWithVariadicArgument(&macro, preprocessor)) continue;
+                // Clang reads each token of a group that it leaves out.
+                if (!arguments->invokedWithVariadicArgument(&macro, preprocessor)) {
+                    tokens++;
+                    limits_check();
+                    continue;
+                }
             }
             is_joined |= token.is(hashhash);
             if (token.is(hashhash) || (macro.isFunctionLike() && token.isOneOf(hash, hashat))) continue;

@@ -185,6 +185,19 @@ fn r304_a_header_whose_own_uses_are_too_large_is_an_error() {
     }
 }
 
+/// Clang reads a `__VA_OPT__( ... )` token by token where the call leaves it out too, so each of them counts.
+#[test]
+fn a_group_that_calls_leave_out_is_counted() {
+    let group = "1 ".repeat(60_000);
+    let uses =
+        |count: usize| (0..count).map(|index| format!("static const int x{index} = W(1);\n")).collect::<String>();
+    for (count, is_told) in [(10, false), (100, true)] {
+        let binding = bind_text("grouped", &format!("#define W(x, ...) x __VA_OPT__({group})\n{}", uses(count)));
+        let told = "the macros up to here take more than 4194304 tokens to expand";
+        assert_eq!(binding.diagnostics.iter().any(|found| found.message == told), is_told, "{:?}", binding.diagnostics);
+    }
+}
+
 /// All macros of a header share one size, which its first ones take, on every target and in every run alike.
 #[test]
 fn r304_a_header_past_its_size_loses_its_last_macros() {
