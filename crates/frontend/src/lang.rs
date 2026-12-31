@@ -652,7 +652,7 @@ pub const ITEMS: &[ItemRow] = &[
     row("result", ItemKind::Type, "union `value` (`@implicit`), `error`", "P5"),
     row("error", ItemKind::Type, "struct; every error union converts to it", "P6"),
     row("trace", ItemKind::Type, "struct of the ring index and generation, R-242", "P10"),
-    row("string", ItemKind::Type, "struct of a `*u8` start and a `u64` count, valid UTF-8, R-107", "P0"),
+    row("string", ItemKind::Type, "struct of a `*u8` start and a `meta.Count` count, valid UTF-8, R-107", "P0"),
     row("c_longdouble", ItemKind::Type, "struct of one field, `meta.c_type(\"long double\")`", "P8"),
     row("char", ItemKind::Type, "struct of one `u32` field, `@niche(0x110000)`, R-108", "P3"),
     row("slice", ItemKind::Type, "`start`, `count`", "P1b"),

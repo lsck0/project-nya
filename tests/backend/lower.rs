@@ -51,12 +51,14 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
+use backend::ir::opcode::Opcode;
 use backend::ir::{IrFunction, module_verify};
 use backend::lower::{function_hash, module_lower};
 use frontend::database::{Database, SourceText};
 use frontend::loader::{Layout, Library};
 use fuzz::checkout::std_reached;
 use harness::sim::{Platform, ProcessCommand, ProcessOutput, Random, Seed, SeededTest, SimulatedConsole, seeded_run};
+use harness::target::Target;
 use serde_json::Value;
 
 use crate::lines::line_of;
@@ -4370,6 +4372,11 @@ const HELLO: &[u8] = include_bytes!("../../examples/hello/main.nl");
 
 /// A database holding `source` at `ROOT_PATH` and the files of the checkout's `lib/` it reaches at `/toolchain`.
 fn database_with(source: &[u8]) -> Database {
+    database_for(source, Target::assumed())
+}
+
+/// `database_with` of a program built for `target`.
+fn database_for(source: &[u8], target: &'static Target) -> Database {
     let reached = std_reached(&[source]);
     let (mut paths, mut texts): (Vec<PathBuf>, Vec<SourceText>) = reached
         .iter()
@@ -4377,8 +4384,8 @@ fn database_with(source: &[u8]) -> Database {
         .unzip();
     paths.push(PathBuf::from(ROOT_PATH));
     texts.push(SourceText::read(source.to_vec()));
-    let layout =
-        Layout { library: Library::of_scopes("/toolchain", &["engine", "std"]), project: PathBuf::from("/project") };
+    let library = Library::of_scopes("/toolchain", &["engine", "std"]).for_target(target);
+    let layout = Layout { library, project: PathBuf::from("/project") };
     let mut database = Database::new(layout, 1, backend::lower::spirv_compile);
     database.code_hasher_install(function_hash);
     database.apply_edit(&paths, texts);
@@ -4510,4 +4517,111 @@ fn root_function(module: &backend::ir::Module, name: &str) -> backend::ir::IrFun
     let start = format!("main.{name}(");
     let found = module.functions.iter().find(|function| module.symbols.text(function.symbol).starts_with(&start));
     found.unwrap_or_else(|| panic!("{name} lowered")).clone()
+}
+
+const POINTERS: &str = "scope main;
+
+const meta := scope \"std/meta\";
+
+const Suit := enum { spade; heart; club; };
+
+const Payload := union {
+    none;
+    target: *u32;
+    wide: u64;
+};
+
+const NUMBERS: Slice(*u32) = .{ 3, 5 };
+
+const double := fn(value: u64) -> u64 {
+    return value * 2;
+};
+
+const applied := fn(function: fn(value: u64) -> u64) -> u64 {
+    return function(4);
+};
+
+const named_applied := fn() -> u64 {
+    return applied(double);
+};
+
+const literal_applied := fn(by: u64) -> u64 {
+    return applied(fn[by](value: u64) -> u64 { return value + by; });
+};
+
+const found := fn(target: ?*u32) -> u32 {
+    return switch target {
+        case .some(value): { *value };
+        case .none: { 0 };
+    };
+};
+
+const absent := fn() -> ?*u32 {
+    return .none;
+};
+
+const text := fn() -> String {
+    return \"suit\";
+};
+
+const has_four := fn(name: String) -> b8 {
+    return name.count == 4;
+};
+
+const suits := fn() -> Slice(*Suit) {
+    return meta.values(Suit);
+};
+
+const payload := fn(target: *u32) -> Payload {
+    return .target(target);
+};
+
+const number := fn(index: u64) -> u32 {
+    return NUMBERS[index];
+};
+
+const main := fn() {};
+";
+
+/// The bytes of a constant and the offsets of its relocations.
+#[derive(PartialEq, Eq, Debug)]
+struct ConstantRead {
+    bytes: Vec<u8>,
+    relocations: Vec<u32>,
+}
+
+/// Each constant of a function, in order.
+fn constants_read(function: &IrFunction) -> Vec<ConstantRead> {
+    let constants = function.instructions.iter().filter(|instruction| instruction.opcode == Opcode::Const);
+    constants
+        .map(|instruction| {
+            let constant = function.constant(instruction.operands[0]).expect("the constant's record reads");
+            let relocations = constant.relocation_pairs().map(|(offset, _)| offset).collect();
+            ConstantRead { bytes: constant.bytes().collect(), relocations }
+        })
+        .collect()
+}
+
+/// R-012: function values, `?*T`, slices and a `String` are laid out by the target's pointers, and the IR verifies.
+#[test]
+fn a_program_lowers_with_the_pointers_of_its_target() {
+    for name in ["riscv32-none", "x86_64-linux"] {
+        let target = Target::find(name).expect("a target of the table");
+        let module = program_module(&database_for(POINTERS.as_bytes(), target), "lower_pointers");
+        assert_eq!(module_verify(&module), Ok(()), "{name}");
+        assert_eq!(module.pointer_bytes(), target.pointer_bytes(), "{name}");
+
+        let word = target.pointer_bytes() as usize;
+        let words = |second: u64| [&[0; 8][..word], &second.to_le_bytes()[..word]].concat();
+        let expected = [
+            ("text", words(4), vec![0]),
+            ("suits", words(3), vec![0]),
+            ("named_applied", words(0), vec![0]),
+            ("absent", vec![0; word], vec![]),
+        ];
+        for (function, bytes, relocations) in expected {
+            let read = constants_read(&root_function(&module, function));
+            assert_eq!(read, [ConstantRead { bytes, relocations }], "{function} on {name}");
+        }
+    }
 }

@@ -432,8 +432,8 @@ fn members_layout(db: Db<'_>, members: &Members, within: &mut LayoutsWithin) -> 
     }
 }
 
-/// Whether a declared type passes `Target::type_bytes_max` though no declaration it holds by value does: the one that reports it,
-/// R-330.
+/// Whether a declared type passes `Target::type_bytes_max` though no declaration it holds by value does: the one that
+/// reports it, R-330.
 pub(crate) fn declaration_passes_size_max(db: Db<'_>, instance: Instance) -> bool {
     declaration_layout(db, instance).kind == LayoutKind::TooLarge
         && parts_of(&instance_members(db, instance))
@@ -442,9 +442,9 @@ pub(crate) fn declaration_passes_size_max(db: Db<'_>, instance: Instance) -> boo
             .all(|part| type_layout(db, part).kind != LayoutKind::TooLarge || type_passes_size_max(db, part))
 }
 
-/// Whether a type has no layout, since it passes `Target::type_bytes_max` or nests too deep, and no declaration reports it: an
-/// instance, a tuple, a union written in place or a storage, which whatever names it first reports. An instance of a
-/// type constructor that passes over any argument is the constructor's own error.
+/// Whether a type has no layout, since it passes `Target::type_bytes_max` or nests too deep, and no declaration reports
+/// it: an instance, a tuple, a union written in place or a storage, which whatever names it first reports. An instance
+/// of a type constructor that passes over any argument is the constructor's own error.
 pub(crate) fn type_passes_size_max(db: Db<'_>, written: Type) -> bool {
     if written.as_scalar().is_some() {
         return false;

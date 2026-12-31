@@ -47,3 +47,8 @@ pub const storage_bit_set: fn(storage: *mut storage(b1, $count), index: u64, val
 @intrinsic("meta.c_union_read") pub const c_union_read: fn(T: type, value: $U) -> T;
 /// Ends the thread's run with a kind of R-121 and a message.
 @intrinsic("meta.trap", .{ effect = true }) pub const trap: fn(kind: TrapKind, message: String) -> noreturn;
+
+/// The type of a `.count`, `u64`, and `u32` where the target's pointers are 4 bytes, R-012.
+@intrinsic("meta.Count") pub const Count: type;
+/// `value` as a count, unchecked: at most the count of something that is.
+@intrinsic("meta.count_of") pub const count_of: fn(value: u64) -> Count;

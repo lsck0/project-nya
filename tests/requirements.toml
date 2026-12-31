@@ -1941,6 +1941,7 @@ tests = [
     { test = "tests/frontend/layout.rs::r330_union_payloads_pack_b1_parts_from_bit_zero", phase = "P3" },
     { test = "tests/frontend/layout.rs::r330_layout_packed_is_the_only_reordering", phase = "P3" },
     { test = "tests/frontend/layout.rs::r330_type_info_golden_on_every_target_the_interpreter_equal_to_native", phase = "P3" },
+    { test = "tests/backend/target.rs::r330_layouts_and_constants_are_clangs_on_pointers_of_4_and_of_8_bytes", phase = "P3", passed = true },
     { test = "tests/frontend/layout.rs::r330_tuples_pack_b1_parts_from_bit_zero", phase = "P6" },
     { test = "tests/frontend/layout.rs::r330_anonymous_union_then_its_trace_padded_to_the_largest_alignment", phase = "P10" },
 ]

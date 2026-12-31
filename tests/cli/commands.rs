@@ -1496,6 +1496,48 @@ fn two_signatures_of_one_c_function_are_one_error_on_every_target() {
     }
 }
 
+/// A target with 32-bit pointers is checked as any other, with its own sizes, and has no code before P8, R-012.
+#[test]
+fn a_target_with_32_bit_pointers_is_checked_and_not_built() {
+    const SOURCE: &str = "scope main;
+
+const meta := scope \"std/meta\";
+
+const Link := struct { next: ?*Link; text: String; };
+
+pub const POINTER_SHARE: u64 = 8 / (8 - meta.size_of(*u8));
+pub const LINK_SHARE: u64 = 24 / (24 - meta.size_of(Link));
+
+const main := fn() {
+    let text := \"four\";
+    let narrow: u32 = text.count;
+    let wide: u64 = text.count;
+    let same := wide == narrow;
+};
+";
+    let run = |command: &str, target: &str| {
+        let console = Arc::new(SimulatedConsole::new());
+        let platform = platform_simulated_with_std(console.clone());
+        platform.files.write(Path::new(SOURCE_PATH), SOURCE.as_bytes()).expect("the simulated file system writes");
+        let code = cli::run(&arguments(&[command, SOURCE_PATH, "-target", target]), &platform);
+        let has_output = platform.files.exists(Path::new("/project/out"));
+        let printed = [console.output(), console.error()].concat();
+        (code, String::from_utf8_lossy(&printed).into_owned(), has_output)
+    };
+    let (code, errors, _) = run("check", "riscv32-none");
+    assert_eq!(code, cli::EXIT_SUCCESS, "its sizes are its own: {errors}");
+    let (code, errors, _) = run("check", "riscv64-linux");
+    assert!(
+        errors.contains("traps with `division` in `POINTER_SHARE`"),
+        "nothing is left to divide by there: {errors}"
+    );
+    assert_eq!(code, cli::EXIT_PROGRAM, "{errors}");
+    assert!(errors.contains("expected `u32`, found `u64`"), "a count is a `u64` there: {errors}");
+    let (code, errors, has_output) = run("build", "riscv32-none");
+    assert_eq!((code, has_output), (EXIT_USAGE, false), "nothing is written: {errors}");
+    assert!(errors.contains("nya build: not supported yet: P8"), "{errors}");
+}
+
 /// Two imports of one C function agree where C sees one signature, R-057: a pointer that may be absent is a pointer,
 /// R-254, and an enum its integer, R-037.
 #[test]

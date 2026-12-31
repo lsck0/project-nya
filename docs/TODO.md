@@ -1467,6 +1467,15 @@ Language server:
 - `nya watch` has to call `Database::precedence_hold` between a load and its check, as the server does.
 - R-066's code action that moves a capture block into a function, P5.
 
+Targets with 32-bit pointers:
+
+- Code for `riscv32-none`, R-012, the first target with 32-bit pointers. The checker, the interpreter, the lowering and
+  the table of targets have it, and `nya build` ends in `not supported yet: P8` before it lowers. Still open: the row's
+  `built_from` in `crates/nya_native/src/target.rs`, atomic operations without instructions for them, R-202, the entry,
+  the link and QEMU's `virt`; its interfaces from `nya bind`; and a `ptr` lane in a shader built for it, `size_of` in
+  `crates/backend/src/codegen_spirv/words.rs`. `crates/fuzz/src/generate_ir.rs` makes modules with pointers of 8 bytes
+  alone. For `x86-linux` the IR also takes the alignment of 8 bytes, which `IrFunction::size_align` gives as their size.
+
 #### What the last reviews of the simulation and the memory system left
 
 - `memory.no_scope_left_open` misfires once production code uses `scratch_with`: a job that waits for a nested run
@@ -1592,6 +1601,25 @@ own, which waits only for files that a step of the refactor has reserved.
 
 These wait by the designer's order of 2026-12-25, "ignore the library so far. We only focus on the compiler."
 
+- The library puts a `.count` in a `u64`, or a `u64` in a count, in 79 places that `nya check -target riscv32-none`
+  alone refuses, R-012, seen on 2026-12-31 by checking each file of `lib/` for `riscv32-none` and for `x86_64-linux`. A
+  place takes `meta.Count`, or the `u64` it widens to, whichever it means. `core.nl`, `meta.nl` and `io.nl` have none.
+  Most files stop at other errors first, so more show once those are gone: `engine/audio/index.nl:1234`,
+  `engine/nav/ground.nl:805`, `engine/physics/terms.nl:110`, `engine/render2d/text.nl:902`,
+  `engine/skeleton/index.nl:207`, `engine/skeleton/player.nl:408`, `engine/synth.nl:1300`,
+  `engine/ui/desktop/code_editor.nl:521`, `engine/ui/desktop/code_syntax.nl:375,407`, `engine/ui/edit.nl:143`,
+  `engine/ui/painter.nl:456`, `engine/world/stream.nl:349`, `std/allocation.nl:102,665,1064`, `std/arena.nl:1239`,
+  `std/console/prompt.nl:49,59,76`, `std/console/shell.nl:327,331,355,367,368,431`, `std/control/index.nl:151`,
+  `std/crash.nl:190,194`, `std/crypto/hash.nl:347`, `std/db/failure.nl:37,167`, `std/db/notice.nl:57`,
+  `std/db/record.nl:53`, `std/file.nl:1806`, `std/geometry/height.nl:62`, `std/geometry/spatial/search.nl:126`,
+  `std/http/idempotency.nl:232`, `std/http/websocket.nl:301`, `std/http/wire.nl:157,170`,
+  `std/live.nl:155,189,200,356,360,541`, `std/log.nl:365,478,1644`, `std/mcp/index.nl:218`,
+  `std/os/linux/file.nl:472,515,598`, `std/os/linux/keyring.nl:233`, `std/os/linux/page.nl:73`, `std/os/raw.nl:55`,
+  `std/os/socket.nl:513`, `std/os/windows/file.nl:403,1048`, `std/os/windows/page.nl:127`,
+  `std/os/windows/process.nl:770`, `std/os/windows/start.nl:148`, `std/os/windows/terminal.nl:380`,
+  `std/permission/index.nl:167`, `std/process.nl:941`, `std/profile.nl:150,1368`, `std/random/index.nl:555`,
+  `std/serde/ns_schema.nl:466`, `std/terminal.nl:845`, `std/text/bidi.nl:457,934`, `std/text/index.nl:418,649,670,1092`,
+  `std/time/rate.nl:155`, `std/url.nl:685`.
 - C linking on `x86_64` Linux ahead of P8, decided on 2026-12-24: raylib and SDL link. Bindings are missing for SDL's
   image, mixer and ttf libraries, SQLite, Lua, monocypher, tomcrypt and curl.
 - The audit pass of 2026-12-25 left about 250 findings done in part and 58 as questions, each with its options in

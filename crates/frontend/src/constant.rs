@@ -30,8 +30,9 @@ pub enum DataTarget {
     Function(u32),
 }
 
-/// An address in a block: the zero bytes at `offset` that hold it, as many as the target's pointers take, and the `addend` from its target's start. A
-/// pointer may lie outside its storage, R-327, so the addend may lead before its target or past it.
+/// An address in a block: the zero bytes at `offset` that hold it, as many as the target's pointers take, and the
+/// `addend` from its target's start. A pointer may lie outside its storage, R-327, so the addend may lead before its
+/// target or past it.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub struct DataRelocation {
     pub offset: u32,

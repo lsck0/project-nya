@@ -1280,6 +1280,7 @@ rename_candidate_rate = 0.0
 "tests/checklist.rs::r003_salsa_macros_only_in_the_database_module" = "6d77e276afd57f5ed3da89617aae537e"
 
 [gate.P3.tests]
+"tests/backend/target.rs::r330_layouts_and_constants_are_clangs_on_pointers_of_4_and_of_8_bytes" = "fd2fd8300134bb2c5404a1a16779fb1b"
 "tests/frontend/check.rs::r033_distinct_of_a_struct_keeps_every_default" = "26e95f5eff6b7cde55b056af9a0a8f1d"
 "tests/frontend/resolve.rs::r185_float_types_attach_their_constants" = "c56089c1847aca6a583e175fcafa5aba"
 "tests/frontend/diagnostic.rs::r141_unimported_implicit_from_a_float_gets_its_import" = "1d9aeb27e529f7eda3fffaed6c0e572e"

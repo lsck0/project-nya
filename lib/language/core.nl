@@ -17,7 +17,7 @@ pub const noreturn := union {};
 @lang(.string)
 pub const String := struct {
     start: *u8;
-    count: u64;
+    count: meta.Count;
 };
 
 /// The type C's number type `name` is on the target, as wide and as signed, R-304.
@@ -866,7 +866,7 @@ pub const Array.(.{ _ }) := fn(T: type, literal: meta.Literal) -> meta.Code {
 @lang(.slice)
 pub const Slice := struct(P: type) {
     start: P = meta.dangling(P);
-    count: u64 = 0;
+    count: meta.Count = 0;
 } requires meta.kind(P) is .pointer;
 
 /// The struct hook of literals, `.{ name = value }`, R-280.
@@ -1072,14 +1072,14 @@ requires T != b1 and R: Slicing
 {
     let taken := range.within(count);
     let start := meta.element(meta.storage_start(&array.items), taken.start);
-    return Slice(*T).{ start, count = taken.count };
+    return Slice(*T).{ start, count = meta.count_of(taken.count) };
 };
 pub const Array.(_[_]) := fn(array: *mut Array($T, $count), range: $R) -> Slice(*mut T)
 requires T != b1 and R: Slicing
 {
     let taken := range.within(count);
     let start := meta.element(meta.storage_start(&mut array.items), taken.start);
-    return Slice(*mut T).{ start, count = taken.count };
+    return Slice(*mut T).{ start, count = meta.count_of(taken.count) };
 };
 pub const Slice.(_[_]) := fn(slice: Slice($P), index: $I) -> P
 requires I: Integer
@@ -1095,7 +1095,7 @@ pub const Slice.(_[_]) := fn(slice: Slice($P), range: $R) -> Slice(P)
 requires R: Slicing
 {
     let taken := range.within(slice.count);
-    return Slice(P).{ start = meta.element(slice.start, taken.start), count = taken.count };
+    return Slice(P).{ start = meta.element(slice.start, taken.start), count = meta.count_of(taken.count) };
 };
 
 // An array of `b1` is packed, R-277: its bits have no address, so it is read and written by value and has no slice.

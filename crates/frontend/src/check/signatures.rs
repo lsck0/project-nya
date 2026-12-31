@@ -2982,16 +2982,22 @@ impl SignatureReader<'_> {
             self.diagnostics.push(diagnostic);
             return None;
         }
+        // A field without a type, as where `std/meta` did not read, has its own error.
+        if matches!(kind, SignatureKind::Struct(fields) if fields.iter().any(|field| field.field_type.is_error())) {
+            return None;
+        }
+        let is_start_and_count = |fields: &[FieldSignature], start: Type| {
+            let wanted = [("start", start), ("count", count_type(self.db))];
+            fields.len() == wanted.len()
+                && fields.iter().zip(wanted).all(|(field, (name, written))| {
+                    name_text(self.db, field.name) == name && field.field_type == written
+                })
+        };
         let fits = match (row.name, kind) {
             ("void" | "test_tag", SignatureKind::Struct(fields)) => fields.is_empty(),
             ("noreturn", SignatureKind::Union(variants)) => variants.is_empty(),
             ("string", SignatureKind::Struct(fields)) => {
-                let byte_pointer = Type::scalar(Scalar::U8).pointer_to(self.db, false);
-                let wanted = [("start", byte_pointer), ("count", count_type(self.db))];
-                fields.len() == 2
-                    && fields.iter().zip(wanted).all(|(field, (name, written))| {
-                        name_text(self.db, field.name) == name && field.field_type == written
-                    })
+                is_start_and_count(fields, Type::scalar(Scalar::U8).pointer_to(self.db, false))
             }
             ("fallible", SignatureKind::Attached(attached)) => {
                 let function = &attached.function;
@@ -3003,12 +3009,7 @@ impl SignatureReader<'_> {
             }
             ("precedence", SignatureKind::Skipped) | ("literal_struct", SignatureKind::Hook) => true,
             ("slice", SignatureKind::Struct(fields)) => {
-                let wanted = [("start", Type::parameter(self.db, 0)), ("count", count_type(self.db))];
-                self.parameters.len() == 1
-                    && fields.len() == 2
-                    && fields.iter().zip(wanted).all(|(field, (name, written))| {
-                        name_text(self.db, field.name) == name && field.field_type == written
-                    })
+                self.parameters.len() == 1 && is_start_and_count(fields, Type::parameter(self.db, 0))
             }
             // In this order: zero bytes never read as `none`, R-034, and the null address of a `?*T` is variant 1.
             ("option", SignatureKind::Union(variants)) => {

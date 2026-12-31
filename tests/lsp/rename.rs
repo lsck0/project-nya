@@ -433,7 +433,7 @@ fn a_rename_of_what_every_file_sees_without_an_import_is_refused() {
         ["`language/core`, which every file sees", "`std/meta`, which every template sees"];
     assert_eq!(asked(core_uri, &core, "const c_char :=", "c_char"), reason("c_char", every_file));
     assert_eq!(
-        asked(core_uri, &core, "start: *u8;\n    count: u64;\n};", "count"),
+        asked(core_uri, &core, "start: *u8;\n    count: meta.Count;\n};", "count"),
         reason("count", every_file),
         "a field of a type there"
     );
