@@ -248,9 +248,11 @@ impl ParentComparison<'_> {
     ) -> Result<Candidates, Failures> {
         let Self { root, tests, targets, .. } = *self;
         let parent_found = parent_tests(root, parent)?;
+        let parent_listed = parent_listed_tests(root, parent)?;
         let change_files = rust_files(self.paths, |path| fs::read_to_string(root.join(path)).ok());
         let change_found = tests_found(targets, &change_files);
         let compared = ComparedTests { change: &change_found, parent: &parent_found };
+        moved_marks_check(self.listed, &parent_listed, targets, compared, failures);
         let regressions = regressions_select(self.listed, failing, targets, compared, failures);
         let added = tests_added(&change_found, &parent_found);
         let found = regressions.len() + added.len();
@@ -268,9 +270,10 @@ impl ParentComparison<'_> {
         let left_out = found - regressions.len() - added.len();
         let mut slow_on_parent = Vec::new();
         if tests == Tests::Of(Mode::Fast) {
-            let marked = parent_slow_tests(root, parent)?;
+            let is_open = |test: &&ListedTest| test.slow_mark == Some(SlowMark::WhileOpen);
+            let marked: BTreeSet<&String> = parent_listed.iter().filter(is_open).map(|test| &test.id).collect();
             regressions.retain(|test| !marked.contains(&test.id));
-            slow_on_parent.extend(marked.into_iter().filter(|id| failing.contains(id)));
+            slow_on_parent.extend(marked.into_iter().filter(|id| failing.contains(id)).cloned());
         }
         Ok(Candidates { regressions, added, shuttle, left_out, slow_on_parent })
     }
@@ -330,11 +333,10 @@ fn parent_tests(root: &Path, parent: &str) -> Result<BTreeMap<TestFunction, Stri
     Ok(tests_found(&targets, &rust_files(&paths, text_of)))
 }
 
-/// The tests the parent's own list marks `slow_while_open`, by id.
-fn parent_slow_tests(root: &Path, parent: &str) -> Result<Vec<String>, Failures> {
-    let Some(text) = file_in_commit("parent", root, parent, REQUIREMENTS_PATH)? else { return Ok(Vec::new()) };
-    let marked = listed_tests_parse(&text)?.into_iter().filter(|test| test.slow_mark == Some(SlowMark::WhileOpen));
-    Ok(marked.map(|test| test.id).collect())
+/// The tests that the parent's own list holds.
+fn parent_listed_tests(root: &Path, parent: &str) -> Result<Vec<ListedTest>, Failures> {
+    let text = file_in_commit("parent", root, parent, REQUIREMENTS_PATH)?;
+    listed_tests_parse(&text.unwrap_or_default())
 }
 
 /// The test functions of both trees, each with the hash of its body.
@@ -370,6 +372,36 @@ pub fn regressions_select(
         }
     }
     selected
+}
+
+/// Fails the row of a test that moved or was renamed and left its mark behind. The entry that names the old test, which
+/// a rename needs, would else let a test that passed once break in the same change.
+fn moved_marks_check(
+    listed: &[ListedTest],
+    parent_listed: &[ListedTest],
+    targets: &[TestTarget],
+    compared: ComparedTests,
+    failures: &mut Failures,
+) {
+    let ids: BTreeSet<&String> = listed.iter().map(|test| &test.id).collect();
+    let mut gone = BTreeMap::new();
+    for test in parent_listed.iter().filter(|test| test.passed && !ids.contains(&test.id)) {
+        // A target that the change has not is that of a test which moved with its file.
+        for function in compared.parent.keys().filter(|function| test_name_last_part(function) == test.function) {
+            let is_its_own = listed_function(targets, test).map_or(true, |own| own == *function);
+            if is_its_own {
+                gone.insert(function.clone(), &test.id);
+            }
+        }
+    }
+    let parent_ids: BTreeSet<&String> = parent_listed.iter().map(|test| &test.id).collect();
+    for test in listed.iter().filter(|test| !test.passed && !parent_ids.contains(&test.id)) {
+        let Ok(function) = listed_function(targets, test) else { continue };
+        let Some(before) = test_on_parent_find(&function, compared).and_then(|before| gone.get(&before)) else {
+            continue;
+        };
+        failures.push("parent", &test.id, format!("passed as {before}, so its row takes along the mark of that one"));
+    }
 }
 
 /// The parent's test of the same name, or the one that has moved since, or the one renamed, which has the same body; its
@@ -879,6 +911,35 @@ mod tests {
             failures.lines,
             ["ci: FAIL parent tests/examples.rs::r030_outside its file belongs to no [[test]] target of Cargo.toml"]
         );
+    }
+
+    #[test]
+    fn a_test_that_moved_or_was_renamed_takes_its_mark_along() {
+        let marked = |id: &str| ListedTest { passed: true, ..listed(id, "P2") };
+        let [moved_from, renamed_from] = ["tests/cli/a.rs::r1_moved", "tests/cli/a.rs::r2_old"];
+        let [moved, renamed] = ["tests/cli/b.rs::r1_moved", "tests/cli/a.rs::r2_new"];
+        let parent_listed = [marked(moved_from), marked(renamed_from), listed("tests/cli/a.rs::r3_open", "P2")];
+        let parent = found(&[("cli", "a::r1_moved", "1"), ("cli", "a::r2_old", "2"), ("cli", "a::r3_open", "3")]);
+        let change = found(&[
+            ("cli", "b::r1_moved", "1x"),
+            ("cli", "a::r2_new", "2"),
+            ("cli", "b::r3_open", "3"),
+            ("cli", "a::r4_fresh", "4"),
+        ]);
+        let judged = |rows: [ListedTest; 2]| {
+            let others = ["tests/cli/b.rs::r3_open", "tests/cli/a.rs::r4_fresh"].map(|id| listed(id, "P2"));
+            let rows: Vec<ListedTest> = rows.into_iter().chain(others).collect();
+            let compared = ComparedTests { change: &change, parent: &parent };
+            let mut failures = Failures::default();
+            moved_marks_check(&rows, &parent_listed, &targets(), compared, &mut failures);
+            failures.lines
+        };
+        let lost = |id: &str, before: &str| {
+            format!("ci: FAIL parent {id} passed as {before}, so its row takes along the mark of that one")
+        };
+        let unmarked = [moved, renamed].map(|id| listed(id, "P2"));
+        assert_eq!(judged(unmarked), [lost(moved, moved_from), lost(renamed, renamed_from)]);
+        assert!(judged([marked(moved), marked(renamed)]).is_empty());
     }
 
     #[test]

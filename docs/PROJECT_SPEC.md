@@ -1709,8 +1709,9 @@ committed with the change that made the test pass. From then on a failure of the
 `ci: FAIL <test> fails, and it passed once, ...`. A run marks no test that failed in one of its builds, that left out a
 wall-time clause, or that `slow_while_open` still marks. `cargo xtask hash --check` fails a change that takes a mark
 away without a dated Decisions entry naming the test, as it fails one that drops or renames the test, so a mark ends
-only by a decision. Marks the parent lacks are no change of a rule, so branches that hold different ones are judged
-alike.
+only by a decision. A test that moved, or was renamed and kept its body, takes its mark along by hand, and `cargo xtask
+parent` fails its new row without it, whatever entry names the old test. Marks the parent lacks are no change of a rule,
+so branches that hold different ones are judged alike.
 
 The listed tests without a mark are the open ones, and nobody keeps a list of them by hand. Each run writes those it saw
 fail to `target/ci-open.txt`, by phase, each with the start of its panic, and counts them in one line, `ci: open <n>
