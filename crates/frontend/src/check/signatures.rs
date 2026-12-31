@@ -23,7 +23,6 @@ use super::scope_parameters::{ImportLiteral, arguments_seen, bare_import_error};
 use super::scopes::{self, constants_in_types, import_scope, statement_first, type_head};
 use super::shaders::{FunctionMarks, GpuMark, ShaderMark, ShaderSignature, ShaderStage};
 use super::union_conversions::implicit_variants;
-use super::uses::row_count;
 use super::{
     C_LIBRARY, Db, Mark, Type, TypeKey, View, binding_spans, declaration_kind, declaration_name_span,
     declaration_table, file_is_std, is_import_argument, mark_read, marks, path_scope, prelude, prelude_broken,
@@ -203,8 +202,8 @@ const _: () = assert!(size_of::<TypeArgument>() == 8);
 
 /// A declaration's signature, its language item row when `std` marks it, and its diagnostics, positioned in its copy.
 /// `is_opaque` says that `@opaque` hides a struct's fields outside its scope, R-133, and `is_c_layout` that `@c_layout`
-/// marks it, R-058. `binding_positions` are those of a function's parameters that write a `$T`, which binds by equality
-/// alone, R-120.
+/// marks it, R-058. `binding_positions` has a bit for each of a function's parameters that writes a `$T`, which binds by
+/// equality alone, R-120; its last one stands for all parameters from there on.
 #[derive(Clone, PartialEq, Eq, Debug)]
 pub struct Signature {
     pub kind: SignatureKind,
@@ -212,7 +211,7 @@ pub struct Signature {
     pub parameters: Vec<CompileTimeParameter>,
     /// The parameters of a function written `T: type`, which a call gives a type, R-084.
     pub type_arguments: Vec<TypeArgument>,
-    pub binding_positions: Vec<u32>,
+    pub binding_positions: u128,
     pub requirements: Vec<Requirement>,
     pub item: Option<&'static str>,
     /// What `@shader` makes of a function, R-090.
@@ -224,6 +223,11 @@ pub struct Signature {
     pub is_cyclic: bool,
 }
 
+/// The bit of a parameter in `Signature::binding_positions`.
+fn binding_position_bit(position: usize) -> u128 {
+    1 << position.min(u128::BITS as usize - 1)
+}
+
 /// What a `$step: fn(...)` parameter takes: its index among the compile time parameters and the type it states, which
 /// may name the others.
 #[derive(Clone, Copy)]
@@ -233,12 +237,17 @@ pub(super) struct KnownFunctionTaken {
 }
 
 impl Signature {
+    /// Whether the parameter of a function at `position` writes a `$T`.
+    pub(super) fn is_binding(&self, position: usize) -> bool {
+        self.binding_positions & binding_position_bit(position) != 0
+    }
+
     pub(crate) fn error() -> Self {
         Self {
             kind: SignatureKind::Error,
             parameters: Vec::new(),
             type_arguments: Vec::new(),
-            binding_positions: Vec::new(),
+            binding_positions: 0,
             requirements: Vec::new(),
             item: None,
             shader: None,
@@ -480,7 +489,7 @@ pub(super) struct SignatureReader<'reader> {
     requirements: Vec<Requirement>,
     /// The `T: type` parameters of the function read last.
     type_arguments: Vec<TypeArgument>,
-    binding_positions: Vec<u32>,
+    binding_positions: u128,
     writes_binding: bool,
     /// Whether a `$T` declares a parameter, as in a function's parameter types.
     declares: bool,
@@ -511,7 +520,7 @@ impl<'reader> SignatureReader<'reader> {
             declaration: None,
             requirements: Vec::new(),
             type_arguments: Vec::new(),
-            binding_positions: Vec::new(),
+            binding_positions: 0,
             writes_binding: false,
             declares: false,
             folded: None,
@@ -1717,7 +1726,7 @@ impl SignatureReader<'_> {
                     _ => harness::not_supported("P5"),
                 };
                 if self.writes_binding && is_generic {
-                    self.binding_positions.push(row_count(names.len()));
+                    self.binding_positions |= binding_position_bit(names.len());
                 }
                 if let Some(name) = name {
                     let span = self.view.token_span(name);

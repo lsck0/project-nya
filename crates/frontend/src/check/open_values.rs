@@ -36,7 +36,7 @@ impl OpenPart {
 /// The value of a branch: the row that its block holds, the scope that the names in it are of, and the index in
 /// `BodyChecker::joins` of the join that it reaches.
 #[derive(Clone, Copy)]
-struct BranchValue {
+pub(super) struct BranchValue {
     part: OpenPart,
     row: u32,
     scope: Scope,
@@ -53,18 +53,28 @@ pub(super) enum OpenGroup {
 
 /// The values of a body that wait for a type: the tuples and the branches as `groups`, the `parts` of those tuples, the
 /// values of those `branches`, and the values of joins that are still open, `unjoined`.
-#[derive(Default)]
 pub(super) struct OpenValues {
-    parts: Vec<OpenPart>,
-    groups: Vec<OpenGroup>,
-    branches: Vec<BranchValue>,
-    unjoined: Vec<BranchValue>,
+    parts: Scratch<OpenPart>,
+    groups: Scratch<OpenGroup>,
+    branches: Scratch<BranchValue>,
+    unjoined: Scratch<BranchValue>,
+}
+
+impl OpenValues {
+    pub(super) const fn new() -> Self {
+        Self {
+            parts: Scratch::unused(),
+            groups: Scratch::unused(),
+            branches: Scratch::unused(),
+            unjoined: Scratch::unused(),
+        }
+    }
 }
 
 impl BodyChecker<'_> {
     /// Keeps branches that are all open as one, the value of the row `joined`.
     pub(super) fn branches_push(&mut self, joined: u32, values: [u32; 2], is_logic: bool) {
-        self.open_values.groups.push(OpenGroup::Branches { joined, values, is_logic });
+        self.open_values.groups.started().push(OpenGroup::Branches { joined, values, is_logic });
     }
 
     // ------------------------------------------------------------------------------------------------- what is open
@@ -110,8 +120,11 @@ impl BodyChecker<'_> {
         }
         let is_typed = parts.iter().all(|part| matches!(part.argument, Argument::Value(_)));
         let start = row_count(self.open_values.parts.len());
-        self.open_values.parts.extend_from_slice(&parts);
-        self.open_values.groups.push(OpenGroup::Tuple { parts: [start, row_count(self.open_values.parts.len())] });
+        self.open_values.parts.started().extend_from_slice(&parts);
+        self.open_values
+            .groups
+            .started()
+            .push(OpenGroup::Tuple { parts: [start, row_count(self.open_values.parts.len())] });
         let argument = Argument::Group(row_count(self.open_values.groups.len()) - 1);
         if is_typed {
             return Argument::Value(self.open_value(OpenPart { node: FoldRef::syntax(node), argument }, None));
@@ -403,7 +416,12 @@ impl BodyChecker<'_> {
             self.error_expression()
         } else if self.is_open_past_block(part, sees_block) {
             let row = self.push(Expression::Boolean(false), Type::ERROR);
-            self.open_values.unjoined.push(BranchValue { part, row, scope: self.scope, join: row_count(join) });
+            self.open_values.unjoined.started().push(BranchValue {
+                part,
+                row,
+                scope: self.scope,
+                join: row_count(join),
+            });
             return BranchRead { row, written: None };
         } else {
             self.open_value(part, None)
@@ -411,7 +429,12 @@ impl BodyChecker<'_> {
         let written = self.type_of(value);
         if !written.is_never(self.db) && !written.is_error() {
             let part = OpenPart { node, argument: Argument::Value(value) };
-            self.open_values.unjoined.push(BranchValue { part, row: value, scope: self.scope, join: row_count(join) });
+            self.open_values.unjoined.started().push(BranchValue {
+                part,
+                row: value,
+                scope: self.scope,
+                join: row_count(join),
+            });
         }
         BranchRead { row: value, written: Some(written) }
     }
@@ -421,7 +444,7 @@ impl BodyChecker<'_> {
     pub(super) fn join_values_close(&mut self, found: Option<BranchFound>) -> JoinedValues {
         let join = row_count(self.joins.len());
         let start = row_count(self.open_values.branches.len());
-        self.open_values.branches.extend(self.open_values.unjoined.iter().filter(|value| value.join == join));
+        self.open_values.branches.started().extend(self.open_values.unjoined.iter().filter(|value| value.join == join));
         self.open_values.unjoined.retain(|value| value.join != join);
         let values = [start, row_count(self.open_values.branches.len())];
         let is_open = |value: &BranchValue| !matches!(value.part.argument, Argument::Value(_));

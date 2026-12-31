@@ -447,7 +447,7 @@ impl BodyChecker<'_> {
         let parameters = signature.function().map_or(&[][..], |function| &function.parameters);
         let widens = self.operand_widens(WidenAsk { form: checked.form, given, parameters, position });
         let is_one = is_one_but_for_writing(self.db, types);
-        let is_binding = signature.binding_positions.contains(&row_count(position));
+        let is_binding = signature.is_binding(position);
         let mut bindings: Scratch<Binding> = Scratch::new();
         for binding in &before {
             for &written in types {

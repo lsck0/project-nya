@@ -18,12 +18,12 @@
 use std::cell::RefCell;
 use std::collections::BTreeMap;
 use std::ops::{Deref, DerefMut, Index};
-use std::sync::{Arc, Mutex, MutexGuard, Once, PoisonError};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 use super::calls::{Candidate, Receiver};
 use super::candidates::{Binding, CandidateMisfit, FitAsk, Misfit};
 use super::integers::Operand;
-use super::open_values::OpenPart;
+use super::open_values::{BranchValue, OpenGroup, OpenPart};
 use super::operators::{Attached, operator_key, operator_shown};
 use super::union_conversions::wrap_plans_find;
 use super::{
@@ -40,11 +40,13 @@ use crate::syntax::NodeIndex;
 // ------------------------------------------------------------------------------------------------------- scratch
 
 /// The vectors kept for one kind of item, in `SLOTS` slots of the struct that holds them, so that no list of them grows.
-/// `drawn` counts the vectors a worker's pool has taken from the reserve.
+/// `drawn` counts the vectors a worker's pool has taken from the reserve, and the reserve's own `is_filled` once a thread
+/// asked it.
 struct Pool<Item, const SLOTS: usize> {
     slots: [Vec<Item>; SLOTS],
     len: usize,
     drawn: usize,
+    is_filled: bool,
 }
 
 /// The vectors of one kind a worker thread keeps at most; a vector given back above that is freed.
@@ -63,7 +65,7 @@ const POOL_FIRST_ROOM: usize = 32;
 
 impl<Item, const SLOTS: usize> Pool<Item, SLOTS> {
     const fn new() -> Self {
-        Self { slots: [const { Vec::new() }; SLOTS], len: 0, drawn: 0 }
+        Self { slots: [const { Vec::new() }; SLOTS], len: 0, drawn: 0, is_filled: false }
     }
 
     fn take(&mut self) -> Option<Vec<Item>> {
@@ -80,9 +82,15 @@ impl<Item, const SLOTS: usize> Pool<Item, SLOTS> {
         None
     }
 
-    /// Fills the pool with vectors of the first room.
-    fn fill(&mut self) {
-        while self.give(Vec::with_capacity(POOL_FIRST_ROOM)).is_none() {}
+    /// Takes a vector of the reserve. The first ask fills it with vectors of the first room, so that the calls of a run
+    /// do not depend on the runs before it: they are the calls of the first, which a process pays once for each kind of
+    /// item that its programs need.
+    fn reserved_take(&mut self) -> Option<Vec<Item>> {
+        if !self.is_filled {
+            self.is_filled = true;
+            while self.give(Vec::with_capacity(POOL_FIRST_ROOM)).is_none() {}
+        }
+        self.take()
     }
 
     /// Takes the last `RESERVE_SHARE` vectors of `from`, each shrunk to the first room: a grown one would make a run's
@@ -102,12 +110,7 @@ impl<Item, const SLOTS: usize> Pool<Item, SLOTS> {
 /// anew, and their vectors would be made again and again in place of being used again, R-378.
 static RESERVE: Mutex<Pools<RESERVE_SLOTS>> = Mutex::new(Pools::new());
 
-/// The reserve is filled once, by the first thread that asks, so that the calls of a run do not depend on the runs
-/// before it: they are the calls of the first, which a process pays once.
-static RESERVE_FILLED: Once = Once::new();
-
 fn reserve_lock() -> MutexGuard<'static, Pools<RESERVE_SLOTS>> {
-    RESERVE_FILLED.call_once(|| RESERVE.lock().unwrap_or_else(PoisonError::into_inner).fill());
     RESERVE.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
@@ -150,10 +153,6 @@ macro_rules! pooled {
             fn give_share<const FROM: usize>(&mut self, from: &mut Pools<FROM>) {
                 $(self.$field.give_share(&mut from.$field);)*
             }
-
-            fn fill(&mut self) {
-                $(self.$field.fill();)*
-            }
         }
 
         $(impl Pooled for $item {
@@ -172,7 +171,7 @@ macro_rules! pooled {
                         if pool.drawn >= RESERVE_SHARE {
                             return None;
                         }
-                        let items = reserve_lock().$field.take()?;
+                        let items = reserve_lock().$field.reserved_take()?;
                         pool.drawn += 1;
                         Some(items)
                     })
@@ -201,6 +200,8 @@ pooled! {
     Option<Operand> => operands,
     OpenAnswer => open_answers,
     OpenPart => open_parts,
+    OpenGroup => open_groups,
+    BranchValue => branch_values,
     NodeIndex => members,
 }
 
@@ -219,6 +220,19 @@ where
     pub(super) fn new() -> Self {
         let room = || Vec::with_capacity(POOL_FIRST_ROOM);
         Self { items: Item::local_take().or_else(Item::reserve_draw).unwrap_or_else(room) }
+    }
+
+    /// One that asks no pool before `started` does, for a list that few bodies need.
+    pub(super) const fn unused() -> Self {
+        Self { items: Vec::new() }
+    }
+
+    /// The vector to add to, on loan from now on where it was `unused`.
+    pub(super) fn started(&mut self) -> &mut Vec<Item> {
+        if self.items.capacity() == 0 {
+            *self = Self::new();
+        }
+        &mut self.items
     }
 }
 

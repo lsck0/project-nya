@@ -1840,7 +1840,7 @@ impl<'checker> BodyChecker<'checker> {
             coverage: coverage::Coverage::default(),
             untyped: Vec::new(),
             open_operators: Vec::new(),
-            open_values: open_values::OpenValues::default(),
+            open_values: open_values::OpenValues::new(),
             uses: Vec::new(),
             calls_mistaken: BTreeSet::new(),
             path_ended: false,

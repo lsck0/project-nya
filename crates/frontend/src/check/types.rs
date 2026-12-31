@@ -11,6 +11,7 @@ use salsa::{HashEqLike, Lookup};
 use super::generics::instance_function;
 use super::names::type_member_find;
 use super::scope_parameters::scope_name_shown;
+use super::uses::Scratch;
 use super::{Db, SignatureKind, VariantSignature, instance_symbol, path_named};
 use crate::database::{
     self as queries, Declaration, Instance, declaration_name, declaration_signature, name_text, type_pool,
@@ -615,9 +616,13 @@ impl Type {
 
     /// The type with each parameter that is `bound` replaced and every other left.
     pub(super) fn substitute_bound(self, db: Db<'_>, bound: &[Option<Type>]) -> Self {
+        if !self.is_generic(db) || bound.iter().all(Option::is_none) {
+            return self;
+        }
         let argument =
             |(index, known): (usize, &Option<Type>)| known.unwrap_or_else(|| Self::parameter(db, index as u32));
-        self.substitute(db, &bound.iter().enumerate().map(argument).collect::<Vec<Type>>())
+        let arguments: Scratch<Type> = bound.iter().enumerate().map(argument).collect();
+        self.substitute(db, &arguments)
     }
 
     /// Whether `given` is this type once each of its parameters is `bound`, binding those that are not yet: R-051's
