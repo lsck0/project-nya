@@ -354,10 +354,13 @@ pub(super) fn name_declared(db: Db<'_>, scope: Scope, name: &str) -> Found {
         harness::not_supported("P5");
     }
     let outer = || {
+        // Most names of types are a scalar's, which the prelude declares none of, R-210, and need no search of it.
+        if let Some(scalar) = Scalar::from_name(name) {
+            return Some(Found::Scalar(scalar));
+        }
         let core = core.filter(|&core| core != file);
         let public = core.and_then(|core| Named::find(db, core, name, true)).map(Found::Declarations);
-        let scalar = || Scalar::from_name(name).map(Found::Scalar);
-        public.or_else(scalar).or_else(|| Lanes::from_name(name).map(Found::Lanes))
+        public.or_else(|| Lanes::from_name(name).map(Found::Lanes))
     };
     match of_blocks.or_else(|| Named::find(db, file, name, false)) {
         Some(_) if outer().is_some() => Found::Nothing { silent: true },
