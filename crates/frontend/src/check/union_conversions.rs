@@ -172,6 +172,9 @@ impl<'checker> BodyChecker<'checker> {
 
     /// The plan for a `.{ ... }` or a `T.{ ... }` built where `wanted` stands or is stated.
     pub(super) fn literal_wrap_plan(&mut self, literal: NodeIndex, wanted: Type) -> WrapPlan {
+        if implicit_variants(self.db, wanted).is_empty() {
+            return WrapPlan::without_wrap(wanted);
+        }
         // `.{}` for a `?T` is `.some` of `T`'s default, R-117, which the literal's own check builds.
         if self.is_option(wanted) && self.literal_items(literal).is_empty() {
             return WrapPlan::without_wrap(wanted);
