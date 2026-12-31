@@ -489,7 +489,7 @@ fn a_form_of_a_later_phase_that_refuses_is_named_with_its_file_and_its_place() {
             assert_eq!(answer, Err(reason.to_owned()));
         }
     };
-    refused(format!("{user}const text := f\"twice\";\n"), "not supported yet: P6, which user.nl:5:7 needs");
+    refused(format!("{user}const text := f\"twice\";\n"), "not supported yet: P5, which user.nl:5:7 needs");
     let package = format!("{user}const package := scope \"github.com/a/b\";\n");
     refused(package, "not supported yet: P5, which user.nl:5:24 needs");
 
