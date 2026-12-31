@@ -499,10 +499,11 @@ The gate says less than it seems:
   --tier full`, come before the refactor goes on, so that the waves measure against a green base (WORKFLOW-9).
 - [ ] The listed tests of the full tier hold no `passed = true` yet: the next `cargo xtask ci full` writes them, to be
   committed. Until then one of them that breaks is found by `cargo xtask parent --tier full` alone.
-- [ ] A clause of wall time in a test of the fast tier is measured by no run: it runs in release alone, and such a target
-  runs on the development build alone. Among them are `r014_frontend_over_a_million_...`, `r140_renderer_renders_10k_...`,
-  `r032_runtime_release_fails_...`, `r016_hot_reload_bench_...` and two `r016_watcher_...`. The rest of each is held by
-  its mark. Each clause goes to a target that runs in release, or becomes a row of `cargo xtask bench`.
+- [ ] A clause of wall time in a test of the fast tier is measured by no run: it runs in release alone, and such a
+  target runs on the development build alone. Among them are `r014_frontend_over_a_million_...`,
+  `r140_renderer_renders_10k_...`, `r032_runtime_release_fails_...`, `r016_hot_reload_bench_...` and two
+  `r016_watcher_...`. The rest of each is held by its mark. Each clause goes to a target that runs in release, or
+  becomes a row of `cargo xtask bench`.
 - [ ] 2,388 of the 3,207 golden cases do not pass and are in no list, A19: on 2026-12-26 1,471 reported a later phase,
   498 valid ones failed, mostly for want of `std`, 257 gave another diagnostic and 55 were accepted and should not be.
   The last two groups are faults to judge (TEST-STRATEGY-1).
@@ -512,10 +513,18 @@ The gate says less than it seems:
   stubs that end in "not supported", though all they compare runs today. `interpret` comes first: it is the net under
   the refactor, since `cargo xtask same` cannot see a fault both compilers have (GATES-4, COMPILER-SPEC-6).
 - [ ] The mutation step fails from P2 on, since nobody wrote it (GATES-12).
-- [ ] The count of `scaling.harness.files` depends on the build. Every clean build of `0161fe315` gives 10580, and one
-  worktree, since removed, gave 10540 in its run of the gate on what became that commit; the calls that no item adds
-  differ by 2 as well. Other hashes of the crates change nothing. Unproven: what an incremental build inlines, since the
-  tests build at `opt-level = 1`. Until it is known, a row is lowered from a clean build alone.
+- [ ] The count of `scaling.harness.files` was 10540 in one worktree, since removed, in each run from 2026-12-30 21:56
+  to 2026-12-31 01:28, and is 10580 in every other. It is not the source: the eight commits from `1e31186cc` to
+  `26c60e35f`, the one on which the row was lowered among them, all give 10580. Nor is it the build or the place, which
+  change no digit of the row: `CARGO_INCREMENTAL`, 1 and 16 codegen units, `opt-level` 0 and 2, other crate hashes, the
+  path of the checkout at each length to 130, that worktree's own path, the environment, 1 to 32 CPUs. What is left is
+  what that tree held: one file more in `lib/std/` or `lib/language/`, tracked or not, adds the 2 calls to eleven axes
+  and none to `shaders` and `headers`, as that run did, since the tests write the checkout's library into their
+  simulated files. No file of 640 names made the 40 calls too, so this is likely and not proven. Until then a row is
+  lowered only in a worktree whose `git status` is clean.
+- [ ] The count of `scaling.salsa.files` depends on the CPUs the process may use, since salsa sizes its tables by them:
+  67260 on 1, 67590 on 4, 68330 on 16 and 68480 on 24 and 32. The row holds under `fence`, which leaves 16 on the
+  reference machine, so the gate is right there, and `cargo test --test scaling` without it is red.
 - [ ] About 14 tests of wall time pass without measuring what their clause says (GATES-9). The ratchet of `benches/`
   lets a row grow 21% in steps (GATES-10).
 - [ ] Stages without a row of their own: `render`, and `speedup_8` for `check_ahead`, `codegen` and `load`; it is 0 for

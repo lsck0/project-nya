@@ -11771,8 +11771,11 @@ Requirement ids point to where the rule lives now.
   the checker to 26,507 lines. Rejected: a raise of the total.
 - 2026-12-31, `scaling.harness` `files` back to 10,580 from 10,540, decided by the agent, under R-378. The branch of
   scope parameters lowered it on 2026-12-30, and `master` at 0161fe315 measures 10,580, the number that stood before
-  that branch, three runs alike. `cargo xtask ci fast` did not say so, since the test of that row,
-  `r378_calls_do_not_grow_in_the_harness`, is listed as open. Rejected: a row that is red on `master`.
+  that branch, three runs alike. The gate would have said so: `calls_of_files_stay_in_their_rows` is not listed and so
+  fails the run where a row rises or falls. The run that lowered the row measured 10,540, and so did the one that passed
+  before the landing, which printed `ci: scaling files makes 5543 calls that no item adds`, a line that stands only
+  where every row of the axis agrees. So that worktree counted otherwise than every one since, which `docs/TODO.md`
+  holds. Rejected: a row that is red on `master`.
 - 2026-12-31, the trial of TPDE, R-294, ran and failed, decided by the agent, under the condition of 2026-12-24 that
   TPDE compiles `debug` by default only with a debugger's lines and variables. It was to follow the memory work of the
   refactor and is brought forward. The designer's words are "Work on 5 more features at the same time", 2026-12-31.
