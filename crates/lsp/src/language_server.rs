@@ -2643,7 +2643,10 @@ impl Report {
                 None => Location::new(uri.clone(), self.lines().range(&self.text, bytes, client.encoding)),
             }
         };
-        let primary = diagnostic.primary().map(|label| place(label.span).range).unwrap_or_default();
+        // An error of this file may stand in another one, whose lines are none of this file's.
+        let mut labels = diagnostic.primary().into_iter().chain(&diagnostic.labels);
+        let own = labels.find(|label| !self.named.contains_key(&label.span.file));
+        let primary = own.map(|label| place(label.span).range).unwrap_or_default();
         let labels = diagnostic.labels.iter().map(|label| (place(label.span), &label.text));
         let notes = diagnostic.notes.iter().map(|note| (Location::new(uri.clone(), primary), &note.text));
         let related: Vec<DiagnosticRelatedInformation> = labels

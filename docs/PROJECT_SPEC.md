@@ -12084,4 +12084,8 @@ Requirement ids point to where the rule lives now.
   `scope ring(n: u64 = s.v)` with `const s := scope "ring"(.{ n = 4 });` has the N0041 at `s` and none more at `v`,
   with its steps also where only a branch that nothing takes leads there. Growth by `n = n * 2` has its N0050 and no
   N0048 of the number that overflows on the way. A macro that calls itself through an import that grows keeps two
-  errors, an N0050 and an N0041: each stays when the other is mended.
+  errors, an N0050 and an N0041: each stays when the other is mended. Rejected: the N0050 alone there, which would
+  hide the second mistake until the first is mended.
+- 2026-12-31, an error the server publishes for a file whose first place lies in another one stands at the label it has
+  in its own file, decided by the agent, under R-081. It stood at the lines of the other file. Rejected: such an error
+  at the other file alone, where a client that shows this one says nothing of it.
