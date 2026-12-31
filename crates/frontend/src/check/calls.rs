@@ -890,7 +890,7 @@ impl BodyChecker<'_> {
     /// The error of a use whose fits differ only in the types they take for functions' names, which take no part in the
     /// choice, R-313; `None` where they differ in more.
     pub(super) fn function_name_undecided(&self, checked: &Use, fits: &[u32]) -> Option<Diagnostic> {
-        let parameters = |fit: &u32| &checked.fits[*fit as usize].function.parameters;
+        let parameters = |fit: &u32| checked.fits[*fit as usize].function.parameters();
         let named = self.argument_naming_function(&checked.nodes)?;
         let (compared, others) = fits.split_first()?;
         for (position, &argument) in checked.nodes.iter().enumerate() {

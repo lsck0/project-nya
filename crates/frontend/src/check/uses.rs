@@ -480,28 +480,48 @@ pub(super) enum Passing {
     Unwritable(u32),
 }
 
-/// A candidate that takes a use's arguments: its own compile time arguments, and its function over them. It `is_open`
-/// where its result names a parameter that no argument of a known type, but a literal's default, binds.
+/// A candidate that takes a use's arguments: its own compile time arguments, and its function over them; no `candidate`
+/// for an operator that the language itself has over the operands, `language_fits_add`. It `is_open` where its result
+/// names a parameter that no argument of a known type, but a literal's default, binds.
 pub(super) struct Fit {
-    pub(super) candidate: usize,
+    pub(super) candidate: Option<usize>,
     pub(super) arguments: Vec<Type>,
     pub(super) function: FitFunction,
     pub(super) passing: Passing,
     pub(super) is_open: bool,
 }
 
-/// The function of a fit: the candidate's own where it has no compile time arguments, else its instance's.
+/// The function of a fit: the candidate's own where it has no compile time arguments, else its instance's; or the
+/// language's own operator.
 pub(super) enum FitFunction {
     Declared(Arc<Signature>),
     Substituted(FunctionSignature),
+    Prefix { operand: [Type; 1], result: Type },
+    Infix { operands: [Type; 2], result: Type },
 }
 
-impl Deref for FitFunction {
-    type Target = FunctionSignature;
-    fn deref(&self) -> &FunctionSignature {
+impl FitFunction {
+    pub(super) fn parameters(&self) -> &[Type] {
+        match self {
+            Self::Declared(_) | Self::Substituted(_) => &self.declared().parameters,
+            Self::Prefix { operand, .. } => operand,
+            Self::Infix { operands, .. } => operands,
+        }
+    }
+
+    pub(super) fn result(&self) -> Type {
+        match self {
+            Self::Declared(_) | Self::Substituted(_) => self.declared().result,
+            Self::Prefix { result, .. } | Self::Infix { result, .. } => *result,
+        }
+    }
+
+    /// The function of a fit that has a candidate.
+    fn declared(&self) -> &FunctionSignature {
         match self {
             Self::Declared(signature) => signature.function().expect("a fit has a function"),
             Self::Substituted(function) => function,
+            Self::Prefix { .. } | Self::Infix { .. } => panic!("the language's operators are no functions"),
         }
     }
 }
@@ -674,7 +694,7 @@ impl BodyChecker<'_> {
             return answer.passing;
         }
         let fits = self.fits_wanted(checked, &self.arguments_given(checked), Some(wanted));
-        let results = fits.iter().map(|fit| fit.function.result);
+        let results = fits.iter().map(|fit| fit.function.result());
         let passing = results
             .filter_map(|result| {
                 let is_exact = result == wanted || result.is_never(self.db);
@@ -692,7 +712,7 @@ impl BodyChecker<'_> {
         let fits = self.fits_find(checked, given, expected);
         let Some(wanted) = expected.filter(|_| fits.is_empty()) else { return fits };
         let gives = |payload: Type| {
-            let gives = |fit: &Fit| fit.function.result == payload;
+            let gives = |fit: &Fit| fit.function.result() == payload;
             payload != wanted && self.fits_find(checked, given, Some(payload)).iter().any(gives)
         };
         match &wrap_plans_find(self.db, wanted, &gives)[..] {
@@ -772,8 +792,8 @@ impl BodyChecker<'_> {
 
     /// The type that the argument at `position` takes of the integer that a function shifts, `None` where it is no
     /// untyped count of one. A shifted value never widens, so its parameter's type is its own.
-    pub(super) fn count_type(&self, checked: &Use, position: usize, function: &FunctionSignature) -> Option<Type> {
-        let shifted = function.parameters.first().filter(|_| position == 1 && self.counts_untyped(checked))?;
+    pub(super) fn count_type(&self, checked: &Use, position: usize, parameters: &[Type]) -> Option<Type> {
+        let shifted = parameters.first().filter(|_| position == 1 && self.counts_untyped(checked))?;
         self.scalar_read(*shifted).filter(|&shifted| is_integer(shifted))
     }
 
@@ -798,9 +818,10 @@ impl BodyChecker<'_> {
         for index in 0..checked.candidates.len() {
             let _ = self.candidate_fits(&FitAsk { index, ..ask }, &mut fits);
         }
+        self.language_fits_add(checked, given, &mut fits);
         // A place that demands the writing one of a pair takes no reading one, whether or not its receiver is written.
         let writes = |fit: &Fit| {
-            let first = fit.function.parameters.first().and_then(|first| first.pointee(self.db));
+            let first = fit.function.parameters().first().and_then(|first| first.pointee(self.db));
             first.is_some_and(|(_, mutable)| mutable)
         };
         if checked.writing && fits.iter().any(writes) {
@@ -811,7 +832,7 @@ impl BodyChecker<'_> {
         if is_reading_index {
             self.paired_writing_judge(checked, &mut fits);
         }
-        let reads = |fit: &Fit| !writes(fit) || !fit.function.result.is_pointer(self.db);
+        let reads = |fit: &Fit| !writes(fit) || !fit.function.result().is_pointer(self.db);
         let is_exact = |fit: &Fit| fit.passing == Passing::Exact;
         // The writing view of what cannot be written stays, since a place that takes it alone has its error.
         let is_kept = |fit: &Fit| is_exact(fit) || is_reading_index && matches!(fit.passing, Passing::Unwritable(_));
@@ -843,7 +864,7 @@ impl BodyChecker<'_> {
             fits.extend(joined_fits.drain(..));
         }
         // An operator that only a literal's class brings fits exactly or not at all, R-192.
-        fits.retain(|fit| !self.is_brought_by_literal(checked, fit.candidate, given));
+        fits.retain(|fit| !fit.candidate.is_some_and(|index| self.is_brought_by_literal(checked, index, given)));
         let is_converted = |fit: &Fit| fit.passing == Passing::Converted;
         if fits.iter().any(is_converted) {
             fits.retain(is_converted);
@@ -862,7 +883,7 @@ impl BodyChecker<'_> {
                 index += 1;
                 continue;
             };
-            let [result, read] = [writing, &fits[reading]].map(|fit| fit.function.result);
+            let [result, read] = [writing, &fits[reading]].map(|fit| fit.function.result());
             if result.is_pointer(self.db) || result == read {
                 fits.remove(index);
                 continue;
@@ -893,7 +914,7 @@ impl BodyChecker<'_> {
     /// already, and writes through none that it widened, which stands in a temporary and is no `mut` place, R-185.
     fn takes_joined(&self, fit: &Fit, given: &GivenTypes, joined: &GivenTypes) -> bool {
         let pointee = |written: Type| written.pointee(self.db).map_or(written, |(pointee, _)| pointee);
-        fit.function.parameters.iter().enumerate().all(|(position, &parameter)| {
+        fit.function.parameters().iter().enumerate().all(|(position, &parameter)| {
             let is_written = parameter.pointee(self.db).is_some_and(|(_, mutable)| mutable);
             let is_widened = joined[position] != given[position];
             pointee(joined[position][0]) == pointee(parameter) && !(is_written && is_widened)
@@ -974,14 +995,14 @@ impl BodyChecker<'_> {
         let picks = |reading: &Fit, writing: &Fit| {
             let [read, written] = [reading, writing].map(|fit| &fit.function);
             let (Some((&read_first, read_rest)), Some((&written_first, written_rest))) =
-                (read.parameters.split_first(), written.parameters.split_first())
+                (read.parameters().split_first(), written.parameters().split_first())
             else {
                 return false;
             };
             written_first.narrows_to(self.db, read_first)
                 && read_rest == written_rest
-                && !is_read_as(self.db, read.result, written.result)
-                && !is_read_as(self.db, written.result, read.result)
+                && !is_read_as(self.db, read.result(), written.result())
+                && !is_read_as(self.db, written.result(), read.result())
         };
         let is_dropped: Scratch<u32> = checked
             .fits
@@ -1054,7 +1075,7 @@ impl BodyChecker<'_> {
             return None;
         }
         let is_named = |&fit: &u32| {
-            let result = checked.fits[fit as usize].function.result;
+            let result = checked.fits[fit as usize].function.result();
             !given.iter().any(|&reading| result.narrows_to(self.db, reading))
         };
         Some(Undecided::Unwanted { fits: (0..row_count(checked.fits.len())).filter(is_named).collect() })
@@ -1148,7 +1169,7 @@ impl BodyChecker<'_> {
         for (position, fits) in left.iter().enumerate().filter(|(_, fits)| fits.len() > 1) {
             let index = chooser.tree[position];
             let checked = &self.uses[index as usize];
-            let parameter = |fit: u32, argument: usize| checked.fits[fit as usize].function.parameters[argument];
+            let parameter = |fit: u32, argument: usize| checked.fits[fit as usize].function.parameters()[argument];
             for (place, (&argument, &node)) in checked.arguments.iter().zip(&checked.nodes).enumerate() {
                 if fits.iter().all(|&fit| parameter(fit, place) == parameter(fits[0], place)) {
                     continue;
@@ -1193,41 +1214,43 @@ impl BodyChecker<'_> {
     }
 
     /// The call of one fit: each argument as its parameter takes it, a use among them by the row `built` for it.
-    fn use_build(&mut self, checked: &mut Use, fit: usize, below: TreeBuilt<'_>) -> u32 {
-        let TreeBuilt { tree, rows: built } = below;
+    fn use_build(&mut self, checked: &mut Use, fit: usize, rows: TreeBuilt<'_>) -> u32 {
         // The fit is built once, so its compile time arguments go to the instance as they are.
         let arguments = std::mem::take(&mut checked.fits[fit].arguments);
         let Fit { candidate, function, .. } = &checked.fits[fit];
+        let Some(candidate) = candidate.map(|index| &checked.candidates[index]) else {
+            return self.language_operator_build(checked, function, rows);
+        };
+        let function = function.declared();
         let mut passed: Scratch<u32> = Scratch::new();
         for (position, &argument) in checked.arguments.iter().enumerate() {
             let (node, parameter) = (checked.nodes[position], function.parameters[position]);
             let is_place = checked.form.is_place(position);
             passed.push(match argument {
                 Argument::Value(value) => {
-                    let declaration = checked.candidates[*candidate].declaration;
+                    let declaration = candidate.declaration;
                     self.argument_coerce(Coerced { value, node, parameter, declaration, position });
                     value
                 }
                 Argument::Place(receiver) => self.receiver_value(receiver, parameter),
                 Argument::Use(below) => {
-                    let below = tree.binary_search(&below).expect("a use's argument is in its tree");
-                    let value = built[below];
+                    let value = rows.row_of(below);
                     if is_place {
                         self.use_place_value(value, node, parameter)
                     } else {
-                        let declaration = checked.candidates[*candidate].declaration;
+                        let declaration = candidate.declaration;
                         self.argument_coerce(Coerced { value, node, parameter, declaration, position });
                         value
                     }
                 }
                 Argument::Asked(_) | Argument::Group(_) => {
                     let value = self.open_value_build(OpenPart { node, argument }, Some(parameter));
-                    let declaration = checked.candidates[*candidate].declaration;
+                    let declaration = candidate.declaration;
                     self.argument_coerce(Coerced { value, node, parameter, declaration, position });
                     value
                 }
                 Argument::Open(open) => self.open_operator_check(open, Some(parameter)),
-                Argument::Untyped => match self.count_type(checked, position, function) {
+                Argument::Untyped => match self.count_type(checked, position, &function.parameters) {
                     Some(shifted) => {
                         let count = self.fold_check(node, Some(shifted));
                         self.use_place_value(count, node, parameter)
@@ -1236,18 +1259,45 @@ impl BodyChecker<'_> {
                 },
             });
         }
-        let candidate = &checked.candidates[*candidate];
         if candidate.declaration == self.holder.declaration(self.db) {
             self.own_shape_report(checked, candidate);
         }
         self.seen_at(checked.site.named).uses(checked.site.span, Target::Declaration(candidate.declaration));
         let instance = Instance::new(self.db, candidate.declaration, arguments);
         let called = self.call_push(instance, function, &passed, checked.site.trap);
-        if let Some(node) = checked.node {
-            self.seen_at(node).typed(|| self.view.span(node), self.type_of(called));
-        }
+        self.use_seen(checked, called);
         self.path_ended |= self.type_of(called).is_never(self.db);
         called
+    }
+
+    /// Records the type of the value of a use, for the editor.
+    fn use_seen(&mut self, checked: &Use, value: u32) {
+        if let Some(node) = checked.node {
+            self.seen_at(node).typed(|| self.view.span(node), self.type_of(value));
+        }
+    }
+
+    /// The operator that the language itself has over operands of the types that `function` takes.
+    fn language_operator_build(&mut self, checked: &Use, function: &FitFunction, below: TreeBuilt<'_>) -> u32 {
+        let mut operands: Scratch<u32> = Scratch::new();
+        for (position, &argument) in checked.arguments.iter().enumerate() {
+            let node = checked.nodes[position];
+            operands.push(if let Argument::Use(waiting) = argument {
+                below.row_of(waiting)
+            } else if let Argument::Place(receiver) = argument {
+                receiver.reached[0]
+            } else {
+                self.open_value(OpenPart { node, argument }, Some(function.parameters()[position]))
+            });
+        }
+        let (symbol, operator) = (checked.name.trim_matches('_'), checked.site.named);
+        let value = if let [left, right] = operands[..] {
+            self.binary_values_check(left, right, symbol, operator)
+        } else {
+            self.prefix_operator_check(operands[0], symbol, operator)
+        };
+        self.use_seen(checked, value);
+        value
     }
 
     /// A checked argument into its parameter's type, a mismatch naming the parameter.
@@ -1330,8 +1380,8 @@ impl BodyChecker<'_> {
         let error = self.shift_untyped_error(checked.site.named, written);
         let core = prelude(self.db);
         let is_declared = |&fit: &u32| {
-            let candidate = &checked.candidates[checked.fits[fit as usize].candidate];
-            Some(candidate.declaration.file(self.db)) != core
+            let candidate = checked.fits[fit as usize].candidate.map(|index| &checked.candidates[index]);
+            candidate.is_some_and(|candidate| Some(candidate.declaration.file(self.db)) != core)
         };
         let declared: Scratch<u32> = (0..row_count(checked.fits.len())).filter(is_declared).collect();
         let error = self.fits_named(error, checked, &declared);
@@ -1344,7 +1394,7 @@ impl BodyChecker<'_> {
         let checked = &self.uses[root as usize];
         let mut given: Vec<String> = Vec::new();
         for &fit in fits {
-            let result = format!("`{}`", self.name(checked.fits[fit as usize].function.result));
+            let result = format!("`{}`", self.name(checked.fits[fit as usize].function.result()));
             if !given.contains(&result) {
                 given.push(result);
             }
@@ -1359,7 +1409,7 @@ impl BodyChecker<'_> {
     /// A parameter takes what both the reading and the writing one of a pair give, R-282: the fix names the type.
     fn pair_error(&self, index: u32, reading: u32, fits: &[u32]) -> Diagnostic {
         let checked = &self.uses[index as usize];
-        let result = self.name(checked.fits[reading as usize].function.result);
+        let result = self.name(checked.fits[reading as usize].function.result());
         let span = checked.node.map_or(checked.site.span, |node| self.view.span(node));
         let message = "a reading and a writing overload both fit the parameter this argument is passed to";
         let written = checked.node.map_or("...", |node| self.view.text(node));
@@ -1397,7 +1447,8 @@ impl BodyChecker<'_> {
     pub(super) fn fits_named(&self, mut error: Diagnostic, checked: &Use, fits: &[u32]) -> Diagnostic {
         let mut named: Vec<Declaration> = Vec::new();
         for &fit in fits {
-            let candidate = &checked.candidates[checked.fits[fit as usize].candidate];
+            let Some(index) = checked.fits[fit as usize].candidate else { continue };
+            let candidate = &checked.candidates[index];
             if !named.contains(&candidate.declaration) {
                 named.push(candidate.declaration);
                 error = self.candidate_named(error, candidate);
@@ -1460,11 +1511,11 @@ impl Use {
     /// Whether two of its fits are functions of one owner whose parameters differ, and only where `reading` reads through
     /// a pointer that `writing` writes through.
     fn reads_what_writes(&self, db: Db<'_>, reading: &Fit, writing: &Fit) -> bool {
-        let owner = |fit: &Fit| self.candidates[fit.candidate].owner(db);
-        let (read, written) = (&reading.function.parameters, &writing.function.parameters);
+        let owner = |fit: &Fit| fit.candidate.map(|index| self.candidates[index].owner(db));
+        let (read, written) = (&reading.function.parameters(), &writing.function.parameters());
         read != written
             && owner(reading) == owner(writing)
-            && read.iter().zip(written).all(|(&read, &written)| is_read_as(db, read, written))
+            && read.iter().zip(written.iter()).all(|(&read, &written)| is_read_as(db, read, written))
     }
 
     /// Whether it indexes, `values[i]`.
@@ -1482,8 +1533,8 @@ impl Use {
         let mut results: Scratch<Type> = Scratch::new();
         let is_given = |fit: &&Fit| with_unwritable || !matches!(fit.passing, Passing::Unwritable(_));
         for fit in self.fits.iter().filter(is_given) {
-            if !results.contains(&fit.function.result) {
-                results.push(fit.function.result);
+            if !results.contains(&fit.function.result()) {
+                results.push(fit.function.result());
             }
         }
         results
@@ -1662,7 +1713,7 @@ impl<'uses> FitChooser<'uses> {
     /// Whether the fits of a use give several types before any is dropped.
     fn gives_types_apart(&self, index: u32) -> bool {
         let fits = &self.uses[index as usize].fits;
-        fits.iter().any(|fit| fit.function.result != fits[0].function.result)
+        fits.iter().any(|fit| fit.function.result() != fits[0].function.result())
     }
 
     // -------------------------------------------------------------------------------------------- reading and writing
@@ -1719,7 +1770,7 @@ impl<'uses> FitChooser<'uses> {
     fn reads_where_writes(&self, pair: FitPair) -> bool {
         let checked = &self.uses[pair.index as usize];
         let [reading, writing] = [pair.reading, pair.writing].map(|fit| &checked.fits[fit as usize]);
-        let (read, written) = (reading.function.result, writing.function.result);
+        let (read, written) = (reading.function.result(), writing.function.result());
         checked.reads_what_writes(self.db, reading, writing)
             && (is_read_as(self.db, read, written) || is_read_as(self.db, written, read))
     }
@@ -1752,12 +1803,14 @@ impl<'uses> FitChooser<'uses> {
         }
         let checked = &self.uses[pair.index as usize];
         let [read, written] = [pair.reading, pair.writing].map(|fit| &checked.fits[fit as usize].function);
-        if (0..read.parameters.len())
-            .any(|other| other != position && read.parameters[other] != written.parameters[other])
+        if (0..read.parameters().len())
+            .any(|other| other != position && read.parameters()[other] != written.parameters()[other])
         {
             return false;
         }
-        Some(&pair.index) == self.tree.last() || read.result == written.result || self.is_covered(pair, choices_above)
+        Some(&pair.index) == self.tree.last()
+            || read.result() == written.result()
+            || self.is_covered(pair, choices_above)
     }
 
     // ------------------------------------------------------------------------------------------------- places and types
@@ -1767,14 +1820,14 @@ impl<'uses> FitChooser<'uses> {
     }
 
     fn result(&self, index: u32, fit: u32) -> Type {
-        self.uses[index as usize].fits[fit as usize].function.result
+        self.uses[index as usize].fits[fit as usize].function.result()
     }
 
     /// What a fit of a use wants of its argument.
     fn wanted_by(&self, index: u32, fit: u32, position: usize) -> Wanted {
         let checked = &self.uses[index as usize];
         let place = if checked.form.is_place(position) { PlaceKind::Operand } else { PlaceKind::Argument };
-        Wanted { written: checked.fits[fit as usize].function.parameters[position], place }
+        Wanted { written: checked.fits[fit as usize].function.parameters()[position], place }
     }
 
     fn passes(&self, given: Type, wanted: Type, place: PlaceKind) -> bool {
@@ -1796,6 +1849,13 @@ fn is_passed(db: Db<'_>, given: Type, wanted: Wanted) -> bool {
 pub(super) struct TreeBuilt<'tree> {
     pub(super) tree: &'tree [u32],
     pub(super) rows: &'tree [u32],
+}
+
+impl TreeBuilt<'_> {
+    /// The row of a use below, whose index in `BodyChecker::uses` is `waiting`.
+    fn row_of(&self, waiting: u32) -> u32 {
+        self.rows[self.tree.binary_search(&waiting).expect("a use's argument is in its tree")]
+    }
 }
 
 /// What `operand_widens` is asked of: the use's form, the types its arguments are given, the parameters of the function

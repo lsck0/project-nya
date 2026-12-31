@@ -13,12 +13,13 @@
 
 use super::calls::{Candidate, Receiver, is_postfix_operator};
 use super::candidates::{AttachedKey, attached_beside_core, file_reaches_attachments};
-use super::generics::members_of;
 use super::integers::Operand;
 use super::open_values::OpenPart;
-use super::operators::{is_operator_name, operator_form, operator_name_key, operator_shown};
+use super::operators::{is_operator_name, operator_form, operator_name_key, operator_shown, operators_find};
 use super::shifts::is_shift;
-use super::uses::{Argument, CallSite, GivenTypes, Scratch, Use, UseForm, UseName, is_integer};
+use super::uses::{
+    Argument, CallSite, Fit, FitFunction, GivenTypes, Passing, Scratch, Use, UseForm, UseName, is_integer,
+};
 use super::{BodyChecker, Owner, Signature, SignatureKind, Type, name_lost};
 use crate::database::{SourceFile, name_text};
 use crate::diagnostic::{Applicability, Code, Diagnostic, Span};
@@ -29,6 +30,10 @@ use crate::syntax::{NodeIndex, NodeKind};
 /// The symbols that `std/core` declares over the scalars, R-116.
 const CORE_SYMBOLS: &[&str] =
     &["+", "-", "*", "/", "%", "&", "|", "^", "~", "<<", ">>", "==", "!=", "<", "<=", ">", ">="];
+
+/// Those of them that compare two values.
+const COMPARISONS: &[&str] = &["==", "!=", "<", "<=", ">", ">="];
+
 /// An operand with the tree it was folded from.
 #[derive(Clone, Copy)]
 struct OperandRead {
@@ -157,13 +162,15 @@ impl BodyChecker<'_> {
         }
         let given = self.arguments_given(&checked);
         // The language compares the values of an enum itself, R-110, where no declared operator takes them.
-        if self.is_enum_comparison(name, &given) && self.fits_find(&checked, &given, None).is_empty() {
+        let waits = checked.arguments.iter().any(|argument| matches!(argument, Argument::Use(_)));
+        let is_fitting = || !self.fits_find(&checked, &given, None).is_empty();
+        if !waits && self.is_enum_comparison(name, &given) && !is_fitting() {
             return None;
         }
-        if !checked.candidates.is_empty() {
+        if !checked.candidates.is_empty() || waits && is_fitting() {
             return Some(self.use_check(checked, None));
         }
-        if !self.is_refused_whatever_waits(&checked, &given) {
+        if !waits {
             return None;
         }
         if let Some(phase) = self.operator_phase(&checked, &given) {
@@ -174,15 +181,8 @@ impl BodyChecker<'_> {
     }
 
     fn is_enum_comparison(&self, name: &str, given: &GivenTypes) -> bool {
-        let is_comparison = matches!(name.trim_matches('_'), "==" | "!=" | "<" | "<=" | ">" | ">=");
-        is_comparison && given.iter().flatten().any(|&written| self.enum_of_value(written).is_some())
-    }
-
-    /// Whether an operator that nothing is attached for has an operand that waits, and none that has lanes, the one type
-    /// here that the language itself gives operators.
-    fn is_refused_whatever_waits(&self, checked: &Use, given: &GivenTypes) -> bool {
-        let waits = checked.arguments.iter().any(|argument| matches!(argument, Argument::Use(_)));
-        waits && !given.iter().flatten().any(|&written| self.lanes_read(written).is_some())
+        COMPARISONS.contains(&name.trim_matches('_'))
+            && given.iter().flatten().any(|&written| self.enum_of_value(written).is_some())
     }
 
     fn is_operand_in_error(&self, operand: Operand) -> bool {
@@ -325,22 +325,22 @@ impl BodyChecker<'_> {
     fn is_choice_open(&mut self, name: &str, operands: &[OperandRead], operator: NodeIndex) -> bool {
         let symbol = name.trim_matches('_');
         let is_core = CORE_SYMBOLS.contains(&symbol);
-        if is_core && self.is_of_lanes(symbol, operands) {
-            return false;
-        }
         // Its error is the only one.
         if operands.iter().any(|read| self.is_operand_in_error(read.operand)) {
             return false;
         }
-        if !is_core {
+        if !is_core || operands.iter().any(|read| matches!(read.operand, Operand::Use(_))) {
             return true;
+        }
+        if self.is_of_lanes(symbol, operands) {
+            return false;
         }
         let [mut scalars, mut distincts] = [[None; 2]; 2];
         for (position, read) in operands.iter().enumerate() {
             let value = match read.operand {
                 Operand::Checked(value) => value,
-                Operand::Use(_) => return true,
-                Operand::Node(_)
+                Operand::Use(_)
+                | Operand::Node(_)
                 | Operand::Literal(_)
                 | Operand::Negated { .. }
                 | Operand::Folded(_)
@@ -595,72 +595,93 @@ impl BodyChecker<'_> {
         }
     }
 
-    /// The operands, one that waits chosen by the other where the language's own operator takes only one of its types
-    /// beside it, R-282.
-    pub(super) fn waiting_operands_decide(&mut self, operands: [Operand; 2], symbol: &str) -> [Operand; 2] {
-        let [left, right] = operands;
-        match (left, right) {
-            (Operand::Use(_), Operand::Use(_)) => return operands,
-            (Operand::Use(waiting), beside) => {
-                return [self.waiting_operand_decide(waiting, Beside { operand: beside, symbol, position: 0 }), right];
-            }
-            (beside, Operand::Use(waiting)) => {
-                return [left, self.waiting_operand_decide(waiting, Beside { operand: beside, symbol, position: 1 })];
-            }
-            (_, _) => {}
-        }
-        operands
-    }
+    // --------------------------------------------------------------------------------- the operators of the language
 
-    /// The operand at `position` that waits, decided where the language's own operator takes one of its types beside
-    /// `beside`, R-282.
-    fn waiting_operand_decide(&mut self, waiting: u32, beside: Beside<'_>) -> Operand {
-        let mut results = self.uses[waiting as usize].results();
-        results.retain(|&written| self.is_taken_beside(written, beside));
-        let [wanted] = results[..] else { return Operand::Use(waiting) };
-        Operand::Checked(self.use_decide(waiting, Some(wanted)))
-    }
-
-    /// Whether the language's own operators take a value of a type beside an operand: the lanes or the lane of a vector
-    /// or a matrix, R-045, and the enum of a value or of the `.name` it has, R-110.
-    fn is_taken_beside(&self, written: Type, beside: Beside<'_>) -> bool {
-        let Beside { operand: beside, symbol, position } = beside;
-        // A vector's shift takes any scalar or lanes that count, `shift_takes` says which, R-045, R-116.
-        if let Operand::Checked(value) = beside
-            && is_shift(symbol)
-            && self.lanes_read(self.type_of(value)).is_some()
+    /// Adds the operators that the language itself has over the types that operands which wait may have, R-282: those
+    /// that a distinct type inherits, R-033, those over lanes, R-045, and the comparisons of an enum, R-110. An operator
+    /// that is declared for the same types stands in their place.
+    pub(super) fn language_fits_add(&self, checked: &Use, given: &GivenTypes, fits: &mut Vec<Fit>) {
+        let symbol = checked.name.trim_matches('_');
+        let waits = checked.arguments.iter().any(|argument| matches!(argument, Argument::Use(_)));
+        if !waits
+            || !checked.form.is_operator()
+            || !CORE_SYMBOLS.contains(&symbol)
+            || is_postfix_operator(&checked.name)
         {
-            let [value, count] =
-                if position == 0 { [written, self.type_of(value)] } else { [self.type_of(value), written] };
-            return self.shift_takes(symbol, value, count);
+            return;
         }
-        let own_enum = self.enum_of_value(written);
-        let beside = match beside {
-            Operand::Checked(value) => self.type_of(value),
-            Operand::Node(node) => {
-                let members = own_enum.map(|own| (own.written, members_of(self.db, own.written)));
-                return members.is_some_and(|(own, members)| !self.names_no_variant(node, own, &members));
+        let declared = fits.len();
+        let mut add = |function: FitFunction| {
+            let read = |written: Type| written.pointee(self.db).map_or(written, |(pointee, _)| pointee);
+            let is_declared = |fit: &Fit| {
+                let mut taken = fit.function.parameters().iter().zip(function.parameters());
+                fit.passing == Passing::Exact && taken.all(|(&own, &given)| read(own) == read(given))
+            };
+            if fits[..declared].iter().any(is_declared) {
+                return;
             }
-            Operand::Literal(_)
-            | Operand::Negated { .. }
-            | Operand::Folded(_)
-            | Operand::Open(_)
-            | Operand::Branches { .. }
-            | Operand::Use(_) => return false,
+            let passing = Passing::Exact;
+            fits.push(Fit { candidate: None, arguments: Vec::new(), function, passing, is_open: false });
         };
-        if let Some((vector, lanes)) = self.lanes_read(beside) {
-            let has_same_lanes = self.lanes_read(written).is_some_and(|(read, _)| read == vector);
-            return has_same_lanes || self.scalar_read(written) == Some(Type::scalar(lanes.lane));
+        if given.len() == 1 {
+            for &written in &given[0] {
+                if let Some(result) = self.language_prefix_result(&checked.name, written) {
+                    add(FitFunction::Prefix { operand: [written], result });
+                }
+            }
+            return;
         }
-        let Some(enumeration) = self.enum_of_value(beside) else { return false };
-        own_enum.is_some_and(|own| own.written == enumeration.written)
+        // An operand without a type takes the one that the other gives it.
+        let known = usize::from(given[0].is_empty());
+        for &written in &given[known] {
+            let mut types: Scratch<Type> = given[1 - known].iter().copied().collect();
+            if types.is_empty() {
+                types = self.untyped_types_beside(checked, 1 - known, written);
+            }
+            for &beside in &types {
+                let operands = if known == 0 { [written, beside] } else { [beside, written] };
+                if let Some(result) = self.language_result(symbol, operands) {
+                    add(FitFunction::Infix { operands, result });
+                }
+            }
+        }
     }
-}
 
-/// The operand beside one that waits: what it is, the symbol of the operator between them and the waiting one's position.
-#[derive(Clone, Copy)]
-struct Beside<'symbol> {
-    operand: Operand,
-    symbol: &'symbol str,
-    position: usize,
+    /// The types that the untyped operand at `position` takes beside one of the type `other`: that type, its lane or the
+    /// count of its shift.
+    fn untyped_types_beside(&self, checked: &Use, position: usize, other: Type) -> Scratch<Type> {
+        let part = OpenPart { node: checked.nodes[position], argument: checked.arguments[position] };
+        let lane = self.lanes_read(other).map(|(_, lanes)| Type::scalar(lanes.lane));
+        let count = lane.filter(|_| checked.form == UseForm::Shift).map(|_| Type::scalar(Scalar::U32));
+        let read = other.pointee(self.db).map_or(other, |(pointee, _)| pointee);
+        let is_taken = |&written: &Type| self.open_passes(part, written, true) == Some(Passing::Exact);
+        [Some(read), count.or(lane)].into_iter().flatten().filter(is_taken).collect()
+    }
+
+    /// What the language's own operator over two operands gives, `None` where it has none.
+    fn language_result(&self, symbol: &str, [left, right]: [Type; 2]) -> Option<Type> {
+        if self.lanes_read(left).or(self.lanes_read(right)).is_some() {
+            return self.lanes_result(symbol, [left, right]);
+        }
+        if let Some(base) = left.distinct_base(self.db).filter(|_| left == right && !is_shift(symbol)) {
+            return self.inherited_result(symbol, left, base);
+        }
+        let is_compared =
+            COMPARISONS.contains(&symbol) && self.enum_of_value(left)?.written == self.enum_of_value(right)?.written;
+        is_compared.then_some(Type::scalar(Scalar::B8))
+    }
+
+    fn language_prefix_result(&self, name: &str, written: Type) -> Option<Type> {
+        if self.lanes_read(written).is_some() {
+            return self.lanes_prefix_result(name, written);
+        }
+        self.inherited_result(name, written, written.distinct_base(self.db)?)
+    }
+
+    /// What the operator that a distinct type inherits from its base gives, R-033: the distinct type for the base.
+    fn inherited_result(&self, name: &str, distinct: Type, base: Type) -> Option<Type> {
+        let (found, _) = operators_find(self.db, name, base, base);
+        let (_, result) = found.first.filter(|_| found.count == 1)?;
+        Some(if result == base { distinct } else { result })
+    }
 }

@@ -5,14 +5,14 @@
 use harness::sim::{Platform, Seed};
 
 use super::super::check::{SOURCE_PATH, check_run, platform_with_std};
+use crate::refusals::nya_run;
 
 /// What stands before each program.
-const HEADER: &str = "scope main;\n\nconst R1 := struct {};\nconst R2 := struct {};\n\
+const HEADER: &str = "const R1 := struct {};\nconst R2 := struct {};\n\
     const is_1 := fn(r: R1) { };\nconst is_2 := fn(r: R2) { };\n";
 
-/// Each program under `# <name>: <outcome>`: `ok`, or the codes of its errors in the order they stand. An outcome that
-/// the checker does not reach yet is followed by the one it gives today, `stop` where it stops at a later phase. A
-/// declaration starts at the margin.
+/// Each program under `# <name>: <outcome>`: `ok`, or the codes of its errors in the order they stand. A declaration
+/// starts at the margin.
 const TABLE: &str = r#"
 # index_generic: ok
 const fill := fn(xs: Slice(*mut $T), v: T) { for x in xs { *x = v; } };
@@ -339,36 +339,36 @@ const main := fn() { f((1, 2)); };
 # tuple_generic: ok
 const f := fn(p: ($A, $B)) -> A { return p.0; };
 const main := fn() { let n: u8 = 1; let x: u8 = f((n, 2)); let y := f((1, 2)); let z: s32 = y; };
-# distinct_two_waiting: ok, today N0015 N0015
+# distinct_two_waiting: ok
 const A := distinct u32;
 const B := distinct u32;
 const make := fn(v: A) -> A { return v; };
 const make := fn(v: B) -> B { return v; };
 const main := fn() { let x: A = make(1) + make(2); let y: B = make(1) & make(2); };
-# distinct_one_waiting: ok, today N0015 N0015
+# distinct_one_waiting: ok
 const A := distinct u32;
 const B := distinct u32;
 const make := fn(v: A) -> A { return v; };
 const make := fn(v: B) -> B { return v; };
 const main := fn() { let a: A = 1; let x := make(1) + a; let y := a + make(1); let z: A = x; let w: A = y; };
-# distinct_compound: ok, today N0015
+# distinct_compound: ok
 const A := distinct u32;
 const B := distinct u32;
 const make := fn(v: A) -> A { return v; };
 const make := fn(v: B) -> B { return v; };
 const main := fn() { let mut a: A = 1; a += make(1); };
-# distinct_prefix: ok, today N0015
+# distinct_prefix: ok
 const A := distinct f32;
 const B := distinct f32;
 const make := fn(v: A) -> A { return v; };
 const make := fn(v: B) -> B { return v; };
 const main := fn() { let x: A = -make(1.0); };
-# distinct_base_beside: ok, today N0009
+# distinct_base_beside: ok
 const A := distinct u32;
 const make := fn(v: A) -> A { return v; };
 const make := fn(v: u32) -> u32 { return v; };
 const main := fn() { let x: A = make(1) + make(2); let y: u32 = make(1) + make(2); };
-# distinct_untold: N0018, today N0015
+# distinct_untold: N0018
 const A := distinct u32;
 const B := distinct u32;
 const make := fn(v: A) -> A { return v; };
@@ -381,7 +381,7 @@ const main := fn() { let a: A = 1; let b: B = 1; let x := a + b; };
 # distinct_never_base: N0015
 const A := distinct u32;
 const main := fn() { let a: A = 1; let b: u32 = 1; let x := a + b; };
-# distinct_wrong_place: N0009, today N0015
+# distinct_wrong_place: N0009
 const A := distinct u32;
 const B := distinct u32;
 const C := distinct u32;
@@ -402,7 +402,7 @@ const main := fn() { let a: A = 1; let x := a <+> a; };
 const A := distinct u32;
 const A.(_ + _) := fn(a: A, b: A) -> R1 { return .{}; };
 const main := fn() { let a: A = 1; let r := a + a; is_1(r); };
-# lanes_two_waiting: ok, today N0018 N0018 N0018 N0018
+# lanes_two_waiting: ok
 const make := fn(v: f32) -> f32x4 { return .{ v, v, v, v }; };
 const make := fn(v: f64) -> f64x2 { return .{ v, v }; };
 const main := fn() { let x: f32x4 = make(1) + make(2); let y: f64x2 = make(1) * make(2); };
@@ -412,7 +412,7 @@ const make := fn(v: f64) -> f64x2 { return .{ v, v }; };
 const main := fn() {
     let a: f32x4 = .{ 1, 1, 1, 1 }; let x := make(1) + a; let y := a * make(1); let z: f32x4 = x; let w: f32x4 = y;
 };
-# lanes_scalar_waiting: ok, today N0015 N0015
+# lanes_scalar_waiting: ok
 const make := fn(v: f32) -> f32x4 { return .{ v, v, v, v }; };
 const make := fn(v: f64) -> f64x2 { return .{ v, v }; };
 const main := fn() { let x: f32x4 = make(1) * 2; let y: f32x4 = 2 * make(1); };
@@ -421,10 +421,109 @@ const make := fn(v: f32) -> f32x4 { return .{ v, v, v, v }; };
 const make := fn(v: String) -> f64x2 { return .{ 1, 1 }; };
 const make := fn(v: f64) -> f64x2 { return .{ v, v }; };
 const main := fn() { let x := make(1.0) + make(2.0); let y: f64x2 = x; };
-# lanes_no_operator: N0015, today N0018 N0018
+# lanes_no_operator: N0015
 const make := fn(v: f32) -> f32x4 { return .{ v, v, v, v }; };
 const make := fn(v: f64) -> f64x2 { return .{ v, v }; };
 const main := fn() { let x: f32x4 = make(1) & make(2); };
+# distinct_beside_literal: ok
+const A := distinct u32;
+const B := distinct u8;
+const make := fn(v: A) -> A { return v; };
+const make := fn(v: B) -> B { return v; };
+const main := fn() { let x: A = make(1) + 2; let y: B = 2 * make(1); let z: A = make(1) + 300; };
+# distinct_beside_large_literal: N0009
+const A := distinct u32;
+const B := distinct u8;
+const make := fn(v: A) -> A { return v; };
+const make := fn(v: B) -> B { return v; };
+const main := fn() { let y: B = make(1) + 300; };
+# distinct_chain: ok
+const A := distinct u32;
+const B := distinct u32;
+const make := fn(v: A) -> A { return v; };
+const make := fn(v: B) -> B { return v; };
+const main := fn() { let x: A = make(1) + make(2) * make(3) - 4; let y: b8 = (make(1) + make(2)) == x; };
+# distinct_waiting_own_operator: ok
+const A := distinct u32;
+const A.(_ + _) := fn(a: A, b: A) -> R1 { return .{}; };
+const B := distinct u32;
+const make := fn(v: A) -> A { return v; };
+const make := fn(v: B) -> B { return v; };
+const main := fn() {
+    let a: A = 1; let r := make(1) + a; is_1(r); let q: R1 = make(1) + make(2); let b: B = make(1) + make(2);
+};
+# distinct_waiting_never_inherits_own: N0009
+const A := distinct u32;
+const A.(_ + _) := fn(a: A, b: A) -> R1 { return .{}; };
+const B := distinct u32;
+const make := fn(v: A) -> A { return v; };
+const make := fn(v: B) -> B { return v; };
+const main := fn() { let a: A = make(1) + make(2); };
+# distinct_waiting_never_mixes: N0015
+const A := distinct u32;
+const B := distinct u32;
+const C := distinct u32;
+const make := fn(v: A) -> A { return v; };
+const make := fn(v: B) -> B { return v; };
+const main := fn() { let c: C = 1; let x := make(1) + c; };
+# distinct_untold_comparison: N0018
+const A := distinct u32;
+const B := distinct u32;
+const make := fn(v: A) -> A { return v; };
+const make := fn(v: B) -> B { return v; };
+const main := fn() { let x := make(1) == make(2); };
+# lanes_shift_waiting: ok
+const make := fn(v: u32) -> u32x4 { return .{ v, v, v, v }; };
+const make := fn(v: u16) -> u16x2 { return .{ v, v }; };
+const main := fn() { let n: u32 = 1; let x: u32x4 = make(1) << 2; let y: u32x4 = make(1) << n; };
+# lanes_prefix_waiting: ok
+const make := fn(v: f32) -> f32x4 { return .{ v, v, v, v }; };
+const make := fn(v: f64) -> f64x2 { return .{ v, v }; };
+const main := fn() { let x: f32x4 = -make(1); let y: f64x2 = -(make(1) + make(2)); };
+# lanes_beside_branches: ok
+const make := fn(v: f32) -> f32x4 { return .{ v, v, v, v }; };
+const make := fn(v: f64) -> f64x2 { return .{ v, v }; };
+const main := fn() { let c := true; let x: f32x4 = make(1) * (if c { 1 } else { 2 }); };
+# enum_waiting: ok
+const K := enum { a; b; };
+const L := enum { c; d; };
+const make := fn(v: u8) -> K { return .a; };
+const make := fn(v: u8) -> L { return .c; };
+const main := fn() { let x := make(1) == .b; let y := .c != make(1); let k: K = .a; let z: b8 = k == make(1); };
+# enum_waiting_untold: N0018
+const K := enum { a; b; };
+const L := enum { c; d; };
+const make := fn(v: u8) -> K { return .a; };
+const make := fn(v: u8) -> L { return .c; };
+const main := fn() { let x := make(1) == make(2); };
+# enum_waiting_no_name: N0015
+const K := enum { a; b; };
+const L := enum { c; d; };
+const make := fn(v: u8) -> K { return .a; };
+const make := fn(v: u8) -> L { return .c; };
+const main := fn() { let x := make(1) == .e; };
+# pointer_read_beside_pointer: N0018
+const g := fn(a: *u32) -> R1 { return .{}; };
+const g := fn(a: u32) -> R2 { return .{}; };
+const main := fn() { let v: u32 = 3; let r := g(&v); };
+# pointer_read_before_narrowing: ok
+const S := struct { x: u32; };
+const S.g := fn(self: *S, a: *u32) -> R1 { return .{}; };
+const S.g := fn(self: *S, a: u32) -> R2 { return .{}; };
+const main := fn() { let s := S.{ x = 1 }; let mut v: u32 = 3; let p := &mut v; let r := s.g(p); is_2(r); };
+# wrapped_beside_widened: N0018
+const S := struct { x: u32; };
+const S.g := fn(self: *S, a: ?u32, b: u8) -> R1 { return .{}; };
+const S.g := fn(self: *S, a: u64, b: u16) -> R2 { return .{}; };
+const main := fn() { let s := S.{ x = 1 }; let w: u8 = 5; let r := s.g(3, w); };
+# wrapped_beside_exact: ok
+const S := struct { x: u32; };
+const S.g := fn(self: *S, a: ?u32) -> R1 { return .{}; };
+const S.g := fn(self: *S, a: u64) -> R2 { return .{}; };
+const main := fn() { let s := S.{ x = 1 }; let r := s.g(3); is_2(r); };
+# bound_mismatches: N0009 N0009 N0009
+const max := fn(a: $T, b: T) -> T { return b; };
+const main := fn() { let c: s32 = 1; let d: u32 = 1; let e := max(c, d); let f := max(c, "x"); for i in 0..5.5 { } };
 # branch_typed_first: ok
 const f := fn(v: u32) -> u32 { let x := if v == 3 { v } else { 0 }; return x; };
 const main := fn() { f(1); };
@@ -464,11 +563,16 @@ const main := fn() { let c := true; let x := if c { 1 } else { 2.5 }; let y: f64
 # logic_wrong_right: N0009
 const main := fn() { let x := true and 1; };
 # join_none_first: ok
-const f := fn(v: u32) { let x := if v == 3 { .none } else { v }; let y: ?u32 = x; let z := if v == 3 { v } else { .none }; let w: ?u32 = z; };
+const f := fn(v: u32) {
+    let x := if v == 3 { .none } else { v }; let y: ?u32 = x; let z := if v == 3 { v } else { .none };
+    let w: ?u32 = z;
+};
 const main := fn() { f(1); };
 # join_none_enum: N0009
 const K := enum { a; b; };
-const f := fn(v: u32, k: K) { let x := if v == 3 { k } else { .b }; let y: K = x; let z := if v == 3 { v } else { .b }; };
+const f := fn(v: u32, k: K) {
+    let x := if v == 3 { k } else { .b }; let y: K = x; let z := if v == 3 { v } else { .b };
+};
 const main := fn() { f(1, .a); };
 # join_scope: ok
 const f := fn(v: u8) { let x := if v == 3 { let a: u8 = 3; a } else { let b := 1; let c := 2; 4 }; let y: u8 = x; };
@@ -477,7 +581,9 @@ const main := fn() { f(1); };
 const f := fn(v: u32) -> s32 { let x := if v == 3 { return 1; } else { 4 }; let y: s32 = x; return y; };
 const main := fn() { f(1); };
 # join_operand: ok
-const f := fn(v: u32) { let x := v + (if v == 3 { 1 } else { 2 }); let y: u32 = x; let z := (if v == 3 { 1 } else { 2 }) + v; };
+const f := fn(v: u32) {
+    let x := v + (if v == 3 { 1 } else { 2 }); let y: u32 = x; let z := (if v == 3 { 1 } else { 2 }) + v;
+};
 const main := fn() { f(1); };
 # join_wrap: ok
 const f := fn(v: u32) { let x: ?u8 = if v == 3 { 1 } else { 2 }; };
@@ -543,7 +649,9 @@ const g := fn(a: ?(u8, u8)) { }; const g := fn(a: String) { };
 const main := fn() { g((1, 2)); };
 # tuple_generic: ok
 const g := fn(a: ($T, T)) -> T { return a.0; };
-const main := fn() { let u: u8 = 1; let x := g((u, 2)); let y: u8 = x; let q := g((2, u)); let r: u8 = q; let z: s32 = g((1, 2)); };
+const main := fn() {
+    let u: u8 = 1; let x := g((u, 2)); let y: u8 = x; let q := g((2, u)); let r: u8 = q; let z: s32 = g((1, 2));
+};
 # tuple_generic_beside: ok
 const g := fn(a: ($T, T), b: T) -> T { return a.0; };
 const main := fn() { let u: u8 = 1; let x := g((1, 2), u); let y: u8 = x; };
@@ -596,16 +704,18 @@ const main := fn() { f(1, true); };
 const f := fn(c: b8) { let x := (if c { 1 } else { 2 }) + (if c { 3 } else { 4 }); let y: s32 = x; };
 const main := fn() { f(true); };
 # join_loop_break: ok
-const f := fn(v: u32) { let x := block:s { loop { if v == 9 { break s 1; } if v == 8 { break s v; } } }; let y: u32 = x; };
+const f := fn(v: u32) {
+    let x := block:s { loop { if v == 9 { break s 1; } if v == 8 { break s v; } } }; let y: u32 = x;
+};
 const main := fn() { f(1); };
 # prefix_shift: N0042
 const f := fn(x: u32, n: u32) -> u32 { return x & (1 << n); };
 const main := fn() { f(1, 2); let n: u32 = 1; let y := 1 << n; };
-# lanes_untold: N0018, today N0018 N0018
+# lanes_untold: N0018
 const make := fn(v: f32) -> f32x4 { return .{ v, v, v, v }; };
 const make := fn(v: f64) -> f64x2 { return .{ v, v }; };
 const main := fn() { let x := make(1) + make(2); };
-# lanes_matrix_waiting: ok, today N0018 N0018 N0018
+# lanes_matrix_waiting: ok
 const make := fn(v: f32) -> f32x4x4 { let c: f32x4 = .{ v, v, v, v }; return .{ c, c, c, c }; };
 const make := fn(v: f64) -> f64x2x2 { let c: f64x2 = .{ v, v }; return .{ c, c }; };
 const main := fn() {
@@ -674,14 +784,13 @@ fn cases() -> Vec<Case> {
         .map(|block| {
             let (title, source) = block.split_once('\n').expect("a program stands under its title");
             let (name, outcome) = title.split_once(": ").expect("a title holds the outcome");
-            let outcome = outcome.split_once(", today ").map_or(outcome, |(_, today)| today);
             Case { name: name.to_owned(), outcome: outcome.to_owned(), source: format!("{source}\n") }
         })
         .collect();
     let overloads: String =
         (0..40).map(|index| format!("const D{index} := distinct u32;\n") + &make_of(index)).collect();
     let main = "const main := fn() { let x: D7 = make(make(1)); let y: D39 = make(1) + make(2); };\n";
-    cases.push(Case { name: "results_many".to_owned(), outcome: "N0015".to_owned(), source: overloads + main });
+    cases.push(Case { name: "results_many".to_owned(), outcome: "ok".to_owned(), source: overloads + main });
     cases
 }
 
@@ -707,7 +816,7 @@ fn reversed(source: &str) -> String {
 
 /// The outcome of a program as the table writes it, and the errors behind it.
 fn outcome(platform: &Platform, source: &str) -> (String, String) {
-    let (_, code, diagnostics) = check_run(platform, format!("{HEADER}{source}").as_bytes());
+    let (_, code, diagnostics) = check_run(platform, format!("scope main;\n\n{HEADER}{source}").as_bytes());
     let errors = diagnostics.iter().filter(|diagnostic| diagnostic["severity"] == "error");
     let codes: Vec<&str> = errors.filter_map(|diagnostic| diagnostic["code"].as_str()).collect();
     let messages: Vec<&str> = diagnostics.iter().filter_map(|diagnostic| diagnostic["message"].as_str()).collect();
@@ -732,4 +841,31 @@ fn an_argument_is_judged_by_its_place_and_by_what_is_bound() {
         }
     }
     assert!(wrong.is_empty(), "{SOURCE_PATH}\n{}", wrong.join("\n"));
+}
+
+#[test]
+fn the_functions_chosen_and_the_errors_are_the_same_on_each_count_of_threads() {
+    let cases = cases();
+    let mut files: Vec<(String, String)> = Vec::new();
+    let mut imports = String::new();
+    for (index, case) in cases.iter().enumerate() {
+        imports.push_str(&format!("const case_{index} := scope \"case_{index}\";\n"));
+        files.push((format!("case_{index}.nl"), format!("scope case_{index};\n\n{HEADER}{}", case.source)));
+    }
+    files.push(("main.nl".to_owned(), format!("scope main;\n\n{imports}\nconst main := fn() {{ }};\n")));
+    let files: Vec<(&str, &[u8])> = files.iter().map(|(name, text)| (name.as_str(), text.as_bytes())).collect();
+    let main = crate::case_write(&Platform::real(), "argument_judging_threads", &files).join("main.nl");
+    let run = |threads: &str| {
+        let words = ["check", crate::word(&main), "-format", "short", "-compiler_threads", threads];
+        let ended = nya_run(&Platform::real(), &words);
+        (ended.code, ended.output, ended.error)
+    };
+    let expected = run("1");
+    for (index, case) in cases.iter().enumerate().filter(|(_, case)| case.outcome != "ok") {
+        let file = format!("case_{index}.nl");
+        assert!(expected.1.contains(&file) || expected.2.contains(&file), "{} has its error", case.name);
+    }
+    for threads in ["2", "8", "32"] {
+        assert_eq!(run(threads), expected, "{threads} threads");
+    }
 }

@@ -120,15 +120,32 @@ impl BodyChecker<'_> {
 
     /// Whether the language's operator takes two operands, of which one has lanes.
     pub(super) fn lanes_take(&self, symbol: &str, types: [Type; 2]) -> bool {
+        self.lanes_result(symbol, types).is_some()
+    }
+
+    /// What the language's operator over two operands gives, of which one has lanes; `None` where it takes no such pair.
+    pub(super) fn lanes_result(&self, symbol: &str, types: [Type; 2]) -> Option<Type> {
         if is_shift(symbol) {
             // The shift `std/core` declares for the lane type, which `shifts.rs` judges.
             let [value, count] = types;
-            return self.lanes_read(value).is_some() && self.shift_takes(symbol, value, count);
+            let (read, _) = self.lanes_read(value)?;
+            return self.shift_takes(symbol, value, count).then_some(read);
         }
-        let Some((_, lanes)) = types.iter().find_map(|&written| self.lanes_read(written)) else { return false };
+        let (_, lanes) = types.iter().find_map(|&written| self.lanes_read(written))?;
         let scalar = Type::scalar(lanes.lane);
         let [left, right] = types.map(|written| self.lanes_operand_read(written, scalar));
-        lanes_operation(symbol, left, right, scalar).is_some() && self.lane_intrinsic(symbol, scalar).is_some()
+        let operation = lanes_operation(symbol, left, right, scalar)?;
+        let is_compare = self.lane_intrinsic(symbol, scalar)?.operation.is_compare();
+        Some(match operation {
+            LanesOperation::EachLane(_) if is_compare => Type::scalar(Scalar::B8),
+            LanesOperation::EachLane(lanes) | LanesOperation::Product(lanes) => Type::lanes(self.db, lanes),
+        })
+    }
+
+    /// What the language's prefix operator over a vector gives, `name` such as `-_`: the vector itself.
+    pub(super) fn lanes_prefix_result(&self, name: &str, written: Type) -> Option<Type> {
+        let (read, lanes) = self.lanes_read(written).filter(|(_, lanes)| !lanes.is_matrix())?;
+        self.lane_intrinsic(name, Type::scalar(lanes.lane)).map(|_| read)
     }
 
     /// An operand of type `written` beside lanes of `scalar`, a pointer to a vector, a matrix or the scalar read,

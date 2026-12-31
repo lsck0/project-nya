@@ -22,7 +22,6 @@ The designer's orders in force, in their own words, and the order of work they g
 - Crashes "are unacceptable and they need to be fixed": one is fixed before any other work.
 - "Move forward mostly independently, [...] do best effort um, decisions for now." So what is open gets decided.
 - "add to the syntax that i want a : behind cases", and `case whole_object @ .ok(asdf):`, of 2026-12-26.
-- "write them into the todo for a later session and stop for now", of the rest of `fix-calls`.
 - "No actually yeah let's do that 5 work trees. 5 features / bugs at once", "Work ONLY on the compiler", "(that includes
   compiler tooling ofc)", and two special worktrees beside the five, "on the shorthand case and if syntax and then on
   scope parameters (ie scope name(config: asdf =... );", all of 2026-12-30. So step 4 runs now,
@@ -57,10 +56,8 @@ place and its test. Steps 1 to 4 are small changes and make the refactor safe; s
 
 1. **Crashes, wrong results, red tests.** Bugs, its first three groups, each its own commit with its failing test first:
    the order of `Option`; then the red tests.
-2. **Correct programs refused.** One design for how an argument is judged, `check/uses.rs`, `candidates.rs` and
-   `operator_uses.rs`: by its place, by the type already bound, with literals kept open until a type is known. It closes
-   `a[..]`, the `for` variable, tuples as an index, inherited operators, the branches of an `if`, and the rest of
-   `fix-calls`. Not one point fix for each: a third of the fixes so far repaired a fix.
+2. **Correct programs refused.** One design for how an argument is judged stands in COMPILER_SPEC, Overload and
+   return-type resolution, and is built; what is left of the group stands under Bugs.
 3. **A gate that says what is true.** What is left: the hooks installed; the generated programs run three ways and
    compared; the `interpret` target; the growth gate; then the first `cargo xtask ci full` on `master`, which marks the
    full tier's passes.
@@ -98,8 +95,8 @@ The designer's answers stand in the specs, PROJECT_SPEC, Decisions. What each as
 
 - [ ] With step 1: a pattern that takes every value refused, with the fix `.some(x)`, R-212; a statement without effect
   refused, R-064, after a count over `lib/` and the goldens of what it hits.
-- [ ] With step 2: an untyped branch beside a typed one, R-061; the variable of an untyped range, R-261; a batch
-  function that travels with its element, R-222; a bare name as the last arm, R-046.
+- [ ] With step 2: the variable of an untyped range, R-261; a batch function that travels with its element, R-222; a
+  bare name as the last arm, R-046.
 - [ ] With step 4, the syntax: members named by reserved words, R-122; a string literal in a hole, R-281; a label on a
   declared form, R-230; statements, arms and blank lines in `nya format`, R-004, which rewrites `lib/` once.
 - [ ] Steps as instructions and bytes, and 1 GB for all evaluations of a process, R-080, with the refactor of the
@@ -131,16 +128,6 @@ Each in a worktree under `.claude/worktrees/`, on this machine alone until it la
 On `origin` `master` is the only branch. Unfinished compiler work is kept under `refs/parked/1225/`, on this
 machine alone, each with its name, and `.git/branch-backup-2026-12-25/` holds a bundle. `git log master..<ref>` says
 what one holds.
-
-- `fix-calls`, the rest, for a later session by the designer's word, 2026-12-26: "write them into the todo for a later
-  session and stop for now." No branch holds it; it is step 2 above. `.git/findings-2026-12-25/land-fix-calls.md` says
-  what `master` gives, the audit's text is `.git/findings-2026-12-24/audit.md`:
-  - `a9b`, `a10b`, `a10c`, `a23`, `a23b`, `a24`, `a84`, `a84b` and `a98`: correct programs refused with N0009 or
-    N0015. `a10d` is a mistake of the program itself.
-  - A85 has programs since the review of 2026-12-26, `resolution/oldp/a85_1` to `a85_3`.
-  - The programs are in `.git/findings-2026-12-25/fix-calls-programs/`. A start that was stopped before its first
-    commit, against `master` 9b631a567, is `.git/findings-2026-12-25/fix-calls-3-unfinished.patch`: unreviewed and
-    untested, a sketch only.
 
 A branch whose content landed, was replaced or waits for a later phase is a ref under `refs/parked/<old name>`, kept
 local. `git for-each-ref refs/parked` lists them, and `.git/findings-2026-12-25/branches.md` holds the verdict on each.
@@ -194,19 +181,6 @@ Wrong code or wrong results, before anything else but a crash:
 
 Correct programs refused:
 
-- [ ] `a[..]` of a `mut` array is refused by every generic function, overload set and method that takes `Slice(*mut
-  ..)`, R-278: `fill(a[..], 7)`. Pass one drops the writing index before pass two may choose, `check/uses.rs:717`.
-  Without that filter A24 closes too (RESOLUTION-1).
-- [ ] A literal beside a generic candidate that it cannot bind stops with "not supported yet: P2", though another
-  overload fits, R-186: `f("x")` over `f(String)` and `f(Slice(*$T))`. That candidate is a misfit and no stop,
-  `check/candidates.rs:550` (RESOLUTION-2). The same place gives a false N0042 for a generic result as an argument
-  (RESOLUTION-4).
-- [ ] The rest of `fix-calls`, see Open branches: `a9b`, `a10b`, `a10c`, `a23`, `a23b`, `a24`, `a84`, `a84b`, `a98`, and
-  `a38`, `a20_3`, `a70`, `a71`, which are to be judged first. `a24` is the batch form the Principles ask for:
-  `xs[..].hurt(1)` over a method on `Slice(*mut E)` is N0009 (LANGUAGE-1-1).
-- [ ] An argument does not widen into a type that another one bound, R-279: `f(a, b)` over `fn(left: $T, right: T)` with
-  a `u32` and a `u8` is to be accepted. The test `an_argument_never_widens_into_a_type_another_one_binds`,
-  `tests/frontend/check/calls.rs`, says the opposite and holds only for two `$T`. It closes A84 (PROGRAMS-2).
 - [ ] An alias of `type` is not followed as the type of a parameter: `const Kind := type; struct(T: Kind)`.
 - [ ] A run time parameter of a generic function that takes a name again, `fn(T: type, T: s32)`, is found only once the
   function has an instance, R-210, `check/names.rs`.
@@ -214,19 +188,7 @@ Correct programs refused:
   the check reaches it.
 - [ ] An operator attached to a generic type, `V.(_ + _)` over `V($T)`, is refused at its declaration, A92,
   `check/signatures.rs:881`; the index operators take the right path (PROGRAMS-4).
-- [ ] A tuple literal as an index, `v[(1, 2)]` for `(u64, u64)`, is N0009, and so is one before an overload set: its
-  holes are lost, R-261 (PROGRAMS-5). `x & ~(1 << n)` finds no type where `x & (1 << n)` does, `~` once it exists
-  (PROGRAMS-12).
-- [ ] An operator that a distinct type inherits, with an overloaded call as operand: `let x: A = make(1) + make(2);` is
-  N0015, R-033, R-282. The resolver collects no candidate for an inherited operator, `check/operator_uses.rs:229`
-  (BODIES-1).
-- [ ] The same over vectors, `let x: f32x4 = make(1) + make(2);`, two false N0018, R-045 (BODIES-2). One change with the
-  one before: the resolver decides operators alone, and the second path in `integers.rs` goes (BODIES-13).
-- [ ] A25: `if v == 3 { v } else { 0 }` over a `u32` is N0009, "each branch gives one type". The false error met most
-  often. `true and 1` blames the wrong side for the same reason (BODIES-9): a join keeps an untyped literal until a
-  branch gives a type.
-- [ ] More than 24 result types of a call that is an operand end the whole run as "not supported yet: P2",
-  `check/uses.rs:305`, R-282. A range in a flat scratch column (BODIES-3).
+- [ ] `x & ~(1 << n)` waits for `~`, which `language/core` does not declare over the scalars (PROGRAMS-12).
 
 Wrong behaviour of a command:
 
@@ -280,10 +242,9 @@ Found by writing `tests/syntax/exposition.nl`, LANGUAGE-1, section 7:
 
 Limits met, each a dead end that names a phase which will not lift it:
 
-- [ ] 24 result types of a use, 32 owners of an operator, 1,024 bindings, `check/uses.rs`, `check/operator_uses.rs`,
-  `check/candidates.rs`. The first two go into a flat scratch column; what stays is stated in COMPILER_SPEC with an
-  error of its own (RESOLUTION-10). 21 stops in the checker still say "P2" for work that the resolver was to bring:
-  build each or name its phase (RESOLUTION-17).
+- [ ] 1,024 bindings of a generic candidate, `check/candidates.rs`: stated in COMPILER_SPEC with an error of its own
+  (RESOLUTION-10). Stops in the checker still say "P2" for work that the resolver was to bring: build each or name its
+  phase (RESOLUTION-17).
 - [ ] In a shader, a plain `for` is refused as "a pointer to what no slot binds", at the entry's name and without its
   line; `@gpu.target(4000000000)` is accepted. P10; R-091 is to say that a `for` over a range is allowed, recommended
   (SPIRV-BIND-8, SPIRV-BIND-11). 900 random shaders passed `spirv-val`, and the 500 that ran gave what the CPU gives.

@@ -657,13 +657,13 @@ impl BodyChecker<'_> {
             true => FitFunction::Declared(candidate.signature.clone()),
             false => FitFunction::Substituted(function_substitute(self.db, declared, &arguments)),
         };
-        for (position, &parameter) in function.parameters.iter().enumerate() {
+        for (position, &parameter) in function.parameters().iter().enumerate() {
             let is_known_function =
                 candidate.signature.known_function_taken(self.db, declared.parameters[position]).is_some();
             if !given[position].is_empty() || is_known_function {
                 continue;
             }
-            let passes = match self.count_type(checked, position, &function) {
+            let passes = match self.count_type(checked, position, function.parameters()) {
                 Some(shifted)
                     if shifted
                         .as_scalar()
@@ -685,7 +685,7 @@ impl BodyChecker<'_> {
             .or_else(|| open_requirement_missed(self.db, files, declared, &arguments));
         match missed {
             Some(missed) => Err(Misfit::Requirement(missed)),
-            None => Ok(Fit { candidate: index, arguments, function, passing, is_open }),
+            None => Ok(Fit { candidate: Some(index), arguments, function, passing, is_open }),
         }
     }
 

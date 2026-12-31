@@ -316,7 +316,7 @@ impl BodyChecker<'_> {
 
     /// Whether an index that waits gives values, not pointers to the places that it names.
     fn gives_values(&self, waiting: u32) -> bool {
-        self.uses[waiting as usize].fits.iter().all(|fit| !fit.function.result.is_pointer(self.db))
+        self.uses[waiting as usize].fits.iter().all(|fit| !fit.function.result().is_pointer(self.db))
     }
 
     /// The indexed object and the index.
@@ -701,7 +701,7 @@ impl BodyChecker<'_> {
     }
 
     /// A prefix operator that `std` declares, R-192, over the operand `checked` or what it points to, R-283.
-    fn prefix_operator_check(&mut self, checked: u32, symbol: &str, operator: NodeIndex) -> u32 {
+    pub(super) fn prefix_operator_check(&mut self, checked: u32, symbol: &str, operator: NodeIndex) -> u32 {
         let written = self.type_of(checked);
         if written.is_error() {
             return self.error_expression();

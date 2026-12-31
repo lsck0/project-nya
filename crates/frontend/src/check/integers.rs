@@ -1055,7 +1055,6 @@ impl<'checker> BodyChecker<'checker> {
         let is_untyped = self.is_untyped_operand(left) && self.is_untyped_operand(right);
         // Beside a literal, an operator that waits for a type is the one to say that nothing gives it one.
         let right_first = takes_type(left) && (!takes_type(right) || matches!(right, Operand::Open(_)));
-        let [left, right] = self.waiting_operands_decide([left, right], symbol);
         let (left, right) = if right_first && !is_shift(symbol) {
             let right = self.operand_value(right, None);
             let left = self.operand_value(left, Some(self.type_of(right)));
