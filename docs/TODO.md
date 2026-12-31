@@ -944,10 +944,6 @@ Left of the scope parameters, R-229, all small:
 - [ ] A way of more than 256 steps through two files, under a parameter whose type reads earlier ones, is refused with
   "more than 256 sets of arguments for one scope", though each file has fewer, `check/scope_parameters.rs:1042`. The
   message is to name the bound that was met, R-229, the one of 65,536 scopes too.
-- [ ] A debug build ends with "a query asks for what `body_foresee` did not note", `NestedEvaluation::begin`, on a
-  program of scopes that need themselves, 1 of 5000 random ones: `NYA_SEED=2518 cargo test --test frontend
-  check_ahead::scopes_that_read_each_other`. A release build gives the right errors on 1 and 8 threads, over more than
-  32 evaluations that stand in each other.
 - [ ] An edit that makes a circle may leave `nya lsp` with other errors of it than `nya check` gives, or without an
   N0009, N0030 or N0050 beside it, and further edits need not mend it, against R-081: 19 of 3000 random sessions of six
   edits over files with parameters. In circles without parameters none of 6000 had one, where the compiler before scope

@@ -885,6 +885,7 @@ impl<'run> EntryEvaluator<'run> {
 
     fn last_run_advance(&mut self) {
         let Some(running) = self.running.last_mut() else { return };
+        let asking = running.subject;
         let Some(run) = &mut running.run else { return };
         let Progress::Suspended(needed) = run.advance() else { return self.last_end(None) };
         if !is_constant(self.db, needed.declaration(self.db)) {
@@ -896,6 +897,9 @@ impl<'run> EntryEvaluator<'run> {
             return;
         }
         if is_in_evaluation(Subject::Value(needed)) {
+            if self.is_looked_at_since(needed) {
+                return self.circle_meet(asking, Subject::Value(needed));
+            }
             if !self.possible_drop(Subject::Value(needed)) {
                 circle_give_up(self.db);
                 // The constant's own error, R-198.
@@ -907,6 +911,13 @@ impl<'run> EntryEvaluator<'run> {
         if known_find(self.db, needed).is_none() {
             self.subject_start(Subject::Value(needed), false);
         }
+    }
+
+    /// Whether the check of a body is among what needs the last one, from the evaluation of `constant` on: the circle then
+    /// closes over that body's query and not over values alone.
+    fn is_looked_at_since(&self, constant: Instance) -> bool {
+        let place = self.running.iter().position(|running| running.subject == Subject::Value(constant));
+        self.running[place.unwrap_or(0)..].iter().any(|running| running.run.is_none())
     }
 
     fn needed_give(&mut self, needed: Instance, code: Code) {

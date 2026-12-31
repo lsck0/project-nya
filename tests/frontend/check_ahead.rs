@@ -368,6 +368,34 @@ where
     }
 }
 
+/// More evaluations need each other than one evaluation stands in, so that the one which takes all a body needs first
+/// runs a value of an import while the body that needs the import is looked at: a circle through the body, which each
+/// further scope would lead one evaluation deeper into.
+#[test]
+fn a_circle_through_a_body_and_the_arguments_it_needs_ends() {
+    let files = [
+        (
+            "main.nl",
+            "scope main;
+const s1 := scope \"pool\"(.{ n = (if s0.f() == 0 { 2 } else { s0.over(true) }), k = (m + 1) });
+",
+        ),
+        ("ring.nl", "scope ring(n: u64 = 4, k: u64 = v) requires within() < 90;\n"),
+        (
+            "pool.nl",
+            "scope pool(n: u64 = 0, k: u64 = v) requires w < 9;
+const s0 := scope \"ring\"(.{ n = w, k = (if 3 == 3 { s0.v } else { s1.v }) });
+const s1 := scope \"pool\"(.{ k = (k + 1) });
+pub const v: u64 = ((n % 3) % 3);
+pub const w: u64 = s0.read();
+",
+        ),
+    ];
+    let files = files.map(|(name, text)| (name.to_owned(), text.to_owned()));
+    let codes = &["N0008", "N0008", "N0008", "N0041", "N0050", "N0008", "N0008"];
+    scopes_check("nested_circle", &files, Known::Codes(codes)).unwrap_or_else(|error| panic!("{error}"));
+}
+
 /// Programs whose scopes take arguments from each other, R-229: whatever needs whatever, the check ends without an
 /// internal error and says the same on every count of threads.
 #[test]
