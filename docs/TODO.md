@@ -244,8 +244,6 @@ Wrong behaviour of a command:
 
 - [ ] A build that is killed leaves its files of 16 hexadecimal digits in `out/cache/`, and nothing removes them: with
   the cache of R-017.
-- [ ] `resolve::r186_return_type_overloads_carry_their_return_type_in_the_stable_symbol` expects one event for each
-  write and fails when two arrive as one: join the texts first.
 
 `nya bind` and clang:
 

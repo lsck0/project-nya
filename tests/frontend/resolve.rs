@@ -1555,10 +1555,10 @@ const main := fn() {
 #[test]
 fn r186_return_type_overloads_carry_their_return_type_in_the_stable_symbol() {
     let (code, texts) = run_output(R186_RETURN_SYMBOLS_PATH, R186_RETURN_SYMBOLS, "stdout");
-    let expected = ["the u32 overload\n", "the u64 overload\n"].map(str::to_owned).to_vec();
+    // Two writes may arrive as one event.
     assert_eq!(
-        (code, texts),
-        (0, expected),
+        (code, texts.concat().as_str()),
+        (0, "the u32 overload\nthe u64 overload\n"),
         "`main.count() -> u32` and `main.count() -> u64` are two symbols, each call linking to its own"
     );
 }

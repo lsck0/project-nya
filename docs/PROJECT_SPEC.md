@@ -11921,3 +11921,7 @@ Requirement ids point to where the rule lives now.
   process that the program leaves running keeps the terminal, as it would without `nya`. Rejected: a pseudo-terminal
   between the two, which docs/TODO.md thought of: it needs unsafe code for each system, shows a size that is wrong
   between a change of the window and `nya`'s copy of it, and has `nya` pass on every mode the program sets.
+- 2026-12-31, `r186_return_type_overloads_carry_their_return_type_in_the_stable_symbol` joins the texts of the program's
+  `output` events before it compares them, decided by the agent, under R-336, which says that the bytes come as the
+  program writes them and not that each write is an event: it failed where two writes arrived as one. Its hash changes
+  with it. Rejected: one event for each write, which a pipe does not keep apart.
