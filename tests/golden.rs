@@ -744,6 +744,13 @@ fn compare(case: &Case, observed: &Observed) -> Vec<String> {
             fail("diagnostics", format!("{wanted:?}"), format!("{got:?}"));
         }
     }
+    if case.runs_tests()
+        && case.expected.diagnostics.is_none()
+        && let Some(error) = observed.diagnostics.iter().find(|line| line.severity == "error")
+    {
+        let error = error.render_whole();
+        failures.push(format!("golden: FAIL {} tests expected a run got {error:?}", case.id));
+    }
     if let Some(text) = observed.not_supported() {
         failures.push(format!("golden: FAIL {} phase expected an answer got {text:?}", case.id));
     }
@@ -858,6 +865,12 @@ fn files_observe(case: &Case, files: &dyn FileSystem, directory: &Path, observed
 }
 
 impl Case {
+    /// Whether the case's command is `nya test`, which starts processes and exits 1 for a failed test and for a program
+    /// that does not check alike.
+    fn runs_tests(&self) -> bool {
+        self.expected.command.as_ref().is_some_and(|words| words.first().is_some_and(|word| word == "test"))
+    }
+
     /// The files the case writes under the project, every block but those the simulated remote serves.
     fn local_files(&self) -> impl Iterator<Item = &SourceFile> {
         self.files.iter().filter(|file| file.remote.is_none())
@@ -892,7 +905,8 @@ fn files_clear(files: &RealFileSystem, directory: &Path) {
     }
 }
 
-/// `$NYA_BIN run [main.nl] -format json` in `<directory>/<case>`, holding the case's files, std from the checkout.
+/// `$NYA_BIN` over the case's own command, or `run [main.nl]`, under `-format json` in `<directory>/<case>`, holding the
+/// case's files, std from the checkout.
 fn native_run(case: &Case, nya: &Path, directory: &Path) -> Observed {
     let files = RealFileSystem::new();
     let directory = directory.join(&case.id);
@@ -907,7 +921,7 @@ fn native_run(case: &Case, nya: &Path, directory: &Path) -> Observed {
     let library = Path::new(env!("CARGO_MANIFEST_DIR")).join(LIBRARY_DIRECTORY);
     let command = ProcessCommand {
         program: nya.to_path_buf(),
-        arguments: json_arguments(command_with_target(case, "run")),
+        arguments: json_arguments(case.expected.command.clone().unwrap_or_else(|| command_with_target(case, "run"))),
         directory: Some(directory.clone()),
         environment: vec![("NYA_LIB".to_owned(), library.display().to_string())],
     };
@@ -946,7 +960,7 @@ fn case_run_in(case: &Case, nya: Option<&Path>, directory: &Path) -> Vec<String>
             .collect();
     }
     let observed = match case.kind {
-        Kind::Run => match nya {
+        Kind::Run | Kind::Command if case.kind == Kind::Run || case.runs_tests() => match nya {
             Some(nya) => native_run(case, nya, directory),
             None => return vec![format!("golden: FAIL {} nya_bin expected a path got unset", case.id)],
         },
@@ -955,7 +969,7 @@ fn case_run_in(case: &Case, nya: Option<&Path>, directory: &Path) -> Vec<String>
             let arguments = case.expected.command.clone().unwrap_or_else(|| command_with_target(case, "build"));
             simulated_run(case, &json_arguments(arguments), true)
         }
-        Kind::Command => {
+        Kind::Run | Kind::Command => {
             let arguments = case.expected.command.clone().unwrap_or_default();
             if case.expected.diagnostics.is_some() || case.expected.counts.is_some() {
                 simulated_run(case, &json_arguments(arguments), true)
@@ -1126,6 +1140,14 @@ fn compare_fails_what_a_later_phase_brings_though_every_field_agrees() {
         let expected = format!("golden: FAIL version_runs phase expected an answer got {refused:?}");
         assert_eq!(compare(&case, &observed), [expected]);
     }
+    // Nor does `nya test` answer whose program has an error: it exits with 1 as for a failed test.
+    let error = DiagnosticLine { severity: "error".to_owned(), ..DiagnosticLine::default() };
+    let unchecked = Observed { exit: Some(1), diagnostics: vec![error], ..Observed::default() };
+    assert_eq!(compare(&case, &unchecked), Vec::<String>::new());
+    case.expected.command = Some(vec!["test".to_owned(), "main.nl".to_owned()]);
+    let failures = compare(&case, &unchecked);
+    assert_eq!(failures.len(), 1, "{failures:?}");
+    assert!(failures[0].starts_with("golden: FAIL version_runs tests expected a run got"), "{failures:?}");
 }
 
 #[test]
