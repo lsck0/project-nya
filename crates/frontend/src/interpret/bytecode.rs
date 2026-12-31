@@ -939,18 +939,18 @@ impl Compiler<'_> {
     }
 
     /// Gives a local its value, `write` compiling it into the storage or the register that is the local's; the
-    /// storage outlives the statement.
+    /// storage outlives the statement, and so do the temporaries of a value that a template's quote declares, R-185.
     fn bind(&mut self, local: u32, write: impl FnOnce(&mut Self, Destination)) {
         let shape = self.input.locals[local as usize];
         let register = self.register_of(local);
+        let mut destination = Destination::Register(register);
         if self.has_storage(local) {
             self.allocate(register, self.size(shape));
-            let owned = self.owned;
-            write(self, Destination::Memory(Address { pointer: register, offset: 0 }));
-            self.release(owned);
-        } else {
-            let owned = self.owned;
-            write(self, Destination::Register(register));
+            destination = Destination::Memory(Address { pointer: register, offset: 0 });
+        }
+        let owned = self.owned;
+        write(self, destination);
+        if !self.body.locals[local as usize].keeps_temporaries {
             self.release(owned);
         }
     }

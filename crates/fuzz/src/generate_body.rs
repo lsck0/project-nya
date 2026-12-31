@@ -43,7 +43,7 @@ impl Rows {
     }
 
     pub fn local(&mut self, local_type: Type, mutable: bool) -> u32 {
-        self.body.locals.push(Local { local_type, mutable, addressed: false });
+        self.body.locals.push(Local::new(local_type, mutable));
         (self.body.locals.len() - 1) as u32
     }
 

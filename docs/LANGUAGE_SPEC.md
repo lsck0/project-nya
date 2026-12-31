@@ -3164,7 +3164,9 @@ let port := u16.parse(text)!;
       attachments, `const Stack.push`, as its conversions do, R-044. An attached function stays a plain function: no
       hidden receiver, no state, no dispatch. A call on a `*T` receiver takes `&` of its receiver itself. A receiver or
       operand that is no place is materialized in a temporary, a stack local of R-327 that lives to the end of the
-      enclosing statement; `&` written by hand takes only places, R-113. A place with no address, a `b1` field or
+      enclosing statement, and one in the value of a `let` of a template's quote, which stands within a statement of its
+      user, to the end of the block that `let` is in, so what a `for` walks lasts as long as the `for`, R-275; `&`
+      written by hand takes only places, R-113. A place with no address, a `b1` field or
       element, R-239, a lane or a matrix column, R-045, or a field of three lanes with another in its tail, R-092,
       passes to a `*T` parameter, receiver or operand as a value does, copied into such a temporary, and to a `*mut T`
       one is a compile error naming the place. One on `*mut T` takes `&mut` only where the receiver is a `mut` local or

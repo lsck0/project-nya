@@ -956,13 +956,21 @@ pub enum Target {
     },
 }
 
-/// A parameter or `let`: its type, whether `let mut` declares it, R-047, and whether a pointer to it is taken, so it
-/// keeps storage of its own.
+/// A parameter or `let`: its type, whether `let mut` declares it, R-047, whether a pointer to it is taken, so it keeps
+/// storage of its own, and whether a template's quote declares it, so the temporaries of its value last as long as the
+/// block it stands in, R-185: the quote is within one statement of its user.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub struct Local {
     pub local_type: Type,
     pub mutable: bool,
     pub addressed: bool,
+    pub keeps_temporaries: bool,
+}
+
+impl Local {
+    pub fn new(local_type: Type, mutable: bool) -> Self {
+        Self { local_type, mutable, addressed: false, keeps_temporaries: false }
+    }
 }
 
 const _: () = assert!(size_of::<Expression>() == 16);
@@ -1505,7 +1513,7 @@ fn body_copy_read<'read>(
     }
     for (index, parameter_type) in function.parameters.iter().enumerate() {
         let local = checker.body.locals.len() as u32;
-        checker.body.locals.push(Local { local_type: *parameter_type, mutable: false, addressed: false });
+        checker.body.locals.push(Local::new(*parameter_type, false));
         let parameter = parameter_nodes.get(index).and_then(|&parameter| checker.view.unmarked(parameter));
         let written = parameter.and_then(|parameter| checker.view.slot(parameter, 0));
         // The name of `$step: fn(...)` stands after its `$`.

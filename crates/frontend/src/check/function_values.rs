@@ -694,7 +694,7 @@ pub(super) fn adapter_body_build(db: Db<'_>, adapter: Instance) -> CheckedBody {
 /// Declares the adapter's next parameter and gives the expression that reads it.
 fn adapter_parameter_read(body: &mut CheckedBody, parameter: Type) -> u32 {
     let index = body.locals.len() as u32;
-    body.locals.push(Local { local_type: parameter, mutable: false, addressed: false });
+    body.locals.push(Local::new(parameter, false));
     body.places.push(Place::Local(index));
     body.place_types.push(parameter);
     adapter_expression_push(body, Expression::Read(index), parameter, SITE_NONE)

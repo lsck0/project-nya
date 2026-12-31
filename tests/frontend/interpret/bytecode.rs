@@ -408,7 +408,7 @@ fn an_unwritten_local_traps_at_its_read() {
     // The compiler never reads a local without a value, so the read is of storage a body leaves unwritten.
     let written = number_function(&database, |rows| {
         let local = rows.local(U32, true);
-        rows.body.locals[local as usize] = Local { local_type: U32, mutable: true, addressed: true };
+        rows.body.locals[local as usize] = Local { addressed: true, ..Local::new(U32, true) };
         let target = rows.target(Target::Block);
         let leave = rows.block(&[Statement::Break { target, value: None }], None);
         let value = rows.push(Expression::Block { block: leave, target: None }, U32);
@@ -462,7 +462,7 @@ fn a_pointer_that_may_be_absent_is_null_or_its_payload() {
     let written = number_function(&database, |rows| {
         let optional = U32.pointer_to(&database, false);
         let held = rows.local(optional, true);
-        rows.body.locals[held as usize] = Local { local_type: optional, mutable: true, addressed: true };
+        rows.body.locals[held as usize] = Local { addressed: true, ..Local::new(optional, true) };
         let none = rows.push(Expression::Variant { index: 1, payload: None }, optional);
         let (n, zero) = (rows.read_local(0), rows.integer(Scalar::U32, 0));
         let is_some = rows.operate(Operation::NotEqual, Scalar::U32, n, zero);

@@ -1539,6 +1539,7 @@ impl<'checker> BodyChecker<'checker> {
         }
         let local_type = declared.unwrap_or(self.type_of(checked));
         let local = self.local_push(local_type, mutable);
+        self.body.locals[local as usize].keeps_temporaries = self.view.mark(name) != 0;
         self.seen_at(name).local(self.view.token_span(name), local, local_type, true);
         self.name_bind(name, Binding::Local(local));
         Some(Statement::Let { local, value: checked })
@@ -1636,8 +1637,15 @@ impl<'checker> BodyChecker<'checker> {
     }
 
     pub(super) fn local_push(&mut self, local_type: Type, mutable: bool) -> u32 {
-        self.body.locals.push(Local { local_type, mutable, addressed: false });
+        self.body.locals.push(Local::new(local_type, mutable));
         (self.body.locals.len() - 1) as u32
+    }
+
+    /// The local that holds a template's operand, whose temporaries last as long as it does.
+    fn operand_local_push(&mut self, local_type: Type) -> u32 {
+        let local = self.local_push(local_type, false);
+        self.body.locals[local as usize].keeps_temporaries = true;
+        local
     }
 
     /// Binds the name of a template's eager operand, written as the node `written`, R-268. What of the operand runs
@@ -1665,11 +1673,11 @@ impl<'checker> BodyChecker<'checker> {
                 (OperandRoot::Named { callee, constant_type, site }, fields, None)
             }
             Some((Place::Pointee(pointer), fields)) => {
-                let local = self.local_push(self.type_of(pointer), false);
+                let local = self.operand_local_push(self.type_of(pointer));
                 (OperandRoot::Pointee(local), fields, Some(Statement::Let { local, value: pointer }))
             }
             _ => {
-                let local = self.local_push(declared.unwrap_or(found), false);
+                let local = self.operand_local_push(declared.unwrap_or(found));
                 (OperandRoot::Local(local), Vec::new(), Some(Statement::Let { local, value: checked }))
             }
         };

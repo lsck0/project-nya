@@ -260,3 +260,64 @@ fn a_constant_holds_functions_that_nothing_else_names() {
         assert_eq!(count, 1, "`{function}` among {defined:#?}");
     }
 }
+
+const WALKED: &str = r#"scope main;
+
+const io := scope "std/io";
+
+const numbers := fn() -> u32[8] { return .{ 1, 2, 3, 4, 5, 6, 7, 8 }; };
+
+const literal := fn() -> u32 {
+    let mut total: u32 = 0;
+    for n in Array(u32, 8).{ 1, 2, 3, 4, 5, 6, 7, 8 } { total = total + n; }
+    return total;
+};
+
+const called := fn() -> u32 {
+    let mut total: u32 = 0;
+    for n in numbers() { total = total * 2 + n; }
+    return total;
+};
+
+const nested := fn() -> u32 {
+    let mut total: u32 = 0;
+    for left in numbers() {
+        for right in numbers() {
+            if right > left { break; }
+            if right == 3 { continue; }
+            total = total + left * right;
+        }
+    }
+    return total;
+};
+
+const sliced := fn() -> u32 {
+    let mut total: u32 = 0;
+    for n in numbers()[2..5] { total = total * 10 + n; }
+    return total;
+};
+
+const LITERAL := literal();
+const CALLED := called();
+const NESTED := nested();
+const SLICED := sliced();
+
+const show := fn(constant: u32, running: u32, expected: u32, name: String) {
+    if constant != expected or running != expected { io.println("WRONG"); }
+    io.println(name);
+};
+
+const main := fn() {
+    show(LITERAL, literal(), 36, "literal");
+    show(CALLED, called(), 502, "called");
+    show(NESTED, nested(), 651, "nested");
+    show(SLICED, sliced(), 345, "sliced");
+};
+"#;
+
+/// What a `for` walks and no local holds lasts for the whole `for`, R-185, while compiling as at run time.
+#[test]
+fn a_for_walks_a_temporary_to_its_end() {
+    let run = source_run("walked", WALKED.as_bytes());
+    assert_eq!((run.code, run.stdout.as_str()), (0, "literal\ncalled\nnested\nsliced\n"), "{}", run.stderr);
+}

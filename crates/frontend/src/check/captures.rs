@@ -217,7 +217,7 @@ impl BodyChecker<'_> {
 
     /// Declares the pointer to the environment as the literal's first local and binds the names of its captures.
     pub(super) fn captures_bind(&mut self, literal: NodeIndex, environment: Type) {
-        self.body.locals.push(Local { local_type: environment, mutable: false, addressed: false });
+        self.body.locals.push(Local::new(environment, false));
         for (index, capture) in self.captures_of(literal).into_iter().enumerate() {
             self.names.push(Bound {
                 text: self.view.token_text(capture.name),

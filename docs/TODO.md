@@ -195,8 +195,6 @@ Crashes, before any other work:
 
 Wrong code or wrong results, before anything else but a crash:
 
-- [ ] `for n in Array(u32, 8).{ ... }` in a compile-time run traps with `memory`, found by the review of the short `if`,
-  2026-12-30, and older than it.
 - [ ] The tree-sitter grammar refuses a right statement behind a form's `}` on its line, `if a { b(); } let c := d;`,
   `for a in b { } let c := d;`, `if a { b(); } defer if a: c();`: its token for a word behind a block takes the reserved
   word. `parse_compare` skips such texts, `SkippedReservedAfterBlock`. A second token for each such word, `/[ \t]*let/`,
