@@ -569,7 +569,7 @@ requests = 80000
 
 [scaling.harness]
 functions = 2030
-files = 10540
+files = 10580
 instances = 3115
 held_types = 1040
 captures = 1030

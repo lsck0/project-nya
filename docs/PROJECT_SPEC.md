@@ -11704,11 +11704,16 @@ Requirement ids point to where the rule lives now.
   by the agent, under the rule of Development that a gate test asks what its requirement says. Rejected: another name
   for the function in both tests, which would leave the trap for the next one.
 - 2026-12-31, how long a temporary of a template lives, decided by the agent, under R-185 and R-275: one in the value of
-  a `let` that a quote writes, or in an operand it holds, lives to the end of the block of the quote that `let` is in.
-  The whole quote stands within one statement of its user, so what a `for` walks lasts as long as the `for`, in a
-  compile-time run as in a built program, where `for n in make() { ... }` trapped with `memory`. A `let walk :=
-  make().walk();` written by hand still points into what ended with its statement. Rejected: a `let` of its own for the
-  operand of `for`, which would copy a place that is walked to be changed.
+  a `let` whose name the quote writes itself, or in an operand it holds, lives to the end of the block of the quote that
+  `let` is in. So what a `for` walks lasts as long as the `for`, in a compile-time run as in a built program, where `for
+  n in make() { ... }` trapped with `memory`. A `let walk := make().walk();` written by hand still points into what
+  ended with its statement, and so does a name of `let .some(p) := make().found() else { ... }`, a template whose `let`
+  stands in its user's block. Rejected: a `let` of its own for the operand of `for`, which would copy a place that is
+  walked to be changed.
 - 2026-12-31, `component.type_checker` raised from 26,500 to 26,700 lines and `component.linking` lowered from 8,178 to
   7,978, the total unchanged, decided by the agent as COMPILER_SPEC, Line budgets, allows. The mark on a local brings
   the checker to 26,507 lines. Rejected: a raise of the total.
+- 2026-12-31, `scaling.harness` `files` back to 10,580 from 10,540, decided by the agent, under R-378. The branch of
+  scope parameters lowered it on 2026-12-30, and `master` at 0161fe315 measures 10,580, the number that stood before
+  that branch, three runs alike. `cargo xtask ci fast` did not say so, since the test of that row,
+  `r378_calls_do_not_grow_in_the_harness`, is listed as open. Rejected: a row that is red on `master`.

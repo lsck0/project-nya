@@ -1406,8 +1406,7 @@ Lowering, code generation and linking:
 - `IrFunction::frame_bytes` counts a slot for each aggregate a `tail_call` passes, so it may say too much.
 - inkwell 0.11.0's `run_passes` frees the string of `LLVMGetErrorMessage` with the wrong function where a pipeline
   fails. The dump of `llvm_passes` has no test for a function that differs or is missing on a side.
-- `nya run dev`, R-002's `-O1`, is not supported yet. `runtime_release::sum_checked` and `::sum_wrap`, R-032, P3, and
-  `checked_over_sum_wrap_max`.
+- `runtime_release::sum_checked` and `::sum_wrap`, R-032, P3, and `checked_over_sum_wrap_max`.
 - What R-011 asks and the shipped archives need: SDL's and raylib's archives name glibc 2.38, and a program that opens a
   window needs 2.43; the musl archive; a named error where two libraries share a symbol; `lib/bindings/sdl.inline.c`
   compiled into SDL's archive, R-304. A program linked inside the devenv finds no `libvulkan.so.1`.
