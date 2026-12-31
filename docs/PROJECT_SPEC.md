@@ -11943,3 +11943,6 @@ Requirement ids point to where the rule lives now.
   totals of a trace bring the harness to 4,920 lines, the whole names of `symbols` and the entry of a program the
   queries to 4,280, `-name` and Android's extensions `nya bind` to 1,557, and linking measures 995. Rejected: a raise of
   the total.
+- 2026-12-31, `scaling.salsa` `instances` lowered to 87,765 from 87,785, decided by the agent, under R-378: the gate
+  measures 20 calls fewer per 1,000 items on the branch that repaired the commands, and a row falls with what it
+  measures. Which of its changes saves them is not known. Rejected: a row above what the gate measures.
