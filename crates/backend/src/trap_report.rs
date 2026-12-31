@@ -13,9 +13,9 @@
 //!    handler calls it once the flush is done, and the time limit does where the flush does not end.
 //! 7. `previous_enter`: an illegal instruction without a record is none of nya's, and goes to the previous handler.
 //!
-//! At `-O2` a record is assembly in the trap's block, so LLVM inlines the function and each copy of the trap brings its
-//! own record. At `-O0`, which inlines nothing, the records are data that names the blocks, `Traps::records_write`,
-//! which takes LLVM a fraction of the work.
+//! At `-O1` and `-O2` a record is assembly in the trap's block, so LLVM inlines the function and each copy of the trap
+//! brings its own record. At `-O0`, which inlines nothing, the records are data that names the blocks,
+//! `Traps::records_write`, which takes LLVM a fraction of the work.
 //!
 //! The handler reads nothing of a module but its records, so it is the same for every program of a target: an object of
 //! its own, which no edit of a source file generates again. Its symbols are hidden, and they are named by a hash of the
@@ -278,7 +278,7 @@ impl TrapPlace<'_> {
     }
 }
 
-/// Writes the traps of one LLVM module, each one's line and, at `-O2`, its assembly in buffers kept for all of them.
+/// Writes the traps of one LLVM module, each one's line and, at `-O1` and `-O2`, its assembly in buffers kept for all of them.
 pub struct Traps<'part> {
     architecture: Architecture,
     /// `None` where a trap reports nothing.
@@ -368,7 +368,7 @@ impl<'part> Traps<'part> {
         trap: BlockId,
     ) -> Result<(), NativeError> {
         let record = TrapRecord { line: &self.line };
-        if report.optimization == Optimization::Default {
+        if report.optimization != Optimization::None {
             record.assembly_write(report.instruction, report.section, &mut self.assembly);
             writer.assembly(&self.assembly)?;
             return writer.unreachable();
@@ -386,7 +386,7 @@ impl<'part> Traps<'part> {
         writer.unreachable()
     }
 
-    /// Writes the records noted since the last call into a global of their own, none at `-O2`.
+    /// Writes the records noted since the last call into a global of their own, none at `-O1` and `-O2`.
     pub fn records_write(&mut self, writer: &mut ModuleWriter<'_>) -> Result<(), NativeError> {
         let Some(report) = self.report else { return Ok(()) };
         if self.record_addresses.is_empty() {

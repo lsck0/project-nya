@@ -395,11 +395,12 @@ mod llvm {
         }
     }
 
-    /// How LLVM optimizes a module, R-069: `-O0` as it was written, or its `-O2` pipeline.
+    /// How LLVM optimizes a module, R-069: `-O0` as it was written, or its `-O1` or `-O2` pipeline.
     #[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
     pub enum Optimization {
         #[default]
         None,
+        Less,
         Default,
     }
 
@@ -408,7 +409,17 @@ mod llvm {
         pub fn number(self) -> u8 {
             match self {
                 Self::None => 0,
+                Self::Less => 1,
                 Self::Default => 2,
+            }
+        }
+
+        /// The passes LLVM runs over a module before code generation, by their name; `None` where it runs none.
+        fn passes(self) -> Option<&'static str> {
+            match self {
+                Self::None => None,
+                Self::Less => Some("default<O1>"),
+                Self::Default => Some("default<O2>"),
             }
         }
     }
@@ -758,6 +769,7 @@ mod llvm {
             .set_features(architecture.features())
             .set_level(match optimization {
                 Optimization::None => OptimizationLevel::None,
+                Optimization::Less => OptimizationLevel::Less,
                 Optimization::Default => OptimizationLevel::Default,
             })
             .set_reloc_mode(architecture.relocation_mode())
@@ -909,8 +921,8 @@ mod llvm {
             writer.module.verify().map_err(|error| llvm_error("LLVM verifier", &error))?;
         }
         let before = options.passes.then(|| (writer.module.print_to_string().to_string(), definitions(&writer.module)));
-        if options.optimization == Optimization::Default {
-            let ran = writer.module.run_passes("default<O2>", &kept.machine, PassBuilderOptions::create());
+        if let Some(passes) = options.optimization.passes() {
+            let ran = writer.module.run_passes(passes, &kept.machine, PassBuilderOptions::create());
             ran.map_err(|error| llvm_error("LLVM passes", &error))?;
         }
         let passes = before.map(|(text_before, before)| PassedModule {
@@ -2476,7 +2488,7 @@ mod llvm {
         #[test]
         fn a_call_through_a_constants_address_has_an_object_on_every_target() {
             for triple in ["x86_64-w64-windows-gnu", "aarch64-unknown-linux-gnu", "aarch64-w64-windows-gnu"] {
-                for optimization in [Optimization::None, Optimization::Default] {
+                for optimization in [Optimization::None, Optimization::Less, Optimization::Default] {
                     let options = EmitOptions { verify: true, optimization, ..EmitOptions::default() };
                     let target = TargetOptions { triple: triple.to_owned() };
                     let emitted = object_emit("facade_test", &target, options, |writer| {
@@ -2532,7 +2544,7 @@ mod llvm {
             };
             for round in 0..4 {
                 for triple in TRIPLES {
-                    for optimization in [Optimization::None, Optimization::Default] {
+                    for optimization in [Optimization::None, Optimization::Less, Optimization::Default] {
                         if round == 2 {
                             assert!(emit(triple, optimization, true).is_err());
                         }
@@ -2593,7 +2605,7 @@ mod llvm {
 
         #[test]
         fn both_sides_of_the_passes_are_kept_per_defined_function() {
-            for optimization in [Optimization::None, Optimization::Default] {
+            for optimization in [Optimization::None, Optimization::Less, Optimization::Default] {
                 let passes = passes_emit(optimization);
                 assert_eq!(passes, passes_emit(optimization), "the views are the same on every run");
                 for side in [&passes.before, &passes.after] {
@@ -2687,7 +2699,7 @@ mod llvm {
         #[test]
         fn an_object_is_the_same_with_and_without_the_text() {
             let integer = ValueType::Integer(64);
-            for optimization in [Optimization::None, Optimization::Default] {
+            for optimization in [Optimization::None, Optimization::Less, Optimization::Default] {
                 let [with, without] = [true, false].map(|text| {
                     let options = EmitOptions { verify: true, text, optimization, ..EmitOptions::default() };
                     let emitted = object_emit("facade_test", &TargetOptions::host(), options, |writer| {

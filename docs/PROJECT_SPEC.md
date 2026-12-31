@@ -11680,3 +11680,8 @@ Requirement ids point to where the rule lives now.
   `value`, which is the shadowing error of R-210. `r275_for_over_a_constant_range_stays_one_run_time_loop` counted the
   word `loop` in a text that its own program prints. `r401_slice_item_is_checked_against_its_row` declared a `Span`, a
   name that `language/core` has too. Rejected: a compiler that is silent about the two names.
+- 2026-12-31, `dev` builds, decided by the agent, under R-002, R-069 and R-134, which have it since P1a: LLVM's `-O1`
+  pipeline over one module per file, whose functions all stay external, as in `debug`. A trap's record is assembly in
+  the trap's block, as at `-O2`, since `-O1` inlines too, and values share no stack slot, which its passes read best.
+  ORC under `nya run` stays with P4 for both modes. Rejected: `-O0` under the name `dev`, a result that says less than
+  the word does, and the copies of `release`, which its hot reload would have to follow.

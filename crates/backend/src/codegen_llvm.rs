@@ -195,6 +195,11 @@ impl CodegenOptions {
         }
     }
 
+    /// The host's target at `-O1`, the `dev` mode's options, R-069: a module per file, whose functions all stay external.
+    pub fn dev() -> Self {
+        Self { optimization: Optimization::Less, ..Self::host() }
+    }
+
     /// The host's target at `-O2`, the `release` mode's options, R-069; `text` is then the optimized module's
     /// LLVM IR.
     pub fn release() -> Self {
@@ -2260,10 +2265,10 @@ impl<'part, 'writer, 'context> PartWriter<'part, 'writer, 'context> {
         Ok(returned)
     }
 
-    /// Which stack slots hold the values of a function. LLVM's passes tell the values of a `release` build apart best
+    /// Which stack slots hold the values of a function. LLVM's passes tell the values of an optimized build apart best
     /// where no two share a slot, and they drop most slots, so there only a frame past the largest shares them.
     fn frame_of(&mut self, function: &IrFunction, passed_without_copy: &[u32]) -> Frame {
-        if self.optimization == Optimization::Default {
+        if self.optimization != Optimization::None {
             let separate = self.scratch.frame.separate(function, passed_without_copy);
             if separate.bytes() <= FRAME_BYTES_MAX {
                 return separate;

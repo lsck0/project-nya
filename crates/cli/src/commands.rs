@@ -160,7 +160,7 @@ pub const COMMON_FLAGS: &[Flag] = &[
 // temporary(default_words): until P5
 // The words of `std/build/default.nl`, which no interpreter runs yet; a test of R-440 holds the two to the same names.
 const DEBUG: Word = kind_word_new("debug", "quick to build, every check and the debugger's data; what no word means");
-const DEV: Word = Word { phase: Some("P1a"), ..kind_word_new("dev", "optimized lightly, to run while working on it") };
+const DEV: Word = kind_word_new("dev", "optimized lightly, to run while working on it");
 const RELEASE: Word = kind_word_new("release", "optimized whole, what is shipped");
 const PROFILE: Word =
     Word { phase: Some("P3"), ..kind_word_new("profile", "as release, writing its trace to out/profile/") };

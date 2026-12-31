@@ -169,7 +169,7 @@ fn object_records(triple: &str, optimization: Optimization) -> ObjectRecords {
 }
 
 /// R-121: a trap's record has one format at every level, whether data names the trap's block, `-O0`, or assembly in the
-/// block writes it, `-O2`, which brings a record with each copy of the trap that inlining makes.
+/// block writes it, `-O1` and `-O2`, which brings a record with each copy of the trap that inlining makes.
 #[test]
 fn trap_records_have_one_format_at_every_level() {
     for (triple, address) in [
@@ -183,12 +183,11 @@ fn trap_records_have_one_format_at_every_level() {
             relocations: (0..count).map(|index| format!("0x{:X} {address} .text", index * RECORD_BYTES)).collect(),
         };
         assert_eq!(object_records(triple, Optimization::None), records(1), "{triple}");
-        let copied = object_records(triple, Optimization::Default);
-        assert_eq!(
-            copied,
-            records(3),
-            "{triple}: the function's, its copy's in the entry and that one's in C's `main`"
-        );
+        for optimization in [Optimization::Less, Optimization::Default] {
+            let copied = object_records(triple, optimization);
+            let places = "the function's, its copy's in the entry and that one's in C's `main`";
+            assert_eq!(copied, records(3), "{triple} at {optimization:?}: {places}");
+        }
     }
 }
 

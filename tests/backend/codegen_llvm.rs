@@ -2790,10 +2790,10 @@ fn llvm_dumps_name_the_file_of_each_module() {
     }
 }
 
-/// Asking for both sides of the passes changes no object, and at `-O2` the sides differ.
+/// Asking for both sides of the passes changes no object, and at `-O1` and `-O2` the sides differ.
 #[test]
 fn keeping_both_sides_of_the_passes_leaves_the_object_alone() {
-    for optimization in [Optimization::None, Optimization::Default] {
+    for optimization in [Optimization::None, Optimization::Less, Optimization::Default] {
         let module = Arc::new(jit_module());
         let plain = CodegenOptions { optimization, ..CodegenOptions::host() };
         let kept = CodegenOptions { passes: true, ..plain.clone() };
@@ -2806,7 +2806,7 @@ fn keeping_both_sides_of_the_passes_leaves_the_object_alone() {
         assert_eq!(functions.iter().filter(is_trap_report).count(), 3, "the handler, its end and what installs it");
         assert_eq!(functions.len(), module.functions.len() + 3);
         let changed = functions.iter().any(|function| function.before != function.after);
-        assert_eq!(changed, optimization == Optimization::Default, "{functions:?}");
+        assert_eq!(changed, optimization != Optimization::None, "{functions:?}");
     }
 }
 

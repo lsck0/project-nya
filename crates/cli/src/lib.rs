@@ -1056,6 +1056,7 @@ fn build(
     assert!(modules.iter().any(|module| module.entry.is_some()), "the `main` of a program that checked lowers");
     let llvm_stage = invocation.text("compiler_dump").filter(|stage| matches!(*stage, "llvm" | "llvm_passes"));
     let mode = match invocation.kind_named() {
+        Some("dev") => CodegenOptions::dev(),
         Some("release") => CodegenOptions::release(),
         _ => CodegenOptions::host(),
     };
