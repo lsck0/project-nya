@@ -29,8 +29,8 @@ mod scalar;
 pub use bytecode::{Bytecode, Instruction, Opcode, bytecode_build};
 pub(crate) use entries::{
     Asking, BodyAsks, EntryAnswer, NestedEvaluation, Subject, body_asks, body_asks_set, circle_give_up, count_foresee,
-    entry_begin, entry_end, is_circle_given_up, is_circular, is_foreseeing, is_wanting, refusal_take, table_follow,
-    value_foresee,
+    entry_begin, entry_end, is_circle_given_up, is_circle_met, is_circular, is_foreseeing, is_wanting, refusal_take,
+    table_follow, value_foresee,
 };
 pub use entries::{EntryRefusal, EntryTable};
 pub use interning::value_intern;

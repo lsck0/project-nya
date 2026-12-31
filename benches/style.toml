@@ -377,7 +377,7 @@
 "crates/harness/src/sim.rs" = 27
 "crates/harness/src/trace.rs" = 4
 "crates/lsp/src/document.rs" = 1
-"crates/lsp/src/language_server.rs" = 38
+"crates/lsp/src/language_server.rs" = 36
 "crates/lsp/src/public_names.rs" = 3
 "crates/nya_native/src/c_abi.rs" = 19
 "crates/nya_native/src/clang.rs" = 35

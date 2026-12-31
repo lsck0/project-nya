@@ -1,4 +1,4 @@
-//! The language server's tests, one part per source file of `crates/lsp`. A session drives
+//! The language server's tests, one part per source file of `crates/lsp`, `projects` and `settled` beside them. A session drives
 //! `cli::language_server` through `lsp_server::Connection::memory()`, in process, COMPILER_SPEC, LSP and the tool
 //! surface: the whole script of the client's messages is queued, the server runs to `exit`, and every message it sent
 //! is read back. Three tests spawn the built `nya lsp` through `NYA_BIN` over stdio, two of them running `nya query`
@@ -19,6 +19,7 @@ mod process;
 mod projects;
 mod public_names;
 mod rename;
+mod settled;
 
 use std::collections::BTreeMap;
 use std::path::Path;

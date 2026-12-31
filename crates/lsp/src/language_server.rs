@@ -19,7 +19,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::io::{self, BufRead, Read as _};
 use std::panic::AssertUnwindSafe;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, AtomicU8, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU8, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
 
 use frontend::check::PRELUDE_FILE;
@@ -35,7 +35,7 @@ use frontend::importers::{
     StopCheck, UnreadPlace, canonical_or_written, file_named_twice, import_roots, importer_find,
 };
 use frontend::laws::{FrontendState, LawRead, labels_check};
-use frontend::loader::{self, ImportPath, Layout, Library, Loaded};
+use frontend::loader::{self, ImportPath, Layout, Library, Loaded, LoadedFile};
 use frontend::project::{BUILD_FILE, FilePlace, Projects, SourcesUnread, is_project_mark};
 use frontend::syntax::{NodeIndex, NodeKind, SyntaxTree, name_joined, parse};
 use frontend::{query, rename};
@@ -361,15 +361,68 @@ impl Client {
     }
 }
 
-/// A file whose diagnostics the server gives, from the check started last until no program holds it.
+/// A file whose diagnostics the server gives, from the check started last until no program holds it. The checks of its
+/// `round` alone may publish it, with the `version` of an open document, and `published` is what they did last.
 struct Checked {
     uri: Uri,
-    /// The root of the program that checks it.
-    root: PathBuf,
-    /// The check that may publish it; an earlier one is outdated.
-    generation: u64,
+    version: Option<i32>,
+    round: Arc<CheckRound>,
+    published: Option<Vec<lsp_types::Diagnostic>>,
     /// Whether the client shows diagnostics of it.
     shown: bool,
+}
+
+/// All checks of one program over one version of its inputs, `Program::round_begin`, which the message `generation`
+/// brought. The last one to end begins the settled check, `Check::round_end`, for which `files` has the program's files
+/// in the order of its load.
+struct CheckRound {
+    root: PathBuf,
+    generation: u64,
+    files: Arc<[LoadedFile]>,
+    checks_running: AtomicUsize,
+    settling: Mutex<Settling>,
+}
+
+/// Whether a round's inputs are outdated, and what stops the settled check of it, which no write to the program's own
+/// database reaches.
+#[derive(Default)]
+struct Settling {
+    is_outdated: bool,
+    token: Option<ReadToken>,
+}
+
+impl CheckRound {
+    fn new(root: PathBuf, generation: u64, files: Arc<[LoadedFile]>) -> Arc<Self> {
+        let settling = Mutex::default();
+        Arc::new(Self { root, generation, files, checks_running: AtomicUsize::new(0), settling })
+    }
+
+    fn outdate(&self) {
+        let mut settling = lock(&self.settling);
+        settling.is_outdated = true;
+        if let Some(token) = settling.token.take() {
+            token.cancel();
+        }
+    }
+
+    /// Holds what stops the settled check that begins, in the place of one before it; false in an outdated round.
+    fn settling_begin(&self, token: ReadToken) -> bool {
+        let mut settling = lock(&self.settling);
+        if settling.is_outdated {
+            return false;
+        }
+        if let Some(before) = settling.token.replace(token) {
+            before.cancel();
+        }
+        true
+    }
+}
+
+impl Checked {
+    /// A file that shows what no check found.
+    fn shown(uri: Uri, round: Arc<CheckRound>) -> Self {
+        Self { uri, version: None, round, published: None, shown: true }
+    }
 }
 
 /// What the server's thread and its jobs share.
@@ -509,16 +562,18 @@ impl Shared {
         self.send(response.into());
     }
 
-    /// Publishes a file's diagnostics as the check `generation` found them, unless a later check of it started or no
-    /// program holds it any more: an open document's always, with its version, another file's only while it has some
-    /// or the client still shows some.
-    fn publish(&self, target: &Target, generation: u64, diagnostics: Vec<lsp_types::Diagnostic>) {
+    /// Publishes a file's diagnostics as a check of `round` found them, unless a later round of it began or no program
+    /// holds it any more: an open document's always, with its version, another file's only while it has some or the
+    /// client still shows some, and those of a settled check only where they differ from the first ones.
+    fn publish(&self, path: &Path, round: &Arc<CheckRound>, diagnostics: Vec<lsp_types::Diagnostic>) {
         let mut checked = lock(&self.checked);
-        let Some(file) = checked.get_mut(&target.path).filter(|file| file.generation == generation) else { return };
-        if target.version.is_some() || !diagnostics.is_empty() || file.shown {
+        let Some(file) = checked.get_mut(path).filter(|file| Arc::ptr_eq(&file.round, round)) else { return };
+        let is_new = file.published.as_ref() != Some(&diagnostics);
+        if is_new && (file.version.is_some() || !diagnostics.is_empty() || file.shown) {
             file.shown = !diagnostics.is_empty();
-            self.publish_send(target.uri.clone(), target.version, diagnostics);
+            self.publish_send(file.uri.clone(), file.version, diagnostics.clone());
         }
+        file.published = Some(diagnostics);
     }
 
     fn publish_send(&self, uri: Uri, version: Option<i32>, diagnostics: Vec<lsp_types::Diagnostic>) {
@@ -529,29 +584,29 @@ impl Shared {
     }
 }
 
-/// A file whose diagnostics a check publishes; the version is an open document's.
+/// A file whose diagnostics a check publishes.
 #[derive(Clone)]
 struct Target {
     path: PathBuf,
     uri: Uri,
-    version: Option<i32>,
 }
 
-const _: () = assert!(size_of::<Target>() == 104);
+const _: () = assert!(size_of::<Target>() == 96);
 
 /// A check on its way through its files, each a job of its own that spawns the next one's, so what the client asks
-/// for waits for one file and not for a program.
+/// for waits for one file and not for a program. The second one of a round `is_settled`.
 struct Check {
     shared: Arc<Shared>,
     client: Client,
-    generation: u64,
+    round: Arc<CheckRound>,
     reader: Reader,
     targets: std::vec::IntoIter<Target>,
     /// Why what it shares with other checks was not found, which it publishes with its first file.
     failure: Option<String>,
+    is_settled: bool,
 }
 
-const _: () = assert!(size_of::<Check>() == 336);
+const _: () = assert!(size_of::<Check>() == 344);
 
 impl Check {
     /// Publishes the next target's diagnostics, and goes on in the background, until an edit ends its revision. A
@@ -569,16 +624,79 @@ impl Check {
             Err(stop) => {
                 self.reader.has_refused.note(&stop);
                 let Some(message) = stop.failure() else {
-                    harness::log!(Level::Debug, "lsp.check_cancelled", self.generation, 0);
+                    harness::log!(Level::Debug, "lsp.check_cancelled", self.round.generation, 0);
                     return;
                 };
                 vec![failure_published(lsp_types::Range::default(), message)]
             }
         };
-        self.shared.publish(&target, self.generation, diagnostics);
+        self.shared.publish(&target.path, &self.round, diagnostics);
         if self.targets.len() > 0 {
             spawner.spawn_background(Box::new(move |spawner| self.step(spawner)));
+        } else if !self.is_settled && self.round.checks_running.fetch_sub(1, Ordering::AcqRel) == 1 {
+            self.round_end(spawner);
         }
+    }
+
+    /// Ends the round of this check, the last one. Where what the round found may follow from the order of its checks,
+    /// the settled check begins: `settled_check`.
+    fn round_end(self, spawner: &Spawner) {
+        let shared = self.shared.clone();
+        let has_refused = self.reader.has_refused.clone();
+        match shared.catch_job(|| self.settled_check()) {
+            Ok(Some(check)) => spawner.spawn_background(Box::new(move |spawner| check.step(spawner))),
+            Ok(None) => {}
+            Err(stop) => has_refused.note(&stop),
+        }
+    }
+
+    /// The check of the whole program as `nya check` makes it once it met a circle: in a new database, file after file.
+    /// Its answers replace the first ones where they differ. `None` where the first ones follow from the program alone,
+    /// and in an outdated round.
+    fn settled_check(self) -> Result<Option<Self>, Stop> {
+        if let ReaderSource::Loaded(first) = &self.reader.source
+            && self.shared.read(&first.database, Database::has_scopes_in_scopes)?
+        {
+            self.files_elsewhere_ask(&first.database)?;
+        }
+        let ReaderSource::Loaded(mut first) = self.reader.source else { return Ok(None) };
+        if !self.shared.read(&first.database, Database::may_follow_order)? {
+            return Ok(None);
+        }
+        let _span = harness::probe!("lsp.settle");
+        harness::counter!("lsp.checks_settled", 1);
+        first.files = self.round.files.to_vec();
+        let loaded = first.unasked();
+        drop(first);
+        if !self.round.settling_begin(loaded.database.read_token()) {
+            return Ok(None);
+        }
+        let checked = lock(&self.shared.checked);
+        let target = |&file: &SourceFile| {
+            let path = file.path(&loaded.database).clone();
+            // One that another program publishes is asked in its place too.
+            let uri = checked.get(&path).map(|file| file.uri.clone()).or_else(|| path_uri(&path))?;
+            Some(Target { path, uri })
+        };
+        let targets: Vec<Target> = loaded.database.files().iter().filter_map(target).collect();
+        drop(checked);
+        let reader = Reader { source: ReaderSource::Loaded(loaded), has_refused: self.reader.has_refused };
+        Ok(Some(Self { reader, targets: targets.into_iter(), failure: None, is_settled: true, ..self }))
+    }
+
+    /// Checks the files that another program publishes, since the scopes that they make count here too.
+    fn files_elsewhere_ask(&self, database: &Database) -> Result<(), Stop> {
+        for &file in database.files() {
+            let is_own = lock(&self.shared.checked)
+                .get(file.path(database))
+                .is_some_and(|checked| Arc::ptr_eq(&checked.round, &self.round));
+            if !is_own {
+                self.shared.read(database, |database| {
+                    database.file_check_alone(file);
+                })?;
+            }
+        }
+        Ok(())
     }
 }
 
@@ -951,11 +1069,7 @@ impl LanguageServer {
         }
         self.shared.public_names.files_changed(changed);
         let updated = self.programs_update(changed, &read_again);
-        if matches!(method, "textDocument/didOpen" | "textDocument/didChange") {
-            self.checks_start_revision(&updated)
-        } else {
-            self.checks_start(&updated)
-        }
+        self.checks_start(&updated, matches!(method, "textDocument/didOpen" | "textDocument/didChange"))
     }
 
     /// Ends every program after an update that stopped halfway, so that nothing answers from the texts before it, and
@@ -976,8 +1090,8 @@ impl LanguageServer {
         for (path, document) in &self.documents {
             let failure = failure_published(lsp_types::Range::default(), message.to_owned());
             self.shared.publish_send(document.uri.clone(), Some(document.version), vec![failure]);
-            let (uri, root) = (document.uri.clone(), path.clone());
-            checked.insert(path.clone(), Checked { uri, root, generation: self.generation, shown: true });
+            let round = CheckRound::new(path.clone(), self.generation, Arc::default());
+            checked.insert(path.clone(), Checked::shown(document.uri.clone(), round));
         }
     }
 
@@ -1028,8 +1142,8 @@ impl LanguageServer {
         if let Some(uri) = self.documents_skipped.remove(&path) {
             // The client shows why it was skipped, which its check or its end replaces. No running check has it.
             self.generation += 1;
-            let shown = Checked { uri, root: path.clone(), generation: self.generation, shown: true };
-            lock(&self.shared.checked).insert(path.clone(), shown);
+            let round = CheckRound::new(path.clone(), self.generation, Arc::default());
+            lock(&self.shared.checked).insert(path.clone(), Checked::shown(uri, round));
         }
         self.documents.insert(path.clone(), Document::new(document.uri, document.version, document.text));
         BTreeSet::from([path])
@@ -1256,26 +1370,22 @@ impl LanguageServer {
     /// programs and the files another program checked before. Those of its outlined files, an open one too, start once
     /// `OutlinedChecks` found what they share. A file two programs hold is the first one's. What the client shows of a
     /// file no program holds any more is cleared.
-    fn checks_start(&mut self, updated: &BTreeSet<PathBuf>) -> Vec<Job> {
-        self.checks_start_over(updated, |_, _| false)
-    }
-
-    /// `checks_start` for a document's opening or change, which ends with every open document published at its
-    /// version, whether its program changed or not, so a client sees the revision settled.
-    fn checks_start_revision(&mut self, updated: &BTreeSet<PathBuf>) -> Vec<Job> {
-        self.checks_start_over(updated, |server, path| server.documents.contains_key(path))
-    }
-
-    /// The checks of `checks_start`, those of the files `is_rechecked` names also where their program did not change.
-    fn checks_start_over(&mut self, updated: &BTreeSet<PathBuf>, is_rechecked: fn(&Self, &Path) -> bool) -> Vec<Job> {
+    ///
+    /// A document's opening or change, `is_of_document`, ends with every open document published at its version, so a
+    /// client sees that the revision is checked: one whose program did not change has its answer sent again, or its
+    /// check still runs.
+    fn checks_start(&mut self, updated: &BTreeSet<PathBuf>, is_of_document: bool) -> Vec<Job> {
         self.generation += 1;
         let shared = self.shared.clone();
+        for (_, program) in self.programs.iter_mut().filter(|(root, _)| updated.contains(*root)) {
+            program.round_begin(self.generation);
+        }
         let mut checked = lock(&shared.checked);
         let mut before = std::mem::take(&mut *checked);
         let mut jobs: Vec<Job> = Vec::new();
         let mut background: Vec<Check> = Vec::new();
         let mut background_outlined: Vec<OutlinedChecks> = Vec::new();
-        for (root, program) in &self.programs {
+        for program in self.programs.values() {
             let mut imported = Vec::new();
             let mut imported_outlined = Vec::new();
             let mut documents_outlined = Vec::new();
@@ -1284,16 +1394,20 @@ impl LanguageServer {
                 if is_skipped || checked.contains_key(&path) || !self.is_answered_by(program, &path) {
                     continue;
                 }
-                let earlier = before.remove(&path);
-                if let Some(file) = &earlier
-                    && file.root == *root
-                    && !updated.contains(root)
-                    && !is_rechecked(self, &path)
-                {
-                    checked.extend(earlier.map(|file| (path, file)));
+                let mut earlier = before.remove(&path);
+                let document = self.documents.get(&path);
+                let version = document.map(|document| document.version);
+                if let Some(mut file) = earlier.take_if(|file| Arc::ptr_eq(&file.round, &program.round)) {
+                    file.version = version;
+                    if let Some(diagnostics) = &file.published
+                        && is_of_document
+                        && document.is_some()
+                    {
+                        shared.publish_send(file.uri.clone(), version, diagnostics.clone());
+                    }
+                    checked.insert(path, file);
                     continue;
                 }
-                let document = self.documents.get(&path);
                 let Some(uri) = document.map(|document| document.uri.clone()).or_else(|| path_uri(&path)) else {
                     continue;
                 };
@@ -1302,10 +1416,10 @@ impl LanguageServer {
                 if let Some(file) = earlier.filter(|file| file.shown && file.uri != uri) {
                     shared.publish_send(file.uri, None, Vec::new());
                 }
-                let file = Checked { uri: uri.clone(), root: root.clone(), generation: self.generation, shown };
-                checked.insert(path.clone(), file);
+                let round = program.round.clone();
+                checked.insert(path.clone(), Checked { uri: uri.clone(), version, round, published: None, shown });
                 let is_outlined = program.is_outlined(&shared, &path);
-                let target = Target { path, uri, version: document.map(|document| document.version) };
+                let target = Target { path, uri };
                 if document.is_some() {
                     let check = self.check(program, vec![target]);
                     if is_outlined {
@@ -1361,13 +1475,15 @@ impl LanguageServer {
 
     /// The check of `targets` over `program`.
     fn check(&self, program: &Program, targets: Vec<Target>) -> Check {
+        program.round.checks_running.fetch_add(1, Ordering::AcqRel);
         Check {
             shared: self.shared.clone(),
             client: self.client,
-            generation: self.generation,
+            round: program.round.clone(),
             reader: program.reader(),
             targets: targets.into_iter(),
             failure: None,
+            is_settled: false,
         }
     }
 
@@ -2122,12 +2238,11 @@ fn documents_held(state: &ServerState<'_>, sample: &Sample, broken: &mut Broken)
 fn checks_current(state: &ServerState<'_>, sample: &Sample, broken: &mut Broken) {
     sample.each(&*lock(&state.server.shared.checked), |_, (path, file)| {
         let server = state.server;
-        let is_held = server.programs.contains_key(&file.root) || server.is_dropped();
-        if !is_held || file.generation > server.generation {
-            broken.item(|| {
-                let (path, root) = (path.display(), file.root.display());
-                format!("{path} of {root} at {} of {}", file.generation, state.server.generation)
-            });
+        let CheckRound { root, generation, .. } = &*file.round;
+        let is_held = server.programs.contains_key(root) || server.is_dropped();
+        if !is_held || *generation > server.generation {
+            broken
+                .item(|| format!("{} of {} at {generation} of {}", path.display(), root.display(), server.generation));
         }
     });
 }
@@ -2154,6 +2269,7 @@ struct Program {
     /// shown then, and the next update follows them again.
     failure: Option<Failed>,
     has_refused: RefusalFlag,
+    round: Arc<CheckRound>,
 }
 
 /// Whether work of one program was refused memory since `LanguageServer::programs_update` last ran it: its database may
@@ -2196,10 +2312,19 @@ impl Program {
         let root = place.file.clone();
         let layout = Layout { library: library.clone(), project: place.directory.clone() };
         let loaded = loaded_empty(shared, layout, executor, std::slice::from_ref(&root));
-        let mut program =
-            Self { root, loaded, unfiled: BTreeSet::new(), failure: None, has_refused: RefusalFlag::default() };
+        let round = CheckRound::new(root.clone(), 0, Arc::default());
+        let has_refused = RefusalFlag::default();
+        let mut program = Self { root, loaded, unfiled: BTreeSet::new(), failure: None, has_refused, round };
         program.follow(shared, platform, executor);
         program
+    }
+
+    /// Begins the checks of its inputs as they stand, which outdates those before.
+    fn round_begin(&mut self, generation: u64) {
+        self.round.outdate();
+        let before = &self.round.files;
+        let files = if **before == *self.loaded.files { before.clone() } else { self.loaded.files.as_slice().into() };
+        self.round = CheckRound::new(self.root.clone(), generation, files);
     }
 
     /// Brings its files to what its imports name, `Loaded::refresh`, which reads only those it does not hold, and holds
@@ -2367,6 +2492,7 @@ impl Program {
         if !follow && paths.is_empty() {
             return false;
         }
+        self.round.outdate();
         let loaded = &mut self.loaded;
         let moved = shared.catch(|| {
             let before: Vec<FileHead> = files.iter().map(|&file| loaded.database.file_head(file)).collect();
@@ -2392,6 +2518,7 @@ impl Program {
 
     /// Ends its readers and waits for them, before it is dropped.
     fn close(&mut self) {
+        self.round.outdate();
         let database = &mut self.loaded.database;
         database.readers_cancel();
         harness::counter!("lsp.cache_hits", database.cache_hits());
@@ -3377,7 +3504,7 @@ mod tests {
             shared: server.shared.clone(),
             reader: program.reader(),
             documents: Vec::new(),
-            imported: vec![server.check(program, vec![Target { path, uri, version: None }])],
+            imported: vec![server.check(program, vec![Target { path, uri }])],
         };
         let session = session_begin(SessionOptions {
             clock: platform.clock.clone(),
@@ -3851,21 +3978,25 @@ mod tests {
         run(server.handle(open(alone, "scope alone;\n")));
         let failed = run(server.handle(open(MAIN, IMPORTER)));
         let unsupported_main = (MAIN.to_owned(), Some(1), vec!["not supported yet: P5".to_owned()]);
-        assert_eq!(failed, [unsupported_main, (alone.to_owned(), Some(1), Vec::new())], "every open document again");
+        let alone_again = (alone.to_owned(), Some(1), Vec::new());
+        assert_eq!(failed, [alone_again.clone(), unsupported_main], "every open document again");
 
         platform.files.write(Path::new("/project/other.nl"), b"scope other;\n").expect("the file writes");
         let saved = run(server.handle(notify("textDocument/didSave", json!({ "textDocument": { "uri": MAIN } }))));
         assert!(saved.contains(&(MAIN.to_owned(), Some(1), Vec::new())), "the save loads it again: {saved:?}");
         let edited = run(server.handle(replace(MAIN, 2, IMPORTER)));
-        let alone_again = (alone.to_owned(), Some(1), Vec::new());
-        assert_eq!(edited, [alone_again, (MAIN.to_owned(), Some(2), Vec::new())], "the other program only published");
+        assert_eq!(
+            edited,
+            [alone_again.clone(), (MAIN.to_owned(), Some(2), Vec::new())],
+            "the other program only published"
+        );
 
         run(server.handle(replace(MAIN, 3, "scope main;\n\nconst git := scope \"example.com/one\";\n")));
         let queued = server.handle(replace(MAIN, 4, "scope main;\n\nconst git := scope \"example.com/one\";\n"));
         let close = notify("textDocument/didClose", json!({ "textDocument": { "uri": MAIN } }));
-        assert_eq!(run(server.handle(close)), [(MAIN.to_owned(), None, Vec::new())], "the closed file is cleared");
-        let alone_again = (alone.to_owned(), Some(1), Vec::new());
-        assert_eq!(run(queued), [alone_again], "its queued check publishes no more, the open document's does");
+        let cleared = (MAIN.to_owned(), None, Vec::new());
+        assert_eq!(run(server.handle(close)), [alone_again, cleared], "the closed file is cleared");
+        assert_eq!(run(queued), [], "its queued check publishes no more");
 
         run(server.handle(open(MAIN, IMPORTER)));
         let spelled = "file:///project/%6Fther.nl";

@@ -8,8 +8,10 @@ use std::sync::Arc;
 use frontend::database::{Database, SourceText};
 use frontend::diagnostic::Label;
 use frontend::loader::Loaded;
+use fuzz::session::Script;
 use harness::jobs::watched_run;
 use harness::sim::{Platform, Random, Seed, SeededTest, seeded_run};
+use lsp_server::Message;
 use nya_native::meter::{MeterRun, Owner};
 use serde_json::Value;
 
@@ -478,8 +480,9 @@ struct Session {
     edits: Vec<(usize, String)>,
 }
 
-/// Makes each edit in one database, which then says what a new one says of the same texts. A build with the assertions
-/// on has salsa check what each query says it read.
+/// Makes each edit in one database, whose files are first asked in reverse, as other threads may. It then says what a new
+/// one says of the same texts, unless it says itself that it may not. A build with the assertions on has salsa check what
+/// each query says it read.
 fn session_check(session: Session) -> Result<(), String> {
     let program = session.texts.iter().chain(session.edits.iter().map(|(_, text)| text)).cloned().collect::<String>();
     let check = move |_| {
@@ -490,7 +493,13 @@ fn session_check(session: Session) -> Result<(), String> {
             texts[*file] = text.clone();
             let edited = SourceText::read(text.as_bytes().to_vec());
             loaded.database.apply_edit(&[PathBuf::from(SESSION_FILES[*file])], vec![edited]);
-            let found = errors_shown(&loaded.database);
+            for &file in loaded.database.files().iter().rev() {
+                loaded.database.file_check_diagnostics(file);
+            }
+            let mut found = errors_shown(&loaded.database);
+            if loaded.database.may_follow_order() {
+                found = errors_shown(&loaded.unasked().database);
+            }
             let expected = errors_shown(&session_load(&texts).database);
             assert_eq!(found, expected, "after an edit of {} to\n{}", SESSION_FILES[*file], texts.concat());
         }
@@ -615,12 +624,176 @@ fn session_drawn(random: &mut Random) -> Session {
     Session { texts, edits: (0..EDITS).map(edit).collect() }
 }
 
+/// Seeds whose edits make a circle that the first check after them meets at another member than a new check does, or a
+/// scope without an end that it finds at another import.
+#[test]
+fn an_edit_that_makes_a_circle_has_the_errors_of_a_new_check() {
+    for seed in [92, 299, 1254, 2622] {
+        let checked = session_check(session_drawn(&mut Random::from_seed(Seed(seed))));
+        checked.unwrap_or_else(|error| panic!("{seed}: {error}"));
+    }
+}
+
 /// The same over edits that nothing but a seed chose.
 #[test]
 fn every_edit_of_scopes_under_arguments_leaves_what_a_new_check_says() {
     let name = "check_ahead::every_edit_of_scopes_under_arguments_leaves_what_a_new_check_says";
     seeded_run(&SeededTest::new("frontend", name, 60), |seed| {
         session_check(session_drawn(&mut Random::from_seed(seed)))
+    });
+}
+
+/// The files of a session over `SESSION_FILES` that has a second root before them, in the order of their paths.
+const SERVED: [&str; 4] = ["first.nl", "main.nl", "pool.nl", "ring.nl"];
+
+/// The errors of each file of `SERVED`, sorted.
+type ErrorsServed = [Vec<String>; 4];
+
+fn served_uri(name: &str) -> String {
+    format!("file:///project/{name}")
+}
+
+/// What a new check of each root says of the files that the server publishes for it: `first.nl` holds all but `main.nl`.
+fn errors_checked(first: &str, texts: &Texts) -> ErrorsServed {
+    let [main, ring, pool] = texts;
+    let of_root = |root: (&str, &str)| {
+        let loaded = query::program(&[root, ("/project/ring.nl", ring), ("/project/pool.nl", pool)]);
+        let mut errors: BTreeMap<String, Vec<String>> = BTreeMap::new();
+        for &file in loaded.database.files() {
+            let found = loaded.database.file_check_diagnostics(file);
+            let mut lines: Vec<String> =
+                found.iter().map(|error| format!("{} {}", error.code, error.message)).collect();
+            lines.sort();
+            errors.insert(loaded.database.path(file).display().to_string(), lines);
+        }
+        errors
+    };
+    let mut of_first = of_root(("/project/first.nl", first));
+    let mut of_main = of_root(("/project/main.nl", main));
+    SERVED.map(|name| {
+        let errors = if name == "main.nl" { &mut of_main } else { &mut of_first };
+        errors.remove(&format!("/project/{name}")).unwrap_or_default()
+    })
+}
+
+/// A client opens every file of `SERVED` and makes the edits, with requests after each in the order that `seed` draws,
+/// as it does the order of the server's jobs. After each edit the server shows what `errors_checked` has.
+fn server_check(session: Session, seed: Seed) -> Result<(), String> {
+    let program = session.texts.iter().chain(session.edits.iter().map(|(_, text)| text)).cloned().collect::<String>();
+    let check = move |_| {
+        let mut random = Random::from_seed(seed);
+        let platform = platform_with_std(seed);
+        let written = platform.files.write(Path::new("/project/build.nl"), b"scope build;\n");
+        written.expect("the file writes");
+        let first = format!("scope first;\n{SESSION_IMPORTS}");
+        let mut texts = session.texts.clone();
+        let [main, ring, pool] = &texts;
+        let mut script = Script::new();
+        for (name, text) in [("ring.nl", ring), ("main.nl", main), ("first.nl", &first), ("pool.nl", pool)] {
+            script.open(&served_uri(name), 1, text);
+        }
+        let mut states = vec![(script.symbols(&served_uri("main.nl")), texts.clone())];
+        for (version, (file, text)) in (2..).zip(&session.edits) {
+            let uri = format!("file://{}", SESSION_FILES[*file]);
+            script.edit(&uri, version, &texts[*file], text);
+            texts[*file].clone_from(text);
+            states.push((script.symbols(&uri), texts.clone()));
+            let asked = served_uri(SERVED[random.below(4) as usize]);
+            match random.below(4) {
+                0 => script.actions(&asked),
+                1 => script.hints(&asked),
+                2 => script.semantic_tokens(&asked),
+                _ => continue,
+            };
+        }
+        let transcript = script.run(&platform, seed);
+        let mut shown: BTreeMap<String, Vec<String>> = BTreeMap::new();
+        let mut states = states.into_iter().peekable();
+        for message in &transcript.messages {
+            match message {
+                Message::Notification(sent) => {
+                    let Some(uri) = sent.params["uri"].as_str() else { continue };
+                    let words = |error: &Value| {
+                        let word = |key: &str| error[key].as_str().unwrap_or_default().to_owned();
+                        format!("{} {}", word("code"), word("message"))
+                    };
+                    let found = sent.params["diagnostics"].as_array().into_iter().flatten().map(words);
+                    let mut found: Vec<String> = found.collect();
+                    found.sort();
+                    shown.insert(uri.to_owned(), found);
+                }
+                Message::Response(answer) => {
+                    let Some((_, texts)) = states.next_if(|(mark, _)| answer.id == (*mark).into()) else { continue };
+                    let found = SERVED.map(|name| shown.get(&served_uri(name)).cloned().unwrap_or_default());
+                    assert_eq!(found, errors_checked(&first, &texts), "of\n{}", texts.concat());
+                }
+                Message::Request(_) => {}
+            }
+        }
+        assert!(states.next().is_none(), "each request is answered");
+    };
+    check_watched(check, &program)
+}
+
+/// Two programs of one server that share files, R-081: whichever asked first for what, each shows what its own new check
+/// says, after every edit.
+#[test]
+fn every_edit_of_files_that_two_programs_share_leaves_what_new_checks_say() {
+    let name = "check_ahead::every_edit_of_files_that_two_programs_share_leaves_what_new_checks_say";
+    seeded_run(&SeededTest::new("frontend", name, 40), |seed| {
+        server_check(session_drawn(&mut Random::from_seed(seed)), seed)
+    });
+}
+
+/// How many scopes an import leads to, around the bounds that `ScopesMade` and `ScopeTable` hold.
+const COUNTS: [usize; 8] = [3, 200, 255, 256, 257, 300, 513, 600];
+
+/// A session over scopes of `pool` that count down below `ring`, which only the type of a parameter or its default reads
+/// in most: each edit draws another count or leaves the scopes as they are.
+fn counts_drawn(random: &mut Random) -> Session {
+    let reading = ["t: u8[h] = .{}", "t: u64 = c.w"][random.below(2) as usize];
+    let ring = format!(
+        "scope ring(n: u64 = 0, {reading}, j: u64 = 0);
+const c := scope \"pool\"(.{{ n = if j == 5 {{ 0 }} else {{ n }} }});
+const h: u64 = c.w;
+pub const w: u64 = c.w;
+"
+    );
+    let pool = "scope pool(n: u64 = 0);
+const s := scope \"pool\"(.{ n = if n == 0 { 0 } else { n - 1 } });
+pub const w: u64 = if n == 0 { 1 } else { s.w };
+";
+    let main = |random: &mut Random| {
+        let mut text = format!("scope main;\n{SESSION_IMPORTS}");
+        for index in 0..1 + random.below(2) {
+            let count = COUNTS[random.below(COUNTS.len() as u64) as usize];
+            let last = [4, 5][random.below(2) as usize];
+            text.push_str(&format!(
+                "const a{index} := scope \"ring\"(.{{ n = {count}, j = {last} }});\nconst z{index}: u64 = a{index}.w;\n"
+            ));
+        }
+        text
+    };
+    let mut now: Texts = [main(random), ring, pool.to_owned()];
+    let texts = now.clone();
+    let edit = |_| {
+        let file = random.below(3) as usize;
+        if file == 0 && random.below(2) == 0 {
+            now[0] = main(random);
+        } else {
+            now[file].push_str(&format!("const last_{}: u64 = 1;\n", now[file].len()));
+        }
+        (file, now[file].clone())
+    };
+    Session { texts, edits: (0..4).map(edit).collect() }
+}
+
+/// An import whose scopes meet a bound has its error, and one whose scopes do not has none, whatever stood there before.
+#[test]
+fn every_edit_of_scopes_around_a_bound_leaves_what_new_checks_say() {
+    let name = "check_ahead::every_edit_of_scopes_around_a_bound_leaves_what_new_checks_say";
+    seeded_run(&SeededTest::new("frontend", name, 12), |seed| {
+        server_check(counts_drawn(&mut Random::from_seed(seed)), seed)
     });
 }
 

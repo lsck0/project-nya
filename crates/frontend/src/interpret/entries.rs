@@ -80,7 +80,8 @@ struct KnownEntry {
 /// What is evaluated in one revision of a database: entries and constants by their `instance_index`, in `checked` the
 /// signatures and the layouts that have all they need and the bodies that do and ask for no entry, and in `circular`
 /// the members of circles. `evaluated` counts the entries of all revisions: while they are no more than
-/// `ARGUMENTS_GROWN_MAX`, no entry needs more lists than that.
+/// `ARGUMENTS_GROWN_MAX`, no entry needs more lists than that. `is_circle_met` tells of a circle whose members the table
+/// need not know, since salsa met it.
 #[derive(Default)]
 struct EntriesKept {
     revision: Option<salsa::Revision>,
@@ -88,6 +89,7 @@ struct EntriesKept {
     checked: BTreeSet<SubjectKey>,
     circular: BTreeSet<SubjectKey>,
     evaluated: usize,
+    is_circle_met: bool,
 }
 
 /// What the entries of a database came to, and whether any circle is among them, which each query of a signature, a
@@ -105,12 +107,18 @@ struct CircleGivenUp;
 /// Gives up the query that met a circle of declarations, R-198, while other threads ask beside it. Which errors a circle
 /// gives follows from where it is met first and from what is known by then, so one thread meets it, in the program's
 /// order and in a database that knows nothing yet, `Loaded::unasked`.
-pub(crate) fn circle_give_up(db: &dyn salsa::Database) {
+pub(crate) fn circle_give_up(db: Db<'_>) {
+    table_with(db, |table| table.is_circle_met = true);
     if is_beside_others() {
         queries::entry_table(db).is_circle_given_up.store(true, Ordering::Relaxed);
         harness::counter!("interpret.given_up", 1);
         resume_unwind(Box::new(CircleGivenUp));
     }
+}
+
+/// Whether a query of this revision met a circle.
+pub(crate) fn is_circle_met(db: Db<'_>) -> bool {
+    table_with(db, |table| table.is_circle_met)
 }
 
 /// Whether `circle_give_up` gave up a query of this database or of one of its clones.
@@ -127,6 +135,7 @@ impl EntriesKept {
             self.circular.clear();
             self.known.clear();
             self.checked.clear();
+            self.is_circle_met = false;
             self.revision = revision;
         }
     }

@@ -914,10 +914,31 @@ impl ScopesMade {
 /// What ends each search that follows imports from scope to scope, whatever query makes it, in one revision:
 /// `program_scopes` finds the same end in the order of the program, and mostly before. Where it does not, the bound of
 /// `ScopesMade` holds for its `refused_max`, which is twice as many here.
+///
+/// `made_before` holds what each import gave last, in whatever revision: a query whose answer still stands makes its
+/// scope no second time, and `ScopesMade` misses it.
 #[derive(Default)]
 pub struct ScopeTable {
     kept: Mutex<ScopesKept>,
+    made_before: Mutex<BTreeMap<ScopeKey, ScopeGiven>>,
 }
+
+/// An import by the file it stands in, and which of its arguments it gives.
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+struct ScopeKey {
+    file: FileId,
+    import: u32,
+    under: Under,
+}
+const _: () = assert!(size_of::<ScopeKey>() == 16);
+
+#[derive(Clone, Copy)]
+struct ScopeGiven {
+    import: Declaration,
+    importer: SourceFile,
+    scope: SourceFile,
+}
+const _: () = assert!(size_of::<ScopeGiven>() == 20);
 
 struct ScopesKept {
     revision: Option<salsa::Revision>,
@@ -961,10 +982,75 @@ impl ScopeTable {
 
     /// Notes the scope that an import made, before anything in it is asked for.
     fn scope_made(&self, db: Db<'_>, import: Declaration, made: ScopeMade) {
+        if made.file.is_instance() {
+            let importer = import.file(db);
+            let key = ScopeKey { file: file_id(importer), import: declaration_index(import), under: made.under };
+            self.given().insert(key, ScopeGiven { import, importer, scope: made.file });
+        }
         let mut kept = self.kept(db);
         let blamed = kept.made.add(db, import, made);
         kept.blamed.extend(blamed);
     }
+
+    fn given(&self) -> MutexGuard<'_, BTreeMap<ScopeKey, ScopeGiven>> {
+        self.made_before.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// Whether an import that stands in a scope under arguments gave another one, in whatever revision.
+    pub(crate) fn has_scopes_in_scopes(&self) -> bool {
+        self.given().values().any(|given| given.importer.is_instance())
+    }
+
+    /// Whether the imports that lead back to themselves may give so many scopes that a bound of `ScopesMade` ends a
+    /// search. Each of those bounds needs more than `SCOPES_REPEATED_MAX` that such imports made in other scopes, so
+    /// their number is enough, whichever import made one first.
+    pub(crate) fn may_have_met_bound(&self, db: Db<'_>) -> bool {
+        // Copied, since the queries below may give scopes.
+        let given = self.given().clone();
+        if given.values().filter(|given| given.importer.is_instance()).count() <= SCOPES_REPEATED_MAX {
+            return false;
+        }
+        let mut reached: BTreeSet<FileId> = BTreeSet::new();
+        let mut written: BTreeMap<FileId, BTreeSet<FileId>> = BTreeMap::new();
+        let mut to_follow: Vec<ScopeGiven> =
+            given.values().filter(|given| !given.importer.is_instance()).copied().collect();
+        let mut in_scopes: Vec<ScopeGiven> = Vec::new();
+        while let Some(step) = to_follow.pop() {
+            // One that an edit removed gives nothing any more.
+            if queries::declaration_start(db, step.import.written(db)).is_none() {
+                continue;
+            }
+            let importer = file_id(step.importer.written(db));
+            written.entry(importer).or_default().insert(file_id(step.scope.written(db)));
+            in_scopes.extend(step.importer.is_instance().then_some(step));
+            let scope = file_id(step.scope);
+            if reached.insert(scope) {
+                let start = ScopeKey { file: scope, import: 0, under: Under::All };
+                to_follow
+                    .extend(given.range(start..).take_while(|(key, _)| key.file == scope).map(|(_, given)| *given));
+            }
+        }
+        let repeating: BTreeSet<FileId> = written.keys().copied().filter(|&file| leads_back(&written, file)).collect();
+        let repeats = |step: &&ScopeGiven| repeating.contains(&file_id(step.importer.written(db)));
+        in_scopes.iter().filter(repeats).count() > SCOPES_REPEATED_MAX
+    }
+}
+
+/// Whether a file's imports lead back to it.
+fn leads_back(imports: &BTreeMap<FileId, BTreeSet<FileId>>, file: FileId) -> bool {
+    let mut reached: BTreeSet<FileId> = BTreeSet::new();
+    let mut to_follow = vec![file];
+    while let Some(next) = to_follow.pop() {
+        for &imported in imports.get(&next).into_iter().flatten() {
+            if imported == file {
+                return true;
+            }
+            if reached.insert(imported) {
+                to_follow.push(imported);
+            }
+        }
+    }
+    false
 }
 
 /// The files under arguments that the program's imports name, R-229, by the path of the file, then in the order an

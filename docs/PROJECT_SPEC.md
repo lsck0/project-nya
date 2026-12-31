@@ -439,6 +439,7 @@ tests/
   frontend/refusals.rs      what refused programs say and in which order, at each count of threads, R-015
   frontend/std_sources.rs   std's sources lexed, their items, operators, conversions and groups held to the specs
   lsp/projects.rs           the files a session finds and answers over, in a project, outside one and in lib/, R-442
+  lsp/settled.rs            an edited program shows the errors of a new check, circles and bounds included, R-081
   lsp/rename.rs             renames and semantic tokens through the scripted client, R-005
   cli/executable.rs         the part of crates/nya/src/main.rs: the nya executable through NYA_BIN
   determinism.rs            one seed, one event sequence
@@ -12086,6 +12087,25 @@ Requirement ids point to where the rule lives now.
   N0048 of the number that overflows on the way. A macro that calls itself through an import that grows keeps two
   errors, an N0050 and an N0041: each stays when the other is mended. Rejected: the N0050 alone there, which would
   hide the second mistake until the first is mended.
+- 2026-12-31, what may follow the order of a check is checked again by the language server in a new database, decided by
+  the agent on the lead's judgement, under R-081. An edit that made a circle could leave the server with other errors
+  than `nya check`, 19 of 3000 random sessions, and on several threads a first check could too, since which member of a
+  circle is met first decides which errors it has. An import without an end lost its error at an edit elsewhere, since
+  what memos answer is not counted. The settled check, COMPILER_SPEC, LSP and the tool surface, is the one that `nya
+  check` makes after a circle, once for each version of a program's inputs, and publishes only what differs. It costs
+  the check of the program anew, over 20,000 functions 0.7 s of CPU after an edit that typing does not outdate, where it
+  was 0.1 s, and the memory of a second database: 2.7 GB, where it was 1.4 GB, over a million lines. Rejected: a second
+  revision of the same database that runs again what met the circle, which lost the errors of scopes that only a type is
+  read under, differed where two programs share files, and began anew with each request; and a new database for every
+  check, for which a program without a circle would pay.
+- 2026-12-31, the server sends an open document's last diagnostics again where an edit left its program as it was, and
+  checks it no second time, decided by the agent, under R-081 and COMPILER_SPEC, LSP and the tool surface. A second
+  check read the first database and could replace what the settled check had published. It is sent before the checks
+  begin, which `checks_follow_what_changed` now says. Rejected: a settled check after each such one.
+- 2026-12-31, `component.type_checker` raised from 26,890 to 27,090 lines and `component.linking` lowered from 7,011 to
+  6,811, the total unchanged, decided by the agent as COMPILER_SPEC, Line budgets, allows. The type checker measures
+  27,077, with the walk of an import by itself, the bound that an N0050 names and what `ScopeTable` holds of earlier
+  revisions. Rejected: a raise of the total.
 - 2026-12-31, an error the server publishes for a file whose first place lies in another one stands at the label it has
   in its own file, decided by the agent, under R-081. It stood at the lines of the other file. Rejected: such an error
   at the other file alone, where a client that shows this one says nothing of it.

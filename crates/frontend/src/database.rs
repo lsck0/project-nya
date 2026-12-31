@@ -4255,6 +4255,20 @@ impl Database {
         salsa::Database::synthetic_write(self, Durability::LOW);
     }
 
+    /// Whether what this revision answers may follow from the order of what was asked, or from what an earlier revision
+    /// was asked: a query met a circle of declarations or an entry without an answer, or the scopes under arguments may
+    /// be so many that a bound ends their search, some of them found by queries that no longer run. `Loaded::unasked`
+    /// gives the answers then.
+    pub fn may_follow_order(&self) -> bool {
+        interpret::is_circle_met(self) || scope_table(self).may_have_met_bound(self)
+    }
+
+    /// Whether imports in scopes under arguments gave others, so that what every file of the program makes counts
+    /// towards one bound.
+    pub fn has_scopes_in_scopes(&self) -> bool {
+        scope_table(self).has_scopes_in_scopes()
+    }
+
     /// Whether a query met a circle of declarations while several threads asked, and was given up.
     pub fn is_circle_given_up(&self) -> bool {
         interpret::is_circle_given_up(self)

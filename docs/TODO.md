@@ -931,19 +931,6 @@ Left of the scope parameters, R-229, all small:
 - [ ] `parameter_set_by` and `item_parameter`, `check/scope_parameters.rs`, search the literal's names once for each
   argument, and `import_prefix_build` copies the arguments before it once for each parameter whose type names another:
   a scope line of many parameters costs their square.
-- [ ] An edit that makes a circle may leave `nya lsp` with other errors of it than `nya check` gives, or without an
-  N0009, N0030 or N0050 beside it, and further edits need not mend it, against R-081: 19 of 3000 random sessions of six
-  edits over files with parameters. In circles without parameters none of 6000 had one, where the compiler before scope
-  parameters had 17. Salsa's verification runs the first query of the circle apart from its evaluations. With one empty
-  revision more after each edit 0 of 1500 differ, so the repair is one where a check met a circle that is new,
-  `language_server.rs`, `revision_begin`. Try it first on what no later edit mended: `f0.nl` becomes `scope f0(p0: u64 =
-  2, p1: u64 = 0) requires s.v < 5000; const s := scope "f1"(.{ p0 = p0 % 11 + 1, p1 = p1 }); const g := fn() -> b8 {
-  const q := scope "f1"(.{ p0 = p0 + 1 }); return q.v > 0; }; pub const v: u64 = p0;` from `scope f0(p0: u64 = 0, p1:
-  u64 = p0 + 1) requires g(); pub const v: u64 = p0;`, beside `f1.nl`, `scope f1(p0: u64 = 0, p1: u64 = 0, t: u8[1] =
-  .{}); const s := scope "f1"(.{ p0 = p0 + 2, p1 = p0 + 2 }); const g := fn() -> b8 { const q := scope "f0"(.{ p0 = p0 %
-  11 + 1, p1 = p0 + 2 }); return q.v < 9000; }; pub const v: u64 = (if p0 == 0 { 0 } else { s.v });`, and `main.nl`,
-  `const k0 := scope "f0"; const k1 := scope "f1"; const a := scope "f0"(.{ p0 = 300 });`: the server lacks the N0050 at
-  `f0.nl:3`.
 
 Designer's order of 2026-12-26:
 
