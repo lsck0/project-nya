@@ -1395,7 +1395,7 @@ tests = [
     { test = "tests/frontend/check.rs::r253_bang_needs_the_callee_error_below_the_callers_naming_the_missing_variant", phase = "P6" },
     { test = "tests/frontend/check.rs::r253_error_unions_are_structural_one_type_in_any_order_and_widen_by_variants", phase = "P6", passed = true },
     { test = "tests/frontend/check.rs::r253_every_error_union_converts_to_error_error_and_error_create_builds_one", phase = "P6" },
-    { test = "tests/frontend/check.rs::r253_switch_over_an_error_union_names_every_variant_and_an_error_arm_covers_all", phase = "P6" },
+    { test = "tests/frontend/check.rs::r253_switch_over_an_error_union_names_every_variant_and_an_error_arm_covers_all", phase = "P6", passed = true },
     { test = "tests/frontend/check.rs::r253_underscore_stands_only_in_a_non_pub_acyclic_declared_signature", phase = "P6" },
 ]
 
@@ -1727,7 +1727,7 @@ tests = [
     { test = "tests/frontend/resolve.rs::r282_float_operand_set_fits_exactly_and_a_float_literal_defaults_to_f64", phase = "P3", passed = true },
     { test = "tests/frontend/resolve.rs::r282_expected_type_does_not_reach_through_an_operator", phase = "P2" },
     { test = "tests/frontend/resolve.rs::r282_one_candidate_reached_by_two_derivations_is_ambiguous", phase = "P2" },
-    { test = "tests/frontend/resolve.rs::r282_call_binding_a_free_variable_from_its_result_checks_once_earlier_arguments_bind_it", phase = "P2" },
+    { test = "tests/frontend/resolve.rs::r282_call_binding_a_free_variable_from_its_result_checks_once_earlier_arguments_bind_it", phase = "P2", passed = true },
     { test = "tests/frontend/resolve.rs::r282_literals_take_their_defaults_once_where_only_they_tell_candidates_apart", phase = "P2", passed = true },
     { test = "tests/frontend/resolve.rs::r282_integer_literal_class_holds_every_distinct_integer", phase = "P2", passed = true },
     { test = "tests/frontend/resolve.rs::r282_reading_and_writing_pair_resolves_to_the_reading_one", phase = "P2" },
