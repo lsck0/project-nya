@@ -18,7 +18,8 @@ use frontend::diagnostic::{
 use fuzz::fuzz::{DiagnosticMutationKind, diagnostic_mutation};
 use harness::log::Level;
 use harness::sim::{
-    Clock, Console, FileSystem, Platform, RealClock, RealFileSystem, Seed, SimulatedConsole, wall_time_clause_runs,
+    Clock, Console, FileSystem, Platform, Random, RealClock, RealFileSystem, Seed, SimulatedConsole,
+    wall_time_clause_runs,
 };
 
 const SOURCE: &[u8] = b"//! doc\nconst x := 1;\n";
@@ -91,6 +92,25 @@ fn line_index_columns_count_bytes_from_one() {
     let lines = LineIndex::new("é\nx".as_bytes());
     assert_eq!(lines.position(2), Position { line: 1, column: 3 });
     assert_eq!(lines.position(3), Position { line: 2, column: 1 });
+}
+
+/// The lines of a text whose length and line breaks take every place in a block of bytes, beside the bytes that differ
+/// from a line break in one bit, among them the high one.
+#[test]
+fn line_index_finds_each_line_break_wherever_it_stands() {
+    let mut random = Random::from_seed(Seed(0x6c69_6e65));
+    let bytes = [b'\n', b'\n' | 0x80, b'\n' ^ 1, b'\n' ^ 2, 0, 0x7f, 0x80, 0xff];
+    for length in 0..200 {
+        let source: Vec<u8> = (0..length).map(|_| bytes[random.below(bytes.len() as u64) as usize]).collect();
+        let lines = LineIndex::new(&source);
+        let mut start = 0;
+        for (number, line) in (1..).zip(source.split(|&byte| byte == b'\n')) {
+            let end = start + u32::try_from(line.len()).expect("a short line");
+            assert_eq!(lines.line_range(number), (start, end), "line {number} of {source:?}");
+            start = end + 1;
+        }
+        assert_eq!(lines.line_count() as usize, source.split(|&byte| byte == b'\n').count(), "{source:?}");
+    }
 }
 
 /// A simulated console that is a terminal.

@@ -152,6 +152,23 @@ fn loaded(text: &str) -> (Database, SourceFile) {
     (database, edit.added[0])
 }
 
+/// A file that moves is another file: no path of an input ever changes, so the scope path kept beside it cannot either.
+#[test]
+fn a_file_that_moves_has_the_scope_path_of_where_it_stands() {
+    let mut database = database();
+    let paths = [MAIN, "/project/shapes/main.nl", "/std/moved.nl"].map(PathBuf::from);
+    let files = paths.clone().map(|path| database.apply_edit(&[path], vec![read(SOURCE)]).added[0]);
+    let scope_paths = |database: &Database| files.map(|file| database.scope_path(file));
+    let expected = ["main", "shapes.main", "std.moved"].map(str::to_owned);
+    assert_eq!(scope_paths(&database), expected);
+
+    database.program_set(vec![files[1]], std::collections::BTreeMap::new());
+    assert_eq!(database.files(), &[files[1]]);
+    let back = database.apply_edit(&paths[..1], vec![read("scope main;\n")]);
+    assert_eq!(back.added, [files[0]], "a file that comes back is the one it was");
+    assert_eq!(scope_paths(&database), expected);
+}
+
 #[test]
 fn summary_names_kinds_imports_and_overloads() {
     let (database, file) = loaded(SOURCE);

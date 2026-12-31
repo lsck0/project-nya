@@ -65,6 +65,40 @@ fn a_small_function_of_another_file_inlines_and_its_trap_names_its_own_site() {
     assert!(!symbols.iter().any(|(name, _, _)| name.starts_with("steps.climb(")), "no copy is left: {symbols:?}");
 }
 
+/// Two files ask for one instance of a third's generic function, and the main one keeps to itself a function too large
+/// to inline, whose name a debugger still finds.
+#[test]
+fn a_dev_build_links_an_instance_two_files_need_and_keeps_the_names_of_its_own_functions() {
+    let rounds = "    value = value ^ ((value & 65535) + 7);\n".repeat(200);
+    let main = format!(
+        "scope main;\n\nconst io := scope \"std/io\";\nconst left := scope \"left\";\nconst right := scope \
+         \"right\";\n\nconst own := fn(seed: u64) -> u64 {{\n    let mut value := seed;\n{rounds}    return \
+         value;\n}};\n\nconst main := fn() {{\n    if own(left.asked(20)) == own(right.asked(20)) {{ \
+         io.println(\"same\"); }}\n}};\n"
+    );
+    let asked = "const shared := scope \"shared\";\n\npub const asked := fn(value: u64) -> u64 { return \
+                 shared.kept(u64, value); };\n";
+    let shared = "scope shared;\n\npub const kept := fn(T: type, value: T) -> T { return value; };\n";
+    let source = program_source("dev_instances");
+    let left = format!("scope left;\n\n{asked}");
+    let right = format!("scope right;\n\n{asked}");
+    for (name, text) in [("left.nl", left.as_str()), ("right.nl", right.as_str()), ("shared.nl", shared)] {
+        Platform::real().files.write(&source.with_file_name(name), text.as_bytes()).expect("it writes");
+    }
+    let executable = program_build("dev_instances", main.as_bytes(), "dev");
+    let ran = executable_run(&executable, None);
+    assert_eq!((ran.code, String::from_utf8_lossy(&ran.stdout).as_ref()), (Some(0), "same\n"));
+    let symbols = elf_symbols(&Platform::real().files.read(&executable).expect("the executable reads"));
+    assert!(symbols.iter().any(|(name, _, _)| name.starts_with("main.own(")), "{symbols:?}");
+
+    let executor = ThreadExecutor::new(1);
+    let modules = fuzz::differential::modules_lower(&Platform::real(), &executor, &source).expect("it lowers");
+    let texts = texts_before_passes(modules, CodegenOptions::dev());
+    let instances: Vec<&str> = texts.iter().filter_map(|text| definition(text, "shared.kept")).collect();
+    let [instance] = instances.as_slice() else { panic!("one module defines the instance: {instances:?}") };
+    assert!(instance.starts_with("define i64 "), "two modules call it from outside: {instance}");
+}
+
 #[test]
 fn a_function_is_external_only_where_another_module_calls_it() {
     let objects = steps_objects("release_linkage", &ThreadExecutor::new(1));
@@ -161,6 +195,17 @@ fn a_function_named_by_a_constants_data_alone_is_in_reach_of_its_module() {
     assert!(large.starts_with("define i32 "), "main's data names it from outside: {large}");
     let copy = definition(&texts[0], "small.small(").expect("main copies the small one");
     assert!(copy.starts_with("define linkonce_odr i32 "), "{copy}");
+}
+
+/// Whatever holds the rest of a program without an entry, C code or another build, may name any function.
+#[test]
+fn every_function_of_a_part_of_a_program_stays_external() {
+    let steps = module_of("steps", false, |symbols| sevens_function(symbols, LARGE_SYMBOL, 64));
+    for mode in [CodegenOptions::dev(), CodegenOptions::release()] {
+        let texts = texts_before_passes(vec![steps.clone()], mode);
+        let large = definition(&texts[0], "steps.large(").expect("its module defines it");
+        assert!(large.starts_with("define i32 "), "{large}");
+    }
 }
 
 /// `debug` copies the small functions of `std` alone, and what their data names is another module's.
