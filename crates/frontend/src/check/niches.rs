@@ -6,6 +6,7 @@
 //! 3. `niche_refuse` makes each value of such a type trap with kind `tag` where it is built as its niche.
 
 use super::signatures::SignatureReader;
+use super::uses::row_count;
 use super::{BodyChecker, Db, Expression, Pattern, SignatureKind, Type};
 use crate::database as queries;
 use crate::diagnostic::{Code, Span};
@@ -53,10 +54,11 @@ impl Type {
 
 /// The integer type that holds the niche of a declaration, `None` for one that has no place for it.
 fn niche_scalar(kind: &SignatureKind) -> Option<Scalar> {
-    let holder = match kind {
-        SignatureKind::Distinct { base, .. } => *base,
-        SignatureKind::Struct(fields) => fields.first()?.field_type,
-        _ => return None,
+    let holder = if let SignatureKind::Struct(fields) = kind {
+        fields.first()?.field_type
+    } else {
+        let SignatureKind::Distinct { base, .. } = kind else { return None };
+        *base
     };
     holder.as_scalar().filter(|scalar| scalar.is_integer())
 }
@@ -94,25 +96,22 @@ impl BodyChecker<'_> {
             return number;
         }
         let Some(noreturn) = self.noreturn().filter(|_| !self.type_of(number).is_error()) else { return number };
-        self.rows_unwritten(|checker| checker.niche_switch_push(number, written, niche, noreturn, site))
-    }
-
-    fn niche_switch_push(&mut self, number: u32, written: Type, niche: Niche, noreturn: Type, site: u32) -> u32 {
         let scalar = Type::scalar(niche.scalar);
         self.body.converted[number as usize] = scalar;
-        let start = self.body.text.len() as u32;
-        let message = format!("the niche of `{}` is no value of it", self.name(written));
-        self.body.text.extend(message.as_bytes());
-        let trap = Expression::Trap { kind: TrapKind::Tag, start, end: self.body.text.len() as u32 };
-        let trap = self.push_at(trap, noreturn, site);
-        self.body.integers.push(niche.bits);
-        let bits = self.body.integers.len() as u32 - 1;
-        let refused = self.pattern_push(Pattern::Integer(bits), scalar);
-        let refused = self.arm_of_patterns([refused, refused + 1], trap);
-        let bound = self.payload_bind(scalar);
-        let taken = self.pattern_push(Pattern::Bind(bound.local), scalar);
-        let taken = self.arm_of_patterns([taken, taken + 1], bound.read);
-        let arms = self.arms_push(vec![refused, taken]);
-        self.push(Expression::Switch { scrutinee: number, arms }, scalar)
+        self.rows_unwritten(|checker| {
+            let start = row_count(checker.body.text.len());
+            let message = format!("the niche of `{}` is no value of it", checker.name(written));
+            checker.body.text.extend(message.as_bytes());
+            let trap = Expression::Trap { kind: TrapKind::Tag, start, end: row_count(checker.body.text.len()) };
+            let trap = checker.push_at(trap, noreturn, site);
+            let refused = checker.bits_matched(niche.bits);
+            let refused = checker.pattern_push(refused, scalar);
+            let refused = checker.arm_of_patterns([refused, refused + 1], trap);
+            let bound = checker.payload_bind(scalar);
+            let taken = checker.pattern_push(Pattern::Bind(bound.local), scalar);
+            let taken = checker.arm_of_patterns([taken, taken + 1], bound.read);
+            let arms = checker.arms_push(vec![refused, taken]);
+            checker.push(Expression::Switch { scrutinee: number, arms }, scalar)
+        })
     }
 }

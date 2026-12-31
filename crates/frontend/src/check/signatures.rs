@@ -24,6 +24,7 @@ use super::operators::operator_name_error;
 use super::scope_parameters::{ImportLiteral, arguments_seen, bare_import_error};
 use super::scopes::{self, constants_in_types, import_scope, statement_first, type_head};
 use super::shaders::{FunctionMarks, GpuMark, ShaderMark, ShaderSignature, ShaderStage};
+use super::string_switch::words_slice_type;
 use super::types::count_type;
 use super::union_conversions::implicit_variants;
 use super::{
@@ -131,7 +132,8 @@ pub struct OperatorSignature {
 }
 
 /// `CUnion` holds the members of a C union, R-227, which share their bytes and have no tag, and `Union` a union's
-/// variants in declaration order, none for `noreturn`, R-060.
+/// variants in declaration order, none for `noreturn`, R-060. `Character` is a character constant declared without a type,
+/// R-100; one with a type is an `Integer` or a `Constant`.
 #[derive(Clone, PartialEq, Eq, Debug)]
 pub enum SignatureKind {
     /// A declaration whose diagnostics say why it has no signature.
@@ -174,7 +176,6 @@ pub enum SignatureKind {
         literal: NameId,
         declared: Option<Type>,
     },
-    /// A character constant declared without a type, R-100; one with a type is an `Integer` or a `Constant`.
     Character(char),
     /// A constant of `true` or `false`, a `b8`, R-115.
     Boolean(bool),
@@ -208,7 +209,7 @@ const _: () = assert!(size_of::<TypeArgument>() == 8);
 /// A declaration's signature, its language item row when `std` marks it, and its diagnostics, positioned in its copy.
 /// `is_opaque` says that `@opaque` hides a struct's fields outside its scope, R-133, and `is_c_layout` that `@c_layout`
 /// marks it, R-058. `binding_positions` has a bit for each of a function's parameters that writes a `$T`, which binds by
-/// equality alone, R-120; its last one stands for all parameters from there on.
+/// equality alone, R-120; its last one stands for all parameters from there on. `niche` holds what `@niche` states, R-330.
 #[derive(Clone, PartialEq, Eq, Debug)]
 pub struct Signature {
     pub kind: SignatureKind,
@@ -223,7 +224,6 @@ pub struct Signature {
     pub shader: Option<ShaderSignature>,
     pub is_opaque: bool,
     pub is_c_layout: bool,
-    /// What `@niche` states, R-330.
     pub niche: Option<NicheBits>,
     pub diagnostics: Vec<Diagnostic>,
     /// Whether reading it asked for itself, R-198: its kind is the error's, and its `body_check` says so.
@@ -3018,6 +3018,12 @@ impl SignatureReader<'_> {
         kind
     }
 
+    /// The declaration of the language item `name`, `None` where it is missing or has an error.
+    fn item_checked(&self, name: &'static str) -> Option<Declaration> {
+        let is_checked = |&item: &Declaration| queries::declaration_signature(self.db, item).diagnostics.is_empty();
+        queries::language_item(self.db, name).filter(is_checked)
+    }
+
     /// The declaration against its item's row, R-401: each row week 4 reaches checked, a later row not supported yet,
     /// and a second declaration of one item an error at its mark.
     fn item_check(
@@ -3068,14 +3074,11 @@ impl SignatureReader<'_> {
                     && function.result == Type::scalar(Scalar::B8)
             }
             ("string_switch", SignatureKind::Function(function)) => {
-                let string = queries::language_item(self.db, "string").map(|string| Type::named(self.db, string));
-                let word_pointer = Type::scalar(Scalar::U32).pointer_to(self.db, false);
-                let slice = queries::language_item(self.db, "slice");
-                let words = slice.map(|slice| Type::declared(self.db, slice, &[word_pointer]));
-                let longest = Some(Type::scalar(Scalar::U64));
-                let wanted = [string, string, longest, words];
-                function.parameters.iter().map(|&parameter| Some(parameter)).eq(wanted)
-                    && function.result == Type::scalar(Scalar::U32)
+                // An item it takes that is missing or in error has its own diagnostic.
+                let [string, slice] = [self.item_checked("string")?, self.item_checked("slice")?];
+                let string = Type::named(self.db, string);
+                let wanted = [string, string, Type::scalar(Scalar::U64), words_slice_type(self.db, slice)];
+                *function.parameters == wanted && function.result == Type::scalar(Scalar::U32)
             }
             ("precedence", SignatureKind::Skipped) | ("literal_struct", SignatureKind::Hook) => true,
             ("slice", SignatureKind::Struct(fields)) => {

@@ -262,7 +262,7 @@ fn waiting_program() -> Loaded {
     byte: u8;
 };
 
-const Letter.(_ + _) := fn(left: Letter, right: char) -> Letter {
+const Letter.(_ + _) := fn(left: Letter, right: f16) -> Letter {
     return left;
 };
 
@@ -270,13 +270,13 @@ const f16.(_ + _) := fn(left: f16, right: f16) -> f16 {
     return left;
 };
 
-const Letter.raised := fn(letter: Letter, by: char) -> Letter {
+const Letter.raised := fn(letter: Letter, by: f16) -> Letter {
     const BY := 1;
     return letter;
 };
 
 const Glyph := struct {
-    letter: char;
+    letter: f16;
 };
 
 @c_import(.{ library = \"c\" }) const abs: fn(value: s32) -> s32;
@@ -330,7 +330,7 @@ fn a_symbol_that_only_a_waiting_declaration_may_have_is_reported() {
     assert_eq!(symbol_find(database, "main.nothing"), [], "no waiting declaration has a name like it");
     assert_eq!(symbol_find(database, "missing"), [], "no waiting declaration imports it");
     let other =
-        "scope other;\n\n@c_import(.{ library = \"c\", symbol = \"abs\" }) const c_abs: fn(value: char) -> s32;\n";
+        "scope other;\n\n@c_import(.{ library = \"c\", symbol = \"abs\" }) const c_abs: fn(value: f16) -> s32;\n";
     let main = "scope main;\n\nconst other := scope \"other\";\n\n\
         @c_import(.{ library = \"c\" }) const abs: fn(value: s32) -> s32;\n";
     let loaded = program(&[(MAIN, main), ("/project/other.nl", other)]);

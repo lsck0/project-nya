@@ -1587,7 +1587,8 @@ impl<'checker> BodyChecker<'checker> {
             return self.error_expression();
         }
         // A character that stands alone is a `char`, R-100, and takes no wider type.
-        if let Ok(FoldValue::Character(_)) = self.untyped_value(value.into()) {
+        let folded = self.untyped_value(value.into());
+        if let Ok(FoldValue::Character(_)) = folded {
             let checked = self.expression_check(value, None);
             if !self.type_of(checked).is_error() {
                 self.body.diagnostics.push(unstated(&self.view, Some("char".to_owned())));
@@ -1595,8 +1596,7 @@ impl<'checker> BodyChecker<'checker> {
             return checked;
         }
         let reported = self.body.diagnostics.len();
-        let is_float =
-            matches!(self.untyped_value(value.into()), Ok(FoldValue::Number(number)) if number.form != Form::Integer);
+        let is_float = matches!(folded, Ok(FoldValue::Number(number)) if number.form != Form::Integer);
         let scalars: &[Scalar] = if is_float {
             &[Scalar::F64]
         } else {

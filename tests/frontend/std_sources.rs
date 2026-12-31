@@ -178,6 +178,7 @@ fn std_core_marks_each_language_item_once() {
         declarations(&std_source("core")).into_iter().filter(|text| text.starts_with("@ lang (")).collect();
     let expected = [
         "@ lang ( . void ) pub const void := struct { }",
+        "@ lang ( . char ) @ niche ( 0x110000 ) pub const char := struct { scalar : u32 ; }",
         "@ lang ( . noreturn ) pub const noreturn := union { }",
         "@ lang ( . string ) pub const String := struct { start : * u8 ; count : meta . Count ; }",
         "@ lang ( . c_longdouble ) @ opaque pub const c_longdouble := struct { bytes : c_type ( \"long double\" ) ; }",
@@ -197,8 +198,11 @@ fn std_core_marks_each_language_item_once() {
     let precedence: Vec<&String> =
         marked.iter().filter(|text| text.starts_with("@ lang ( . precedence ) pub const PRECEDENCE :=")).collect();
     assert_eq!(precedence.len(), 1, "one precedence item");
+    let lookup = "@ lang ( . string_switch ) const string_case_find := fn ( text : String , cases : String , \
+                  longest : u64 , table : Slice ( * u32 ) ) -> u32 {";
+    assert_eq!(marked.iter().filter(|text| text.starts_with(lookup)).count(), 1, "one lookup of a string `switch`");
     assert!(precedence[0].contains(":= meta . precedence_groups ( . {"), "its value is the groups literal");
-    assert_eq!(marked.len(), expected.len() + 1, "no other item: {marked:?}");
+    assert_eq!(marked.len(), expected.len() + 2, "no other item: {marked:?}");
 }
 
 #[test]
@@ -263,6 +267,8 @@ fn std_core_declares_scalar_operators_and_widening_conversions_exactly() {
             "@ intrinsic ( \"{source}.convert_wrap.u64\" ) const {name} : fn ( value : {source} ) -> u64"
         ));
     }
+    // What a string's hash keeps of its product, R-111.
+    expected.push("@ intrinsic ( \"u64.convert_wrap.u32\" ) const u64_low : fn ( value : u64 ) -> u32".to_owned());
     // What each of C's number types is on the target, R-304, and the type of a C function's address, R-201.
     expected.push("@ intrinsic ( \"meta.c_type\" ) const c_type : fn ( name : String ) -> type".to_owned());
     expected.push("@ intrinsic ( \"meta.c_fn\" ) pub const c_fn : fn ( F : type ) -> type".to_owned());
@@ -273,6 +279,8 @@ fn std_core_declares_scalar_operators_and_widening_conversions_exactly() {
         .map(|text| text.replace(" , )", " )"))
         // `and`, `or` and `not` are templates over `b8`, R-101.
         .filter(|text| !text.contains("-> meta . Code"))
+        // The comparisons of characters and strings are nya, R-108, R-110.
+        .filter(|text| !["char", "String"].iter().any(|owner| text.contains(&format!("pub const {owner} . ("))))
         // The ranges are nya, not intrinsics, R-278.
         .filter(|text| !text.starts_with("@ precedence ( . range )"))
         .collect();

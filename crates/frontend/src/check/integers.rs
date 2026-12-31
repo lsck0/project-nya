@@ -39,15 +39,19 @@ pub(super) enum LiteralValue {
     Float(u64),
 }
 
-/// Why a literal gives its place no value.
+/// Why a literal gives its place no value. One `OfOtherKind` than its place takes has the same value in `replacement`, as
+/// the place takes it.
 #[derive(Clone)]
 pub(super) enum LiteralError {
     /// The token is no literal of R-262, which the parser reports.
     Malformed,
     /// Its value or its kind does not fit: the code, the message and the label.
     Refused(Code, String, &'static str),
-    /// Its kind does not fit, and `replacement` is the same value as its place takes it.
-    OfOtherKind { message: String, label: &'static str, replacement: String },
+    OfOtherKind {
+        message: String,
+        label: &'static str,
+        replacement: String,
+    },
 }
 
 impl LiteralError {
@@ -108,8 +112,8 @@ pub(super) fn number_kind_refused(db: Db<'_>, number: &Number, target: Type) -> 
 
 /// The character whose scalar value an integer is.
 fn number_character(number: &Number) -> Option<char> {
-    let value = number.integer(Scalar::U32).ok()?;
-    char::from_u32(value.magnitude as u32).filter(|_| number.form == Form::Integer)
+    let value = number.integer(Scalar::U32).ok().filter(|_| number.form == Form::Integer)?;
+    char::from_u32(u32::try_from(value.magnitude).ok()?)
 }
 
 fn number_refused(fault: NumberFault, literal: &str, scalar: Option<Scalar>) -> LiteralError {
@@ -196,7 +200,7 @@ impl<'checker> BodyChecker<'checker> {
     }
 
     /// The value of a number token that is an integer of at most 128 bits, `None` for any other node.
-    fn integer_written(&self, at: FoldRef) -> Option<Integer> {
+    pub(super) fn integer_written(&self, at: FoldRef) -> Option<Integer> {
         let node = self.node_named(at).filter(|&node| self.view.kind(node) == NodeKind::Number)?;
         lang::integer_parse(self.view.token_bytes(node)).ok()
     }
@@ -493,9 +497,6 @@ impl<'checker> BodyChecker<'checker> {
     /// number type that holds it, R-261, R-310, a character a `char` too, R-100.
     pub(super) fn literal_fits(&self, at: impl Into<FoldRef>, parameter: Type) -> bool {
         let at = at.into();
-        if let Ok(FoldValue::Character(character)) = self.untyped_value(at) {
-            return character_value(self.db, character, parameter).is_ok();
-        }
         if let Folded::Syntax(node) = at.get() {
             match self.view.kind(node) {
                 NodeKind::String => {
@@ -509,11 +510,20 @@ impl<'checker> BodyChecker<'checker> {
                 _ => {}
             }
         }
-        let Some(scalar) = parameter.as_number(self.db).filter(|scalar| !scalar.is_boolean()) else { return false };
+        let scalar = parameter.as_number(self.db).filter(|scalar| !scalar.is_boolean());
         // A number written whole is read without a fold of its own.
-        match self.integer_written(at).filter(|_| scalar.is_integer()) {
-            Some(value) => lang::integer_literal(scalar, value).is_ok(),
-            None => self.number_fits(at, scalar),
+        if let Some(value) = self.integer_written(at) {
+            let Some(scalar) = scalar else { return false };
+            return if scalar.is_integer() {
+                lang::integer_literal(scalar, value).is_ok()
+            } else {
+                self.number_fits(at, scalar)
+            };
+        }
+        match self.untyped_value(at) {
+            Ok(FoldValue::Number(number)) => scalar.is_some_and(|scalar| number_holds(&number, scalar)),
+            Ok(FoldValue::Character(character)) => character_value(self.db, character, parameter).is_ok(),
+            Ok(FoldValue::Boolean(_)) | Err(_) => false,
         }
     }
 
@@ -1159,8 +1169,8 @@ impl<'checker> BodyChecker<'checker> {
         }
     }
 
-    /// The phase that brings a comparison of two values of one declared type, `None` for a mistake: `String` attaches all
-    /// six in P3, R-110, and P6 induces `==` and `!=` over a struct and a union part by part, R-237.
+    /// The phase that brings a comparison of two values of one declared type, `None` for a mistake: a `String`
+    /// orders in P3, R-110, and P6 induces `==` and `!=` over a struct and a union part by part, R-237.
     fn comparison_phase(&self, symbol: &str, left: Type, right: Type) -> Option<&'static str> {
         let is_equality = matches!(symbol, "==" | "!=");
         if !is_equality && !matches!(symbol, "<" | "<=" | ">" | ">=") {

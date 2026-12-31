@@ -65,12 +65,11 @@ struct AmbiguousVariants {
 
 // ------------------------------------------------------------------------------------- values without a type of their own
 
-/// A value that takes its type from its place.
+/// A value that takes its type from its place: a `Character` is a literal or a constant without a type.
 #[derive(Clone, Copy)]
 pub(super) enum UntypedValue<'text> {
     /// A number literal, a constant without a type, or operators over those, which fold.
     Number(FoldRef),
-    /// A character literal, or a constant without a type that is one.
     Character(char),
     Text,
     /// `.{ ... }`.
@@ -190,10 +189,11 @@ impl<'checker> BodyChecker<'checker> {
     }
 
     fn folded_value_kind(&self, tree: FoldRef) -> UntypedValue<'checker> {
-        match self.untyped_value(tree) {
-            Ok(FoldValue::Character(character)) => UntypedValue::Character(character),
-            _ => UntypedValue::Number(tree),
+        if self.integer_written(tree).is_some() {
+            return UntypedValue::Number(tree);
         }
+        let Ok(FoldValue::Character(character)) = self.untyped_value(tree) else { return UntypedValue::Number(tree) };
+        UntypedValue::Character(character)
     }
 
     /// `None` for a node whose value has a type of its own.
@@ -238,7 +238,7 @@ impl<'checker> BodyChecker<'checker> {
         let default_type = match value {
             UntypedValue::Number(tree) => self.literal_default(tree),
             UntypedValue::Character(_) => self.character_type(),
-            _ => None,
+            UntypedValue::Text | UntypedValue::StructLiteral(_) | UntypedValue::VariantNamed(_) => None,
         };
         if let Some(default_type) = default_type {
             let is_default = |candidate| candidate == default_type && self.type_holds_value(candidate, value);

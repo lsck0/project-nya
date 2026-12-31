@@ -464,7 +464,7 @@
 "crates/frontend/src/check/literals.rs" = 10
 "crates/frontend/src/check/names.rs" = 3
 "crates/frontend/src/check/operators.rs" = 5
-"crates/frontend/src/check/patterns.rs" = 12
+"crates/frontend/src/check/patterns.rs" = 11
 "crates/frontend/src/check/places.rs" = 5
 "crates/frontend/src/check/scopes.rs" = 7
 "crates/frontend/src/check/show.rs" = 1
@@ -490,7 +490,7 @@
 "crates/frontend/src/interpret/memory.rs" = 9
 "crates/frontend/src/interpret/report.rs" = 1
 "crates/frontend/src/interpret/scalar.rs" = 10
-"crates/frontend/src/lang.rs" = 3
+"crates/frontend/src/lang.rs" = 1
 "crates/frontend/src/layout.rs" = 2
 "crates/frontend/src/outline.rs" = 13
 "crates/frontend/src/precedence.rs" = 17

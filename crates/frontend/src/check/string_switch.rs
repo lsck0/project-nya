@@ -9,7 +9,8 @@
 use std::collections::BTreeMap;
 
 use super::patterns::{BoundName, Names};
-use super::{Block, BodyChecker, Expression, Guard, Pattern, Place, SignatureKind, Statement, Type};
+use super::uses::row_count;
+use super::{Block, BodyChecker, Db, Expression, Guard, Pattern, SignatureKind, Statement, Type};
 use crate::database::{self as queries, Declaration};
 use crate::diagnostic::Code;
 use crate::lang::{self, Scalar};
@@ -28,12 +29,11 @@ pub(super) struct StringSwitch {
     cases: BTreeMap<Vec<u8>, u32>,
 }
 
-/// The cases as the lookup takes them.
+/// The cases as the lookup takes them: `text` holds the bytes of every case, one after another, and `words` the slots of
+/// the table, `SLOT_WORDS` words each.
 struct CaseTable {
-    /// The bytes of every case, one after another.
     text: Vec<u8>,
     longest: usize,
-    /// The slots of the table, `SLOT_WORDS` words each.
     words: Vec<u32>,
 }
 
@@ -43,7 +43,7 @@ impl CaseTable {
         let slot_count = (2 * cases.len()).next_power_of_two();
         let mut table = Self { text: Vec::new(), longest: 0, words: vec![CASE_NONE; slot_count * SLOT_WORDS] };
         for (case, &index) in cases {
-            let start = table.text.len() as u32;
+            let start = row_count(table.text.len());
             table.text.extend_from_slice(case);
             table.longest = table.longest.max(case.len());
             let hash = lang::string_case_hash(case);
@@ -51,7 +51,7 @@ impl CaseTable {
             while table.words[slot * SLOT_WORDS + SLOT_WORDS - 1] != CASE_NONE {
                 slot = (slot + 1) & (slot_count - 1);
             }
-            let words = [hash, start, table.text.len() as u32, index];
+            let words = [hash, start, row_count(table.text.len()), index];
             table.words[slot * SLOT_WORDS..][..SLOT_WORDS].copy_from_slice(&words);
         }
         table
@@ -112,40 +112,37 @@ impl BodyChecker<'_> {
         let ended_before = self.path_ended;
         let checked = self.expression_check(node, Some(string));
         self.path_ended = ended_before;
-        match self.body.expressions[checked as usize] {
-            Expression::Error => None,
-            Expression::Text { start: text_start, end } if self.type_of(checked) == string => {
-                assert_eq!(checked as usize, start, "a text is one row");
-                self.expression_take(checked);
-                let bytes = self.body.text.split_off(text_start as usize);
-                assert_eq!(bytes.len(), (end - text_start) as usize, "a pattern's text is the last pushed");
-                let next = switch.cases.len() as u32;
-                let index = *switch.cases.entry(bytes).or_insert(next);
-                self.body.integers.push(u128::from(index));
-                Some(Pattern::Integer(self.body.integers.len() as u32 - 1))
-            }
-            Expression::Read(place) if matches!(self.body.places[place as usize], Place::Named(_)) => {
-                // A constant that the interpreter gives its text, R-212.
-                self.value_waits("P6");
-                None
-            }
-            _ => {
-                let message = "a pattern over a `String` is a string literal; compare any other value in a guard, \
-                               `case value if value == ...`";
-                self.pattern_error(node, message.to_owned(), self.view.span(node), "no string literal", names);
-                None
-            }
+        let expression = self.body.expressions[checked as usize];
+        if expression == Expression::Error {
+            return None;
         }
+        if self.reads_constant(checked) {
+            // The interpreter gives such a constant its text, R-212.
+            self.value_waits("P6");
+            return None;
+        }
+        let Expression::Text { start: text_start, .. } = expression else {
+            let message = "a pattern over a `String` is a string literal; compare any other value in a guard, \
+                           `case value if value == ...`";
+            self.pattern_error(node, message.to_owned(), self.view.span(node), "no string literal", names);
+            return None;
+        };
+        assert_eq!(checked as usize, start, "a text is one row, the last pushed");
+        self.expression_take(checked);
+        let bytes = self.body.text.split_off(text_start as usize);
+        let next = row_count(switch.cases.len());
+        let index = *switch.cases.entry(bytes).or_insert(next);
+        Some(self.bits_matched(u128::from(index)))
     }
 
     /// Whether a name is a constant of a text, which a pattern matches by value instead of binding the name.
     fn names_string_constant(&self, node: NodeIndex) -> bool {
         let Some(constant) = self.constant_named_alone(node) else { return false };
-        match queries::declaration_signature(self.db, constant).kind {
-            SignatureKind::Text { .. } => true,
-            SignatureKind::Constant(own) => self.is_string(own),
-            _ => false,
+        let signature = queries::declaration_signature(self.db, constant);
+        if let SignatureKind::Constant(own) = signature.kind {
+            return self.is_string(own);
         }
+        matches!(signature.kind, SignatureKind::Text { .. })
     }
 
     /// The guard entries that give the names of a `case` the scrutinee, `let name := text`, before those it writes.
@@ -169,9 +166,9 @@ impl BodyChecker<'_> {
     pub(super) fn string_switch_close(&mut self, switch: &StringSwitch, switch_row: u32) -> u32 {
         let written = self.type_of(switch_row);
         self.rows_unwritten(|checker| {
-            let statement = checker.body.statements.len() as u32;
+            let statement = row_count(checker.body.statements.len());
             checker.body.statements.push(Statement::Let { local: switch.local, value: switch.scrutinee });
-            let block = checker.body.blocks.len() as u32;
+            let block = row_count(checker.body.blocks.len());
             checker.body.blocks.push(Block { statements: [statement, statement + 1], value: Some(switch_row) });
             checker.push(Expression::Block { block, target: None }, written)
         })
@@ -184,24 +181,23 @@ impl BodyChecker<'_> {
             let read = checker.local_read_push(switch.local);
             let string = checker.text_type(checker.type_of(read));
             checker.body.converted[read as usize] = string;
-            let start = checker.body.text.len() as u32;
+            let start = row_count(checker.body.text.len());
             checker.body.text.extend_from_slice(&table.text);
-            let cases = checker.push(Expression::Text { start, end: checker.body.text.len() as u32 }, string);
+            let cases = checker.push(Expression::Text { start, end: row_count(checker.body.text.len()) }, string);
             let longest = checker.literal_push(table.longest as u128, Type::scalar(Scalar::U64));
-            let start = checker.body.integers.len() as u32;
+            let start = row_count(checker.body.integers.len());
             checker.body.integers.extend(table.words.iter().map(|&word| u128::from(word)));
-            let values = [start, checker.body.integers.len() as u32];
-            let slots = checker.words_slice_type();
+            let values = [start, row_count(checker.body.integers.len())];
+            let slice = queries::language_item(checker.db, "slice");
+            let slots = slice.map_or(Type::ERROR, |slice| words_slice_type(checker.db, slice));
             let slots = checker.push(Expression::EnumValues { backing: Scalar::U32, values }, slots);
             let site = checker.view.start(node);
             checker.operator_call(switch.item, &[read, cases, longest, slots], checker.view.token_span(node), site)
         })
     }
+}
 
-    /// `Slice(*u32)`, the table's type.
-    fn words_slice_type(&self) -> Type {
-        let word_pointer = Type::scalar(Scalar::U32).pointer_to(self.db, false);
-        let slice = queries::language_item(self.db, "slice");
-        slice.map_or(Type::ERROR, |slice| Type::declared(self.db, slice, &[word_pointer]))
-    }
+/// `Slice(*u32)`, the table's type, by the declaration of `Slice`.
+pub(super) fn words_slice_type(db: Db<'_>, slice: Declaration) -> Type {
+    Type::declared(db, slice, &[Type::scalar(Scalar::U32).pointer_to(db, false)])
 }

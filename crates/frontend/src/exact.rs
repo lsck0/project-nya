@@ -659,11 +659,10 @@ pub enum FoldFault {
     PastBound(Form),
 }
 
-/// An untyped value: a literal's, a constant's, or what an operator over those gives.
+/// An untyped value: a literal's, a constant's, or what an operator over those gives, which is no `Character`, R-100.
 #[derive(Clone, PartialEq, Eq, Debug)]
 pub enum FoldValue {
     Number(Number),
-    /// A character that stands alone, R-100, since no operator gives one.
     Character(char),
     Boolean(bool),
 }

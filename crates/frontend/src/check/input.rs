@@ -62,6 +62,7 @@ pub struct NicheLayout {
     pub aggregate: u32,
     pub bits: u128,
 }
+const _: () = assert!(size_of::<NicheLayout>() == 32);
 
 /// The element of an aggregate that is no storage.
 pub const ELEMENT_NONE: u32 = u32::MAX;
@@ -116,7 +117,8 @@ const _: () = assert!(size_of::<Conversion>() == 8);
 /// What the lowering reads for one function, position-free: its stable symbol, the shapes of its result and of each
 /// expression, place and local, its checked body, each callee by the body's callee index, and the layout of every
 /// aggregate it touches, one after the aggregates it holds. For R-390 it lists in order `self_tail_calls`, the calls of
-/// the function itself in a `return` that take its frame where no `defer` waits.
+/// the function itself in a `return` that take its frame where no `defer` waits. `niches` lists the aggregates that are a
+/// `?T` over a niche, in their order.
 #[derive(Clone, PartialEq, Eq, Debug)]
 pub struct FunctionInput {
     pub symbol: String,
@@ -149,7 +151,6 @@ pub struct FunctionInput {
     pub aggregates: Vec<AggregateLayout>,
     /// Each part's offset and shape, one aggregate's after another.
     pub parts: Vec<(u64, Shape)>,
-    /// The aggregates that are a `?T` over a niche, in their order.
     pub niches: Vec<NicheLayout>,
     /// The callees' symbols, one after another; empty in the interpreter's input, as `symbol` is, since it calls a
     /// function by its instance.

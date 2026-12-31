@@ -25,6 +25,7 @@ use super::enums::{EnumSignature, EnumType, EnumValue, enum_constant_bits, enum_
 use super::generics::{Members, members_of};
 use super::names::{self, Binding, Found, name_find};
 use super::string_switch::StringSwitch;
+use super::uses::row_count;
 use super::{Arm, BodyChecker, Db, Expression, Guard, Pattern, Place, SignatureKind, Type, VariantSignature};
 use crate::database::{self as queries, Declaration, name_text};
 use crate::diagnostic::{Applicability, Code, Diagnostic, Span};
@@ -33,7 +34,8 @@ use crate::layout::{LayoutKind, type_layout};
 use crate::query::Target;
 use crate::syntax::{NodeIndex, NodeKind, TokenIndex};
 
-/// What a scrutinee's type offers its patterns.
+/// What a scrutinee's type offers its patterns. Those of `Text`, a `String`, stand as the indices of their texts among the
+/// cases.
 #[derive(Clone)]
 pub(super) enum Matched {
     /// A type a diagnostic reported: its patterns bind and are not judged.
@@ -45,7 +47,6 @@ pub(super) enum Matched {
     /// A union's variants, their payloads of the scrutinee's own arguments.
     Union(Arc<[VariantSignature]>),
     Enum(MatchedEnum),
-    /// A `String`, whose patterns stand as the indices of their texts among the cases.
     Text,
     /// A tuple, told by its parts alone.
     Tuple(Arc<[Type]>),
@@ -329,7 +330,8 @@ impl BodyChecker<'_> {
         let join = self.join_open(wanted);
         let mut cases = Vec::new();
         let mut arms = Vec::new();
-        let mut judged_arms = Vec::new();
+        // The arms as the coverage check takes them, where they are others.
+        let mut text_arms = Vec::new();
         // The arms before the first that a diagnostic refused: what that one takes is unknown.
         let mut judged_count = None;
         let value_type = scrutinee_type.pointee(self.db).map_or(scrutinee_type, |(pointee, _)| pointee);
@@ -346,7 +348,7 @@ impl BodyChecker<'_> {
                 Some(read) => {
                     cases.push(case);
                     arms.push(read.arm);
-                    judged_arms.push(read.judged);
+                    text_arms.extend(strings.is_some().then_some(read.judged));
                 }
                 None => judged_count = judged_count.or(Some(arms.len())),
             }
@@ -354,11 +356,12 @@ impl BodyChecker<'_> {
         if !matches!(matched, Matched::Unknown) {
             let is_whole = judged_count.is_none();
             let judged_count = judged_count.unwrap_or(arms.len());
-            self.coverage_check(node, scrutinee_type, &cases[..judged_count], &judged_arms[..judged_count], is_whole);
+            let judged = if strings.is_some() { &text_arms } else { &arms };
+            self.coverage_check(node, scrutinee_type, &cases[..judged_count], &judged[..judged_count], is_whole);
         }
         let start = self.body.arms.len() as u32;
         self.body.arms.extend(arms);
-        let arms = [start, self.body.arms.len() as u32];
+        let arms = [start, row_count(self.body.arms.len())];
         let Some(strings) = strings else {
             return self.join_close(Expression::Switch { scrutinee, arms }, node);
         };
@@ -517,7 +520,7 @@ impl BodyChecker<'_> {
         let patterns = [start, self.body.patterns.len() as u32];
         let ended_before = std::mem::replace(&mut self.path_ended, false);
         let entries = strings.map(|strings| self.string_names_guard(strings, &names.first)).unwrap_or_default();
-        let name_count = entries.len() as u32;
+        let name_count = row_count(entries.len());
         let guards = self.guard_check(guard, entries);
         let guard_ended = std::mem::replace(&mut self.path_ended, ended_before);
         let block = if guard_ended || !is_entered {
@@ -652,6 +655,9 @@ impl BodyChecker<'_> {
                 }
                 None => refused = true,
             }
+        }
+        if entries.is_empty() {
+            return (!refused).then_some([0, 0]);
         }
         let start = self.body.guards.len() as u32;
         self.body.guards.extend(entries);
@@ -935,7 +941,7 @@ impl BodyChecker<'_> {
     }
 
     /// Whether an expression reads a constant that has a type.
-    fn reads_constant(&self, checked: u32) -> bool {
+    pub(super) fn reads_constant(&self, checked: u32) -> bool {
         let Expression::Read(place) = self.body.expressions[checked as usize] else { return false };
         matches!(self.body.places[place as usize], Place::Named(_))
     }
@@ -1023,7 +1029,7 @@ impl BodyChecker<'_> {
             self.error(Code::PatternInvalid, message, self.view.span(arguments), "no payload to match");
             return None;
         }
-        Some(self.enum_value_matched(value))
+        Some(self.bits_matched(value.bits))
     }
 
     /// `.name` where the enum names no such value: a constant attached to it, or an error, as a function or a type is.
@@ -1046,8 +1052,9 @@ impl BodyChecker<'_> {
         None
     }
 
-    fn enum_value_matched(&mut self, value: EnumValue) -> Pattern {
-        self.body.integers.push(value.bits);
+    /// The pattern of the one value whose bits are `bits`.
+    pub(super) fn bits_matched(&mut self, bits: u128) -> Pattern {
+        self.body.integers.push(bits);
         Pattern::Integer(self.body.integers.len() as u32 - 1)
     }
 
@@ -1101,7 +1108,7 @@ impl BodyChecker<'_> {
             self.body.diagnostics.push(error);
             return None;
         }
-        Some(self.enum_value_matched(value))
+        Some(self.bits_matched(value.bits))
     }
 
     /// A literal or a named constant, matched by value, in the scrutinee's type.

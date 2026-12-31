@@ -15,7 +15,7 @@ const THREADS: &[&str] = &["1", "8"];
 const SEEDS: &[&str] = &["1", "2", "3", "4"];
 
 /// A body with a character literal, which P3 brings.
-const WAITS_FOR_P3: &str = "const letters := fn() {\n    let letter := 'a';\n};\n";
+const WAITS_FOR_P3: &str = "const halves := fn() {\n    let half: f16 = 0.5;\n};\n";
 /// A body that compares two structs, which P6 brings.
 const WAITS_FOR_P6: &str = "const Point := struct {\n    x: u32;\n};\n\nconst equals := fn(a: Point, b: Point) -> b8 {\n    return a == b;\n};\n";
 /// A body whose lowering waits for P7 and whose check does not.
@@ -109,7 +109,7 @@ fn the_form_said_is_the_first_body_s_of_the_first_file() {
 #[test]
 fn the_form_said_is_the_first_call_s_of_a_template() {
     const TEMPLATE: &str = "pub const Point := struct {\n    x: u32;\n};\n\n\
-        pub const equals := fn(a: $T, b: T) -> b8 {\n    return a == b;\n};\n";
+        pub const equals := fn(a: $T, b: T) -> b8 {\n    let same := a == b;\n    let half: f16 = 0.5;\n    return same;\n};\n";
     let strings = "    let strings := shared.equals(\"a\", \"a\");\n";
     let structs = "    let point := shared.Point.{ x = 1 };\n    let structs := shared.equals(point, point);\n";
     let shared = format!("scope shared;\n\n{TEMPLATE}");

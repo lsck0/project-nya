@@ -1293,16 +1293,20 @@ fn a_file_level_let_hides_no_other_mistake() {
     assert_eq!(kept.len(), 2, "`LIMIT` is whole, so its own mistake is reported: {kept:?}");
 }
 
-/// `String` attaches its comparisons with R-110, a later phase's, so none is a mistake meanwhile.
+/// `String` attaches `==` and `!=` with R-110, which read their operands through pointers, R-283. Its order waits
+/// for `Order` and `String.compare`, so it is no mistake meanwhile.
 #[test]
-fn a_comparison_of_strings_waits_for_its_phase() {
-    for operator in ["==", "!=", "<", "<=", ">", ">="] {
+fn strings_compare_for_equality_and_their_order_waits() {
+    const WAITS: (u8, &str) = (2, "nya check: not supported yet: P3\n");
+    for (operator, expected) in
+        [("==", (0, "")), ("!=", (0, "")), ("<", WAITS), ("<=", WAITS), (">", WAITS), (">=", WAITS)]
+    {
         for (left, right) in [("String", "String"), ("*String", "String"), ("*mut String", "*String")] {
             let source = format!(
                 "scope main;\n\nconst f := fn(a: {left}, b: {right}) -> b8 {{\n    return a {operator} b;\n}};\n"
             );
             let (code, errors) = check_error_text(&platform_with_std(Seed(0)), source.as_bytes());
-            assert_eq!((code, errors.as_str()), (2, "nya check: not supported yet: P3\n"), "{left} {operator} {right}");
+            assert_eq!((code, errors.as_str()), expected, "{left} {operator} {right}");
         }
     }
     let sum = "scope main;\n\nconst f := fn(a: String, b: String) -> String {\n    return a + b;\n};\n";

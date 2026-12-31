@@ -64,11 +64,9 @@ impl BodyChecker<'_> {
     }
 }
 
-/// What a character is in the type its place gives it.
+/// What a character is in the type its place gives it: a `char`, or its scalar value in an integer type.
 pub(super) enum CharacterValue {
-    /// A `char`.
     Character,
-    /// Its scalar value in an integer type.
     Integer(Integer),
 }
 
@@ -122,9 +120,8 @@ pub(super) fn character_problem_text(problem: &CharacterProblem, span: Span) -> 
 
 /// The character literal `value` is, in any parentheses.
 pub(super) fn character_literal(view: &View<'_>, value: NodeIndex) -> Option<NodeIndex> {
-    match view.kind(value) {
-        NodeKind::Character => Some(value),
-        NodeKind::Paren => character_literal(view, view.slot(value, 0)?),
-        _ => None,
+    if view.kind(value) == NodeKind::Paren {
+        return character_literal(view, view.slot(value, 0)?);
     }
+    (view.kind(value) == NodeKind::Character).then_some(value)
 }

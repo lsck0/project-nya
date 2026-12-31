@@ -1071,7 +1071,7 @@ fn a_form_of_a_later_phase_is_refused_wherever_the_program_reaches_it() {
              let held := Held(T).{ value = value };\n};\n"
                 .to_owned(),
         ),
-        ("value", "P3", "pub const waits := fn(value: $T) {\n    let letter := 'a';\n};\n".to_owned()),
+        ("value", "P3", "pub const waits := fn(value: $T) {\n    let half: f16 = 0.5;\n};\n".to_owned()),
     ];
     let in_program = [
         ("own_constant", "P6", format!("const hold := fn(value: $T) {{\n{KIND}    let kind: Kind = .first;\n}};\n")),

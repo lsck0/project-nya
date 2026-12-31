@@ -22,7 +22,9 @@ pub const FRAME_BYTES_MAX: u64 = i32::MAX as u64;
 /// lowers its deferred block once more, so nested ones multiply, and this bound ends that in a diagnostic.
 pub const DEFER_ROWS_MAX: u64 = 1 << 18;
 
-/// What a type's bytes hold. The members of a C union, R-227, are `Overlaid`, all at offset 0.
+/// What a type's bytes hold. The members of a C union, R-227, are `Overlaid`, all at offset 0. `Niche` is a `?T` over a
+/// type that declares a niche, R-330: its payload alone, whose first bytes, an integer of type `tag`, hold
+/// `Type::niche`'s bits for `none`.
 #[derive(Clone, PartialEq, Eq, Debug)]
 pub enum LayoutKind {
     /// No bytes: the error type, a declaration in error, `void`.
@@ -44,8 +46,6 @@ pub enum LayoutKind {
         tag: Scalar,
         payload_offset: u64,
     },
-    /// A `?T` over a type that declares a niche, R-330: its payload alone, whose first bytes, an integer of type `tag`,
-    /// hold `Type::niche`'s bits for `none`.
     Niche {
         tag: Scalar,
     },
@@ -367,10 +367,11 @@ pub(crate) fn declaration_layout_build(db: Db<'_>, instance: Instance) -> TypeLa
     if around == NESTED_BUILDS_MAX {
         layouts_held_build(db, instance);
     }
-    if let Some(base) = Type::declared(db, instance.declaration(db), instance.arguments(db)).distinct_base(db) {
+    let written = Type::declared(db, instance.declaration(db), instance.arguments(db));
+    if let Some(base) = written.distinct_base(db) {
         return TypeLayout::clone(&type_layout(db, base));
     }
-    if let Some(layout) = niche_layout(db, instance) {
+    if let Some(layout) = niche_layout(db, written) {
         return layout;
     }
     members_layout(db, &members, &mut BTreeMap::new())
@@ -382,8 +383,8 @@ fn array_count(db: Db<'_>, count: Type) -> Option<u64> {
 }
 
 /// The layout of a `?T` over a type that declares a niche, `None` for any other type.
-fn niche_layout(db: Db<'_>, instance: Instance) -> Option<TypeLayout> {
-    let payload = Type::declared(db, instance.declaration(db), instance.arguments(db)).optional_payload(db)?;
+fn niche_layout(db: Db<'_>, written: Type) -> Option<TypeLayout> {
+    let payload = written.optional_payload(db)?;
     let niche = payload.niche(db)?;
     let mut layout = TypeLayout::clone(&type_layout(db, payload));
     if !matches!(layout.kind, LayoutKind::Never | LayoutKind::Cyclic | LayoutKind::TooLarge) {

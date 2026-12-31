@@ -404,13 +404,13 @@ const main := fn() {
       `void`, `noreturn`, R-060, R-115, `Option`, `Result`, `Branch := union(T: type, R: type) { proceed: T; stop: R;
       }`, `Order := enum u8 { less; equal; greater; }` with its values, `String`, `char`, R-108, `Array`, `Slice`,
       `Range`, `RangeInclusive`, `RangeFrom` and `RangeFull`, R-278, `SliceWalk`, `RangeInclusiveWalk` and `StringWalk`,
-      what a `for` walks a slice, an inclusive range and a string with, and `OneOf`, R-120, R-277; C's number types, `c_char` to
-      `c_longdouble`, R-304; `literal`, R-310; the shapes `Equatable`, `Ordered`, `Hashable`, `Fallible`, `Addable`,
-      `Numeric`, `Integer`, `Signed`, `Unsigned`, `Float`, `IntegerLiteral`, `FloatLiteral`, `Vector`, `Enumeration`,
-      `Structure`, `Sized(bytes)`, `Sendable`, `Formattable`, `Parseable`, `Defaultable` and `Plain`, R-223, R-237,
-      R-331, while `Propagating` is `std/error`'s and `Serializable` `std/serde`'s; the shorthands `?T`, `T[N]` and
-      `T[]`, the last naming `std/list`'s `DynamicArray` without an import; `f"..."`, R-281, and `widen`, the one
-      implicit conversion, R-279; the scalar operators and the precedence groups, R-269; the tags `test`, `bench`,
+      what a `for` walks a slice, an inclusive range and a string with, and `OneOf`, R-120, R-277; C's number types,
+      `c_char` to `c_longdouble`, R-304; `literal`, R-310; the shapes `Equatable`, `Ordered`, `Hashable`, `Fallible`,
+      `Addable`, `Numeric`, `Integer`, `Signed`, `Unsigned`, `Float`, `IntegerLiteral`, `FloatLiteral`, `Vector`,
+      `Enumeration`, `Structure`, `Sized(bytes)`, `Sendable`, `Formattable`, `Parseable`, `Defaultable` and `Plain`,
+      R-223, R-237, R-331, while `Propagating` is `std/error`'s and `Serializable` `std/serde`'s; the shorthands `?T`,
+      `T[N]` and `T[]`, the last naming `std/list`'s `DynamicArray` without an import; `f"..."`, R-281, and `widen`, the
+      one implicit conversion, R-279; the scalar operators and the precedence groups, R-269; the tags `test`, `bench`,
       `invariant`, `traps`, `pure`, R-391, and `realtime`, R-433, and the scopes `tag`, `resource` and `program` of
       `#tag.Key`, `#resource.Release`, R-318, `#program.Startup` and `#program.Shutdown`, R-206, R-064, R-073, so a
       constant named `tag` is the shadowing error below, while a local may be named so; the attachments that give `?`,

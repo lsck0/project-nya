@@ -452,9 +452,9 @@ tests = [
 tests = [
     { test = "tests/frontend/check.rs::r059_for_walks_integer_ranges", phase = "P1b", passed = true },
     { test = "tests/frontend/check.rs::r059_for_walks_a_slice_yielding_element_pointers", phase = "P1b", passed = true },
-    { test = "tests/frontend/check.rs::r059_for_walks_a_character_range", phase = "P3" },
+    { test = "tests/frontend/check.rs::r059_for_walks_a_character_range", phase = "P3", passed = true },
     { test = "tests/frontend/check.rs::r059_for_walks_a_type_attaching_walk", phase = "P3", passed = true },
-    { test = "tests/cli/commands.rs::r059_for_walks_arrays_strings_character_ranges_and_iterators", phase = "P3" },
+    { test = "tests/cli/commands.rs::r059_for_walks_arrays_strings_character_ranges_and_iterators", phase = "P3", passed = true },
 ]
 
 [R-060]
@@ -726,8 +726,8 @@ tests = [
 
 [R-100]
 tests = [
-    { test = "tests/cli/commands.rs::r100_character_literal_holds_its_scalar_value_at_run_time", phase = "P3" },
-    { test = "tests/frontend/check.rs::r100_character_literal_is_an_untyped_scalar_value_defaulting_to_char", phase = "P3" },
+    { test = "tests/cli/commands.rs::r100_character_literal_holds_its_scalar_value_at_run_time", phase = "P3", passed = true },
+    { test = "tests/frontend/check.rs::r100_character_literal_is_an_untyped_scalar_value_defaulting_to_char", phase = "P3", passed = true },
 ]
 
 [R-101]
@@ -770,14 +770,14 @@ tests = [
     { test = "tests/determinism.rs::r106_hello_run_prints_hello_at_each_thread_count", phase = "P0" },
     { test = "tests/determinism.rs::r106_literal_has_a_zero_byte_after_its_count", phase = "P0" },
     { test = "tests/frontend/check.rs::r106_string_literal_is_utf8_with_escapes_and_alone_takes_a_pointer", phase = "P0", passed = true },
-    { test = "tests/cli/commands.rs::r106_string_bytes_start_passes_to_c_and_escapes_give_their_bytes", phase = "P3" },
+    { test = "tests/cli/commands.rs::r106_string_bytes_start_passes_to_c_and_escapes_give_their_bytes", phase = "P3", passed = true },
 ]
 
 [R-107]
 tests = [
     { test = "tests/cli/commands.rs::r107_text_views_at_run_time", phase = "P3" },
-    { test = "tests/cli/commands.rs::r107_string_slice_off_a_character_boundary_traps_with_bounds", phase = "P3" },
-    { test = "tests/frontend/check.rs::r107_string_slices_by_byte_range_and_has_no_integer_index", phase = "P3" },
+    { test = "tests/cli/commands.rs::r107_string_slice_off_a_character_boundary_traps_with_bounds", phase = "P3", passed = true },
+    { test = "tests/frontend/check.rs::r107_string_slices_by_byte_range_and_has_no_integer_index", phase = "P3", passed = true },
     { test = "tests/cli/commands.rs::r107_from_utf8_and_from_c_validate_at_run_time", phase = "P5" },
     { test = "tests/cli/commands.rs::r107_text_cut_splits_at_the_first_separator", phase = "P6" },
     { test = "tests/cli/commands.rs::r107_text_buffer_copy_lossy_and_c_string_write_into_an_arena", phase = "P5" },
@@ -785,15 +785,15 @@ tests = [
 
 [R-108]
 tests = [
-    { test = "tests/cli/commands.rs::r108_char_walk_skips_surrogates_and_from_checks_the_scalar_range", phase = "P3" },
-    { test = "tests/frontend/check.rs::r108_char_compares_converts_and_has_no_arithmetic", phase = "P3" },
+    { test = "tests/cli/commands.rs::r108_char_walk_skips_surrogates_and_from_checks_the_scalar_range", phase = "P3", passed = true },
+    { test = "tests/frontend/check.rs::r108_char_compares_converts_and_has_no_arithmetic", phase = "P3", passed = true },
     { test = "tests/frontend/check.rs::r108_char_attaches_hash", phase = "P6" },
 ]
 
 [R-109]
 tests = [
-    { test = "tests/cli/commands.rs::r109_string_walk_yields_each_scalar_value", phase = "P3" },
-    { test = "tests/frontend/check.rs::r109_string_walks_as_chars_and_its_bytes_as_a_u8_slice", phase = "P3" },
+    { test = "tests/cli/commands.rs::r109_string_walk_yields_each_scalar_value", phase = "P3", passed = true },
+    { test = "tests/frontend/check.rs::r109_string_walks_as_chars_and_its_bytes_as_a_u8_slice", phase = "P3", passed = true },
 ]
 
 [R-110]
@@ -805,9 +805,9 @@ tests = [
 
 [R-111]
 tests = [
-    { test = "tests/cli/commands.rs::r111_string_switch_matches_by_bytes", phase = "P3" },
-    { test = "tests/cli/commands.rs::r111_string_switch_is_one_lookup_built_at_compile_time", phase = "P3" },
-    { test = "tests/frontend/check.rs::r111_switch_over_string_takes_literal_cases_and_a_catch_all", phase = "P3" },
+    { test = "tests/cli/commands.rs::r111_string_switch_matches_by_bytes", phase = "P3", passed = true },
+    { test = "tests/cli/commands.rs::r111_string_switch_is_one_lookup_built_at_compile_time", phase = "P3", passed = true },
+    { test = "tests/frontend/check.rs::r111_switch_over_string_takes_literal_cases_and_a_catch_all", phase = "P3", passed = true },
 ]
 
 [R-112]
@@ -845,8 +845,8 @@ tests = [
 [R-117]
 tests = [
     { test = "tests/frontend/check.rs::r117_every_variable_is_initialized_where_declared", phase = "P3", passed = true },
-    { test = "tests/frontend/check.rs::r117_zero_exists_only_where_zero_is_a_value", phase = "P3" },
-    { test = "tests/frontend/check.rs::r117_defaults_zeros_and_optional_defaults_at_run_time", phase = "P3" },
+    { test = "tests/frontend/check.rs::r117_zero_exists_only_where_zero_is_a_value", phase = "P3", passed = true },
+    { test = "tests/frontend/check.rs::r117_defaults_zeros_and_optional_defaults_at_run_time", phase = "P3", passed = true },
     { test = "tests/frontend/check.rs::r117_generic_fill_takes_the_element_default", phase = "P5", passed = true },
 ]
 
@@ -1929,15 +1929,15 @@ tests = [
     { test = "tests/backend/lower.rs::r329_c_bool_of_2_traps_with_tag_in_every_build", phase = "P3" },
     { test = "tests/backend/lower.rs::r329_closed_enum_union_tag_char_and_niche_from_c_trap_with_tag_in_every_build", phase = "P3" },
     { test = "tests/backend/lower.rs::r329_unwritten_push_uninitialized_b8_traps_with_tag_at_its_first_read_in_debug", phase = "P5" },
-    { test = "tests/backend/lower.rs::r329_loads_of_values_from_c_carry_no_range_metadata", phase = "P3" },
+    { test = "tests/backend/lower.rs::r329_loads_of_values_from_c_carry_no_range_metadata", phase = "P3", passed = true },
 ]
 
 [R-330]
 tests = [
     { test = "tests/frontend/layout.rs::r330_plain_struct_in_declaration_order_with_c_padding", phase = "P3", passed = true },
     { test = "tests/frontend/layout.rs::r330_b1_fields_fill_one_word_from_bit_zero", phase = "P3" },
-    { test = "tests/frontend/layout.rs::r330_union_tag_then_payload_and_the_only_niches", phase = "P3" },
-    { test = "tests/frontend/layout.rs::r330_constructing_the_niche_value_traps_with_tag", phase = "P3" },
+    { test = "tests/frontend/layout.rs::r330_union_tag_then_payload_and_the_only_niches", phase = "P3", passed = true },
+    { test = "tests/frontend/layout.rs::r330_constructing_the_niche_value_traps_with_tag", phase = "P3", passed = true },
     { test = "tests/frontend/layout.rs::r330_union_payloads_pack_b1_parts_from_bit_zero", phase = "P3" },
     { test = "tests/frontend/layout.rs::r330_layout_packed_is_the_only_reordering", phase = "P3" },
     { test = "tests/frontend/layout.rs::r330_type_info_golden_on_every_target_the_interpreter_equal_to_native", phase = "P3" },

@@ -419,11 +419,11 @@ fn fix_undoes_a_rename_that_took_effect_and_reported_an_error() {
     assert_eq!(text_of(&plain, "helper.nl"), HELPER_BROKEN);
 }
 
-/// A form of a later phase, here `==` over two `String`s, P3's, beside an error of its file: both commands report the
+/// A form of a later phase, here `==` over two structs, P6's, beside an error of its file: both commands report the
 /// error and exit 1, R-142, and refuse the form once it stands alone.
 #[test]
 fn fix_exits_as_check_does_over_an_error_beside_a_form_of_a_later_phase() {
-    let form = "scope main;\n\nconst same := fn(a: String, b: String) -> b8 {\n    return a == b;\n};\n\nconst main := fn() {};\n";
+    let form = "scope main;\n\nconst Pair := struct { left: u32; };\n\nconst same := fn(a: Pair, b: Pair) -> b8 {\n    return a == b;\n};\n\nconst main := fn() {};\n";
     let both = format!("{form}\nconst wrong := fn() -> u32 {{\n    return true;\n}};\n");
     for (source, code) in [(form, 2), (&both, 1)] {
         let platform = project(&[("main.nl", source)]);
@@ -440,13 +440,14 @@ fn fix_exits_as_check_does_over_an_error_beside_a_form_of_a_later_phase() {
 #[test]
 fn fix_writes_the_files_it_fixed_before_the_program_stops_at_a_later_phase() {
     let main = "scope main;\n\nconst helper := scope \"helper\";\n\n\
-                const same := fn(a: String, b: String) -> b8 {\n    return a == b;\n};\n\n\
+                const Pair := struct { left: u32; };\n\n\
+                const same := fn(a: Pair, b: Pair) -> b8 {\n    return a == b;\n};\n\n\
                 const count := fn() -> u32 {\n    return helper.count();\n};\n\nconst main := fn() {};\n";
     let helper = |end: &str| format!("scope helper;\n\npub const count := fn() -> u32 {{\n    return 1{end}\n}};\n");
     let platform = project(&[("main.nl", main), ("helper.nl", &helper(""))]);
     let checked = nya(&platform, &["check", "/project/main.nl"]);
     assert_eq!(checked.code, 1, "{}{}", checked.stdout, checked.stderr);
-    let phase = "nya fix: not supported yet: P3\n";
+    let phase = "nya fix: not supported yet: P6\n";
     let reported = format!("nya fix: changed `/project/helper.nl` before it stopped, edits 1\n{phase}");
     for stderr in [reported.as_str(), phase] {
         let run = nya(&platform, &["fix", "/project/main.nl"]);

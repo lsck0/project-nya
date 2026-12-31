@@ -255,11 +255,9 @@ fn the_float_types_are_known_and_a_later_type_names_its_phase() {
         return p.x;\n};\n";
     let (code, errors) = check_error_text(&platform, known);
     assert_eq!((code, errors.as_str()), (0, ""), "a float field reads");
-    for (declaration, phase) in [
-        ("const P := struct { half: f16; };", "P3"),
-        ("const P := struct { position: f16x3; };", "P3"),
-        ("const f := fn(letter: char) { };", "P3"),
-    ] {
+    for (declaration, phase) in
+        [("const P := struct { half: f16; };", "P3"), ("const P := struct { position: f16x3; };", "P3")]
+    {
         let (code, errors) = check_error_text(&platform, format!("scope main;\n\n{declaration}\n").as_bytes());
         assert_eq!((code, errors), (2, format!("nya check: not supported yet: {phase}\n")), "{declaration}");
     }

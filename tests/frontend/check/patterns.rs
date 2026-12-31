@@ -136,7 +136,7 @@ fn patterns_of_a_later_phase_report_it() {
         ("value: Pair", "case .{ left } if left > 0: {};", "P6"),
         ("value: Pair", "case .{ left as other, .. } if other > 0: {};", "P6"),
         ("value: Pair", "case .{ left = .{ inner } } if inner > 0: {};", "P6"),
-        ("value: String", "case \"a\": {};", "P3"),
+        ("value: (String, u32)", "case (\"a\", _): {};", "P6"),
     ] {
         let source = format!(
             "scope main;\n\nconst Pair := struct {{ left: u32; }};\n\n\

@@ -453,7 +453,8 @@ fn short_integer_parse(text: &[u8]) -> Option<u64> {
 
 // --------------------------------------------------------------------------------------------------- string literal
 
-/// Why a string literal's text is refused, R-106, at a byte offset in the token.
+/// Why a string literal's text is refused, R-106, at a byte offset in the token. `BlankBeforeLineEnd` is a `\` with only
+/// spaces or tabs before its line's end: the offset of the `\` and the count of those blanks.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum StringProblem {
     /// A `\` followed by no escape of R-106; the offset and the escape's length.
@@ -462,7 +463,6 @@ pub enum StringProblem {
     InvalidScalar(u32, u32),
     /// Bytes that are no UTF-8.
     InvalidUtf8(u32),
-    /// A `\` with only spaces or tabs before its line's end; the offset of the `\` and the count of those blanks.
     BlankBeforeLineEnd(u32, u32),
 }
 
@@ -512,22 +512,31 @@ where
         match std::str::from_utf8(&inner[index..run_end]) {
             Ok(run) => piece_write(run),
             Err(error) if invalid.is_none() => {
-                invalid = Some(StringProblem::InvalidUtf8((index + error.valid_up_to()) as u32 + 1));
+                invalid = Some(StringProblem::InvalidUtf8(token_offset(index + error.valid_up_to())));
             }
             Err(_) => {}
         }
         index = run_end;
         if breaks_line_in_two_bytes(&inner[index..]) {
             index += 1;
-        } else if let Some(length) = line_join_length(&inner[index..], index as u32 + 1)? {
+        } else if let Some(length) = line_join_length(&inner[index..], token_offset(index))? {
             index += length;
         } else if index < inner.len() {
-            let escape = escape_read(&inner[index..], index as u32 + 1)?;
+            let escape = escape_read(&inner[index..], token_offset(index))?;
             piece_write(escape.character.encode_utf8(&mut [0; 4]));
             index += escape.length as usize;
         }
     }
     invalid.map_or(Ok(()), Err)
+}
+
+/// The offset in its token of a byte of the text between the quotes.
+fn token_offset(index: usize) -> u32 {
+    source_length(index) + 1
+}
+
+fn source_length(length: usize) -> u32 {
+    u32::try_from(length).expect("a source is under 4 GiB")
 }
 
 /// An escape of R-106: what it stands for, and how many bytes write it.
@@ -564,7 +573,7 @@ fn line_join_length(text: &[u8], offset: u32) -> Result<Option<usize>, StringPro
         _ => return Ok(None),
     };
     if blanks > 0 {
-        return Err(StringProblem::BlankBeforeLineEnd(offset, blanks as u32));
+        return Err(StringProblem::BlankBeforeLineEnd(offset, source_length(blanks)));
     }
     Ok(Some(1 + break_length + blank_count(&line_end[break_length..])))
 }
@@ -582,7 +591,7 @@ fn scalar_escape_read(text: &[u8], offset: u32) -> Result<Escape, StringProblem>
     }
     let close = text.iter().position(|&byte| byte == b'}').ok_or(unknown)?;
     let digits = &text[3..close];
-    let length = u32::try_from(close + 1).expect("a source is under 4 GiB");
+    let length = source_length(close + 1);
     let invalid = StringProblem::InvalidScalar(offset, length);
     if !(1..=6).contains(&digits.len()) {
         return Err(invalid);
@@ -651,20 +660,15 @@ pub fn c_symbol_problem(symbol: &str) -> Option<&'static str> {
 
 // ------------------------------------------------------------------------------------------------ character literal
 
-/// Why a character literal's text is refused, R-100, at a byte offset in the token.
+/// Why a character literal's text is refused, R-100, each by its byte offset in the token and its length: `PastAscii` is a
+/// `\x` without two hexadecimal digits up to `7F`.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum CharacterProblem {
-    /// Nothing between the quotes.
     Empty,
-    /// More than one character or escape between the quotes.
     SeveralCharacters,
-    /// A `\` followed by no escape of a character; the offset and the escape's length.
     UnknownEscape(u32, u32),
-    /// A `\x` without two hexadecimal digits up to `7F`; the offset and the escape's length.
     PastAscii(u32, u32),
-    /// A `\u{...}` that is no Unicode scalar value.
     InvalidScalar(u32, u32),
-    /// Bytes that are no UTF-8.
     InvalidUtf8(u32),
 }
 
@@ -696,7 +700,7 @@ pub fn character_decode(token: &[u8]) -> Result<char, CharacterProblem> {
         };
     }
     let text =
-        std::str::from_utf8(inner).map_err(|error| CharacterProblem::InvalidUtf8(error.valid_up_to() as u32 + 1))?;
+        std::str::from_utf8(inner).map_err(|error| CharacterProblem::InvalidUtf8(token_offset(error.valid_up_to())))?;
     let mut characters = text.chars();
     match characters.next() {
         Some(character) if characters.as_str().is_empty() => Ok(character),
@@ -714,13 +718,11 @@ pub fn string_case_hash(case: &[u8]) -> u32 {
 
 /// The escape `\x00` to `\x7F` that a character literal's inner text starts with.
 fn ascii_escape_read(inner: &[u8]) -> Result<Escape, CharacterProblem> {
-    const LENGTH: usize = 4;
-    let refused = CharacterProblem::PastAscii(1, inner.len().min(LENGTH) as u32);
-    let Some(digits) = inner.get(2..LENGTH) else { return Err(refused) };
-    match hexadecimal_value(digits) {
-        Some(value @ 0..=0x7F) => Ok(Escape { character: char::from(value as u8), length: LENGTH as u32 }),
-        _ => Err(refused),
-    }
+    const DIGITS_END: usize = 4;
+    let refused = CharacterProblem::PastAscii(1, source_length(inner.len().min(DIGITS_END)));
+    let digits = inner.get(2..DIGITS_END).ok_or(refused)?;
+    let character = hexadecimal_value(digits).and_then(char::from_u32).filter(char::is_ascii).ok_or(refused)?;
+    Ok(Escape { character, length: source_length(DIGITS_END) })
 }
 
 /// A character as a literal writes it, an escape for one that has no glyph of its own.
