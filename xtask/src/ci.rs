@@ -1684,11 +1684,14 @@ fn clippy_finding_parse(line: &str) -> Option<ClippyFinding<'_>> {
     matches!(level, "error" | "warning").then_some(ClippyFinding { location, message })
 }
 
-/// The last executable cargo's JSON messages name.
+/// The `nya` that cargo's JSON messages name, among the test targets built in the same call, which end in any order.
 fn executable_built(stdout: &str) -> Option<String> {
-    for line in stdout.lines().rev() {
+    for line in stdout.lines() {
         let Ok(message) = serde_json::from_str::<serde_json::Value>(line) else { continue };
+        let target = &message["target"];
         if message["reason"] == "compiler-artifact"
+            && target["name"] == "nya"
+            && target["kind"][0] == "bin"
             && let Some(executable) = message["executable"].as_str()
         {
             return Some(executable.to_owned());
@@ -2082,7 +2085,8 @@ mod tests {
 
     #[test]
     fn nya_build_exports_the_executable_cargo_names() {
-        let body = "echo '{\"reason\":\"compiler-artifact\",\"executable\":\"/elsewhere/debug/nya\"}'\n\
+        let body = "echo '{\"reason\":\"compiler-artifact\",\"target\":{\"name\":\"nya\",\"kind\":[\"bin\"]},\"executable\":\"/elsewhere/debug/nya\"}'\n\
+                    echo '{\"reason\":\"compiler-artifact\",\"target\":{\"name\":\"backend\",\"kind\":[\"test\"]},\"executable\":\"/elsewhere/backend-0a\"}'\n\
                     echo '{\"reason\":\"compiler-artifact\",\"executable\":null}'\n\
                     echo '{\"reason\":\"build-finished\",\"success\":true}'";
         let (_scratch, mut ci) = stand_in("ci-build", Mode::Fast, body, "");
@@ -2810,7 +2814,7 @@ mod tests {
     #[test]
     fn targets_run_gives_the_tests_their_nya_and_leaves_the_open_ones_to_the_file() {
         let body = "case \"$*\" in\n\
-            build*) echo '{\"reason\":\"compiler-artifact\",\"executable\":\"/built/nya\"}' ;;\n\
+            build*) echo '{\"reason\":\"compiler-artifact\",\"target\":{\"name\":\"nya\",\"kind\":[\"bin\"]},\"executable\":\"/built/nya\"}' ;;\n\
             *--no-run) ;;\n\
             *'--exact'*'--skip'*) echo 'ci: ran nya-tests t-0'; echo 'test result: ok. 0 passed' ;;\n\
             *) echo \"test open ... FAILED\"; echo \"test passed ... FAILED\"; echo $NYA_BIN > nya.log; exit 101 ;;\nesac";
