@@ -907,7 +907,7 @@ fn query_writes_one_located_line_for_each_place() {
                 "/project/main.nl:9:20: uses main.one() -> u32",
             ],
         ),
-        (&["symbols", "main.t"], &["/project/main.nl:7:7: main.two() -> u32"]),
+        (&["symbols", "main.t*"], &["/project/main.nl:7:7: main.two() -> u32"]),
     ] {
         let (code, output, error) = query_short(words);
         assert_eq!((code, error.as_str()), (0, ""), "{words:?}: {output}");

@@ -242,9 +242,6 @@ Correct programs refused:
 
 Wrong behaviour of a command:
 
-- [ ] `nya query symbols` ignores `*` and matches any part of a path, `crates/frontend/src/query.rs:781`, R-340. Its
-  unit test holds the wrong form, and `r222_query_symbols_lists_every_attachment_of_a_type` the right one
-  (LANGUAGE-2-1).
 - [ ] A build that is killed leaves its files of 16 hexadecimal digits in `out/cache/`, and nothing removes them: with
   the cache of R-017.
 - [ ] `file.embed` calls a file of the same git repository foreign where there is no `build.nl`, `loader.rs:965`: say

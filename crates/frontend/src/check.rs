@@ -102,8 +102,8 @@ pub use input::{
     function_input_of, function_symbol, instance_symbol,
 };
 pub(crate) use input::{
-    error_origin, function_input_build, function_input_lowered, imports_shared, index_input_build, index_reaches_trap,
-    input_missing, name_last, shader_input_build, written_as,
+    attached_scope, error_origin, function_input_build, function_input_lowered, imports_shared, index_input_build,
+    index_reaches_trap, input_missing, name_last, shader_input_build, written_as,
 };
 pub(crate) use names::{
     Found, MacroNames, alias_as_written_build, alias_target_build, are_names_as_written, compile_time_names_build,

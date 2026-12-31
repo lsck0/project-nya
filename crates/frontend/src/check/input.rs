@@ -12,10 +12,12 @@ use super::tail_calls::self_tail_calls_find;
 use super::{
     CheckedBody, Db, Expression, FunctionSignature, Implementation, Owner, SampledTexture, ShaderMark, ShaderSignature,
     ShaderStage, Signature, SignatureKind, Statement, Type, TypeKey, TypeList, constant_type, file_broken, file_is_std,
-    is_constant, path_within, scope_path, texture_of, type_symbol,
+    is_constant, path_within, prelude_find, scope_path, texture_of, type_symbol,
 };
 use crate::constant::ConstantData;
-use crate::database::{self as queries, Declaration, Instance, declaration_index, declaration_name, name_text};
+use crate::database::{
+    self as queries, Declaration, Instance, SourceFile, declaration_index, declaration_name, name_text,
+};
 use crate::lang::{Lanes, Scalar};
 use crate::layout::{FUNCTION_CODE_OFFSET, FUNCTION_ENVIRONMENT_OFFSET, LayoutKind, type_layout, types_held};
 use crate::query::Target;
@@ -316,6 +318,25 @@ fn is_attached_elsewhere(db: Db<'_>, declaration: Declaration) -> bool {
     };
     let SignatureKind::Attached(attached) = &signature.kind else { return false };
     matches!(attached.owner, Owner::Declared(owner) if owner.file(db) != declaration.file(db))
+}
+
+/// The file of the type that a declaration of another scope is attached to, whose scope path its own holds.
+pub(crate) fn attached_scope(db: Db<'_>, declaration: Declaration) -> Option<SourceFile> {
+    // An operator has no name of its own, and those of the prelude are for its own types.
+    let name = declaration_name(db, declaration);
+    if !(name.is_empty() || name.contains('.')) || prelude_find(db) == Some(declaration.file(db)) {
+        return None;
+    }
+    let signature = queries::signature_kept(db, declaration).ok()?;
+    let owner = if let SignatureKind::Attached(attached) = &signature.kind {
+        let Owner::Declared(owner) = attached.owner else { return None };
+        owner
+    } else {
+        let SignatureKind::Operator(operator) = &signature.kind else { return None };
+        operator.owner.as_declared(db)?.0
+    };
+    let file = owner.file(db);
+    (file != declaration.file(db)).then_some(file)
 }
 
 /// Why a function has no input, so that whoever expected one can ask whether the reason is reported.

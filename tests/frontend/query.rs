@@ -192,8 +192,9 @@ fn references_are_the_uses_of_the_one_declaration() {
     assert_eq!(symbol_find(database, "main.pick"), [], "a function's symbol holds its types, R-025");
 }
 
+/// The pattern is the whole name, its scope written or left out, and `*` any run of characters, R-340.
 #[test]
-fn symbols_match_scope_paths_and_names_alone() {
+fn symbols_match_whole_names_with_or_without_their_scope() {
     let loaded = shapes_program();
     let database = &loaded.database;
     let found = |pattern: &str| -> Vec<String> {
@@ -201,7 +202,14 @@ fn symbols_match_scope_paths_and_names_alone() {
     };
     assert_eq!(found("pick"), ["main.pick(u32) -> u32", "main.pick(u64) -> u64"]);
     assert_eq!(found("Box"), ["shapes.Box"], "a parameter's type is no part of a name");
-    assert_eq!(found("shapes."), ["shapes.Box", "shapes.height_of(shapes.Box) -> u64", "shapes.twice(u64) -> u64"]);
+    let shapes = ["shapes.Box", "shapes.height_of(shapes.Box) -> u64", "shapes.twice(u64) -> u64"];
+    assert_eq!(found("shapes.*"), shapes);
+    for pattern in ["shapes.twice", "twice", "tw*", "*wice", "t*i*e", "shapes.*ce", "**twice**"] {
+        assert_eq!(found(pattern), shapes[2..], "`{pattern}`");
+    }
+    for pattern in ["", "wice", "twic", "hapes", "shapes.", "t*x", "twice*(", "Box.*", "apes.twice"] {
+        assert_eq!(found(pattern), Vec::<String>::new(), "`{pattern}`");
+    }
     assert_eq!(found("u8.(_ + _)").len(), 1, "an operator is found by its form");
     assert_eq!(found("nothing_named_so"), Vec::<String>::new());
 }
@@ -286,10 +294,10 @@ fn symbols_name_a_declaration_that_waits_for_a_later_phase_as_it_is_written() {
         symbols(database, pattern).iter().map(|&declaration| declaration_path(database, declaration)).collect()
     };
     assert_eq!(
-        found("main.Letter"),
+        found("main.Letter*"),
         ["main.Letter", "main.Letter.(_ + _)", "main.Letter.raised", "main.Letter.raised.BY"]
     );
-    assert_eq!(found("main.f16"), ["main.f16.(_ + _)"]);
+    assert_eq!(found("main.f16.*"), ["main.f16.(_ + _)"]);
     assert_eq!(found("main.pick"), ["main.pick", "main.pick"], "what waits hides no other name");
 }
 
@@ -304,7 +312,7 @@ fn an_answer_holds_what_waits_for_a_later_phase_beside_the_symbols_of_the_others
         symbols.map(|found| found["symbol"].as_str().expect("a symbol").to_owned()).collect()
     };
     let letters = ["main.Letter", "main.Letter.(_ + _)", "main.Letter.raised", "main.Letter.raised.BY"];
-    assert_eq!(listed("main.Letter"), letters);
+    assert_eq!(listed("main.Letter*"), letters);
     assert_eq!(listed("main.pick"), ["main.pick(u32) -> u32", "main.pick(u64) -> u64"]);
     for symbol in
         ["main.Letter", "main.Letter.byte", "main.Letter.raised", "abs", "language.core.u8.(_ + _)(u8, u8) -> u8"]

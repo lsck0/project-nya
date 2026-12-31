@@ -805,21 +805,73 @@ pub(crate) fn holds(source: &[u8], written: &str) -> bool {
     }
 }
 
-/// The declarations whose scope path and name, `main.pick`, hold `pattern`, by file and source order, R-340; an
-/// attachment's name is its type's and its own, so `Point.` finds each of `Point`'s, R-222. A signature is no part of
-/// what is matched, so a type's name finds the type and not every function over it.
+/// The declarations whose name without its signature is `pattern`, its scope written or left out, `*` in it standing
+/// for any run of characters, by file and source order, R-340. An attachment's name is its type's and its own, so
+/// `Point.*` finds each of `Point`'s, R-222, those of another scope too.
 pub fn symbols(database: &Database, pattern: &str) -> Vec<Declaration> {
     let _span = harness::probe!("query.symbols");
     let mut found = Vec::new();
     for &file in database.files().iter().filter(|&&file| !check::file_broken(database, file)) {
-        let scope = database.scope_path(file);
-        let is_named = |declaration: &Declaration| {
-            check::declaration_path_within(database, &scope, *declaration).contains(pattern)
-        };
+        let is_named = |declaration: &Declaration| declaration_matches(database, *declaration, pattern);
         found.extend(database.declarations(file).into_iter().filter(is_named));
     }
     harness::log!(Level::Debug, "query.symbols", found.len() as u64, 0);
     found
+}
+
+/// Whether `pattern` is the name of a declaration, with the scope of its file, without it, or without that of the type
+/// it is attached to either. The scope of what a body declares is all that stands around it. What has no name, as a
+/// pattern has none, is nothing to find.
+fn declaration_matches(database: &Database, declaration: Declaration, pattern: &str) -> bool {
+    let scope = database.scope_path(declaration.file(database));
+    let path = check::declaration_path_within(database, &scope, declaration);
+    let name = name_below(&path, &scope);
+    if name.is_empty() {
+        return false;
+    }
+    if pattern_matches(pattern, &path) || pattern_matches(pattern, name) {
+        return true;
+    }
+    if declaration.owner(database).is_some() {
+        return pattern_matches(pattern, declaration_name(database, declaration));
+    }
+    check::attached_scope(database, declaration)
+        .is_some_and(|owner| pattern_matches(pattern, name_below(name, &database.scope_path(owner))))
+}
+
+/// `path` without the scope path before it, whole where it has another.
+fn name_below<'path>(path: &'path str, scope: &str) -> &'path str {
+    path.strip_prefix(scope).and_then(|below| below.strip_prefix('.')).unwrap_or(path)
+}
+
+/// Whether `name` is `pattern`, each `*` standing for any run of characters. After a mismatch the last `*` takes one
+/// character more, since a longer run of an earlier one finds nothing that this does not.
+fn pattern_matches(pattern: &str, name: &str) -> bool {
+    let (pattern, name) = (pattern.as_bytes(), name.as_bytes());
+    let (mut read, mut met) = (0, 0);
+    let mut last_star: Option<StarTaken> = None;
+    while met < name.len() {
+        if pattern.get(read) == Some(&b'*') {
+            last_star = Some(StarTaken { place: read, name_end: met });
+            read += 1;
+        } else if pattern.get(read) == Some(&name[met]) {
+            read += 1;
+            met += 1;
+        } else if let Some(star) = &mut last_star {
+            star.name_end += 1;
+            read = star.place + 1;
+            met = star.name_end;
+        } else {
+            return false;
+        }
+    }
+    pattern[read..].iter().all(|&byte| byte == b'*')
+}
+
+/// A `*` of a pattern, and where the run of the name that it stands for ends.
+struct StarTaken {
+    place: usize,
+    name_end: usize,
 }
 
 /// Everything whose stable symbol, R-025, is `symbol`: declarations, a struct's field as `<type>.<field>` or a file's

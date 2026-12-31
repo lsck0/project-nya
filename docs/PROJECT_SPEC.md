@@ -11900,3 +11900,10 @@ Requirement ids point to where the rule lives now.
   hold two locks of one name. Rejected: a link of its own for `nya run` to start, a second name in `out/` that a killed
   command leaves behind and another path than the one the program would be given; and the directory `out/bin` as what is
   locked, which NFS and Windows refuse.
+- 2026-12-31, the pattern of `nya query symbols`, decided by the agent, under R-340 and R-222: it is the whole name, as
+  the designer decided on 2026-12-23 and the code did not follow. What a body declares is found by its own name, all
+  that stands around it being its scope. The scope that may be left out is the declaration's,
+  and of a function attached in another scope than its type's the type's as well, `geometry.nl`'s `Point` having its
+  `speed` of `physics.nl` as `physics.geometry.Point.speed`, `geometry.Point.speed` and `Point.speed`: so `Point.*`
+  lists every attachment. `shapes` is no longer all of `shapes.nl`, which is `shapes.*`. Rejected: any scope left out in
+  part, `b.f` for `a.b.f`, which R-340 does not give and `*.f` finds.
