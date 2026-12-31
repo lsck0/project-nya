@@ -1195,8 +1195,6 @@ struct BodyChecker<'checker> {
     coverage: coverage::Coverage,
     /// The values of operators over untyped operands alone, R-261, each with the tree it folded.
     untyped: Vec<folding::FoldedOperator>,
-    /// The operators that wait for the type of their place, as `1 << n` does, R-116.
-    open_operators: Vec<shifts::OpenOperator>,
     open_values: open_values::OpenValues,
     uses: Vec<uses::Use>,
     calls_mistaken: BTreeSet<u32>,
@@ -1845,7 +1843,6 @@ impl<'checker> BodyChecker<'checker> {
             matched: BTreeMap::new(),
             coverage: coverage::Coverage::default(),
             untyped: Vec::new(),
-            open_operators: Vec::new(),
             open_values: open_values::OpenValues::new(),
             uses: Vec::new(),
             calls_mistaken: BTreeSet::new(),

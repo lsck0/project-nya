@@ -1,33 +1,23 @@
 //! The shifts, R-116: a count is of any unsigned type and never joins the value it shifts, so the value alone gives a
 //! shift its type. `1 << n` has no such value, and waits for the type of its place, R-282. For the operators of a body:
 //!
-//! 1. `paren_open` looks into parentheses for a shift that waits, as `flags | (1 << n)` has one.
-//! 2. `open_operator_add` keeps an operator that waits as an operand of the next one, its count checked.
-//! 3. `open_operator_check` gives it the type its place or the operand beside it has, or reports that nothing does.
-//! 4. `shift_check` chooses the declaration of a shift whose operands have their types, over scalars and vectors.
+//! 1. `untyped_operator_open` keeps an operator that waits, and `operator_build` gives it the type that its place or
+//!    the operand beside it has.
+//! 2. `shift_open_report` says that nothing does.
+//! 3. `shift_check` chooses the declaration of a shift whose operands have their types, over scalars and vectors.
 
 use super::clauses::requirement_missed;
 use super::integers::Operand;
+use super::open_values::{OpenGroup, OpenPart, is_number};
+use super::operator_uses::{COMPARISONS, CORE_SYMBOLS, OperandRead, OperatorWritten};
 use super::operators::operators_find;
-use super::uses::Scratch;
-use super::{BodyChecker, Implementation, Type, prelude_broken};
+use super::uses::{Argument, Scratch, UseName, is_integer, row_count};
+use super::{BodyChecker, Implementation, Owner, Type, prelude, prelude_broken};
 use crate::database::{self as queries, Declaration};
 use crate::diagnostic::{Applicability, Code, Diagnostic, Span};
-use crate::exact::Form;
 use crate::lang::Scalar;
-use crate::syntax::{NodeIndex, NodeKind};
-
-/// The operators beside the shifts whose operands and result are of one type, so that the type of their place is the
-/// type of both operands.
-const ONE_TYPE_OPERATORS: &[&str] = &["+", "-", "*", "/", "%", "&", "|", "^"];
-
-/// An operator without a type: a shift of an untyped number, or an operator over such shifts and untyped numbers alone.
-#[derive(Clone, Copy)]
-pub(super) struct OpenOperator {
-    left: Operand,
-    right: Operand,
-    operator: NodeIndex,
-}
+use crate::precedence::FoldRef;
+use crate::syntax::NodeIndex;
 
 /// Which operand of a shift no declaration takes.
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -43,105 +33,99 @@ pub(super) fn is_shift(symbol: &str) -> bool {
 impl BodyChecker<'_> {
     // ------------------------------------------------------------------------------------------------ without a type
 
-    /// An operand, or the open operator that the parentheses it is written in hold.
-    pub(super) fn paren_open(&mut self, operand: Operand) -> Operand {
-        let Operand::Node(node) = operand else { return operand };
-        let Some(chain) = self.shifting_chain(node) else { return operand };
-        match self.chain_operand(chain, None) {
-            waiting @ (Operand::Open(_) | Operand::Use(_)) => waiting,
-            inner => {
-                let checked = self.operand_place(inner, None);
-                Operand::Checked(self.value_place(checked, self.view.span(node), None))
-            }
-        }
-    }
-
-    /// The chain in the parentheses `node` when a shift stands in it, at any depth of parentheses.
-    fn shifting_chain(&self, node: NodeIndex) -> Option<NodeIndex> {
-        let chain = self.node_named(node.into()).filter(|&chain| self.view.kind(chain) == NodeKind::Chain)?;
-        // A template's operand has the type its parameter declares, R-272.
-        if self.operand_type(node).is_some() || self.operand_type(chain).is_some() {
-            return None;
-        }
-        let holds_shift = |part: NodeIndex| match self.view.kind(part) {
-            NodeKind::Operator => is_shift(self.view.token_text(part)),
-            NodeKind::Paren => self.shifting_chain(part).is_some(),
-            _ => false,
-        };
-        self.view.children(chain).into_iter().any(holds_shift).then_some(chain)
-    }
-
-    /// `left symbol right` as an operand that waits for its type; `None` where an operand gives it one.
-    pub(super) fn open_operator_add(
+    /// An operator of the language over operands that are untyped and do not fold, `0.5 * (if c { 1.0 } else { 2.0 })`,
+    /// which is as untyped as they are, R-061, R-261, and a shift of one, `1 << n`, whose count may have a type, R-116.
+    /// A comparison of two is a `b8`, so they take their default. `None` where an operand gives a type or is no number.
+    pub(super) fn untyped_operator_open(
         &mut self,
-        left: Operand,
-        right: Operand,
-        symbol: &str,
-        operator: NodeIndex,
+        operands: &[OperandRead],
+        root: FoldRef,
+        written: OperatorWritten<'_>,
     ) -> Option<Operand> {
-        let is_open = |operand: Operand| matches!(operand, Operand::Open(_));
-        let waits = if is_shift(symbol) {
-            self.awaits_type(left) && !self.is_shift_attached(symbol, right, operator)
-        } else {
-            ONE_TYPE_OPERATORS.contains(&symbol)
-                && (is_open(left) || is_open(right))
-                && self.awaits_type(left)
-                && self.awaits_type(right)
-        };
-        if !waits {
+        let OperatorWritten { name: symbol, operator } = written;
+        let is_group = |read: &OperandRead| matches!(read.operand, Operand::Group { .. });
+        let is_untyped = |read: &OperandRead| self.is_untyped_operand(read.operand);
+        let is_counted = is_shift(symbol) && is_untyped(&operands[0]) && !is_untyped(&operands[1]);
+        let is_open = operands.iter().all(is_untyped) && operands.iter().any(is_group);
+        if !CORE_SYMBOLS.contains(&symbol) || !(is_open || is_counted) {
             return None;
         }
-        // A count that has a type keeps it, whatever the shift's becomes.
-        let right = if self.awaits_type(right) { right } else { Operand::Checked(self.operand_value(right, None)) };
-        self.open_operators.push(OpenOperator { left, right, operator });
-        Some(Operand::Open(self.open_operators.len() as u32 - 1))
-    }
-
-    /// Whether an operand is an untyped integer or an operator that waits itself.
-    pub(super) fn awaits_type(&self, operand: Operand) -> bool {
-        match operand {
-            Operand::Open(_) => true,
-            operand => {
-                let Ok(value) = self.operand_untyped_value(operand) else { return false };
-                value.number().is_some_and(|number| number.form == Form::Integer)
+        let mut parts: Scratch<OpenPart> = Scratch::new();
+        let mut defaults: Scratch<Option<Type>> = Scratch::new();
+        for read in &operands[..operands.len() - usize::from(is_counted)] {
+            let group = if let Operand::Group { group, .. } = read.operand { Some(group) } else { None };
+            let part = OpenPart { node: read.side, argument: group.map_or(Argument::Untyped, Argument::Group) };
+            let default = self.open_default(part);
+            if !self.is_open_number(part, default) || is_shift(symbol) && !default.is_none_or(is_integer) {
+                return None;
             }
+            parts.push(part);
+            defaults.push(default);
         }
+        if is_counted {
+            if self.is_shift_attached(symbol, operands[1].operand, operator) {
+                return None;
+            }
+            // A count that has a type keeps it, whatever the shift's becomes.
+            let count = self.operand_value(operands[1].operand, None);
+            parts.push(OpenPart { node: operands[1].side, argument: Argument::Value(count) });
+        }
+        let is_told = !is_shift(symbol) && defaults.iter().all(Option::is_some);
+        let default = self.defaults_join(parts.iter().copied()).filter(|_| is_told);
+        let operands = self.parts_push(&parts);
+        let group = self.group_push(OpenGroup::Operator { operator, operands, default });
+        if COMPARISONS.contains(&symbol) {
+            return Some(Operand::Checked(self.operator_build(group, default)));
+        }
+        Some(Operand::Group { node: root, group })
     }
 
-    /// An open operator into the type its place wants, which every untyped number below it takes.
-    pub(super) fn open_operator_check(&mut self, open: u32, wanted: Option<Type>) -> u32 {
-        let tree = self.open_tree(open);
-        let Some(wanted) = wanted else { return self.open_operator_untyped(&tree) };
-        if wanted.is_error() {
-            return self.error_expression();
-        }
-        // Each operator after its operands, without recursion, since a chain has any length.
-        let mut checked: Scratch<u32> = Scratch::new();
-        for &index in &tree {
-            let OpenOperator { left, right, operator } = self.open_operators[index as usize];
-            let [left, right] = [left, right].map(|operand| match operand {
-                Operand::Open(inner) => {
-                    let position = tree.binary_search(&inner).expect("an operator's open operand is in its tree");
-                    checked[position]
-                }
-                operand => self.operand_place(operand, Some(wanted)),
-            });
-            let symbol = self.view.token_text(operator);
-            checked.push(self.binary_values_check(left, right, symbol, operator));
-        }
-        checked.pop().expect("a tree holds its root")
+    /// Whether an open value of the type `default`, if it has one, is a number.
+    pub(super) fn is_open_number(&self, part: OpenPart, default: Option<Type>) -> bool {
+        let is_operator = matches!(part.argument, Argument::Group(group) if self.is_operator_group(group));
+        let is_taken = || is_operator || self.open_takes(part, Type::scalar(Scalar::U64), false);
+        default.map_or_else(is_taken, |default| is_number(self.db, default))
     }
 
-    /// The indices of an open operator and of every one below it, each after its operands, as they were added.
-    fn open_tree(&self, root: u32) -> Scratch<u32> {
+    fn is_operator_group(&self, group: u32) -> bool {
+        matches!(self.open_values.groups[group as usize], OpenGroup::Operator { .. })
+    }
+
+    /// Whether a shift of an untyped number may be one that a program declares: one of any integer, a free one, or one
+    /// attached to the type of its count.
+    fn is_shift_attached(&mut self, symbol: &str, count: Operand, operator: NodeIndex) -> bool {
+        let name = UseName::operator(symbol);
+        let mut counted = None;
+        if let Operand::Checked(count) = count {
+            let written = self.type_of(count);
+            let base = written.pointee(self.db).map_or(written, |(pointee, _)| pointee);
+            counted = Owner::of(self.db, base);
+        }
+        self.is_attached_to_integer(&name, operator)
+            || [Some(Owner::Free), counted]
+                .into_iter()
+                .flatten()
+                .any(|owner| self.is_attached_beside_core(owner, &name, operator))
+    }
+
+    /// The range of the operands of an operator, an empty one for a tuple and branches.
+    pub(super) fn operator_operands(&self, group: u32) -> [u32; 2] {
+        let OpenGroup::Operator { operands, .. } = self.open_values.groups[group as usize] else { return [0, 0] };
+        operands
+    }
+
+    /// An open operator and every one below it, each after its operands, as they were added; without recursion, since a
+    /// chain has any length.
+    pub(super) fn operator_tree(&self, root: u32) -> Scratch<u32> {
         let mut tree: Scratch<u32> = Scratch::new();
         tree.push(root);
         let mut next = 0;
-        while let Some(&index) = tree.get(next) {
-            let OpenOperator { left, right, .. } = self.open_operators[index as usize];
-            for operand in [left, right] {
-                if let Operand::Open(inner) = operand {
-                    tree.push(inner);
+        while let Some(&group) = tree.get(next) {
+            for part in self.parts(self.operator_operands(group)) {
+                if let Argument::Group(below) = part.argument
+                    && self.is_operator_group(below)
+                {
+                    tree.push(below);
                 }
             }
             next += 1;
@@ -150,18 +134,65 @@ impl BodyChecker<'_> {
         tree
     }
 
-    /// The error of an open operator where nothing is expected, at its first shift of an untyped number, whose fix
-    /// writes that number's type, R-116.
-    fn open_operator_untyped(&mut self, tree: &[u32]) -> u32 {
-        let shifts_number = |open: &OpenOperator| {
-            is_shift(self.view.token_text(open.operator)) && !matches!(open.left, Operand::Open(_))
+    /// An open operator and those below it, each operand as a value of the type `written`, but a count that has a type.
+    pub(super) fn operator_build(&mut self, root: u32, written: Option<Type>) -> u32 {
+        let tree = self.operator_tree(root);
+        let mut built: Scratch<u32> = Scratch::new();
+        for &group in &tree {
+            let OpenGroup::Operator { operator, operands, .. } = self.open_values.groups[group as usize] else {
+                panic!("a tree of operators holds no other group")
+            };
+            let symbol = self.view.token_text(operator);
+            let mut values: Scratch<u32> = Scratch::new();
+            for position in operands[0]..operands[1] {
+                let part = self.open_values.parts[position as usize];
+                values.push(if let Argument::Value(count) = part.argument {
+                    count
+                } else if let Argument::Group(below) = part.argument
+                    && let Ok(index) = tree.binary_search(&below)
+                {
+                    built[index]
+                } else if written.is_none() && is_shift(symbol) {
+                    return self.shift_open_report(operator, part.node);
+                } else {
+                    self.open_value(part, written)
+                });
+            }
+            let value = match values[..] {
+                [left, right] => self.binary_values_check(left, right, symbol, operator),
+                _ => self.prefix_operator_check(values[0], symbol, operator),
+            };
+            // Where nothing says a type, the first shift alone is told.
+            if written.is_none() && self.type_of(value).is_error() {
+                return value;
+            }
+            built.push(value);
+        }
+        *built.last().expect("a tree holds its root")
+    }
+
+    /// A shift of an untyped number that is a whole statement, R-116: no place gives it a type, whichever of the shifts
+    /// that a program declares it means.
+    pub(super) fn shift_untyped_report(&mut self, root: u32) -> u32 {
+        let checked = &self.uses[root as usize];
+        let number = checked.nodes[0];
+        let written = self.tree_written(number).filter(|_| self.number_fits(number, Scalar::U64));
+        let error = self.shift_untyped_error(checked.site.named, written);
+        let core = prelude(self.db);
+        let is_declared = |&fit: &u32| {
+            let candidate = checked.fits[fit as usize].candidate.map(|index| &checked.candidates[index]);
+            candidate.is_some_and(|candidate| Some(candidate.declaration.file(self.db)) != core)
         };
-        let first = tree.iter().map(|&index| self.open_operators[index as usize]).find(shifts_number);
-        let first = first.expect("an open operator stands over a shift of an untyped number");
-        let value = self.operand_untyped_value(first.left).ok();
-        let is_typed = value.and_then(|value| value.number()?.integer(Scalar::U64).ok()).is_some();
-        let written = self.untyped_written(first.left).filter(|_| is_typed);
-        let error = self.shift_untyped_error(first.operator, written);
+        let declared: Scratch<u32> = (0..row_count(checked.fits.len())).filter(is_declared).collect();
+        let error = self.fits_named(error, checked, &declared);
+        self.body.diagnostics.push(error);
+        self.error_expression()
+    }
+
+    /// Reports the shift of the untyped number `shifted` that nothing gives a type.
+    pub(super) fn shift_open_report(&mut self, operator: NodeIndex, shifted: FoldRef) -> u32 {
+        let written = self.tree_written(shifted).filter(|_| self.number_fits(shifted, Scalar::U64));
+        let error = self.shift_untyped_error(operator, written);
         self.body.diagnostics.push(error);
         self.error_expression()
     }

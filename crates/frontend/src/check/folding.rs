@@ -288,19 +288,7 @@ impl BodyChecker<'_> {
             Operand::Negated { operator, number } => {
                 prefix_operator_fold("-", &self.untyped_value(number.into())?, operator)
             }
-            Operand::Checked(_) | Operand::Node(_) | Operand::Open(_) | Operand::Group { .. } | Operand::Use(_) => {
-                Err(NotFolded::HasType)
-            }
-        }
-    }
-
-    /// Where an untyped operand stands and its text; `None` for one that is not untyped.
-    pub(super) fn untyped_written(&self, operand: Operand) -> Option<(Span, &str)> {
-        match operand {
-            Operand::Literal(node) => Some((self.view.span(node), self.view.text(node))),
-            Operand::Folded(folded) => self.tree_written(self.untyped[folded as usize].tree),
-            Operand::Checked(_) | Operand::Node(_) | Operand::Open(_) | Operand::Group { .. } | Operand::Use(_) => None,
-            Operand::Negated { .. } => None,
+            Operand::Checked(_) | Operand::Node(_) | Operand::Group { .. } | Operand::Use(_) => Err(NotFolded::HasType),
         }
     }
 

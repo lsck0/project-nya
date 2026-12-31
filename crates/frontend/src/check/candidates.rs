@@ -733,22 +733,16 @@ impl BodyChecker<'_> {
         let has_choice = checked.candidates.len() > 1;
         let pointed = parameter.pointee(self.db).filter(|_| checked.form.is_place(position));
         if let Some((pointee, writes)) = pointed
-            && self.untyped_becomes(part, pointee, has_choice)
+            && self.untyped_becomes(part.node, pointee, has_choice)
         {
             return Some(if writes { Passing::Unwritable(row_count(position)) } else { Passing::Exact });
         }
         self.open_passes(part, parameter, has_choice)
     }
 
-    /// Whether an argument without a type of its own is a value of `wanted`. A shift of an untyped number is one of an
-    /// unsigned type, R-116, which a single candidate's error says itself.
-    pub(super) fn untyped_becomes(&self, part: OpenPart, wanted: Type, has_choice: bool) -> bool {
-        if !matches!(part.argument, Argument::Open(_)) {
-            // What the one candidate's literal misses, its own check says.
-            return self.untyped_fits(part.node, wanted) && !(has_choice && self.is_unbuildable(part.node, wanted));
-        }
-        let integer = wanted.as_scalar().filter(|scalar| scalar.is_integer());
-        wanted.is_error() || integer.is_some_and(|scalar| !scalar.is_signed() || !has_choice)
+    /// Whether a literal is a value of `wanted`. What the one candidate's literal misses, its own check says.
+    pub(super) fn untyped_becomes(&self, node: FoldRef, wanted: Type, has_choice: bool) -> bool {
+        self.untyped_fits(node, wanted) && !(has_choice && self.is_unbuildable(node, wanted))
     }
 
     /// Whether an argument without a type of its own may take one: a literal by R-261, a boolean by R-115, and `.{ ... }`
@@ -982,7 +976,7 @@ impl BodyChecker<'_> {
             Argument::Untyped if self.literal_default(node).is_some_and(is_integer) && is_integer(wanted) => {
                 self.fold_check(node, Some(wanted));
             }
-            Argument::Value(_) | Argument::Place(_) | Argument::Untyped | Argument::Open(_) | Argument::Use(_) => {}
+            Argument::Value(_) | Argument::Place(_) | Argument::Untyped | Argument::Use(_) => {}
         }
         self.body.diagnostics.len() > reported
     }
@@ -1063,7 +1057,7 @@ impl BodyChecker<'_> {
                 let Expression::Read(place) = self.body.expressions[value as usize] else { return None };
                 Some(place)
             }
-            Argument::Untyped | Argument::Open(_) | Argument::Use(_) | Argument::Asked(_) | Argument::Group(_) => None,
+            Argument::Untyped | Argument::Use(_) | Argument::Asked(_) | Argument::Group(_) => None,
         }
     }
 }
@@ -1509,7 +1503,6 @@ impl BodyChecker<'_> {
             Operand::Checked(value) => Argument::Value(value),
             Operand::Use(waiting) if self.uses[waiting as usize].is_open => Argument::Asked(waiting),
             Operand::Use(waiting) => Argument::Use(waiting),
-            Operand::Open(open) => Argument::Open(open),
             Operand::Group { group, .. } => Argument::Group(group),
             Operand::Node(_) | Operand::Literal(_) | Operand::Negated { .. } | Operand::Folded(_) => Argument::Untyped,
         }
@@ -1536,7 +1529,7 @@ impl BodyChecker<'_> {
                         || takes_known_functions && self.is_named_function_in_error(node)
                 }
                 Argument::Use(_) | Argument::Asked(_) => has_choice && self.is_argument_mistaken(argument),
-                Argument::Open(_) | Argument::Group(_) => false,
+                Argument::Group(_) => false,
             };
         }
         failed
@@ -1557,7 +1550,7 @@ impl BodyChecker<'_> {
                 let arguments = &self.uses[below as usize].arguments;
                 return arguments.iter().any(|&argument| self.is_argument_mistaken(argument));
             }
-            Argument::Untyped | Argument::Open(_) | Argument::Group(_) => return false,
+            Argument::Untyped | Argument::Group(_) => return false,
         };
         self.calls_mistaken.contains(&value)
     }

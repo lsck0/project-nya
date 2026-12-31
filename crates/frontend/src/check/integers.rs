@@ -123,8 +123,6 @@ pub(super) enum Operand {
     },
     /// Operators over untyped operands alone, folded into a value of `BodyChecker::untyped`.
     Folded(u32),
-    /// An operator that waits for a type, one of `BodyChecker::open_operators`: `1 << n`, R-116.
-    Open(u32),
     Group {
         node: FoldRef,
         group: u32,
@@ -653,7 +651,6 @@ impl<'checker> BodyChecker<'checker> {
             Operand::Literal(node) => self.literal_check(node, expected),
             Operand::Negated { operator, number } => self.negated_check(operator, number, expected),
             Operand::Folded(folded) => self.folded_operand_check(folded, expected),
-            Operand::Open(open) => self.open_operator_check(open, expected),
             Operand::Group { node, group } => self.open_value(OpenPart::group(node, group), expected),
             Operand::Use(waiting) => self.use_decide(waiting, expected),
             Operand::Checked(_) | Operand::Node(_) => self.operand_value(operand, None),
@@ -676,15 +673,11 @@ impl<'checker> BodyChecker<'checker> {
         let checked = match self.fold_operand(root, expected) {
             operand @ Operand::Use(_) => return operand,
             // Without a type wanted it waits for its parameter's, R-116.
-            operand @ (Operand::Open(_) | Operand::Group { .. }) if expected.is_none() => return operand,
+            operand @ Operand::Group { .. } if expected.is_none() => return operand,
             Operand::Node(node) | Operand::Literal(node) => return self.waiting_check(node, expected),
             Operand::Checked(checked) => self.value_place(checked, self.fold_span(root), expected),
             operand @ (Operand::Negated { .. } | Operand::Folded(_) | Operand::Group { .. }) => {
                 self.chain_operand_check(operand, root, expected)
-            }
-            operand @ Operand::Open(_) => {
-                let checked = self.chain_operand_check(operand, root, expected);
-                self.value_place(checked, self.fold_span(root), expected)
             }
         };
         Operand::Checked(checked)
@@ -713,7 +706,7 @@ impl<'checker> BodyChecker<'checker> {
             self.uses[waiting as usize].node = Some(inner);
             return operand;
         }
-        if expected.is_none() && matches!(operand, Operand::Open(_) | Operand::Group { .. }) {
+        if expected.is_none() && matches!(operand, Operand::Group { .. }) {
             return operand;
         }
         let checked = match self.folded.root(inner).filter(|_| self.view.kind(inner) == NodeKind::Chain) {
@@ -725,11 +718,11 @@ impl<'checker> BodyChecker<'checker> {
         Operand::Checked(self.value_place(checked, span, expected))
     }
 
-    /// What a tree of a folded chain came to: a number or an open operator takes its type from its place, from the
+    /// What a tree of a folded chain came to: a number takes its type from its place, from the
     /// payload of an `@implicit` variant too, R-120, and any other operand has its own.
     fn chain_operand_check(&mut self, operand: Operand, root: FoldRef, expected: Option<Type>) -> u32 {
         let is_number = match operand {
-            Operand::Negated { .. } | Operand::Open(_) => true,
+            Operand::Negated { .. } => true,
             Operand::Folded(folded) => matches!(self.untyped[folded as usize].value, FoldValue::Number(_)),
             _ => false,
         };
@@ -907,14 +900,6 @@ impl<'checker> BodyChecker<'checker> {
         if let Some(folded) = self.binary_operands_fold(symbol, [left, right], operator, root) {
             return folded;
         }
-        let left = self.paren_open(left);
-        let mut right = self.paren_open(right);
-        if is_shift(symbol) && self.awaits_type(left) {
-            right = self.operand_reach(right);
-        }
-        if let Some(open) = self.open_operator_add(left, right, symbol, operator) {
-            return open;
-        }
         let Folded::Operator(index) = root.get() else { panic!("an operator's tree is one") };
         let folded = self.folded.nodes[index as usize];
         let read =
@@ -940,7 +925,7 @@ impl<'checker> BodyChecker<'checker> {
                 self.operand_place(operand, Some(Type::ERROR));
             }
             // An operator that does not fold has its error already.
-            Operand::Folded(_) | Operand::Open(_) | Operand::Checked(_) => {}
+            Operand::Folded(_) | Operand::Checked(_) => {}
             Operand::Use(waiting) => {
                 self.use_decide(waiting, None);
             }
@@ -1024,14 +1009,11 @@ impl<'checker> BodyChecker<'checker> {
     ) -> u32 {
         let takes_type = |operand: Operand| match operand {
             Operand::Node(node) => self.takes_its_type(node),
-            Operand::Open(_) => true,
             operand => self.is_untyped_operand(operand),
         };
         let is_group = |operand| matches!(operand, Operand::Group { .. });
         let is_literal = [left, right].iter().all(|&operand| self.is_untyped_operand(operand) && !is_group(operand));
-        // Beside a literal, an operator that waits for a type is the one to say that nothing gives it one.
-        let right_first = takes_type(left) && (!takes_type(right) || matches!(right, Operand::Open(_)));
-        let (left, right) = if right_first && !is_shift(symbol) {
+        let (left, right) = if takes_type(left) && !takes_type(right) && !is_shift(symbol) {
             let right = self.operand_value(right, None);
             let left = self.operand_value(left, Some(self.type_of(right)));
             (left, right)
@@ -1218,11 +1200,7 @@ impl<'checker> BodyChecker<'checker> {
                 if other.is_none_or(|other| self.is_type_in_error(other)) { checked } else { self.value_waits("P6") }
             }
             Operand::Node(node) => self.expression_check(node, None),
-            Operand::Literal(_)
-            | Operand::Negated { .. }
-            | Operand::Folded(_)
-            | Operand::Open(_)
-            | Operand::Group { .. } => {
+            Operand::Literal(_) | Operand::Negated { .. } | Operand::Folded(_) | Operand::Group { .. } => {
                 let read = other.map(|other| other.pointee(self.db).map_or(other, |(pointee, _)| pointee));
                 let read = lanes_type.or(read);
                 // Beside an error a literal takes the error, silent but for its own text, and never `s32`, R-380.
@@ -1235,10 +1213,9 @@ impl<'checker> BodyChecker<'checker> {
                         self.folded_operand_check(folded, if is_boolean { truth } else { into })
                     }
                     Operand::Literal(node) => self.literal_check(node, into),
-                    Operand::Open(open) => self.open_operator_check(open, read),
                     Operand::Group { node, group } => {
                         let part = OpenPart::group(node, group);
-                        let is_of_numbers = self.open_default(part).is_some_and(|default| is_number(self.db, default));
+                        let is_of_numbers = self.is_open_number(part, self.open_default(part));
                         let taken = read.filter(|&read| self.open_passes(part, read, false).is_some());
                         self.open_value(part, if is_of_numbers { into } else { taken })
                     }

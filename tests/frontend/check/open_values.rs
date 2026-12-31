@@ -177,3 +177,49 @@ const main := fn() { if COMPILED and right() { io.println("right"); } };
 fn r261_operators_over_open_branches_and_branches_of_branches_evaluate_at_compile_time_and_at_run_time() {
     errors_run_prints("untyped_operators", UNTYPED_OPERATORS, "right\n");
 }
+
+/// A value in a block, an `if`, a `switch` or a labelled block is bound, read and shifted as it is without.
+const WRAPPED_VALUES: &str = r#"scope main;
+
+const io := scope "std/io";
+
+const Holder := struct { z: u32; };
+const Holder.get := fn(h: *Holder, b: $T) -> T { return b; };
+const id := fn(a: $T) -> T { return a; };
+const some := fn(a: $T) -> ?T { return a; };
+const pair := fn(a: $T, b: T) -> T { return b; };
+const pick := fn(n: s32, v: *u32) -> *u32 { return v; };
+const pick := fn(n: u64, v: *u32) -> u64 { return n; };
+
+const f := fn(c: b8, m: *mut u32[2], r: *u32[2], h: *Holder) -> b8 {
+    let a := id({ r[..].start });
+    let b := id(if c { m[..].start } else { r[..].start });
+    let d := id(switch c { case true: r[1..].start; case false: r[..].start; });
+    let e := id(block:here { if c { break here r[..].start; } let q := 1; r[..].start });
+    let g := some({ r[..].start });
+    let i := pair(3, { r[..].start });
+    let j := h.get({ r[..].start });
+    let k := id({ pick(3, r[..].start) });
+    m[0] = 9;
+    m[1] = 9;
+    let held := switch g { case .some(p): p; case .none: 0; };
+    return a == 1 and b == 1 and d == 2 and e == 1 and held == 1 and i == 1 and j == 1 and k == 1;
+};
+const shifted := fn(c: b8, n: u8) -> b8 {
+    let a: u8 = 1 << (if c { 2 } else { 3 });
+    let b: u8 = (if c { 1 } else { 2 }) << 3;
+    let d: u64 = ({ 1 << n }) | (({ 2 }) << n) | 1;
+    return a == 4 and b == 8 and d == 25;
+};
+const small := fn(c: b8, v: u8) -> u8 { return v - (if c { 2 } else { 3 }); };
+const main := fn() {
+    let mut a: u32[2] = .{ 1, 2 };
+    let h := Holder.{ z = 1 };
+    if f(true, &mut a, &a, &h) and shifted(true, 3) and small(true, 5) == 3 { io.println("right"); }
+};
+"#;
+
+#[test]
+fn r283_a_value_in_a_branch_is_bound_and_read_as_it_is_without() {
+    errors_run_prints("wrapped_values", WRAPPED_VALUES, "right\n");
+}

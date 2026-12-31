@@ -11,10 +11,7 @@
 //! The value of a branch stands in its block before its type is known, so its row is kept free and filled by step 3.
 
 use super::control::Wanted;
-use super::integers::Operand;
 use super::names::Scope;
-use super::operator_uses::{COMPARISONS, CORE_SYMBOLS, OperandRead, OperatorWritten};
-use super::shifts::is_shift;
 use super::union_conversions::wrap_plans_find;
 use super::uses::{Argument, Passing, Scratch, row_count};
 use super::{BodyChecker, Db, Expression, Type};
@@ -48,11 +45,12 @@ pub(super) struct BranchValue {
 }
 
 /// Several values that are open as one, by a range of `OpenValues::parts` or of `OpenValues::branches`: a tuple, the
-/// numbers that the token `operator` of the language takes, or branches.
+/// operands of the token `operator` of the language, or branches. An operator keeps its `default`, `None` for a shift
+/// and an operator over one, R-116.
 #[derive(Clone, Copy)]
 pub(super) enum OpenGroup {
     Tuple { parts: [u32; 2] },
-    Operator { operator: NodeIndex, operands: [u32; 2] },
+    Operator { operator: NodeIndex, operands: [u32; 2], default: Option<Type> },
     Branches(OpenBranches),
 }
 
@@ -69,8 +67,8 @@ pub(super) struct OpenBranches {
 /// The values of a body that wait for a type: the tuples, the operators and the branches as `groups`, the `parts` of
 /// those tuples and operators, the values of those `branches`, and the values of joins still open, `unjoined`.
 pub(super) struct OpenValues {
-    parts: Scratch<OpenPart>,
-    groups: Scratch<OpenGroup>,
+    pub(super) parts: Scratch<OpenPart>,
+    pub(super) groups: Scratch<OpenGroup>,
     branches: Scratch<BranchValue>,
     unjoined: Scratch<BranchValue>,
 }
@@ -93,13 +91,13 @@ impl BodyChecker<'_> {
     }
 
     /// Keeps the parts of a tuple or the operands of an operator, and gives the range they stand in.
-    fn parts_push(&mut self, parts: &[OpenPart]) -> [u32; 2] {
+    pub(super) fn parts_push(&mut self, parts: &[OpenPart]) -> [u32; 2] {
         let start = row_count(self.open_values.parts.len());
         self.open_values.parts.started().extend_from_slice(parts);
         [start, row_count(self.open_values.parts.len())]
     }
 
-    fn group_push(&mut self, group: OpenGroup) -> u32 {
+    pub(super) fn group_push(&mut self, group: OpenGroup) -> u32 {
         self.open_values.groups.started().push(group);
         row_count(self.open_values.groups.len()) - 1
     }
@@ -164,38 +162,6 @@ impl BodyChecker<'_> {
         argument
     }
 
-    /// An operator of the language over numbers that are untyped and do not fold, `0.5 * (if c { 1.0 } else { 2.0 })`,
-    /// which is as untyped as they are, R-061, R-261. A comparison of two is a `b8`, so they take their default. `None`
-    /// where no operand is of branches or one is no number.
-    pub(super) fn untyped_operator_open(
-        &mut self,
-        operands: &[OperandRead],
-        root: FoldRef,
-        written: OperatorWritten<'_>,
-    ) -> Option<Operand> {
-        if !CORE_SYMBOLS.contains(&written.name) {
-            return None;
-        }
-        let has_branches = operands.iter().any(|read| matches!(read.operand, Operand::Group { .. }));
-        if !has_branches || !operands.iter().all(|read| self.is_untyped_operand(read.operand)) {
-            return None;
-        }
-        let part = |read: &OperandRead| {
-            let group = if let Operand::Group { group, .. } = read.operand { Some(group) } else { None };
-            OpenPart { node: read.side, argument: group.map_or(Argument::Untyped, Argument::Group) }
-        };
-        let parts: Scratch<OpenPart> = operands.iter().map(part).collect();
-        if !parts.iter().all(|&part| self.open_default(part).is_some_and(|default| is_number(self.db, default))) {
-            return None;
-        }
-        let operands = self.parts_push(&parts);
-        if COMPARISONS.contains(&written.name) {
-            return Some(Operand::Checked(self.operator_build(written.operator, operands, None)));
-        }
-        let group = self.group_push(OpenGroup::Operator { operator: written.operator, operands });
-        Some(Operand::Group { node: root, group })
-    }
-
     /// A block, a `switch` or an `if` as a value whose place says no type.
     fn control_read(&mut self, node: NodeIndex, wanted: Wanted) -> Argument {
         let around = self.seen.form_begin(|| self.view.span(node));
@@ -220,14 +186,16 @@ impl BodyChecker<'_> {
     /// to be checked and may name what the block declares, `sees_block`.
     fn is_open_past_block(&self, part: OpenPart, sees_block: bool) -> bool {
         match part.argument {
-            Argument::Value(_) | Argument::Place(_) | Argument::Open(_) => true,
+            Argument::Value(_) | Argument::Place(_) => true,
             Argument::Use(waiting) | Argument::Asked(waiting) => {
                 let below = &self.uses[waiting as usize];
                 let mut parts = below.nodes.iter().zip(&below.arguments);
                 parts.all(|(&node, &argument)| self.is_open_past_block(OpenPart { node, argument }, sees_block))
             }
             Argument::Untyped => !sees_block || self.is_literal(part.node) || self.is_plain_word(part.node),
-            Argument::Group(group) => self.group_parts(group).all(|part| self.is_open_past_block(part, sees_block)),
+            Argument::Group(group) => {
+                self.group_parts(group).iter().all(|&part| self.is_open_past_block(part, sees_block))
+            }
         }
     }
 
@@ -248,7 +216,7 @@ impl BodyChecker<'_> {
                 let node = self.node_named(part.node)?;
                 (self.view.kind(node) == NodeKind::EnumLiteral && is_sought(part)).then_some(part)
             }
-            Argument::Value(_) | Argument::Place(_) | Argument::Open(_) | Argument::Use(_) | Argument::Asked(_) => None,
+            Argument::Value(_) | Argument::Place(_) | Argument::Use(_) | Argument::Asked(_) => None,
         })
     }
 
@@ -263,13 +231,25 @@ impl BodyChecker<'_> {
         if let Argument::Value(value) = argument { Some(value) } else { None }
     }
 
-    /// The parts of a tuple, the operands of an operator or the values of branches.
-    fn group_parts(&self, group: u32) -> impl Iterator<Item = OpenPart> {
-        let (parts, values) = match self.open_values.groups[group as usize] {
-            OpenGroup::Tuple { parts } | OpenGroup::Operator { operands: parts, .. } => (parts, [0, 0]),
-            OpenGroup::Branches(OpenBranches { values, .. }) => ([0, 0], values),
-        };
-        self.parts(parts).iter().copied().chain(self.branches(values).iter().map(|value| value.part))
+    /// The parts of a tuple, the values of branches, or the operands of an operator and of those below it, but no count
+    /// that has a type.
+    fn group_parts(&self, group: u32) -> Scratch<OpenPart> {
+        match self.open_values.groups[group as usize] {
+            OpenGroup::Tuple { parts } => self.parts(parts).iter().copied().collect(),
+            OpenGroup::Branches(OpenBranches { values, .. }) => {
+                self.branches(values).iter().map(|value| value.part).collect()
+            }
+            OpenGroup::Operator { .. } => {
+                let tree = self.operator_tree(group);
+                let operands = tree.iter().flat_map(|&below| self.parts(self.operator_operands(below)));
+                let is_below = |group: u32| tree.binary_search(&group).is_ok();
+                let is_leaf = |part: &&OpenPart| {
+                    !matches!(part.argument, Argument::Value(_))
+                        && !matches!(part.argument, Argument::Group(group) if is_below(group))
+                };
+                operands.filter(is_leaf).copied().collect()
+            }
+        }
     }
 
     pub(super) fn parts(&self, range: [u32; 2]) -> &[OpenPart] {
@@ -301,9 +281,11 @@ impl BodyChecker<'_> {
             }
             Argument::Group(group) => match self.open_values.groups[group as usize] {
                 OpenGroup::Operator { .. } if !is_number(self.db, wanted) => {}
+                // A shift of an untyped number is of an unsigned type, R-116, as a single candidate's error says.
+                OpenGroup::Operator { default: None, .. } if has_choice && !self.is_shift_count(wanted) => {}
                 OpenGroup::Operator { .. } | OpenGroup::Branches(_) => {
                     let parts = self.group_parts(group);
-                    return passing_farthest(parts.map(|part| self.open_passes(part, wanted, has_choice)));
+                    return passing_farthest(parts.iter().map(|&part| self.open_passes(part, wanted, has_choice)));
                 }
                 OpenGroup::Tuple { parts } => {
                     let parts = self.parts(parts);
@@ -316,17 +298,18 @@ impl BodyChecker<'_> {
                     }
                 }
             },
-            Argument::Untyped | Argument::Open(_) | Argument::Place(_) => {
-                if self.untyped_becomes(part, wanted, has_choice) {
+            Argument::Untyped | Argument::Place(_) => {
+                if self.untyped_becomes(part.node, wanted, has_choice) {
                     return Some(Passing::Exact);
                 }
             }
         }
         let wraps = |payload: Type| {
             if let Argument::Group(group) = part.argument {
-                return self.is_built_as(group, payload) && self.open_takes(part, payload, has_choice);
+                let is_other = payload != wanted && self.is_built_as(group, payload);
+                return is_other && self.open_takes(part, payload, has_choice);
             }
-            self.untyped_fits(part.node, payload) && !(has_choice && self.is_unbuildable(part.node, payload))
+            self.untyped_becomes(part.node, payload, has_choice)
         };
         (!wrap_plans_find(self.db, wanted, &wraps).is_empty()).then_some(Passing::Converted)
     }
@@ -340,7 +323,7 @@ impl BodyChecker<'_> {
         }
     }
 
-    fn open_takes(&self, part: OpenPart, wanted: Type, has_choice: bool) -> bool {
+    pub(super) fn open_takes(&self, part: OpenPart, wanted: Type, has_choice: bool) -> bool {
         self.open_passes(part, wanted, has_choice).is_some()
     }
 
@@ -357,21 +340,17 @@ impl BodyChecker<'_> {
                 OpenGroup::Branches(OpenBranches { is_logic: true, .. }) => Some(Type::scalar(Scalar::B8)),
                 OpenGroup::Branches(OpenBranches { values, found, .. }) => {
                     let found = found.map(|found| found.written);
-                    let found = found.or_else(|| self.defaults_join(self.group_parts(group)));
+                    let found = found.or_else(|| self.defaults_join(self.group_parts(group).iter().copied()));
                     found.map(|found| self.branches_type(found, values))
                 }
-                // A count takes the type of the number that it shifts, R-116.
-                OpenGroup::Operator { operator, .. } => {
-                    let told_by = if is_shift(self.view.token_text(operator)) { 1 } else { 2 };
-                    self.defaults_join(self.group_parts(group).take(told_by))
-                }
+                OpenGroup::Operator { default, .. } => default,
                 OpenGroup::Tuple { parts } => {
                     let defaults: Option<Vec<Type>> =
                         self.parts(parts).iter().map(|&part| self.open_default(part)).collect();
                     Some(Type::tuple(self.db, &defaults?))
                 }
             },
-            Argument::Untyped | Argument::Open(_) | Argument::Place(_) => self.literal_default(part.node),
+            Argument::Untyped | Argument::Place(_) => self.literal_default(part.node),
         }
     }
 
@@ -389,18 +368,19 @@ impl BodyChecker<'_> {
             }
             if let Argument::Group(below) = part.argument { self.branches_types(below) } else { Scratch::new() }
         };
-        let mut types = self.group_parts(group).map(types_of).find(|types| !types.is_empty()).unwrap_or_default();
+        let parts = self.group_parts(group);
+        let mut types = parts.iter().map(|&part| types_of(part)).find(|types| !types.is_empty()).unwrap_or_default();
         if !types.is_empty() && self.bare_variant_find(values, &|_| true).is_some() {
             types.clear();
         }
-        types.retain(|&given| self.group_parts(group).all(|part| self.open_takes(part, given, true)));
+        types.retain(|&given| parts.iter().all(|&part| self.open_takes(part, given, true)));
         types
     }
 
     /// Whether an open value, or one of the values in it, `is_sought`.
     pub(super) fn holds(&self, argument: Argument, is_sought: &dyn Fn(Argument) -> bool) -> bool {
         let Argument::Group(group) = argument else { return is_sought(argument) };
-        self.group_parts(group).any(|part| self.holds(part.argument, is_sought))
+        self.group_parts(group).iter().any(|part| self.holds(part.argument, is_sought))
     }
 
     /// The type of untyped values of which one is wanted: `f64` for whole numbers beside one that is not, else the first
@@ -451,7 +431,7 @@ impl BodyChecker<'_> {
                     parts.iter().zip(&patterns).all(|(part, &pattern)| self.parts_bind(part.argument, pattern, bound))
                 }
             },
-            Argument::Place(_) | Argument::Untyped | Argument::Open(_) | Argument::Asked(_) => true,
+            Argument::Place(_) | Argument::Untyped | Argument::Asked(_) => true,
         }
     }
 
@@ -516,16 +496,15 @@ impl BodyChecker<'_> {
         match part.argument {
             Argument::Value(value) => value,
             Argument::Untyped => self.fold_check(part.node, wanted),
-            Argument::Open(open) => self.open_operator_check(open, wanted),
             Argument::Use(waiting) | Argument::Asked(waiting) => self.use_decide(waiting, wanted),
             Argument::Group(group) => match self.open_values.groups[group as usize] {
                 OpenGroup::Tuple { parts } => {
                     let written = wanted.and_then(|wanted| self.group_type(part, group, wanted));
                     self.tuple_build(parts, written)
                 }
-                OpenGroup::Operator { operator, operands } => {
+                OpenGroup::Operator { default, .. } => {
                     let written = wanted.and_then(|wanted| self.group_type(part, group, wanted));
-                    self.operator_build(operator, operands, written)
+                    self.operator_build(group, written.or(default).or(wanted))
                 }
                 OpenGroup::Branches(OpenBranches { joined, values, .. }) => {
                     let of_branches = wanted.or_else(|| self.open_default(part));
@@ -546,20 +525,6 @@ impl BodyChecker<'_> {
         match &wrap_plans_find(self.db, wanted, &takes)[..] {
             [plan] => Some(plan.built_type),
             _ => Some(wanted).filter(|&wanted| self.is_built_as(group, wanted)),
-        }
-    }
-
-    /// An operator over untyped operands, each as a value of the type `written`, or of the one that they join in.
-    fn operator_build(&mut self, operator: NodeIndex, operands: [u32; 2], written: Option<Type>) -> u32 {
-        let written = written.or_else(|| self.defaults_join(self.parts(operands).iter().copied()));
-        let mut values: Scratch<u32> = Scratch::new();
-        for position in operands[0]..operands[1] {
-            values.push(self.open_value(self.open_values.parts[position as usize], written));
-        }
-        let symbol = self.view.token_text(operator);
-        match values[..] {
-            [left, right] => self.binary_values_check(left, right, symbol, operator),
-            _ => self.prefix_operator_check(values[0], symbol, operator),
         }
     }
 

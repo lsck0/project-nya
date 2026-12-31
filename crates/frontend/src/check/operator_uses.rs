@@ -167,7 +167,7 @@ impl BodyChecker<'_> {
     /// Whether an operand may have one of several types, a call or branches with one in them.
     fn is_waiting(&self, operand: Operand) -> bool {
         matches!(operand, Operand::Use(_))
-            || matches!(operand, Operand::Group { group, .. } if !self.branches_types(group).is_empty())
+            || matches!(operand, Operand::Group { group, .. } if self.is_waiting_branches(Argument::Group(group)))
     }
 
     fn is_operand_in_error(&self, operand: Operand) -> bool {
@@ -344,7 +344,7 @@ impl BodyChecker<'_> {
     }
 
     /// Whether something other than `language/core` attaches an operator of the name to an integer type.
-    fn is_attached_to_integer(&mut self, name: &str, operator: NodeIndex) -> bool {
+    pub(super) fn is_attached_to_integer(&mut self, name: &str, operator: NodeIndex) -> bool {
         Scalar::INTEGERS.iter().any(|&scalar| self.is_attached_beside_core(Owner::Scalar(scalar), name, operator))
     }
 
@@ -376,27 +376,10 @@ impl BodyChecker<'_> {
         }
     }
 
-    /// Whether a shift of an untyped number may be one that a program declares: one of any integer, a free one, or one
-    /// attached to the type of its count.
-    pub(super) fn is_shift_attached(&mut self, symbol: &str, count: Operand, operator: NodeIndex) -> bool {
-        let name = UseName::operator(symbol);
-        let mut counted = None;
-        if let Operand::Checked(count) = count {
-            let written = self.type_of(count);
-            let base = written.pointee(self.db).map_or(written, |(pointee, _)| pointee);
-            counted = Owner::of(self.db, base);
-        }
-        self.is_attached_to_integer(&name, operator)
-            || [Some(Owner::Free), counted]
-                .into_iter()
-                .flatten()
-                .any(|owner| self.is_attached_beside_core(owner, &name, operator))
-    }
-
     /// Whether something other than `language/core` attaches an operator of the name to an owner, which the body asks
     /// once for each of the last few; a free operator that a template's quote writes is asked of the template's scope,
     /// R-271.
-    fn is_attached_beside_core(&mut self, owner: Owner, name: &str, operator: NodeIndex) -> bool {
+    pub(super) fn is_attached_beside_core(&mut self, owner: Owner, name: &str, operator: NodeIndex) -> bool {
         let around = if owner == Owner::Free { self.scope_at(operator).file } else { self.scope.file };
         let is_cached = around == self.scope.file;
         // A scalar's or a free operator is attached beside `language/core` only by the file or by what it imports.
@@ -479,7 +462,6 @@ impl BodyChecker<'_> {
         match read.operand {
             Operand::Checked(value) => Argument::Place(self.operand_receiver(value, read.side, operator)),
             Operand::Use(waiting) => Argument::Use(waiting),
-            Operand::Open(open) => Argument::Open(open),
             Operand::Group { group, .. } => Argument::Group(group),
             Operand::Node(_) | Operand::Literal(_) | Operand::Negated { .. } | Operand::Folded(_) => Argument::Untyped,
         }
@@ -507,16 +489,23 @@ impl BodyChecker<'_> {
         let mut types: Scratch<Type> = Scratch::new();
         for (&argument, &node) in arguments.iter().zip(nodes) {
             match argument {
-                Argument::Untyped | Argument::Open(_) => self.class_types(argument, node, &mut types),
+                Argument::Untyped => self.class_types(node, &mut types),
                 Argument::Value(value) => types.push(self.type_of(value)),
                 Argument::Place(receiver) => types.push(self.receiver_type(receiver)),
                 Argument::Use(waiting) | Argument::Asked(waiting) => {
                     types.extend_from_slice(&self.uses[waiting as usize].results());
                 }
                 Argument::Group(group) => {
-                    let several = self.branches_types(group);
-                    let default = || self.open_default(OpenPart { node, argument });
-                    types.extend(if several.is_empty() { default().into_iter().collect() } else { several }.iter());
+                    let part = OpenPart { node, argument };
+                    let default = self.open_default(part);
+                    types.extend(self.branches_types(group).iter());
+                    if default.is_none() && self.is_open_number(part, None) {
+                        types.extend(
+                            Scalar::INTEGERS.iter().filter(|scalar| !scalar.is_signed()).copied().map(Type::scalar),
+                        );
+                    } else if types.is_empty() {
+                        types.extend(default);
+                    }
                 }
             }
         }
@@ -549,12 +538,8 @@ impl BodyChecker<'_> {
 
     /// Adds the types that an untyped operand's class brings operators of: every integer for an integer, whether or not
     /// it holds the value, every other scalar that holds a number, and any other literal's default.
-    fn class_types(&self, argument: Argument, node: FoldRef, types: &mut Vec<Type>) {
+    fn class_types(&self, node: FoldRef, types: &mut Vec<Type>) {
         let scalars = Scalar::ALL.iter().copied();
-        if matches!(argument, Argument::Open(_)) {
-            types.extend(scalars.filter(|scalar| scalar.is_integer() && !scalar.is_signed()).map(Type::scalar));
-            return;
-        }
         let default = self.literal_default(node);
         let is_of_integers = default.is_some_and(is_integer);
         let is_of_class = |scalar: Scalar| is_of_integers && scalar.is_integer() || self.number_fits(node, scalar);

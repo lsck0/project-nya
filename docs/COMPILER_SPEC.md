@@ -1606,11 +1606,16 @@ Ada's does, R-282, and never backtracks.
   through neither, R-282. Branches that are an operand are untyped as a number is, R-061: they take the type of the
   operand beside them, and where that is untyped too the operator is open as they are, `let half: f32 = 0.5 * (if c {
   1.0 } else { 2.0 });` being an `f32`. Its default is that of its operands, `f64` where one is no whole number,
-  whichever side it stands on, and that of the number moved for a shift, whose count takes the same type, R-116, and a
-  comparison takes it at once, since its own type is a `b8`. Branches with a call in them that may have several types
-  are no literal: they have those types, less the ones that another branch does not take, and are judged by them as the
-  call alone is, as an argument, an operand or the source of a conversion. So a bare `$T` reads a pointer that a block
-  gives, R-283, and `2 - ({ make() })` waits for its place as `2 - make()` does. As an operand, branches with a call
+  whichever side it stands on, and a comparison takes it at once, since its own type is a `b8`. A shift is open with
+  them, `let bit: u8 = 1 << (if c { 2 } else { 3 });`, and has no default, nor has an operator over one, since no signed
+  number shifts, R-116, so without a place it is the error that `1 << n` is. The operators below an open one are walked
+  in the order that they were added, without recursion, since a chain has any length.
+  Branches with a call in them that may have several types are no literal: they have those types, less the ones that
+  another branch does not take, and are judged by them as the call alone is, as an argument, an operand or the source of
+  a conversion. So a bare `$T` reads a pointer that a block gives, R-283, an argument binds before what follows it, and
+  `2 - ({ make() })` waits for its place as `2 - make()` does. Where no candidate takes one of those types, or several
+  are left once the literals have their defaults, branches meet in the type that their values have by default, and pass
+  as a value of it. A call alone has no such type and is in error there, R-282. As an operand, branches with a call
   whose result only its place tells have their default, `small - (if c { id(3) } else { 1 })` over a `u8` being an `s32`
   as `small - id(3)` is.
 - The value of a branch is read as an argument is. Where a branch has a type, the open values of the others take it as

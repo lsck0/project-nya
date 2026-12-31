@@ -29,7 +29,7 @@ use super::operators::{Attached, operator_key, operator_shown};
 use super::union_conversions::wrap_plans_find;
 use super::{
     BodyChecker, Db, FunctionSignature, ImportedFile, Owner, Place, Signature, SignatureKind, Type,
-    declaration_name_span, prelude, scope_name_shown,
+    declaration_name_span, scope_name_shown,
 };
 use crate::database::{Declaration, Instance, SourceFile, name_text};
 use crate::diagnostic::{Applicability, Code, Diagnostic, Span};
@@ -465,15 +465,14 @@ impl UseForm {
 }
 
 /// An argument of a use, before the choice: a checked value, a receiver or an operand reached and not read, what takes
-/// its type from its parameter (a literal, `.name` or a function's name), an operator that waits for a type, an index
-/// of `BodyChecker::open_operators` (`1 << n`, R-116), a use that waits itself, an index of `BodyChecker::uses`, one
-/// whose result only its place says, `Use::is_open`, or a tuple or branches of such values, `BodyChecker::open_groups`.
+/// its type from its parameter (a literal, `.name` or a function's name), a use that waits itself, an index of
+/// `BodyChecker::uses`, one whose result only its place says, `Use::is_open`, or a tuple, branches or an operator of such
+/// values, a group of `OpenValues`.
 #[derive(Clone, Copy)]
 pub(super) enum Argument {
     Value(u32),
     Place(Receiver),
     Untyped,
-    Open(u32),
     Use(u32),
     Asked(u32),
     Group(u32),
@@ -655,6 +654,9 @@ impl BodyChecker<'_> {
         }
         self.receiver_pair_pick(&mut checked, &given);
         let Some(closest) = checked.fits.iter().min_by_key(|fit| fit.passing) else {
+            if self.branches_close(&mut checked) {
+                return self.use_check(checked, expected);
+            }
             let misfits = self.misfits_find(&checked, &given, expected);
             if expected.is_none() && misfits.iter().any(|missed| self.is_told_by_place(&checked, missed)) {
                 return self.open_use_push(checked);
@@ -675,6 +677,40 @@ impl BodyChecker<'_> {
         }
         self.uses.push(checked);
         Operand::Use(row_count(self.uses.len()) - 1)
+    }
+
+    /// Gives the branches that wait as a call does their default, the type that they meet in, where nothing takes one of
+    /// the several. `false` where there are none.
+    fn branches_close(&mut self, checked: &mut Use) -> bool {
+        let mut has_closed = false;
+        for position in 0..checked.arguments.len() {
+            let part = OpenPart { node: checked.nodes[position], argument: checked.arguments[position] };
+            if !self.has_waiting_branches(part.argument) || self.open_default(part).is_none() {
+                continue;
+            }
+            let value = self.open_value(part, None);
+            checked.arguments[position] = if checked.form.is_place(position) {
+                Argument::Place(self.operand_receiver(value, part.node, checked.site.named))
+            } else {
+                Argument::Value(value)
+            };
+            has_closed = true;
+        }
+        has_closed
+    }
+
+    /// Whether an argument is branches that wait, or a use over some.
+    fn has_waiting_branches(&self, argument: Argument) -> bool {
+        let Argument::Use(waiting) = argument else { return self.is_waiting_branches(argument) };
+        let holds_some = |&below: &u32| {
+            self.uses[below as usize].arguments.iter().any(|&argument| self.is_waiting_branches(argument))
+        };
+        self.uses_below(waiting).iter().any(holds_some)
+    }
+
+    /// Whether an argument is branches with a call in them that may have several types.
+    pub(super) fn is_waiting_branches(&self, argument: Argument) -> bool {
+        matches!(argument, Argument::Group(group) if !self.branches_types(group).is_empty())
     }
 
     // ------------------------------------------------------------------------------------------ a use its place completes
@@ -786,7 +822,7 @@ impl BodyChecker<'_> {
                 Argument::Value(value) => given.argument_add([self.type_of(value)]),
                 Argument::Place(receiver) => given.argument_add([self.receiver_type(receiver)]),
                 Argument::Untyped => given.argument_add(self.known_function_type(node)),
-                Argument::Open(_) | Argument::Asked(_) => given.argument_add([]),
+                Argument::Asked(_) => given.argument_add([]),
                 Argument::Group(group) => given.argument_add(self.branches_types(group).iter().copied()),
                 Argument::Use(index) => {
                     given.argument_add(self.uses[index as usize].results_of(with_unwritable).iter().copied());
@@ -1155,17 +1191,29 @@ impl BodyChecker<'_> {
             pairs: RefCell::default(),
             pairs_covered: RefCell::default(),
         };
-        let mut left = chooser.fits_pick(wanted)?;
+        let mut left = match chooser.fits_pick(wanted) {
+            Ok(left) => left,
+            Err(undecided) => {
+                let all: Scratch<Scratch<u32>> = tree.iter().map(all_fits).collect();
+                if !self.branches_default(&mut chooser, &all) {
+                    return Err(undecided);
+                }
+                chooser.fits_pick(wanted)?
+            }
+        };
         if self.views_read(&mut chooser, &left)
             && let Ok(read) = chooser.fits_pick(wanted)
         {
             left = read;
         }
-        if left.iter().any(|fits| fits.len() > 1)
-            && self.literals_default(&mut chooser, &left)
-            && let Ok(defaulted) = chooser.fits_pick(wanted)
-        {
-            left = defaulted;
+        // Literals tell first, then the type that branches meet in, then the literals that this left.
+        for tells in [Self::literals_default, Self::branches_default, Self::literals_default] {
+            if left.iter().any(|fits| fits.len() > 1)
+                && tells(self, &mut chooser, &left)
+                && let Ok(told) = chooser.fits_pick(wanted)
+            {
+                left = told;
+            }
         }
         if left.iter().all(|fits| fits.len() == 1) {
             return Ok(left.into_iter().map(|fits| fits[0]).collect());
@@ -1212,7 +1260,7 @@ impl BodyChecker<'_> {
                     Argument::Value(_) | Argument::Place(_) => return false,
                     Argument::Use(below) if chooser.gives_several(below, left) => {}
                     Argument::Use(_) => return false,
-                    Argument::Open(_) => {}
+                    Argument::Group(_) if self.is_waiting_branches(argument) => return false,
                     Argument::Untyped | Argument::Asked(_) | Argument::Group(_) => {
                         let Some(default) = self.open_default(OpenPart { node, argument }) else { continue };
                         has_default = true;
@@ -1224,10 +1272,36 @@ impl BodyChecker<'_> {
                         };
                         allowed[position].retain(|&fit| {
                             let written = parameter(fit, place);
-                            written == default || self.scalar_read(written) == Some(default) || follows_shifted(fit)
+                            self.pointee_or_self(written) == self.pointee_or_self(default) || follows_shifted(fit)
                         });
                     }
                 }
+            }
+        }
+        has_default && chooser.allow(allowed)
+    }
+
+    /// Allows only the fits that take branches with a waiting call as a value of the type that they meet in passes, the
+    /// closest way: branches have a type of their own where nothing says one. `false` where there are none.
+    fn branches_default(&self, chooser: &mut FitChooser<'_>, left: &[Scratch<u32>]) -> bool {
+        let mut allowed: Scratch<Scratch<u32>> = left.iter().cloned().collect();
+        let mut has_default = false;
+        for (fits, &index) in allowed.iter_mut().zip(chooser.tree) {
+            let checked = &self.uses[index as usize];
+            for (place, (&argument, &node)) in checked.arguments.iter().zip(&checked.nodes).enumerate() {
+                if !self.is_waiting_branches(argument) {
+                    continue;
+                }
+                let Some(default) = self.open_default(OpenPart { node, argument }) else { continue };
+                has_default = true;
+                let passes = |&fit: &u32| {
+                    let written = checked.fits[fit as usize].function.parameters()[place];
+                    let is_read = self.pointee_or_self(written) == self.pointee_or_self(default);
+                    let converts = || self.value_bind(written, default, &mut Vec::new());
+                    if is_read { Some(Passing::Exact) } else { converts() }
+                };
+                let closest = fits.iter().filter_map(passes).min();
+                fits.retain(|fit| closest.is_some() && passes(fit) == closest);
             }
         }
         has_default && chooser.allow(allowed)
@@ -1288,7 +1362,6 @@ impl BodyChecker<'_> {
                     self.argument_coerce(Coerced { value, node, parameter, declaration, position });
                     value
                 }
-                Argument::Open(open) => self.open_operator_check(open, Some(parameter)),
                 Argument::Untyped => match self.count_type(checked, position, &function.parameters) {
                     Some(shifted) => {
                         let count = self.fold_check(node, Some(shifted));
@@ -1414,24 +1487,6 @@ impl BodyChecker<'_> {
                 }
             }
         };
-        self.body.diagnostics.push(error);
-        self.error_expression()
-    }
-
-    /// A shift of an untyped number that is a whole statement, R-116: no place gives it a type, whichever of the shifts
-    /// that a program declares it means.
-    fn shift_untyped_report(&mut self, root: u32) -> u32 {
-        let checked = &self.uses[root as usize];
-        let number = checked.nodes[0];
-        let written = self.tree_written(number).filter(|_| self.number_fits(number, Scalar::U64));
-        let error = self.shift_untyped_error(checked.site.named, written);
-        let core = prelude(self.db);
-        let is_declared = |&fit: &u32| {
-            let candidate = checked.fits[fit as usize].candidate.map(|index| &checked.candidates[index]);
-            candidate.is_some_and(|candidate| Some(candidate.declaration.file(self.db)) != core)
-        };
-        let declared: Scratch<u32> = (0..row_count(checked.fits.len())).filter(is_declared).collect();
-        let error = self.fits_named(error, checked, &declared);
         self.body.diagnostics.push(error);
         self.error_expression()
     }

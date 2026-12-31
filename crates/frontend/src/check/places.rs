@@ -557,7 +557,6 @@ impl BodyChecker<'_> {
         let place_type = self.body.place_types[place as usize];
         let read = self.push(Expression::Read(place), place_type);
         let operand = self.fold_operand(right, None);
-        let operand = self.paren_open(operand);
         let read = [
             OperandRead { operand: Operand::Checked(read), side: left },
             OperandRead { operand: self.operand_reach(operand), side: right },

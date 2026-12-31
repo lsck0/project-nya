@@ -1081,6 +1081,97 @@ const f := fn(c: b8, w: u8, k: u64) {
     let d := k - ({ mk(3) }); let d_known: u64 = d;
     let g := w - ({ id(3) }); let g_known: *s32 = &g; let e := w + (if c { id(3) } else { 1 }); let e_known: *s32 = &e;
 };
+# branch_pointer_reads: ok
+const id := fn(a: $T) -> T { return a; };
+const some := fn(a: $T) -> ?T { return a; };
+const pair := fn(a: $T, b: T) -> T { return b; };
+const S := struct { x: u32; };
+const S.get := fn(self: *S, b: $T) -> T { return b; };
+const f := fn(c: b8, m: *mut u32[2], r: *u32[2], s: *S) {
+    let mut a := id({ r[..].start }); a = 7;
+    let mut b := id({ m[..].start }); b = 7;
+    let mut d := id(if c { r[..].start } else { m[..].start }); d = 7;
+    let mut e := id(switch c { case true: m[..].start; case false: m[1..].start; }); e = 7;
+    let mut g := id(block:here { if c { break here m[..].start; } let q := 1; m[..].start }); g = 7;
+    let mut h := some({ m[..].start }); h = .some(7);
+    let mut i := pair({ m[..].start }, { r[..].start }); i = 7;
+    let mut j := s.get({ m[..].start }); j = 7;
+};
+# branch_pointer_of_overload_reads: ok
+const id := fn(a: $T) -> T { return a; };
+const pick := fn(n: s32, v: *u32) -> *u32 { return v; };
+const pick := fn(n: u64, v: *u32) -> u64 { return n; };
+const f := fn(c: b8, v: u32) {
+    let mut a := id(pick(3, &v)); a = 7;
+    let mut b := id({ pick(3, &v) }); b = 7;
+    let mut d := id(if c { pick(3, &v) } else { pick(4, &v) }); d = 7;
+};
+# branch_pointer_beside: ok
+const larger := fn(a: $T, b: T) -> T { return b; };
+const opt := fn(a: ?$T, b: T) -> T { return b; };
+const f := fn(p: *u32, v: u8, w: u64) {
+    let mut a: u32[3] = .{ 1, 2, 3 };
+    larger(1, { a[..].start }); larger(1, a[..].start);
+    let mut b := larger({ a[..].start }, v); b = 7;
+    let d := opt({ a[..].start }, p); let d_known: **u32 = &d;
+    let e := larger({ a[..] }, a[1..]); let e_known: *Slice(*u32) = &e;
+};
+# branch_binds_before_what_follows: N0009 N0009
+const larger := fn(a: $T, b: T) -> T { return b; };
+const f := fn(w: u64) {
+    let mut a: u32[3] = .{ 1, 2, 3 };
+    larger(a[..].start, w);
+    larger({ a[..].start }, w);
+};
+# operand_branches_shifted: ok
+const f := fn(c: b8, v: u16) {
+    let a: u8 = 1 << (if c { 2 } else { 3 }); let b: u8 = (if c { 1 } else { 2 }) << 3;
+    let d: u64 = (if c { 1 } else { 2 }) << ({ 40 }); let e: u8 = ({ 1 << v }) | (({ 2 }) << v) | (1 << ({ 3 }));
+    let g: ?u16 = 1 << ({ { 2 } }); let h := v + (1 << ({ 3 })); let h_known: *u16 = &h;
+    let mut x: u8 = 1; x += 1 << ({ 2 }); x = ({ 1 }) << ({ 2 });
+};
+const K: u8 = 1 << (if true { 2 } else { 3 });
+const main := fn() { f(true, K); };
+# operand_branches_shifted_misfits: N0010 N0010
+const f := fn(c: b8) { let a: u8 = 1 << (if c { 300 } else { 3 }); let b: u8 = ({ 256 }) << 1; };
+# operand_branches_shifted_into_nothing: N0042 N0042 N0042
+const f := fn(c: b8, n: u8) { let a := 1 << n; let b := (if c { 1 } else { 2 }) << 1; let d := ({ 1 << n }) + 2; };
+# operand_branches_told_by_place: ok
+const mk := fn() -> u8 { return 1; };
+const mk := fn() -> u16 { return 1; };
+const over := fn(a: u8) -> R1 { return .{}; };
+const over := fn(a: String) -> R2 { return .{}; };
+const f := fn(c: b8, k: u16) {
+    let a: u8 = 2 - mk(); let b: u8 = 2 - ({ mk() }); let d: u16 = (if c { mk() } else { mk() }) * 2;
+    let e: u8 = (if c { mk() } else { 1 }) + ({ mk() }); is_1(over(2 - ({ mk() }))); let g := k - ({ mk() });
+    let g_known: *u16 = &g; let h: u8 = ({ 3 }) + ({ mk() }) - ({ 1 });
+};
+# operand_branches_told_by_nothing: N0018 N0018
+const mk := fn() -> u8 { return 1; };
+const mk := fn() -> u16 { return 1; };
+const f := fn() { let a := 2 - mk(); let b := 2 - ({ mk() }); };
+# operand_branches_shifted_into_no_overload: N0012 N0009
+const over := fn(a: Slice(*u32)) -> u8 { return 1; };
+const over := fn(a: f32) -> u16 { return 1; };
+const one := fn(a: Slice(*u32)) { };
+const f := fn(n: u8) { over(1 << n); one(1 << n); };
+# branches_meet_where_no_type_is_told: ok
+const mk := fn(a: s32) -> s32 { return a; };
+const mk := fn(a: u64) -> u64 { return a; };
+const pick := fn(n: s32, v: *u32) -> *u32 { return v; };
+const pick := fn(n: u64, v: *u32) -> u64 { return n; };
+const wrap := fn(a: ?$T, b: T) -> T { return b; };
+const pair := fn(a: $T, b: T) -> T { return b; };
+const f := fn(c: b8, v: u32) {
+    let mut a: u32[2] = .{ 1, 2 };
+    let b: f64 = 2 - ({ mk(3) }); let d := wrap(({ mk(4) }) + ({ mk(3) }), 5); let d_known: *s32 = &d;
+    let e := v << ({ pick(3, &v) }); let e_known: *u32 = &e; let g := wrap({ a[1..] }, a[..]);
+    let g_known: *Slice(*u32) = &g; let mut h := pair(3, ({ pick(3, &v) }) + ({ pick(3, &v) })); h = 7;
+};
+# a_call_of_several_types_meets_in_none: N0018 N0009
+const mk := fn(a: s32) -> s32 { return a; };
+const mk := fn(a: u64) -> u64 { return a; };
+const f := fn(w: u8) { let a := w - mk(3); let b: f64 = 2 - mk(3); };
 "#;
 
 /// One program of the table.
@@ -1154,6 +1245,20 @@ fn an_argument_is_judged_by_its_place_and_by_what_is_bound() {
         }
     }
     assert!(wrong.is_empty(), "{SOURCE_PATH}\n{}", wrong.join("\n"));
+}
+
+/// An operator over branches waits with those below it, and its questions walk them without recursion, R-261.
+#[test]
+fn a_chain_of_operators_over_branches_has_any_length() {
+    let platform = platform_with_std(Seed(0));
+    for (first, next) in [("({ 1 })", " + 1"), ("({ 1 })", " | (1 << n)"), ("({ mk() })", " + 1")] {
+        let chain = format!("{first}{}", next.repeat(5_000));
+        let source = format!(
+            "const mk := fn() -> u8 {{ return 1; }};\nconst mk := fn() -> u16 {{ return 1; }};\n\
+             const f := fn(n: u8) {{ let a: u16 = {chain}; }};\n"
+        );
+        assert_eq!(outcome(&platform, &source), ("ok".to_owned(), String::new()), "{first}{next}");
+    }
 }
 
 /// A `$T` binds left to right among the typed arguments, R-084, so the error at one names the first of them.

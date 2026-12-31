@@ -192,6 +192,10 @@ Correct programs refused:
 - [ ] An operator attached to a generic type, `V.(_ + _)` over `V($T)`, is refused at its declaration, A92,
   `check/signatures.rs:881`; the index operators take the right path (PROGRAMS-4).
 - [ ] `x & ~(1 << n)` waits for `~`, which `language/core` does not declare over the scalars (PROGRAMS-12).
+- [ ] Branches take what the call in them alone does not, PROJECT_SPEC, Decisions, 2026-12-31: `id({ l.at() })` over a
+  reading and a writing `at` is a value where `id(l.at())` is N0018, `let z: f64 = 2 - ({ mk(3) });` over an `mk` of an
+  `s32` and of a `u64` converts where `2 - mk(3)` is N0009, and `wrap({ mk(3) })` over `fn(a: ?$T)` passes. Both want
+  one answer: R-282 is to say whether a call alone has such a default too.
 
 Wrong behaviour of a command:
 

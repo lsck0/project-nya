@@ -124,7 +124,6 @@
 "crates/frontend/src/check/scopes.rs" = 5
 "crates/frontend/src/check/shaders.rs" = 3
 "crates/frontend/src/check/shapes.rs" = 5
-"crates/frontend/src/check/shifts.rs" = 4
 "crates/frontend/src/check/show.rs" = 1
 "crates/frontend/src/check/signatures.rs" = 26
 "crates/frontend/src/check/types.rs" = 9
@@ -310,7 +309,7 @@
 "crates/cli/src/format_command.rs" = 3
 "crates/cli/src/lib.rs" = 22
 "crates/cli/src/queries.rs" = 6
-"crates/frontend/src/check.rs" = 95
+"crates/frontend/src/check.rs" = 94
 "crates/frontend/src/check/calls.rs" = 6
 "crates/frontend/src/check/clauses.rs" = 6
 "crates/frontend/src/check/control.rs" = 7
@@ -321,7 +320,7 @@
 "crates/frontend/src/check/folding.rs" = 7
 "crates/frontend/src/check/generics.rs" = 6
 "crates/frontend/src/check/input.rs" = 33
-"crates/frontend/src/check/integers.rs" = 6
+"crates/frontend/src/check/integers.rs" = 5
 "crates/frontend/src/check/literals.rs" = 6
 "crates/frontend/src/check/names.rs" = 24
 "crates/frontend/src/check/operators.rs" = 3
@@ -468,7 +467,6 @@
 "crates/frontend/src/check/patterns.rs" = 12
 "crates/frontend/src/check/places.rs" = 5
 "crates/frontend/src/check/scopes.rs" = 7
-"crates/frontend/src/check/shifts.rs" = 1
 "crates/frontend/src/check/show.rs" = 1
 "crates/frontend/src/check/signatures.rs" = 7
 "crates/frontend/src/check/slices.rs" = 2
@@ -604,7 +602,7 @@
 "crates/frontend/src/check/scopes.rs" = 12
 "crates/frontend/src/check/shaders.rs" = 1
 "crates/frontend/src/check/shapes.rs" = 3
-"crates/frontend/src/check/shifts.rs" = 2
+"crates/frontend/src/check/shifts.rs" = 1
 "crates/frontend/src/check/show.rs" = 1
 "crates/frontend/src/check/signatures.rs" = 6
 "crates/frontend/src/check/slices.rs" = 2

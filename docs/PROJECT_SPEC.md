@@ -12044,12 +12044,16 @@ Requirement ids point to where the rule lives now.
   take the default, `f64` for `if c { 1 } else { 2.5 }` as `1 + 2.5` has. A number that the type of the typed branch
   does not hold is an error at the number, which names that branch. An operator over untyped operands that branches keep
   from folding is untyped as well, where R-261 speaks of folding alone, so `0.5 * (if c { 1.0 } else { 2.0 })` is what
-  its place wants as `0.5 * 2.0` is, and the same rule makes `v + (if c { 300 } else { 2 })` over a `u8` the error at
-  the `300` that `v + 300` is. `if c { v } else { .none }` is a `?T` whichever branch stands first, and so are the
-  branches of a branch. A `.{ ... }` beside a typed branch takes its type only where its block declares no name,
-  COMPILER_SPEC, Overload and return-type resolution. Rejected: `f64` at once for an operator over branches, which
-  refuses it where an `f32` stands; and checking a branch a second time once the others are known, whose errors would be
-  told twice and whose cost doubles with each level.
+  its place wants as `0.5 * 2.0` is. A shift is among them, `1 << (if c { 2 } else { 3 })`, R-116, but has no default,
+  since no signed number shifts. What does not fold is computed in the type of its place, so each number must be one of
+  that type and `2 - ({ 300 })` over a `u16` traps, where `2 - 300` is the error at the number that it folds to. A typed
+  operand beside untyped branches gives them its type: `v + (if c { 300 } else { 2 })` over a `u8` is the error at the
+  `300` that `v + 300` is, and `v - (if c { 2 } else { 3 })`, which was an `s32`, is a `u8` as `v - 2` is, and can trap
+  with `overflow`. `if c { v } else { .none }` is a `?T` whichever branch stands first, and so are the branches of a
+  branch. A `.{ ... }` beside a typed branch takes its type only where its block declares no name, COMPILER_SPEC,
+  Overload and return-type resolution. Rejected: `f64` at once for an operator over branches, which refuses it where an
+  `f32` stands; and checking a branch a second time once the others are known, whose errors would be told twice and
+  whose cost doubles with each level.
 - 2026-12-31, what a `$T` is that only open arguments bind, decided by the agent, under the principles of R-084, R-261
   and R-282. An argument with a call in it says it before a literal does, as R-084 has it for every argument that is no
   untyped literal, and all that are left default together, since R-282 has calls and operators default alike: `pair(3,
@@ -12057,10 +12061,14 @@ Requirement ids point to where the rule lives now.
   in 0 .. 5.5` is refused because an `f64` is not walked, N0012, and no longer because `5.5` is no `s32`. An argument of
   a bound `T` may still widen into it, and what bound it is the argument that stands first: over `fn(a: $T, b: T, c:
   T)`, `f(3, w, v)` with a `w: u32` and a `v: u8` is a `u32`, and `f(3, v, w)` is in error at `w`, since `v` made `T` a
-  `u8`, R-084's left to right, and the error says so. A branch passes where its value would alone: `let z: f64 = (if c {
-  mk(4) } else { 1 }) * 2;` over an `mk` of an `s32` and of a `u64` is in error as `mk(4) * 2` is, since of several
-  types none converts, R-282, and so is a `?$T` that such a pair of methods is to give. Rejected: the widest of the
-  typed arguments for `T`, which R-084 does not have.
+  `u8`, R-084's left to right, and the error says so. A value in a branch is bound, read and chosen by as it is alone:
+  `id({ view.start })` reads the pointer, R-283, and `2 - ({ make() })` over a `make` of a `u8` and of a `u16` is what
+  its place wants, as `2 - make()` is. Only where a call that gives several types is in error alone, since none of them
+  converts or nothing tells them apart, R-282, do branches with it still pass by the type that they meet in by default,
+  since a branch has a type of its own, R-061: over an `mk` of an `s32` and of a `u64`, `let z: f64 = 2 - ({ mk(3) });`
+  converts an `s32`, where `2 - mk(3)` is in error, as it did before this design. Rejected: the widest of the typed
+  arguments for `T`, which R-084 does not have; and refusing such branches as the call alone is, which would break
+  programs that are correct today.
 - 2026-12-31, `component.type_checker` raised from 26,700 to 26,850 lines and `component.overload_resolution` from 3,500
   to 4,000, and `component.linking` lowered from 7,701 to 7,051, the total unchanged, decided by the agent as
   COMPILER_SPEC, Line budgets, allows. Arguments, tuples and branches whose type their place says are
