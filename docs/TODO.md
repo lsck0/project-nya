@@ -118,9 +118,15 @@ The designer's answers stand in the specs, PROJECT_SPEC, Decisions. What each as
 
 Each in a worktree under `.claude/worktrees/`, on this machine alone until it lands; an entry goes when its branch does:
 
-- `test/exposition`: the test that reads `tests/syntax/exposition.nl` and the files beside it.
 - `fix/circle-edits`: what `nya lsp` shows after an edit that makes a circle, and what scope parameters left under Bugs.
 - `fix/argument-judging`: step 2 of Order of work, one design for how an argument is judged.
+- `feat/c-types`: each number type of C as a type of its own, and what `nya bind` writes for it.
+- `feat/expressions`: a control form with a value wherever an expression may stand.
+- `feat/characters-and-text`: characters and text while a program runs.
+- `feat/test-regressions`: `nya test` and its check that no test that passed fails.
+- `feat/pointer-size`: the size of a pointer from the target, the ground for 32-bit targets.
+- `perf/compiler`: less work for each build, and functions of one file `internal` in `dev`.
+- `refactor/tooling-tree`: the splits, the untrue comments and the open findings of the reviews of 2026-12-31.
 
 On `origin` `master` is the only branch. Unfinished compiler work is kept under `refs/parked/1225/`, on this
 machine alone, each with its name, and `.git/branch-backup-2026-12-25/` holds a bundle. `git log master..<ref>` says
