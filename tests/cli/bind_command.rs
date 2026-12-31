@@ -35,7 +35,7 @@ fn bind_leaves_what_the_header_gives_now() {
     write(&platform, "/project/Limits.h", "#define LIMIT 5\n");
     assert_eq!(bind(&platform, "Limits.h", "human").0, 0);
     let text = platform.files.read(Path::new("/project/vendor/limits.ni")).expect("the interface reads");
-    assert!(String::from_utf8_lossy(&text).contains("LIMIT: c_int = 5;"), "the second bind replaces the first");
+    assert!(String::from_utf8_lossy(&text).contains("LIMIT := 5;"), "the second bind replaces the first");
     assert!(!left("limits.inline.c"), "a header without inline functions has no C of them");
 }
 

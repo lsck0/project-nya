@@ -836,7 +836,7 @@ private:
                 row.text = header.text_add(literal->getBytes());
             }
         } else if (value->EvaluateAsRValue(result, *context) && !result.HasSideEffects) {
-            row.is_literal = LiteralsOnly().TraverseStmt(const_cast<clang::Expr *>(value));
+            row.is_of_literals_alone = LiteralsOnly().TraverseStmt(const_cast<clang::Expr *>(value));
             // The address of a declaration is the linker's to know, not a constant.
             if (!result.Val.isLValue() || !result.Val.getLValueBase()) row.kind = MacroKind::Formless;
             if (result.Val.isInt() && result.Val.getInt().getBitWidth() <= 64) {

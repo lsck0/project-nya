@@ -1844,14 +1844,14 @@ impl<'header> Writer<'header> {
                 // The shortest digits that read back as the value: in its own width, or untyped in an `f64` too, where
                 // C's `0.1f` is no `0.1`.
                 let literal = match self.canonical(found.type_id).kind {
-                    TypeKind::Float if !found.is_literal => format!("{:?}", number as f32),
+                    TypeKind::Float if !found.is_of_literals_alone => format!("{:?}", number as f32),
                     _ => format!("{number:?}"),
                 };
                 self.type_text(found.type_id).ok().map(|constant| (constant, literal))
             }
         };
         // A value of literals alone is no declaration with a C type, but `UINT64_C` states one.
-        let is_untyped = found.is_literal && found.fixed_bits != 64;
+        let is_untyped = found.is_of_literals_alone && found.fixed_bits != 64;
         match bound {
             Some((constant_type, value)) => {
                 let constant_type = (!is_untyped).then_some(constant_type.as_str());

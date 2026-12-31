@@ -271,8 +271,7 @@ pub struct Macro {
     pub type_id: u32,
     /// The width of the `INT<n>_C` or `UINT<n>_C` it is written through, 0 for none.
     pub fixed_bits: u32,
-    /// Whether it is written of literals and operators alone, so that nothing in it names a type.
-    pub is_literal: bool,
+    pub is_of_literals_alone: bool,
 }
 
 /// An error clang found in the header.

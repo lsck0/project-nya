@@ -4184,16 +4184,16 @@ pub const version_get := fn() -> Version {
       fields are, R-303. So is one that takes or gives by value what C passes otherwise than a struct of the same
       offsets: a struct that is `packed` or has an array without elements or an unnamed bit-field, a
       `transparent_union`, and whatever holds one of these. A function that takes a pointer to any of them is bound. A
-      pointer to data aligned below its type has no form. An object-like macro is a constant, whose
-      casts and other macros' names are clang's to evaluate, so `CURL_SOCKET_BAD` binds as `-1`. One that expands to
-      number literals and operators alone, `0x20u` or `(1u << 1)`, is a number and no declaration with a C type, so it
-      binds untyped, R-261, `pub const SDL_INIT_VIDEO := 32;`, and takes the type of its place:
-      `SDL_Init(SDL_INIT_VIDEO)` checks as it stands in C, for a parameter of `Uint32` and of `unsigned int` alike. Its
-      value is the one C computes, `(~0u)` being `4294967295` and `0.1f` the `f64` equal to it, `0.10000000149011612`. Where nothing gives
-      a type, as for an argument of a variadic function, it has R-261's default and not that of its C suffix, so such a
-      call names a wider one, `c_longlong.(FILE_SIZE)`. Any other has the type C gives it: one with a cast, a `sizeof`,
-      a call or the name of a declaration, `((Uint32)1)` being a `Uint32`; and one written through `INT64_C` or
-      `UINT64_C` is `s64` or `u64` on every target, and a string a `*u8`. A macro that expands
+      pointer to data aligned below its type has no form. An object-like macro is a constant, whose casts and other
+      macros' names are clang's to evaluate, so `CURL_SOCKET_BAD` binds as `-1`. One that expands to number literals and
+      operators alone, `0x20u` or `(1u << 1)`, is a number and no declaration with a C type, so it binds untyped, R-261,
+      `pub const SDL_INIT_VIDEO := 32;`, and takes the type of its place: `SDL_Init(SDL_INIT_VIDEO)` checks as it stands
+      in C, for a parameter of `Uint32` and of `unsigned int` alike. Its value is the one C computes, `(~0u)` being
+      `4294967295` and `0.1f` the `f64` equal to it, `0.10000000149011612`. Where nothing gives a type, as for an
+      argument of a variadic function, it has R-261's default and not that of its C suffix, so such a call names a wider
+      one, `c_longlong.(FILE_SIZE)`. Any other has the type C gives it: one with a cast, a call or the name of a
+      declaration, `((Uint32)1)` being a `Uint32`, and a `sizeof`, whose `size_t` is a `u64`. One written through
+      `INT64_C` or `UINT64_C` is `s64` or `u64` on every target, and a string a `*u8`. A macro that expands
       to `__LINE__`, `__FILE__` or another value of the place it is used at is no constant. One whose value has no
       literal, a pointer, a `long double`, an infinity, a wide string or 128 bits, is left out with a `warning`, and so
       is one that takes more than 65,536 tokens to expand, or as many bytes of text that `#` and `##` spell, counted as

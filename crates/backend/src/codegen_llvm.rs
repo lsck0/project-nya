@@ -93,7 +93,6 @@ pub enum LinkerFlavor {
 pub struct Target {
     pub name: &'static str,
     pub triple: &'static str,
-    /// The widths of C's number types there, R-304.
     pub c_numbers: &'static CNumbers,
     pub object_format: ObjectFormat,
     pub linker_flavor: LinkerFlavor,
