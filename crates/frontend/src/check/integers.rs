@@ -153,10 +153,11 @@ impl<'checker> BodyChecker<'checker> {
 
     /// The number of a chain that is one negated literal, `-3`.
     fn negated_number(&self, chain: NodeIndex) -> Option<NodeIndex> {
-        match self.view.children(chain).as_slice() {
-            &[operator, number] if self.negates(operator, number) => Some(number),
-            _ => None,
+        if self.view.slot(chain, 2).is_some() {
+            return None;
         }
+        let operator = self.view.slot(chain, 0)?;
+        self.view.slot(chain, 1).filter(|&number| self.negates(operator, number))
     }
 
     /// Whether two nodes of a chain are a negated number, `-3`, which is one literal.

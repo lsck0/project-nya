@@ -22,6 +22,7 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 use super::calls::{Candidate, Receiver};
 use super::candidates::{Binding, CandidateMisfit, FitAsk, Misfit};
+use super::folding::Part;
 use super::integers::Operand;
 use super::open_values::{BranchValue, OpenGroup, OpenPart};
 use super::operators::{Attached, operator_key, operator_shown};
@@ -203,6 +204,7 @@ pooled! {
     OpenGroup => open_groups,
     BranchValue => branch_values,
     NodeIndex => members,
+    Part => folded_parts,
 }
 
 /// A vector on loan from its worker's pool, empty when taken and given back when dropped.

@@ -10,6 +10,7 @@
 
 use super::integers::{LiteralError, LiteralValue, Operand, UntypedNumber, literal_noun, literal_parse, literal_value};
 use super::shifts::is_shift;
+use super::uses::Scratch;
 use super::{BodyChecker, Expression, Type, View};
 use crate::diagnostic::{Code, Span};
 use crate::exact::{EXPONENT_MAX, FoldFault, FoldValue, Form, INTEGER_BITS_MAX, Number};
@@ -67,7 +68,7 @@ pub(super) struct UntypedFolder<'folder> {
 
 /// The value of a part of an expression.
 #[derive(Clone)]
-struct Part {
+pub(super) struct Part {
     value: FoldValue,
     /// Whether it is of the folder's scalar type.
     is_typed: bool,
@@ -116,7 +117,7 @@ impl UntypedFolder<'_> {
         };
         let operators = self.folded.tree_nodes(last);
         let first_operator = operators.start;
-        let mut results: Vec<Part> = Vec::with_capacity(operators.len());
+        let mut results: Scratch<Part> = Scratch::new();
         for index in operators {
             let node = self.folded.nodes[index];
             let operand = |side: FoldRef| match side.get() {
