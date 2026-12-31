@@ -487,15 +487,13 @@ the phases that are said to stand, 12 of P0 fail, see Bugs, 10 of P1a and 14 of 
 `a_window_opens_through_the_binding_of_sdl` and `r403_a_library_only_a_function_main_never_reaches_calls_costs_nothing`,
 failed in a fresh clone, most likely for want of `cargo xtask archives`: a missing archive is to be told as one.
 
-- [ ] P1a: `r210_const_and_let_forms_name_every_value`, `r002_run_builds_ahead_of_time_and_runs_the_executable`, the two
+- [ ] P1a: `r002_run_builds_ahead_of_time_and_runs_the_executable`, the two
   `r294_debug_...` on `first_light`, `r346_model_and_generator_read_no_checker`, `r346_model_c_twin_...`, the two
   `r346_planted_...`, `r007_parse_differential_...` and `r004_generated_programs_format_...`. The last seven end with
   the stubs of the generator and the model.
-- [ ] P1b, the compiler against the test: `r185_attached_function_is_called_through_its_receiver`,
-  `r278_slicing_is_indexing_with_a_range` and `r277_the_empty_slice_...`, which `a[..]` in Bugs may explain;
-  `r257_a_dot_spaced_on_its_left_...`, `r257_a_symbol_run_...`, `r257_any_word_after_a_dot_...`,
-  `r269_unrelated_groups_...`, `r275_for_over_a_constant_range_...` and `r401_slice_item_...`. Judge each: test or
-  compiler. The five `r271_...` wait for the stub `hygiene`.
+- [ ] P1b, the compiler against the test: `r278_slicing_is_indexing_with_a_range` and `r277_the_empty_slice_...`, which
+  `a[..]` in Bugs may explain; `r257_a_dot_spaced_on_its_left_...`, `r257_a_symbol_run_...` and
+  `r257_any_word_after_a_dot_...`. Judge each: test or compiler. The five `r271_...` wait for the stub `hygiene`.
 - [ ] 145 tests panic where `NYA_BIN` is not set, so `cargo test` alone shows 18 false failures: say so in one line, or
   build it. `cargo xtask test`, below, sets it.
 

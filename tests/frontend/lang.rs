@@ -237,7 +237,7 @@ fn an_option_item_names_some_before_none() {
 #[test]
 fn r401_slice_item_is_checked_against_its_row() {
     let mark = "@lang(.slice)";
-    let mistyped = "@lang(.slice) pub const Span := struct(P: type) {\n    start: P;\n};\n";
+    let mistyped = "@lang(.slice) pub const Uncounted := struct(P: type) {\n    start: P;\n};\n";
     item_error_at_appended_declaration(mark, true, mistyped, "slice", "a `slice` without `count`");
     let duplicate = "@lang(.slice) pub const View := struct(P: type) {\n    start: P;\n    count: u64;\n};\n";
     item_error_at_appended_declaration(mark, false, duplicate, "slice", "a second `slice`");

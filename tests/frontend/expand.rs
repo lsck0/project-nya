@@ -1203,7 +1203,7 @@ const main := fn() {
         count = count + 1;
     }
     if count == ROUNDS {
-        io.println("one loop");
+        io.println("all rounds");
     }
 };
 "#;
@@ -1216,7 +1216,7 @@ fn r275_for_over_a_constant_range_stays_one_run_time_loop() {
     assert_eq!(word_count(main, "loop"), 1, "the `for` over `0..ROUNDS` is one core `loop`: {main}");
     assert_eq!(main.matches("count = count + 1").count(), 1, "the body is copied once, never unrolled: {main}");
     let run = program_run("r275_for_constant_range", FOR_CONSTANT_RANGE);
-    let expected = ProgramRun { code: 0, stdout: "one loop\n".to_owned(), stderr: String::new() };
+    let expected = ProgramRun { code: 0, stdout: "all rounds\n".to_owned(), stderr: String::new() };
     assert_eq!(run, expected, "the loop runs its ten million rounds at run time");
 }
 

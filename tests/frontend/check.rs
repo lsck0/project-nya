@@ -1159,7 +1159,7 @@ fn r210_const_and_let_forms_name_every_value() {
     let (code, diagnostics) = check_source(FORMS);
     assert_eq!((code, diagnostics.len()), (0, 0), "const, let and let mut in their forms check: {diagnostics:?}");
     let cases = [
-        ("const STEP: u32 = 1;", "const STEP: u32 = \"one\";", "const STEP", "a stated type the value does not fit"),
+        ("const STEP: u32 = 1;", "const STEP: u32 = \"one\";", "const STEP:", "a stated type the value does not fit"),
         ("let base := counter.clicks;", "let base := counter;", "base + extra", "a type `:=` inferred from the value"),
     ];
     for (declaration, mutated, needle, what) in cases {

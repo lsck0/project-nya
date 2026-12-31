@@ -11671,4 +11671,12 @@ Requirement ids point to where the rule lives now.
 - 2026-12-31, `Option` declares `some` first in `language/core` too, as R-034 has said since 2026-12-24, so `.some` has
   tag 0 and `.none` tag 1, and the null address of a `?*T` is variant 1 for the interpreter and the lowering alike.
   `r401_option_item_is_checked_against_its_row_and_missing_where_first_needed` writes its second `Option` in that order,
-  asks what it asked and is hashed again.
+  asks what it asked and is hashed again. Rejected: `some` second with the numbers of the tags swapped, a second order
+  beside the one that is written.
+- 2026-12-31, four red gate tests of P1a and P1b were wrong and the compiler right, decided by the agent, under the
+  rule of Development that a gate test asks what its requirement says. Each asks what it asked and is hashed again.
+  `r210_const_and_let_forms_name_every_value` looked for its line by `const STEP`, which `const STEP_COUNT` above it
+  holds too. `r269_unrelated_groups_are_an_error_whose_fix_adds_parentheses` named a parameter `value` in a function
+  `value`, which is the shadowing error of R-210. `r275_for_over_a_constant_range_stays_one_run_time_loop` counted the
+  word `loop` in a text that its own program prints. `r401_slice_item_is_checked_against_its_row` declared a `Span`, a
+  name that `language/core` has too. Rejected: a compiler that is silent about the two names.
