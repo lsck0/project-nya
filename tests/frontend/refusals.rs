@@ -14,7 +14,7 @@ const THREADS: &[&str] = &["1", "8"];
 /// The orders of the jobs that the simulated platform runs.
 const SEEDS: &[&str] = &["1", "2", "3", "4"];
 
-/// A body with a character literal, which P3 brings.
+/// A body with an `f16`, which P3 brings.
 const WAITS_FOR_P3: &str = "const halves := fn() {\n    let half: f16 = 0.5;\n};\n";
 /// A body that compares two structs, which P6 brings.
 const WAITS_FOR_P6: &str = "const Point := struct {\n    x: u32;\n};\n\nconst equals := fn(a: Point, b: Point) -> b8 {\n    return a == b;\n};\n";
