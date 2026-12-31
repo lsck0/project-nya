@@ -57,12 +57,14 @@ const LISTS_PER_FIRST_MAX: usize = 4;
 const WORKER_LIST_ITEMS: usize = 1024;
 
 /// A declaration to ask ahead. One that is bodiless has a body to check only where its signature needs itself. From the
-/// body of one that is walked the walk goes on to the instances that it calls.
+/// body of one that is walked the walk goes on to the instances that it calls. One that is folded has chains, which the
+/// walk folds whether or not a body gets to them.
 #[derive(Clone, Copy)]
 struct DeclarationAhead {
     instance: Instance,
     is_bodiless: bool,
     is_walked: bool,
+    is_folded: bool,
 }
 
 const _: () = assert!(size_of::<DeclarationAhead>() == 8);
@@ -374,14 +376,18 @@ impl AheadWorker {
                     | DeclarationKind::Tag
                     | DeclarationKind::Clause => false,
                 },
+                is_folded: placed.has_chains && !is_broken,
             });
         });
     }
 
-    /// Asks a declaration for its signature, its clause and its body, and lists what that names.
+    /// Asks a declaration for its chains, its signature, its clause and its body, and lists what that names.
     fn declaration_ask(&mut self, ahead: DeclarationAhead) {
         let database = &self.database;
         let declaration = ahead.instance.declaration(database);
+        if ahead.is_folded {
+            let _ = supported(|| queries::expression_fold(database, declaration));
+        }
         let Ok(signature) = queries::signature_kept(database, declaration) else { return };
         let _ = supported(|| check::clause_diagnostics(database, &signature).len());
         if ahead.is_walked {
