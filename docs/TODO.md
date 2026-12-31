@@ -208,9 +208,6 @@ Wrong code or wrong results, before anything else but a crash:
   word. `parse_compare` skips such texts, `SkippedReservedAfterBlock`. A second token for each such word, `/[ \t]*let/`,
   was tried on 2026-12-30: it outranks a longer name that starts like it, so over 30 files of the library no longer
   parsed.
-- [ ] The hand parser does not count `{` and `;` as space on an operator's left, nor `}` on its right, as R-257 does, so
-  `{-x}` reads an infix `-`, `is_spaced_left` and `is_spaced_right` in `syntax.rs`, and `is_blank_before` in
-  `crates/fuzz/src/grammar.rs`.
 - [ ] `if a return b: c;`, where the `:` stands too late, gives two errors for one slip, R-142.
 
 Correct programs refused:

@@ -501,6 +501,27 @@ fn r257_spacing_decides_fixity_of_ranges_and_unspaced_runs_are_infix() {
 }
 
 #[test]
+fn r257_a_brace_or_a_semicolon_beside_an_operator_is_space() {
+    let kinds_of = |statement: &str| {
+        let source = body_of_main(statement);
+        assert_eq!(parse_compare(source.as_bytes()), Ok(Agreement::Accepted), "{statement}");
+        let tree = parse(source.as_bytes(), FileId(0), "main");
+        assert!(tree.diagnostics.is_empty(), "{statement}: {:?}", tree.diagnostics);
+        tree.kinds
+    };
+    for (touching, spaced) in [
+        ("let a := Pair.{-x, 1};", "let a := Pair.{ -x, 1 };"),
+        ("let a := Pair.{1, ..};", "let a := Pair.{ 1, .. };"),
+        ("let a := Pair.{..};", "let a := Pair.{ .. };"),
+        ("let a := Pair.{b, 2..};", "let a := Pair.{ b, 2.. };"),
+        ("let a := do {-x};", "let a := do { -x };"),
+        ("let a := do {b();-x};", "let a := do { b(); -x };"),
+    ] {
+        assert_eq!(kinds_of(touching), kinds_of(spaced), "{touching}");
+    }
+}
+
+#[test]
 fn r257_a_symbol_run_is_one_token_resolved_by_its_whole_name() {
     let platform = platform_with_std(Seed(0));
     let inclusive = function_source("", "RangeInclusive(u8)", "0..=255");

@@ -395,14 +395,14 @@ impl GrammarTree {
 
     fn is_blank_before(&self, index: usize, source: &[u8]) -> bool {
         let start = self.starts[index] as usize;
-        start == 0 || is_blank(source[start - 1]) || b"[(,".contains(&source[start - 1])
+        start == 0 || is_blank(source[start - 1]) || b"[({,;".contains(&source[start - 1])
     }
 
     fn is_blank_after(&self, index: usize, source: &[u8]) -> bool {
         match source.get(self.ends[index] as usize..).unwrap_or_default() {
             [] | [b'/', b'/', ..] => true,
             [b':', ..] => !self.is_blank_before(index, source),
-            [next, ..] => is_blank(*next) || b"]),;".contains(next),
+            [next, ..] => is_blank(*next) || b"])},;".contains(next),
         }
     }
 

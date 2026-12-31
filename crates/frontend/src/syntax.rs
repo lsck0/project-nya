@@ -2302,8 +2302,8 @@ impl<'source> Parser<'source> {
         token > 0 && !self.tree.tokens.kinds[token as usize - 1].is_trivia()
     }
 
-    /// Space on the token's left for fixity, R-257: trivia, `[`, `(` or `,`, or the file's start, where nothing
-    /// stands to touch.
+    /// Space on the token's left for fixity, R-257: trivia, `[`, `(`, `{`, `,` or `;`, or the file's start, where
+    /// nothing stands to touch.
     fn is_spaced_left(&self, offset: usize) -> bool {
         if self.in_operator_name {
             return !self.operand_ends_before(offset) || self.operand_starts_after(offset);
@@ -2318,12 +2318,14 @@ impl<'source> Parser<'source> {
                     | TokenKind::FileComment
                     | TokenKind::ParenOpen
                     | TokenKind::BracketOpen
+                    | TokenKind::BraceOpen
                     | TokenKind::Comma
+                    | TokenKind::Semicolon
             )
     }
 
-    /// Space on the token's right for fixity, R-257: trivia, `]`, `)`, `,` or `;`, or the file's end, where nothing
-    /// stands to touch, and the `:` of an arm or a form behind an operator that touches its operand.
+    /// Space on the token's right for fixity, R-257: trivia, `]`, `)`, `}`, `,` or `;`, or the file's end, where
+    /// nothing stands to touch, and the `:` of an arm or a form behind an operator that touches its operand.
     fn is_spaced_right(&self, offset: usize) -> bool {
         if self.in_operator_name {
             return self.operand_ends_before(offset) || !self.operand_starts_after(offset);
@@ -2335,6 +2337,7 @@ impl<'source> Parser<'source> {
                 TokenKind::Eof
                     | TokenKind::ParenClose
                     | TokenKind::BracketClose
+                    | TokenKind::BraceClose
                     | TokenKind::Comma
                     | TokenKind::Semicolon
             )
@@ -7393,12 +7396,9 @@ mod tests {
         assert_eq!(expression("{ -x }"), "(block (expression_statement (chain prefix:- identifier:x)))");
         assert_eq!(expression("{ x! }"), "(block (expression_statement (chain identifier:x postfix:!)))");
         assert_eq!(expression("(a)-b"), "(chain (paren identifier:a) infix:- identifier:b)");
-        let (_, braced) = statements("const x := {-x};\n");
-        assert_eq!(braced, [Code::UnexpectedToken], "`{{` is no space on R-257's list, so `-` is infix");
-        let (_, after_semicolon) = statements("const x := y;-z;\n");
-        assert_eq!(after_semicolon, [Code::UnexpectedToken], "`;` is space only on an operator's right");
-        let (_, before_brace) = statements("const x := { y!};\n");
-        assert_eq!(before_brace, [Code::UnexpectedToken], "`}}` is no space on R-257's list, so `!` is infix");
+        assert_eq!(expression("{-x}"), expression("{ -x }"));
+        assert_eq!(expression("{ y!}"), expression("{ y! }"));
+        assert_eq!(expression("{ y;-z }"), expression("{ y; -z }"));
         assert_eq!(expression("-x"), "(chain prefix:- identifier:x)");
     }
 
