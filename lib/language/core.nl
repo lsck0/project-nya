@@ -23,19 +23,32 @@ pub const String := struct {
 /// The type C's number type `name` is on the target, as wide and as signed, R-304.
 @intrinsic("meta.c_type") const c_type: fn(name: String) -> type;
 
-// C's number types, R-304: each its own type, which takes a literal as its base does and converts by name alone.
+// C's number types, each its own type, which takes a literal as its base does and converts by name alone.
+/// C's `char`, R-304.
 pub const c_char := pub distinct c_type("char");
+/// C's `signed char`, R-304.
 pub const c_schar := pub distinct c_type("signed char");
+/// C's `unsigned char`, R-304.
 pub const c_uchar := pub distinct c_type("unsigned char");
+/// C's `short`, R-304.
 pub const c_short := pub distinct c_type("short");
+/// C's `unsigned short`, R-304.
 pub const c_ushort := pub distinct c_type("unsigned short");
+/// C's `int`, R-304.
 pub const c_int := pub distinct c_type("int");
+/// C's `unsigned int`, R-304.
 pub const c_uint := pub distinct c_type("unsigned int");
+/// C's `long`, R-304.
 pub const c_long := pub distinct c_type("long");
+/// C's `unsigned long`, R-304.
 pub const c_ulong := pub distinct c_type("unsigned long");
+/// C's `long long`, R-304.
 pub const c_longlong := pub distinct c_type("long long");
+/// C's `unsigned long long`, R-304.
 pub const c_ulonglong := pub distinct c_type("unsigned long long");
+/// C's `float`, R-304.
 pub const c_float := pub distinct c_type("float");
+/// C's `double`, R-304.
 pub const c_double := pub distinct c_type("double");
 
 /// C's `long double`, R-304, whose format is another on each target and none of nya's: it goes to C and comes from C,
