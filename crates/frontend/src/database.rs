@@ -1836,7 +1836,7 @@ fn declaration_layout_cyclic(db: &dyn salsa::Database, _id: salsa::Id, _instance
     cycle_member_answer(db, Arc::new(TypeLayout::cyclic()))
 }
 
-/// The indices of a union's variants in the order of their names, for `check::variant_find`.
+/// The indices of a union's variants in the order of their names, for `check::patterns::variant_find`.
 #[salsa::tracked(returns(clone))]
 fn variant_order_or_phase(db: &dyn salsa::Database, declaration: Declaration) -> Kept<Arc<[u32]>> {
     let _span = harness::probe!("variant_order");

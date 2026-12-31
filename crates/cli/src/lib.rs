@@ -1,4 +1,4 @@
-//! The `nya` command: `cli::run` over the platform of `harness::sim`, which `main.rs`, `nya-sim` and the tests call,
+//! The `nya` command: `cli::run` over the platform of `harness::sim`, which `main.rs` and the tests call,
 //! COMPILER_SPEC, Source layout. Every run parses its line, builds its executor, and runs its command inside the crash
 //! funnel and a trace session; its output is one schema of events rendered in the three forms of R-336.
 
@@ -89,8 +89,8 @@ pub struct BuildMetadata {
 }
 
 impl BuildMetadata {
-    /// The metadata of `run`, called in process by a test, a bench or `nya-sim`: git's null object id, which names no
-    /// commit, and the epoch.
+    /// The metadata of `run`, called in process by a test or a bench: git's null object id, which names no commit,
+    /// and the epoch.
     pub const UNSTAMPED: Self = Self {
         commit: "0000000000000000000000000000000000000000",
         dirty: true,

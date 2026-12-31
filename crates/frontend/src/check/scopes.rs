@@ -1412,7 +1412,7 @@ pub(crate) fn needs_too_long_build(db: Db<'_>, declaration: Declaration) -> bool
 }
 
 /// The errors of a declaration `needs_too_long` holds for: the cycles that start at it, but for one through a type that
-/// grows its own argument and one through ever other arguments of a scope, `scopes_circled`, and, where each of its own
+/// grows its own argument and one through ever other arguments of a scope, `import_circled`, and, where each of its own
 /// needs is still computed, that it is the first one too far. Any other says nothing: what it needs is the error.
 pub(super) fn needs_diagnostics(db: Db<'_>, declaration: Declaration) -> Vec<Diagnostic> {
     names_as_written(|| needs_diagnostics_written(db, declaration.written(db)))

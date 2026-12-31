@@ -1,4 +1,4 @@
-//! The project-owned scheduler of `crates/frontend/src/schedule.rs` under `nya watch` on the hot reload simulation: a
+//! The project-owned scheduler, whose source comes with P4, under `nya watch` on the hot reload simulation: a
 //! revision asks the edited files' declaration queries and, through the reverse index of callees and resolutions,
 //! the dependants of a changed summary, and nothing else, R-016. Each case runs a session of one save and a session of
 //! the same start with one more save of the same kind; their trace's difference is that one revision's work, read

@@ -6,9 +6,9 @@
 //! A callee whose input stands in `FunctionInput::inlined` is lowered where it is called, `calls.rs`, so its traps have
 //! the site of the call.
 //!
-//! This file walks the body's rows; `lower/` lowers them, a file per item of P1a: `places.rs`, `calls.rs`, `control.rs`
-//! and `scalars.rs`; `program.rs` gathers a program's modules and `shader.rs` a `@shader` entry's functions. A row
-//! whose item has not landed reports not supported yet.
+//! This file walks the body's rows; `lower/` lowers them, a file for each kind: `places.rs`, `calls.rs`, `control.rs`,
+//! `matching.rs`, `scalars.rs` and `vectors.rs`; `program.rs` gathers a program's modules and `shader.rs` a `@shader`
+//! entry's functions. A row that a later phase brings reports not supported yet.
 
 use std::collections::BTreeMap;
 use std::path::Path;

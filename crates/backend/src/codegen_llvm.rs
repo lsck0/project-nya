@@ -102,7 +102,7 @@ const fn targets_built<const COUNT: usize>() -> [Target; COUNT] {
 }
 
 /// What every module of one build is generated with. `links_internal` makes a function that no other module of a whole
-/// program names its module's own; without it every function is external.
+/// program names its module's own; without it every function is external but the small ones that other modules copy.
 #[derive(Clone, PartialEq, Eq, Debug)]
 pub struct CodegenOptions {
     pub target: TargetOptions,
@@ -150,15 +150,16 @@ impl CodegenOptions {
         }
     }
 
-    /// The host's target for a debug or dev build run through ORC under `nya run` and `nya watch`: every call goes
-    /// through `__nya_call_table` at the slot `slots` gives its callee's stable symbol, never to an address, R-019.
+    /// P4 brings it. The host's target for a debug or dev build run through ORC under `nya run` and `nya watch`: every
+    /// call goes through `__nya_call_table` at the slot `slots` gives its callee's stable symbol, never to an address,
+    /// R-019.
     pub fn orc(_slots: Arc<CallSlots>) -> Self {
         harness::not_supported("P4")
     }
 }
 
-/// The call table's slots by stable symbol, R-025, the map `out/cache/symbols.index` holds: append-only, so a symbol
-/// keeps its slot across recompiles and a reloaded image calls through the same slots, R-019.
+/// P4 brings it. The call table's slots by stable symbol, R-025, the map `out/cache/symbols.index` holds: append-only,
+/// so a symbol keeps its slot across recompiles and a reloaded image calls through the same slots, R-019.
 pub struct CallSlots {}
 
 impl CallSlots {
@@ -3085,8 +3086,9 @@ fn ordering(word: u32) -> Result<Ordering, NativeError> {
     }
 }
 
-/// LLVM's ORC JIT inside the compiler's own process, R-069: the native path of R-274's macros and of R-345's tier-up,
-/// one `TargetMachine` per worker thread and no compile threads of its own. Each added module is one ORC module.
+/// P4 brings it. LLVM's ORC JIT inside the compiler's own process, R-069: the native path of R-274's macros and of
+/// R-345's tier-up, one `TargetMachine` per worker thread and no compile threads of its own. Each added module is one
+/// ORC module.
 pub struct Jit {
     _session: (),
 }

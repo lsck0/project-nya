@@ -3,11 +3,10 @@
 //!
 //! 1. `callees_find` finds what the callee names: functions, what is attached to a receiver's type, or a value.
 //! 2. `attached_operand` collects the candidates of a method's call and passes the receiver first.
-//! 3. `candidate_fits` says whether one candidate takes the arguments, and binds its compile time parameters by them.
-//! 4. `candidates_call` reads the arguments of a call with a choice as a use, which `use_check` of `uses.rs` decides.
-//! 5. `none_fits_report` says why no candidate takes a use, where none does.
-//! 6. `function_call` checks the arguments of a call without a choice, each into its parameter's type.
-//! 7. `call_push` writes the call as a row.
+//! 3. Where there is a choice, `candidates_call` of `candidates.rs` reads the arguments as a use, and `use_check` of
+//!    `uses.rs` decides it.
+//! 4. `function_call` checks the arguments of a call without a choice, each into its parameter's type.
+//! 5. `call_push` writes the call as a row.
 
 use std::sync::Arc;
 

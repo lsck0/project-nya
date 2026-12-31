@@ -1016,8 +1016,8 @@ impl<'replay> Generator<'replay> {
         self.program.functions.push(function);
     }
 
-    /// A scalar, or a pointer to a scalar, struct or union: P1a builds no struct or union value, R-102 waiting for P3,
-    /// so only a pointer brings one into a body.
+    /// A scalar, or a pointer to a scalar, struct or union: this generator builds no struct or union value, so
+    /// only a pointer brings one into a body.
     fn parameter_type_draw(&mut self) -> TypeIndex {
         let aggregates = self.program.aggregates.len() as u32;
         let pointee = if aggregates > 0 && self.chooser.happens() {
@@ -2013,8 +2013,8 @@ impl std::fmt::Display for Malformed {
 }
 
 /// The tree as nya source in `nya format`'s layout: four spaces a level, a blank line between declarations, a chain of
-/// one operator, operands of operators parenthesized, as P1a's parser reads them. A tree the reducer edited may name
-/// an id its tables lack, which is reported, never read.
+/// one operator, operands of operators parenthesized, the one form this generator writes. A tree the reducer edited
+/// may name an id its tables lack, which is reported, never read.
 pub fn program_print(program: &Program) -> Result<Vec<u8>, Malformed> {
     let nesting_max = program.nodes.len() + program.types.len() + 1;
     let mut printer = Printer { program, out: Vec::new(), indent: 0, nesting: 0, nesting_max };
@@ -2390,7 +2390,8 @@ impl<'program> Printer<'program> {
         Ok(())
     }
 
-    /// An operand of an operator, parenthesized when itself an operator use, since P1a's chains hold one operator.
+    /// An operand of an operator, parenthesized when itself an operator use: this generator writes chains of one
+    /// operator.
     fn operand_write(&mut self, node: u32) -> Result<(), Malformed> {
         let operator = operator_symbol(self.node(node)?.kind).is_some();
         if operator {

@@ -1836,7 +1836,7 @@ impl<'syntax, 'db> UseFinder<'syntax, 'db> {
         let mut expansion = self.expansion;
         SCRATCH.set(self.scratch);
         expansion.uses.sort_unstable_by_key(|found| found.piece);
-        // `conditions_expand` finds again what stands inside one entry.
+        // `conditions_fit` reads an operand's entries as one run, which finds the uses inside each entry again.
         expansion.uses.dedup_by_key(|found| found.piece);
         expansion.names.sort_by_key(|bound| bound.pattern);
         expansion.diagnostics.sort_by_key(|diagnostic| diagnostic.primary().map_or(0, |label| label.span.start));

@@ -1,4 +1,4 @@
-//! Shaders built as nya IR without the frontend: the two of `examples/image/image.nl`, and a seeded generator of
+//! Shaders built as nya IR without the frontend: the two that draw an image, and a seeded generator of
 //! compute entries whose regions nest, are left early at any depth and call helpers.
 
 use std::sync::Arc;
@@ -75,7 +75,7 @@ fn varying_layout(builder: &mut FunctionBuilder) -> Type {
     builder.layout_add(32, 16, &[(0, F32X4), (16, F32X2)])
 }
 
-/// `picture_vertex` of `examples/image/image.nl`: a corner of the clip volume, its texture coordinate beside it.
+/// `picture_vertex` of the image program: a corner of the clip volume, its texture coordinate beside it.
 pub fn image_vertex() -> Shader {
     let mut symbols = Symbols::default();
     let symbol = symbols.add(SymbolKind::Function, b"image.picture_vertex");
@@ -117,7 +117,7 @@ pub fn image_vertex() -> Shader {
     }
 }
 
-/// `picture_fragment` of `examples/image/image.nl`: the picture's colour, opaque.
+/// `picture_fragment` of the image program: the picture's colour, opaque.
 pub fn image_fragment() -> Shader {
     let mut symbols = Symbols::default();
     let symbol = symbols.add(SymbolKind::Function, b"image.picture_fragment");

@@ -245,7 +245,8 @@ impl BodyChecker<'_> {
         self.lanes_intrinsic(intrinsic, &operands, value_read, self.view.start(operator))
     }
 
-    /// Whether `std/core` has a shift of `symbol` over a value of one type by a count of the other, over lanes too.
+    /// Whether `language/core` has a shift of `symbol` over a value of one type by a count of the other, over lanes
+    /// too.
     pub(super) fn shift_takes(&self, symbol: &str, value: Type, count: Type) -> bool {
         let Some((value_read, declaration)) = self.shift_find(symbol, value) else { return false };
         self.count_find(count, value_read, declaration).is_some()
@@ -280,8 +281,8 @@ impl BodyChecker<'_> {
         })
     }
 
-    /// Whether a value counts a shift that `std/core` declares: an unsigned integer, itself or read, or one that never
-    /// returns.
+    /// Whether a value counts a shift that `language/core` declares: an unsigned integer, itself or read, or one that
+    /// never returns.
     pub(super) fn is_shift_count(&self, count: Type) -> bool {
         let scalar = self.scalar_read(count).and_then(Type::as_scalar);
         count.is_never(self.db) || scalar.is_some_and(|scalar| scalar.is_integer() && !scalar.is_signed())
@@ -298,7 +299,7 @@ impl BodyChecker<'_> {
         lanes.map_or(written, |lanes| Type::scalar(lanes.lane))
     }
 
-    /// The error of a count that no shift of `std/core` takes, though it has one for the value.
+    /// The error of a count that no shift of `language/core` takes, though it has one for the value.
     pub(super) fn shift_count_report(&mut self, symbol: String, types: [Type; 2], operator: NodeIndex) {
         self.shift_error(&symbol, types, Refused::Count, operator);
     }

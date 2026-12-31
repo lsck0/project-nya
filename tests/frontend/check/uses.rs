@@ -660,7 +660,7 @@ fn a_prefix_the_scalar_lacks_is_an_error_of_the_program() {
     assert_eq!(located("", "a: s32", "let r := ~a;"), one("N0015", "~"), "R-116: only unsigned integers");
 }
 
-/// The shift that a program attaches to `s32`, which `std/core` has none for.
+/// The shift that a program attaches to `s32`, which `language/core` has none for.
 const SIGNED_SHIFT: &str =
     "@precedence(.shift) const s32.(_ << _) := fn(value: s32, count: s32) -> s32 {\n    return value;\n};\n";
 
@@ -672,7 +672,7 @@ fn a_shift_that_a_program_attaches_to_a_signed_integer_is_found() {
     assert_eq!(callees("let r := a << 3;"), shifted, "R-116: the count is of the type it shifts");
     assert_eq!(callees("let r: s32 = 1 << a;"), shifted, "R-116: the place picks among the shifts");
     assert_eq!(callees("let r: s32 = (1 << a);"), shifted, "in parentheses too");
-    assert!(callees("let r: u32 = 1 << b;").is_empty(), "the shift of `std/core` is an intrinsic");
+    assert!(callees("let r: u32 = 1 << b;").is_empty(), "the shift of `language/core` is an intrinsic");
 }
 
 #[test]

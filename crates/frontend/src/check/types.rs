@@ -758,7 +758,8 @@ impl Type {
     }
 
     /// Whether a value of this type widens into `to` by R-031's rule: both number scalars, `to` holding every value.
-    /// A place that wants `to` takes it; R-031's join of two operands and R-282's second tier are P2's.
+    /// A place that wants `to` takes it. In `uses.rs`, `operands_join` joins two operands by it, and `fits_find` holds
+    /// R-282's second tier.
     pub fn widens_to(self, to: Type) -> bool {
         self.as_scalar().zip(to.as_scalar()).is_some_and(|(from, to)| from.widens_to(to))
     }

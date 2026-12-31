@@ -1,6 +1,6 @@
 //! The operators whose choice the types of their operands leave open, R-192: those over a type a program declares, a
-//! symbol that `std/core` does not have, two widths that join, and operands that wait themselves. The others are
-//! `binary_symbol_check`'s, which finds the one operator of `std/core` by its operands' types alone. For one use:
+//! symbol that `language/core` does not have, two widths that join, and operands that wait themselves. The others are
+//! `binary_symbol_check`'s, which finds the one operator of `language/core` by its operands' types alone. For one use:
 //!
 //! 1. `operand_reach` checks each operand that has a type of its own, and leaves the others.
 //! 2. `is_choice_open` says whether the choice is one of here.
@@ -27,7 +27,7 @@ use crate::lang::Scalar;
 use crate::precedence::FoldRef;
 use crate::syntax::{NodeIndex, NodeKind};
 
-/// The symbols that `std/core` declares over the scalars, R-116.
+/// The symbols that `language/core` declares over the scalars, R-116.
 pub(super) const CORE_SYMBOLS: &[&str] =
     &["+", "-", "*", "/", "%", "+%", "-%", "*%", "&", "|", "^", "~", "<<", ">>", "==", "!=", "<", "<=", ">", ">="];
 
@@ -95,7 +95,7 @@ impl BodyChecker<'_> {
         chosen.unwrap_or_else(|| Operand::Checked(self.binary_symbol_check(left, right, symbol, operator)))
     }
 
-    /// `symbol operand` as an operand, `None` for the operator of `std/core` that `prefix_operator_check` finds.
+    /// `symbol operand` as an operand, `None` for the operator of `language/core` that `prefix_operator_check` finds.
     pub(super) fn prefix_symbol_operand(&mut self, read: OperandRead, written: OperatorWritten<'_>) -> Option<Operand> {
         let name = operator_name_key(&format!("({} _)", written.name));
         let named = OperatorWritten { name: &name, ..written };
@@ -299,7 +299,8 @@ impl BodyChecker<'_> {
         Operand::Checked(self.open_value(part, None))
     }
 
-    /// Whether the operands' types leave the choice open to more than the operators of `std/core` over one scalar type.
+    /// Whether the operands' types leave the choice open to more than the operators of `language/core` over one scalar
+    /// type.
     fn is_choice_open(&mut self, name: &str, operands: &[OperandRead], operator: NodeIndex) -> bool {
         let symbol = name.trim_matches('_');
         let is_core = CORE_SYMBOLS.contains(&symbol);

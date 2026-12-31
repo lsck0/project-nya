@@ -1903,7 +1903,7 @@ struct CImportMark {
     is_variadic: bool,
 }
 
-/// The marks a declaration may carry at week 4 and what they gave.
+/// The marks a declaration carries and what they gave.
 #[derive(Default)]
 pub(super) struct MarksRead {
     item: Option<(&'static lang::ItemRow, NodeIndex)>,
@@ -3036,8 +3036,8 @@ impl SignatureReader<'_> {
         queries::language_item(self.db, name).filter(is_checked)
     }
 
-    /// The declaration against its item's row, R-401: each row week 4 reaches checked, a later row not supported yet,
-    /// and a second declaration of one item an error at its mark.
+    /// The declaration against its item's row, R-401: a row of a later phase is not supported yet, and a second
+    /// declaration of one item is an error at its mark.
     fn item_check(
         &mut self,
         row: &'static lang::ItemRow,

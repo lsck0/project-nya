@@ -1,8 +1,8 @@
 //! Tags, R-073: the value a `#` gives, and `meta.tag_find`, which reads one back.
 //!
 //! A tag goes through the steps of a constant without a name:
-//! 1. `database::declaration_tags_collect` finds the tags in a declaration's syntax, and `body_summary` keeps each as a
-//!    declaration of its own.
+//! 1. `declaration_tags_collect` of `summary.rs` finds the tags in a declaration's syntax, and `body_summary` keeps
+//!    each as a declaration of its own.
 //! 2. `tag_value_check` checks what stands behind the `#` and gives the tag its type.
 //! 3. `database::constant_value` evaluates it, as it does every constant.
 //! 4. `tag_find_call_check` turns `meta.tag_find(T, Tag)` into a read of the first tag of that type.

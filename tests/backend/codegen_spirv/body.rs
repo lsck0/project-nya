@@ -1,4 +1,4 @@
-//! `crates/backend/src/codegen_spirv/body.rs` over shaders built as IR: the shaders of `examples/image/image.nl` read back
+//! `crates/backend/src/codegen_spirv/body.rs` over shaders built as IR: the two that draw an image read back
 //! by `spirv-val` for Vulkan 1.0, naga and SPIRV-Cross, R-094, their picture and `std/gpu`'s functions on a device, what
 //! each rule refuses, and the module's shape, R-090 to R-096, R-406. The files beside it use its readers and its device.
 
@@ -174,7 +174,7 @@ pub fn draw_run(
     device_run(platform, &program, arguments, &output).unwrap_or_else(|error| panic!("{error}"))
 }
 
-/// The project's end goal without its window: the two shaders of `examples/image/image.nl` draw a picture into a target
+/// The project's end goal without its window: the two shaders of the image program draw a picture into a target
 /// of its size, upright and opaque, through SDL's GPU API.
 #[test]
 fn the_image_shaders_draw_the_picture_on_a_device() {

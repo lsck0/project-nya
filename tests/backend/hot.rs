@@ -1,11 +1,11 @@
-//! `crates/backend/src/hot.rs`, R-016: one edit under `nya watch dev` on the real platform, saved once the
-//! program has called every function it calls, against a baseline session started from the edited source. Both start
-//! alike, compiling on first call what runs, R-014, all of it before the program prints `started`, so the edited
-//! session's spans that begin before its revision's hand-off, less the baseline's, are what the edit re-executed; the
-//! executable's rewrite comes after the hand-off, and `nya watch` ends once it is written, Decisions, 2026-12-22, the
-//! last rewrite of a watch session. And `benches/hot_reload`'s times against their `[speed]` rows. Then the program
-//! beside `nya watch` patched through ORC, `std/hot`'s safe points, slot swap and token check, and LLVM's
-//! `OrcTargetProcess` mapping and relocating in the program, R-016, R-019, R-353.
+//! Hot reload on the compiler's side, whose source comes with P4, R-016: one edit under `nya watch dev` on the real
+//! platform, saved once the program has called every function it calls, against a baseline session started from the
+//! edited source. Both start alike, compiling on first call what runs, R-014, all of it before the program prints
+//! `started`, so the edited session's spans that begin before its revision's hand-off, less the baseline's, are what
+//! the edit re-executed; the executable's rewrite comes after the hand-off, and `nya watch` ends once it is written,
+//! Decisions, 2026-12-22, the last rewrite of a watch session. And `benches/hot_reload`'s times against their `[speed]`
+//! rows. Then the program beside `nya watch` patched through ORC, `std/hot`'s safe points, slot swap and token check,
+//! and LLVM's `OrcTargetProcess` mapping and relocating in the program, R-016, R-019, R-353.
 
 use std::io::{ErrorKind, Read, Write};
 use std::os::unix::net::UnixStream;

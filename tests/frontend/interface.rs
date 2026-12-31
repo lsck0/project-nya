@@ -1,5 +1,5 @@
-//! `crates/frontend/src/interface.rs`: a `.ni` file, a nya interface of foreign code, declares types and no code,
-//! opens with its scope line and stands only where no `.nl` does, R-086.
+//! Interface files, whose source comes with P5: a `.ni` file, a nya interface of foreign code, declares types and no
+//! code, opens with its scope line and stands only where no `.nl` does, R-086.
 
 use std::path::Path;
 

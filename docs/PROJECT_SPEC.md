@@ -129,8 +129,8 @@ xtask/                      every project command, cargo xtask <command>, outsid
                             calls, bench, budgets, fuzz-smoke, lines, hash, trace, parent, scaling, structure and
                             archives; its parts, checks and test; fuzz, same and commands; coverage, not written
                             yet; bench builds gungraun-runner into target/
-  src/ci.rs                 the gate, Development: `cargo xtask ci fast` before every commit, `cargo xtask ci full` at a
-                            finished feature and each gate
+  src/ci.rs                 the gate, Development: `cargo xtask ci fast` before every landing on `master`, `cargo xtask
+                            ci full` at a finished feature and each gate
   src/bench.rs              cargo xtask bench: the wall times and the budgets of the rows of benches/budgets.toml
   src/change.rs             the change the gate judges: its parent commit, its dated decisions, the budgets it loosens
   src/compiler_cache.rs     the devenv's `compiler-cache`, which every worktree shares and devenv.nix compiles
@@ -1762,9 +1762,9 @@ Agents write most of the code, and an agent team regresses on every change once 
 well-formed only when it carries a mechanical verifier: a failing test, a seed, a golden file or an oracle comparison,
 stated in `AGENTS.md`. Agents run in any number, on at most 5 open feature branches; every heavy build or test runs
 through `fence`. The oracle works per file, R-191, so ports parallelise as a C compiler's agents did under GCC's
-per-file oracle. CI prints one grep-able line per failure, runs fast before every commit and in full, in release, at
-each finished feature, and reports each change's line budget diff, so a reimplementation of existing code shows as a
-budget diff.
+per-file oracle. CI prints one grep-able line per failure, runs fast before every landing on `master` and in full, in
+release, at each finished feature, and reports each change's line budget diff, so a reimplementation of existing code
+shows as a budget diff.
 
 Everything is built properly from its first commit: no quick hack, no stub that fakes a result, no special case
 where a spec names a mechanism, no `todo!()`, `unwrap()` or "fix later" standing in for handling, no disabled or

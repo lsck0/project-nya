@@ -1,10 +1,12 @@
-//! The checker, COMPILER_SPEC, Pipeline: names, types, signatures and bodies over what week 4 reaches, PROJECT_SPEC,
-//! Week 4. `declaration_signature` reads a declaration's signature copy alone and gives its parameter and result types,
-//! a struct's fields, an import's file or a constant's value, with the marks of R-401, R-247 and R-057 checked;
-//! `body_check` reads its body copy and the signatures it names and gives a `CheckedBody`, flat arrays of typed
-//! expressions and statements that the lowering reads and nothing else. Both are plain functions here, called by the
-//! queries of `database.rs`, and their diagnostics are positioned in the declaration's copy, which
-//! `Database::file_check` moves to the file.
+//! The checker, COMPILER_SPEC, Pipeline: names, types, signatures and bodies. For a declaration:
+//!
+//! 1. `declaration_signature` reads its signature copy alone and gives its parameter and result types, a struct's
+//!    fields, an import's file or a constant's value, with the marks of R-401, R-247 and R-057 checked.
+//! 2. `body_check` reads its body copy and the signatures it names and gives a `CheckedBody`, flat arrays of typed
+//!    expressions and statements that the lowering reads and nothing else.
+//!
+//! Both are plain functions here, called by the queries of `database.rs`, and their diagnostics are positioned in the
+//! declaration's copy, which `Database::file_check` moves to the file.
 //!
 //! A declaration with a syntax error is not checked past it, its body alone when the error stands there, and a name
 //! that finds nothing where a file that did not read, or a statement with a syntax error, could have declared it gives
@@ -12,10 +14,7 @@
 //! reported, R-142. What a later phase brings ends the run as not supported yet, at the phase that brings it.
 //!
 //! This file holds the program, the syntax helpers, the rows of a `CheckedBody` and the choice of the check a node
-//! takes; `check/` holds the rest, a file each: `types.rs`, `signatures.rs`, `generics.rs` and `operators.rs` below the
-//! bodies, `dead_arms.rs`, `input.rs` and `dump.rs` after them, and the parts of `BodyChecker`, `places.rs`,
-//! `calls.rs`, `control.rs`, `captures.rs`, `patterns.rs`, `literals.rs`, `integers.rs` and `names.rs`; `shaders.rs`
-//! holds what `@shader` asks of a function and of what it calls, `scopes.rs` what is wrong between declarations.
+//! takes; `check/` holds the rest.
 
 use std::borrow::Cow;
 use std::collections::{BTreeMap, BTreeSet};
@@ -1596,7 +1595,6 @@ pub(crate) fn body_check_build(db: Db<'_>, instance: Instance) -> CheckedBody {
     body
 }
 
-/// A body that a constant it reads needs in turn, as `u8[N]` in the function that computes `N`, R-198.
 /// `constant_body`'s body: the value alone, in a block without statements, checked as its declared type; `seen` records
 /// what it names.
 pub(crate) fn constant_body_build(db: Db<'_>, declaration: Declaration, seen: Seen<'_>) -> CheckedBody {

@@ -1,6 +1,6 @@
 //! Language items and intrinsics, COMPILER_SPEC, Language items: the item table, R-401, each row's name, contract and
 //! the phase its check lands; the checks of the rows hello reaches, `void`, `noreturn`, `string` and `precedence`; the
-//! scalar intrinsics of R-247 by name; and the native implementations, week 4's one being the scalars' integer literal
+//! scalar intrinsics of R-247 by name; and the native implementation of the scalars' integer literal
 //! hook, `IntegerLiteral.from_integer_literal` on each integer scalar, R-310, which the `language_item` fuzz target
 //! holds equal to its hand-written oracle.
 
@@ -393,12 +393,12 @@ pub fn integer_as_float(scalar: Scalar, value: Integer) -> Option<u64> {
     Some(sign | if scalar == Scalar::F32 { u64::from((magnitude as f32).to_bits()) } else { magnitude.to_bits() })
 }
 
-/// Why a number token is no integer literal week 4 reads.
+/// Why a number token is no integer literal.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum NumberProblem {
     /// No literal of R-262, which the parser reports.
     Malformed,
-    /// A float, `1.5` or `1e9`, which R-043's float types take at P3.
+    /// A float, `1.5` or `1e9`.
     Float,
     /// An integer past the 128 bits of the widest scalar: every scalar refuses it.
     TooWide,

@@ -445,7 +445,7 @@ impl BodyChecker<'_> {
                 Ok(bindings)
             };
         }
-        // The shape `Unsigned` alone does not make a count one of the shifts of `std/core`, R-116.
+        // The shape `Unsigned` alone does not make a count one of the shifts of `language/core`, R-116.
         let is_core_shift = checked.form == UseForm::Shift
             && signature.function().is_some_and(|shift| matches!(shift.implementation, Implementation::Intrinsic(_)));
         let parameters = signature.function().map_or(&[][..], |function| &function.parameters);

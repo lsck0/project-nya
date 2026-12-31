@@ -628,7 +628,7 @@ fn is_name_declarable(parts: &[&str]) -> bool {
     }
 }
 
-/// Whether a scope may declare an operator over a symbol, R-192: `std/core`'s, which any scope overloads, `..` and
+/// Whether a scope may declare an operator over a symbol, R-192: `language/core`'s, which any scope overloads, `..` and
 /// `..=`, or characters of its operators, never a symbol that the language keeps.
 fn is_symbol_declarable(symbol: &str) -> bool {
     const CHARACTERS: &str = "+-*/%<>=!&^|~:";

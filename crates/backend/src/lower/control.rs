@@ -1,5 +1,5 @@
-//! Blocks and statements. The item "control flow" of P1a is this file's: `switch`, `loop`, and blocks that a `break`
-//! leaves or whose value is used. A value joins the paths to it as a block argument when it is a scalar; an aggregate
+//! Blocks and the statements that leave them: `loop`, `defer`, and blocks that a `break` leaves or whose value is used.
+//! `matching.rs` lowers `switch`. A value joins the paths to it as a block argument when it is a scalar; an aggregate
 //! is copied into one slot on each path and loaded where they join, since no aggregate crosses an edge.
 //!
 //! A block of the IR begins only when an edge enters it, so what no path reaches is never lowered, and a construct no

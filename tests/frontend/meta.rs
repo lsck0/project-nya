@@ -1,4 +1,4 @@
-//! `crates/frontend/src/meta.rs`: the meta primitives, `meta.storage_literal` among them, through `nya check`.
+//! The meta primitives, `meta.storage_literal` among them, through `nya check`; their source comes with P5.
 //!
 //! The meta primitives over memory: zero and default, R-117, R-266; pointer identity and order within a provenance,
 //! R-327, R-290; byte views of `Plain` values, R-331. Each program is checked by `nya check`, its compile time

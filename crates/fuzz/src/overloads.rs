@@ -896,8 +896,8 @@ pub(crate) fn program_text(set: &OverloadSet) -> (String, u32) {
     lines.extend(["const Price := struct {", "    cents: u32;", "};", ""].map(String::from));
     for candidate in &set.candidates {
         let named: Vec<String> = candidate.parameters.iter().map(|(name, shown)| format!("{name}: {shown}")).collect();
-        // One symbol has one group in the whole program, a shift the one of `std/core`'s table, R-269, and a form of
-        // words none.
+        // One symbol has one group in the whole program, a shift the one of `language/core`'s table, R-269, and a form
+        // of words none.
         let mark = match Signature::from_candidate(candidate).symbol {
             symbol if Use::from_name(symbol).is_shift() => "@precedence(.shift) ",
             symbol if symbol.starts_with("(_") => "@precedence(.add) ",

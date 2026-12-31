@@ -1,4 +1,4 @@
-//! `crates/frontend/src/build_loop.rs` from outside: a program as a directory that `nya build` drives through
+//! The build loop from outside, whose source comes with P5: a program as a directory that `nya build` drives through
 //! `build.nl`, or a single file for every target but `none`, R-008; `build.nl`'s `Builder` requests, R-078, R-197; the
 //! build's message loop, R-260: what a subscription delivers, once each and in the canonical order under every
 //! schedule, generated scopes and the importer they leave pending, rounds and their limit, what a handler may and may

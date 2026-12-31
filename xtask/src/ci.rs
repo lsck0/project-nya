@@ -1,6 +1,6 @@
-//! `cargo xtask ci <fast|full>`, the gate, PROJECT_SPEC, Development. `fast` runs before every commit and builds in
-//! debug. `full` runs at a finished feature, every few hours and at each gate, and adds the simulation, fuzz and bench
-//! tiers against a release build.
+//! `cargo xtask ci <fast|full>`, the gate, PROJECT_SPEC, Development. `fast` runs before every landing on `master` and
+//! builds in debug. `full` runs at a finished feature, every few hours and at each gate, and adds the simulation, fuzz
+//! and bench tiers against a release build.
 //!
 //! In goes the checkout; out comes one line, `ci: FAIL <step> <path or test> <message>`, for every failure, and at the
 //! end `ci: PASS` or `ci: FAIL <count>`. `ci_run` enters the devenv and `fence` with `environment_enter`, and
@@ -8,19 +8,21 @@
 //! other stops no later step.
 //!
 //! 1. Read what the run rests on: `parent_resolve`, `phase_read`, `gate_budgets_select`, `inputs_read`.
-//! 2. Check what needs no build, `checks_run`: `formatting_check`, `cargo xtask lines`, `loosened_rules_check`,
-//!    `not_supported_calls_check`, `markers_check`, `tool_versions_check`, `cargo xtask structure`,
-//!    `cargo xtask archives --pins`, `cargo xtask trace`.
+//! 2. Check what needs no build, `checks_run`: `formatting_check`, `cargo xtask commits`, `gitleaks`, `typos`,
+//!    `documents` and `lines`, `loosened_rules_check`, `not_supported_calls_check`, `markers_check`,
+//!    `tool_versions_check`, `cargo xtask structure`, `style`, `archives --pins` and `trace`.
 //! 3. Wait for one of the machine's few slots: `slot_wait`.
-//! 4. Judge the debug build: `clippy_check`, `nya_build`, `tests_run`, `nvim_plugin_test`, `tests_beside_await`.
+//! 4. Judge the debug build: `clippy_check`, `nya_build`, `tests_run`, `nvim_plugin_test`, `tests_beside_await`, and by
+//!    `TreeTimes` that no test wrote into the tree.
 //! 5. Under `full`, judge the release build: `nya_build`, `reference_machine_detect`, `cargo xtask archives --check`,
-//!    `tests_run`, `shuttle_tests_run`, `simulation_driver_build`, `cargo xtask fuzz-smoke`, `cargo xtask
-//!    bench`, `mutants_check`.
+//!    `tests_run`, `shuttle_tests_run`, `TreeTimes` again, `simulation_driver_build`, `cargo xtask fuzz-smoke`, `cargo
+//!    xtask bench`, `mutants_check`.
 //! 6. Judge the change by the listed tests that failed: `failing_tests_judge` with `cargo xtask trace` and `cargo xtask
 //!    parent`, then `loosened_rules_check` once more.
 //! 7. Keep what the run saw of the listed tests and the golden cases: `passes_mark`, `golden_passes_mark`,
 //!    `open_tests_list`.
-//! 8. Say how the phase stands and what the run took: `timebox_check`, `part_times_print`, `tests_left_out_print`.
+//! 8. Say how the phase stands and what the run took: `timebox_check`, `part_times_print` and, under `fast`,
+//!    `tests_left_out_print`.
 //!
 //! `checks_only_run` is `cargo xtask checks`, steps 1 and 2 alone, and `test_run` is `cargo xtask test`, the tests of step
 //! 4 and step 7 for the targets it is given.

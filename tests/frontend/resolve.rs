@@ -1,12 +1,12 @@
-//! `crates/frontend/src/resolve.rs`: two-pass overload resolution by parameter types, its second tier of conversions
-//! and postponed arguments, R-186, R-282, R-279, R-031, R-283, R-313; operators as functions, attached functions and the
-//! visibility of attachments, R-185, R-192, R-222; each resolved by `nya check` or answered by `nya query` over the
-//! simulated platform; one golden fixture per resolution niche of R-282, and the metamorphic shuffle, a program whose
-//! declarations are reordered by seed resolving as the original does. A case a later phase brings is listed with that
-//! phase in `tests/requirements.toml`: floats with R-043 at P3, a conversion's `requires` with R-082 at P5, tuples with
-//! R-213 at P6. Indexing's reading and writing overloads chosen by the place, an index returning a value, the integer
-//! types an index takes and the types of ranges, R-278, through `nya check`. P6's part of R-186 and R-282, return
-//! types: the result-type sets bottom up, the expected type top down.
+//! `check/uses.rs` and `check/candidates.rs` of `crates/frontend/src/`: two-pass overload resolution by parameter
+//! types, its second tier of conversions and postponed arguments, R-186, R-282, R-279, R-031, R-283, R-313; operators
+//! as functions, attached functions and the visibility of attachments, R-185, R-192, R-222; each resolved by `nya
+//! check` or answered by `nya query` over the simulated platform; one golden fixture per resolution niche of R-282, and
+//! the metamorphic shuffle, a program whose declarations are reordered by seed resolving as the original does. A case a
+//! later phase brings is listed with that phase in `tests/requirements.toml`: floats with R-043 at P3, a conversion's
+//! `requires` with R-082 at P5, tuples with R-213 at P6. Indexing's reading and writing overloads chosen by the place,
+//! an index returning a value, the integer types an index takes and the types of ranges, R-278, through `nya check`.
+//! P6's part of R-186 and R-282, return types: the result-type sets bottom up, the expected type top down.
 
 use std::collections::BTreeSet;
 use std::sync::Arc;

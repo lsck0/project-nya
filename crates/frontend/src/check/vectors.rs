@@ -122,7 +122,7 @@ impl BodyChecker<'_> {
     /// What the language's operator over two operands gives, of which one has lanes; `None` where it takes no such pair.
     pub(super) fn lanes_result(&self, symbol: &str, types: [Type; 2]) -> Option<Type> {
         if is_shift(symbol) {
-            // The shift `std/core` declares for the lane type, which `shifts.rs` judges.
+            // The shift `language/core` declares for the lane type, which `shifts.rs` judges.
             let [value, count] = types;
             let (read, _) = self.lanes_read(value)?;
             return self.shift_takes(symbol, value, count).then_some(read);

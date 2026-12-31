@@ -1567,9 +1567,9 @@ impl<'checker> BodyChecker<'checker> {
         self.expression_check(value, declared)
     }
 
-    /// The error of a `let mut` from an untyped value that states no type, R-210, its help naming the first type the
-    /// value fits, where one is certain: the fold of operators over untyped values is P2's, R-261, and the type is missing
-    /// whatever it gives. A literal that fits none is its own error alone.
+    /// The error of a `let mut` from an untyped value that states no type, R-210, its help naming the first type a
+    /// literal fits. Of operators over untyped values, R-261, it names `b8` alone, for a truth: the type is missing
+    /// whatever the value folds to. A literal that fits none is its own error alone.
     fn untyped_mut_check(&mut self, name: NodeIndex, value: NodeIndex) -> u32 {
         let text = self.view.token_text(name);
         let unstated = |view: &View<'_>, type_name: Option<String>| {
