@@ -37,7 +37,7 @@ use crate::ci::{
 };
 use crate::trace::{
     Mode, TestFunction, TestTarget, arguments_parse, line_print, listed_function, manifest_names, rust_files,
-    target_is_full, test_paths, test_targets, test_targets_parse, tests_found,
+    target_is_full, target_runs_in_release, test_paths, test_targets, test_targets_parse, tests_found,
 };
 use crate::{
     Failures, ListedTest, REQUIREMENTS_PATH, SlowMark, file_read, listed_tests_parse, requirements_listed_tests,
@@ -182,7 +182,7 @@ impl ParentComparison<'_> {
         let worktree = worktree_prepare(self.root, parent)?;
         let on_parent = Cargo { tree: "the parent", directory: &worktree, ..change };
         let mut functions = regressions.iter().map(|test| &test.function).chain(added);
-        let needs_nya = functions.any(|function| target_is_full(self.targets, &function.target));
+        let needs_nya = functions.any(|function| target_runs_in_release(self.targets, &function.target));
         let nya = if needs_nya { Some(parent_nya_build(&on_parent, &change, self.targets)?) } else { None };
         let on_parent = Cargo { nya: nya.as_deref(), ..on_parent };
         // In this order: the added tests run in a tree the overlay has changed.
@@ -593,7 +593,7 @@ impl Cargo<'_> {
         }
         let mut passed = BTreeSet::new();
         for (target, tests) in tests_by_target {
-            let in_release = self.shuttle || self.mode == Mode::Full && target_is_full(targets, target);
+            let in_release = self.shuttle || self.mode == Mode::Full && target_runs_in_release(targets, target);
             passed.extend(self.target_tests_run(target, &tests, in_release, overlaid, failures)?);
         }
         Ok(passed)
@@ -730,6 +730,7 @@ pub fn results_read(stdout: &str) -> BTreeMap<String, bool> {
 mod tests {
     use super::*;
     use crate::change::scratch::{Scratch, directory_create, git_in, write};
+    use crate::trace::Tier;
 
     fn failed(id: &str, name: &str) -> FailedTest {
         FailedTest { id: id.to_owned(), function: function("cli", name) }
@@ -741,8 +742,8 @@ mod tests {
 
     fn targets() -> Vec<TestTarget> {
         vec![
-            TestTarget { name: "cli".into(), path: "tests/cli/main.rs".into(), full: false },
-            TestTarget { name: "simulation".into(), path: "tests/simulation/main.rs".into(), full: true },
+            TestTarget { name: "cli".into(), path: "tests/cli/main.rs".into(), tier: Tier::Both },
+            TestTarget { name: "simulation".into(), path: "tests/simulation/main.rs".into(), tier: Tier::Full },
         ]
     }
 

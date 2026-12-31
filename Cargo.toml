@@ -76,11 +76,13 @@ harness = false
 name = "backend"
 path = "tests/backend/main.rs"
 
-# The test targets `cargo xtask ci full` alone runs, in release: the simulation and fuzz tiers, and every target
-# spawning `NYA_BIN`; every other target is fast, PROJECT_SPEC, Development.
+# The test targets `cargo xtask ci full` alone runs, in release: the simulation and fuzz tiers, and the targets spawning
+# `NYA_BIN` but those under `both`; every other target is fast, PROJECT_SPEC, Development.
 
 [package.metadata.ci]
-full = ["cli", "determinism", "editors", "fuzz", "golden", "lsp", "shaders", "shipped", "simulation"]
+full = ["determinism", "editors", "fuzz", "golden", "lsp", "shaders", "shipped", "simulation"]
+# The targets that both modes run on the development build, and `cargo xtask ci full` in release beside that.
+both = ["cli"]
 # The listed tests that exist only under `--cfg shuttle`, which `cargo xtask ci full`'s shuttle step alone builds and
 # runs.
 shuttle = ["tests/harness/jobs.rs::r015_shuttle_explores_the_pool_and_replays_a_failing_schedule_from_its_seed"]

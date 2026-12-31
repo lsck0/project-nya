@@ -434,7 +434,7 @@ tests/
   frontend/std_sources.rs   std's sources lexed, their items, operators, conversions and groups held to the specs
   lsp/projects.rs           the files a session finds and answers over, in a project, outside one and in lib/, R-442
   lsp/rename.rs             renames and semantic tokens through the scripted client, R-005
-  cli/executable.rs         the part of crates/nya/src/main.rs: the nya executable through NYA_BIN, the full tier
+  cli/executable.rs         the part of crates/nya/src/main.rs: the nya executable through NYA_BIN
   determinism.rs            one seed, one event sequence
   determinism/cycle.expected  [P1a] R-198's cycle diagnostic, rendered human, blessed by NYA_BLESS=1 as diagnostics/ are
   editors.rs                the Neovim plugin through `nvim --headless` over the checkout, R-402
@@ -1508,19 +1508,21 @@ long run the removed nightly mode held. `cargo xtask ci fast` ignores the line.
 
 A test target's tier is read, never judged: the `[[test]]` targets of the root `Cargo.toml` that `[package.metadata.ci]
 full` names are the full tier, which only `cargo xtask ci full` runs, in release: the simulation tier,
-`tests/simulation/` and `tests/determinism.rs`, the fuzz tier, `tests/fuzz/`, and every target holding a test that
-spawns `NYA_BIN` or `nya-sim`, `tests/golden.rs` among them, whose run cases spawn `NYA_BIN`, and `tests/cli/`, whose
-executable tests do. Every other target and every crate's unit tests are the fast tier, unit, property and golden tests,
-which both modes run on the development build. The tier check, part of `cargo xtask trace`, fails a name in that list
-that is no target, and a file under `tests/` naming `NYA_BIN` or `nya-sim` whose target is fast; a new target is fast
-unless its change adds it to the list. `[package.metadata.ci] alone` names the targets whose listed tests run one at a
-time, never together. A listed test that exists only under `--cfg shuttle` is named in `[package.metadata.ci] shuttle`:
-both tiers leave it out, and `cargo xtask ci full` builds its target in release with `RUSTFLAGS="--cfg shuttle"` into
-`target/shuttle/` and runs it there. `cargo xtask ci` passes its mode to every test as `NYA_CI`, `fast` or `full`, a
-test run without it, as the weeks' commands run, reading `fast`: a seeded test runs its fixed seed budget and a fuzz
-test its fixed input budget in either mode, in a gate's run a hundred times the seeds and ten times the inputs, and a
-wall-time clause runs only under `full` with `NYA_REFERENCE=1`, printing `ci: skip <test> wall time` otherwise, which
-`cargo xtask ci` relays.
+`tests/simulation/` and `tests/determinism.rs`, the fuzz tier, `tests/fuzz/`, and the targets holding a test that spawns
+`NYA_BIN` or `nya-sim`, `tests/golden.rs` among them, whose run cases spawn `NYA_BIN`. A target that
+`[package.metadata.ci] both` names spawns `NYA_BIN` too and is quick enough for every landing: `tests/cli/`, which both
+modes run on the development build, with the `nya` built for it, and `cargo xtask ci full` in release beside that. Every
+other target and every crate's unit tests are the fast tier, unit, property and golden tests, which both modes run on
+the development build. The tier check, part of `cargo xtask trace`, fails a name in those lists that is no target or
+stands in both, and a file under `tests/` naming `NYA_BIN` or `nya-sim` whose target never runs in release; a new target
+is fast unless its change adds it to a list. `[package.metadata.ci] alone` names the targets whose listed tests run one
+at a time, never together. A listed test that exists only under `--cfg shuttle` is named in `[package.metadata.ci]
+shuttle`: both tiers leave it out, and `cargo xtask ci full` builds its target in release with `RUSTFLAGS="--cfg
+shuttle"` into `target/shuttle/` and runs it there. `cargo xtask ci` passes its mode to every test as `NYA_CI`, `fast`
+or `full`, a test run without it, as the weeks' commands run, reading `fast`: a seeded test runs its fixed seed budget
+and a fuzz test its fixed input budget in either mode, in a gate's run a hundred times the seeds and ten times the
+inputs, and a wall-time clause runs only under `full` with `NYA_REFERENCE=1`, printing `ci: skip <test> wall time`
+otherwise, which `cargo xtask ci` relays.
 
 Red on the parent, `cargo xtask parent`, runs in a worktree at `target/parent`, built with the trunk's
 `CARGO_TARGET_DIR` so dependencies are not rebuilt. The change is everything `origin/master` does not hold, committed or
@@ -11775,3 +11777,9 @@ Requirement ids point to where the rule lives now.
   - Rejected: TPDE off by default behind LLVM, a shim, two encoders and a build step that serve nobody; a patch of our
     own that writes line tables and variables, a debug information writer in a foreign code generator, to be carried
     over each of its commits.
+- 2026-12-31, `tests/cli` runs in both modes of the gate, decided by the agent, under the principle that a landing sees
+  what it breaks: `[package.metadata.ci] both` names a target that runs on the development build in both modes and in
+  release under `cargo xtask ci full`. A target had one tier and one test that spawns `NYA_BIN` gave it the full one, so
+  a landing broke a test of a dump unseen on 2026-12-30, though the fast gate builds `nya` for the development build
+  anyway. Rejected: the tests that spawn it in a target of their own, as `docs/TODO.md` proposed, since it renames
+  listed tests, links the compiler once more, and those tests would still be left out of every landing.

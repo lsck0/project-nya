@@ -6,7 +6,7 @@
 //! 1. `traceability_check` holds the lists to the specs: `definitions_once_check`, `listed_tests_check`,
 //!    `requirements_with_tests_check`, `ticks_check`, `closed_requirements_check`, `gate_harness_items_check`.
 //! 2. `listed_tests_exist_check` finds each listed test as a `#[test]` function of its file.
-//! 3. `binary_users_tier_check` holds every test file that spawns a built binary to the full tier.
+//! 3. `binary_users_tier_check` holds every test file that spawns a built binary to a tier that runs in release.
 //!
 //! The modes, the test targets, their tiers and the test functions found in a tree live here too, since `cargo xtask
 //! parent` reads the same.
@@ -28,7 +28,7 @@ use crate::{
 const SPEC_PATHS: &[&str] = &["docs/LANGUAGE_SPEC.md", "docs/COMPILER_SPEC.md", PROJECT_SPEC_PATH];
 const MANIFEST_PATH: &str = "Cargo.toml";
 const TESTS_PATH: &str = "tests";
-/// The names whose mention in a test file spawns a built binary, which puts its target in the full tier.
+/// The names whose mention in a test file spawns a built binary, whose target runs in release too.
 const SPAWNED_BINARIES: &[&str] = &["NYA_BIN", "nya-sim"];
 /// How long a requirement's id is, `R-` and exactly three digits.
 const REQUIREMENT_LENGTH: usize = 5;
@@ -469,14 +469,14 @@ fn listed_test_missing(
 pub fn binary_users_tier_check(targets: &[TestTarget], files: &[RustFile], failures: &mut Failures) {
     for file in files {
         let Some(target) = target_owning(targets, &file.path) else { continue };
-        if target.full {
+        if target.tier.runs_in_release() {
             continue;
         }
         for binary in SPAWNED_BINARIES.iter().filter(|binary| file.text.contains(*binary)) {
             failures.push(
                 "tiers",
                 &file.path,
-                format!("names {binary} in {}, a target outside the full tier", target.name),
+                format!("names {binary} in {}, a target that never runs in release", target.name),
             );
         }
     }
@@ -484,13 +484,32 @@ pub fn binary_users_tier_check(targets: &[TestTarget], files: &[RustFile], failu
 
 // -------------------------------------------------------------------------------------------------------- test targets
 
-/// A `[[test]]` target of the root package and whether `cargo xtask ci full` alone runs it, `[package.metadata.ci]
-/// full`.
+/// The builds the gate runs a target on. `Fast` is the development build alone, under both modes. `Full` is release alone,
+/// under `cargo xtask ci full`, `[package.metadata.ci] full`. `Both`, `[package.metadata.ci] both`, is the development
+/// build under both modes and release beside it under `full`, since a fault of the optimized `nya` shows only there.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Tier {
+    Fast,
+    Full,
+    Both,
+}
+
+impl Tier {
+    pub fn runs_in_debug(self) -> bool {
+        self != Self::Full
+    }
+
+    pub fn runs_in_release(self) -> bool {
+        self != Self::Fast
+    }
+}
+
+/// A `[[test]]` target of the root package and its tier.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct TestTarget {
     pub name: String,
     pub path: String,
-    pub full: bool,
+    pub tier: Tier,
 }
 
 impl TestTarget {
@@ -524,15 +543,19 @@ pub fn test_targets() -> Result<Vec<TestTarget>, Failures> {
 
 pub fn test_targets_parse(manifest: &toml::Table) -> Result<Vec<TestTarget>, Failures> {
     let full = manifest_names(manifest, "full");
+    let both = manifest_names(manifest, "both");
     let mut failures = Failures::default();
     let mut targets = Vec::new();
     for entry in manifest.get("test").and_then(toml::Value::as_array).into_iter().flatten() {
-        match test_target_parse(entry, &full) {
+        match test_target_parse(entry, &full, &both) {
             Some(target) => targets.push(target),
             None => failures.push("trace", MANIFEST_PATH, "a [[test]] target lacks its name or path"),
         }
     }
-    for key in ["full", "alone"] {
+    for name in both.iter().filter(|name| full.contains(name)) {
+        failures.push("trace", MANIFEST_PATH, format!("[package.metadata.ci] names {name} in full and in both"));
+    }
+    for key in ["full", "both", "alone"] {
         for name in manifest_names(manifest, key) {
             if !targets.iter().any(|target| target.name == name) {
                 let message = format!("[package.metadata.ci] {key} names {name}, no test target");
@@ -544,11 +567,16 @@ pub fn test_targets_parse(manifest: &toml::Table) -> Result<Vec<TestTarget>, Fai
     Ok(targets)
 }
 
-fn test_target_parse(entry: &toml::Value, full: &[String]) -> Option<TestTarget> {
+fn test_target_parse(entry: &toml::Value, full: &[String], both: &[String]) -> Option<TestTarget> {
     let name = entry.get("name")?.as_str()?.to_owned();
     let path = entry.get("path")?.as_str()?.to_owned();
-    let is_full = full.contains(&name);
-    Some(TestTarget { name, path, full: is_full })
+    let mut tier = Tier::Fast;
+    if full.contains(&name) {
+        tier = Tier::Full;
+    } else if both.contains(&name) {
+        tier = Tier::Both;
+    }
+    Some(TestTarget { name, path, tier })
 }
 
 /// The names `[package.metadata.ci] <key>` lists.
@@ -562,8 +590,14 @@ pub fn target_owning<'a>(targets: &'a [TestTarget], path: &str) -> Option<&'a Te
     targets.iter().find(|target| target.owns(path))
 }
 
+/// Whether `cargo xtask ci full` alone runs the target.
 pub fn target_is_full(targets: &[TestTarget], name: &str) -> bool {
-    targets.iter().any(|target| target.name == name && target.full)
+    targets.iter().any(|target| target.name == name && !target.tier.runs_in_debug())
+}
+
+/// Whether the target may spawn the built `nya`, as every target that runs in release may.
+pub fn target_runs_in_release(targets: &[TestTarget], name: &str) -> bool {
+    targets.iter().any(|target| target.name == name && target.tier.runs_in_release())
 }
 
 /// For a step, the working tree's files under `tests/`, tracked and untracked, ignored ones left out.
@@ -697,9 +731,10 @@ mod tests {
     }
 
     fn targets() -> Vec<TestTarget> {
-        let manifest: toml::Table = "[package.metadata.ci]\nfull = [\"simulation\"]\n\
+        let manifest: toml::Table = "[package.metadata.ci]\nfull = [\"simulation\"]\nboth = [\"commands\"]\n\
             [[test]]\nname = \"cli\"\npath = \"tests/cli/main.rs\"\n\
             [[test]]\nname = \"simulation\"\npath = \"tests/simulation/main.rs\"\n\
+            [[test]]\nname = \"commands\"\npath = \"tests/commands.rs\"\n\
             [[test]]\nname = \"checklist\"\npath = \"tests/checklist.rs\"\n"
             .parse()
             .expect("the manifest parses");
@@ -709,18 +744,25 @@ mod tests {
 
     #[test]
     fn test_targets_read_their_tier() {
-        let targets = targets();
-        assert_eq!(
-            targets.iter().filter(|target| target.full).map(|target| target.name.as_str()).collect::<Vec<_>>(),
-            ["simulation"]
-        );
+        let tiers: Vec<Tier> = targets().iter().map(|target| target.tier).collect();
+        assert_eq!(tiers, [Tier::Fast, Tier::Full, Tier::Both, Tier::Fast]);
+        for (name, only_full, in_release) in
+            [("cli", false, false), ("simulation", true, true), ("commands", false, true), ("checklist", false, false)]
+        {
+            assert_eq!(target_is_full(&targets(), name), only_full, "{name}");
+            assert_eq!(target_runs_in_release(&targets(), name), in_release, "{name}");
+        }
         let manifest: toml::Table =
-            "[package.metadata.ci]\nfull = [\"absent\"]\nalone = [\"gone\"]\n".parse().expect("parses");
+            "[package.metadata.ci]\nfull = [\"absent\"]\nboth = [\"absent\"]\nalone = [\"gone\"]\n"
+                .parse()
+                .expect("parses");
         let failures = test_targets_parse(&manifest).expect_err("a full name that is no target fails");
         assert_eq!(
             failures.lines,
             [
+                "ci: FAIL trace Cargo.toml [package.metadata.ci] names absent in full and in both",
                 "ci: FAIL trace Cargo.toml [package.metadata.ci] full names absent, no test target",
+                "ci: FAIL trace Cargo.toml [package.metadata.ci] both names absent, no test target",
                 "ci: FAIL trace Cargo.toml [package.metadata.ci] alone names gone, no test target",
             ]
         );
@@ -1052,6 +1094,7 @@ mod tests {
         let files = [
             rust_file("tests/cli/commands.rs", "env(\"NYA_BIN\"); Command::new(\"nya-sim\")"),
             rust_file("tests/simulation/main.rs", "env(\"NYA_BIN\")"),
+            rust_file("tests/commands.rs", "env(\"NYA_BIN\")"),
             rust_file("tests/checklist.rs", "fn plain() {}"),
             rust_file("tests/examples.rs", "env(\"NYA_BIN\")"),
         ];
@@ -1060,8 +1103,8 @@ mod tests {
         assert_eq!(
             failures.lines,
             [
-                "ci: FAIL tiers tests/cli/commands.rs names NYA_BIN in cli, a target outside the full tier",
-                "ci: FAIL tiers tests/cli/commands.rs names nya-sim in cli, a target outside the full tier"
+                "ci: FAIL tiers tests/cli/commands.rs names NYA_BIN in cli, a target that never runs in release",
+                "ci: FAIL tiers tests/cli/commands.rs names nya-sim in cli, a target that never runs in release"
             ]
         );
     }

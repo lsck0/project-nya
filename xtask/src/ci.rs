@@ -396,16 +396,13 @@ struct GateTest {
 }
 
 impl RunInputs {
-    /// The tests of the targets the tier runs: the full tier's in release, every other target's in debug.
+    /// The tests of the targets that run on the development build, or in release.
     fn tier(&self, release: bool) -> TestRun<'_> {
-        TestRun {
-            step: "test",
-            release,
-            units: !release,
-            targets: self.plan.targets.iter().filter(|target| target.full == release).collect(),
-            listed: &self.tests,
-            skipped: &[],
-        }
+        let runs = |target: &&TestTarget| {
+            if release { target.tier.runs_in_release() } else { target.tier.runs_in_debug() }
+        };
+        let targets = self.plan.targets.iter().filter(runs).collect();
+        TestRun { step: "test", release, units: !release, targets, listed: &self.tests, skipped: &[] }
     }
 }
 
@@ -1028,7 +1025,11 @@ impl Ci {
     }
 
     /// Fails a listed test that is missing, or that fails though its phase has passed; one of a later phase is open.
+    /// One that failed on the development build is not said again for the release.
     fn verdict_report(&mut self, step: &str, test: &GateTest, verdict: Verdict, current: usize) {
+        if self.failing.contains(&test.id) {
+            return;
+        }
         match verdict {
             Verdict::Passed if test.slow_mark == Some(SlowMark::WhileOpen) => self.slow_test_passed_report(step, test),
             Verdict::Passed => {}
@@ -1508,7 +1509,7 @@ pub fn nya_build_arguments(release: bool, targets: &[TestTarget]) -> Vec<&str> {
         return vec!["build", "--release", "--package", "nya", "--bin", "nya"];
     }
     let mut arguments = vec!["build", "--profile", "test", "--workspace", "--bin", "nya"];
-    let beside = targets.iter().find(|target| !target.full);
+    let beside = targets.iter().find(|target| target.tier.runs_in_debug());
     arguments.extend(beside.into_iter().flat_map(|target| ["--test", target.name.as_str()]));
     arguments
 }
@@ -1670,6 +1671,7 @@ mod tests {
 
     use super::*;
     use crate::change::scratch::{Scratch, program_write, write};
+    use crate::trace::Tier;
 
     /// A run over a scratch tree, its `cargo` and `xtask` shell scripts that append their arguments to `cargo.log` and
     /// `xtask.log` before their body.
@@ -1707,7 +1709,7 @@ mod tests {
     }
 
     fn plan(alone: &[&str]) -> Plan {
-        let targets = vec![TestTarget { name: "t".to_owned(), path: "tests/t.rs".to_owned(), full: false }];
+        let targets = vec![TestTarget { name: "t".to_owned(), path: "tests/t.rs".to_owned(), tier: Tier::Fast }];
         Plan { current: 1, targets, alone: alone.iter().map(|name| (*name).to_owned()).collect() }
     }
 
@@ -1852,7 +1854,7 @@ mod tests {
             }
             names.into_iter().collect::<Vec<String>>().join(" ")
         };
-        let targets = [TestTarget { name: "fast".to_owned(), path: String::new(), full: false }];
+        let targets = [TestTarget { name: "fast".to_owned(), path: String::new(), tier: Tier::Fast }];
         let build = nya_build_arguments(false, &targets);
         assert_eq!(compiled(&build), "compiler nya nya_tests");
         let targets = targets.iter().collect();
@@ -2020,6 +2022,46 @@ mod tests {
         assert!(!ci.printed.iter().any(|line| line.contains("stopped after")), "{:?}", ci.printed);
     }
 
+    /// `fast` sees a broken test of a target of both tiers and leaves the full tier's out; `full` runs the first on both
+    /// builds, so a fault of the release alone shows too, and says one that both builds have once.
+    #[test]
+    fn a_target_of_both_tiers_is_judged_under_fast_and_again_in_release() {
+        let body = "case \"$*\" in\n\
+            *--no-run) ;;\n\
+            *--release*'--exact optimized broken') echo 'test optimized ... FAILED'; echo 'test broken ... FAILED'\n\
+                exit 101 ;;\n\
+            *'--exact optimized broken') echo 'test optimized ... ok'; echo 'test broken ... FAILED'; exit 101 ;;\n\
+            *'--exact optimized') echo 'test optimized ... ok' ;;\n\
+            *'--exact slow') echo 'test slow ... FAILED'; exit 101 ;;\n\
+            *) for name in spawns slow; do echo \"ci: ran nya-tests $name-0\"; echo 'test result: ok. 0 passed'; done ;;\nesac";
+        let test = |target: &str, name: &str| {
+            let function = TestFunction { target: target.to_owned(), name: name.to_owned() };
+            GateTest { function, ..gate_test(name, "P0") }
+        };
+        let target = |name: &str, tier: Tier| TestTarget { name: name.to_owned(), path: String::new(), tier };
+        let plan = || Plan {
+            current: 1,
+            targets: vec![target("spawns", Tier::Both), target("slow", Tier::Full)],
+            alone: Vec::new(),
+        };
+        let inputs = RunInputs {
+            plan: plan(),
+            tests: vec![test("spawns", "optimized"), test("spawns", "broken"), test("slow", "slow")],
+            shuttle_names: Vec::new(),
+            shuttle_tests: Vec::new(),
+            budgets: toml::Table::new(),
+            temporaries: BTreeMap::new(),
+        };
+        let failed = |name: &str| format!("ci: FAIL test tests/t.rs::{name} fails, and P0 has passed");
+        let (_scratch, mut ci) = stand_in("ci-both-tiers", Mode::Full, body, "");
+        ci.tests_run(&inputs.tier(false), &inputs.plan);
+        assert_eq!(ci.printed, [failed("broken")]);
+        ci.tests_left_out_print(&inputs);
+        assert!(ci.printed[1].starts_with("ci: not run 1 listed tests, slow 1; "), "{:?}", ci.printed);
+        ci.tests_run(&inputs.tier(true), &inputs.plan);
+        assert_eq!(ci.printed[2..], [failed("optimized"), failed("slow")]);
+    }
+
     /// The slow test waits for a file that a test after it writes, so it passes only where both run at once.
     #[test]
     fn a_slow_passing_test_runs_beside_the_others_and_its_result_counts() {
@@ -2096,7 +2138,7 @@ mod tests {
         for (name, text) in files {
             write(&root, &format!("tests/{name}.rs"), &body(text));
         }
-        let target = |name: &str| TestTarget { name: name.to_owned(), path: String::new(), full: false };
+        let target = |name: &str| TestTarget { name: name.to_owned(), path: String::new(), tier: Tier::Fast };
         let targets: Vec<TestTarget> = files.iter().map(|(name, _)| target(name)).collect();
         let run = |units: bool, names: &[&str]| {
             let queue = Queue { directory: root.join("slots"), slots: 1 };

@@ -576,11 +576,6 @@ Kinds that are missing, by worth:
   Neovim plugin 23%, the comparison with the parent 15%. Its checks that build nothing fail after 7 s and the run goes
   on to its end, one of three slots taken. Stop there, and add `cargo xtask checks` for them alone,
   `xtask/src/ci.rs:518` (WORKFLOW-1). At least five landing runs were lost to it.
-- [ ] `cargo xtask ci fast` runs no test of `tests/cli`, though most of its 195 run in the test's own process and need
-  no `nya`: a tier is given to a whole target, `[package.metadata.ci] full`, and `tests/cli/commands.rs` and
-  `executable.rs` spawn `NYA_BIN` in some. So the self calls that take the frame landed with a test of their dump red.
-  The tests that spawn it get a target of their own, and `cli` becomes fast. It moves tests that
-  `tests/requirements.toml` lists by path, so it is a change of its own, with its time measured.
 - [ ] The Neovim step runs `nya check` over 316 files, 300 of them the parked `lib/std`. `ci fast` takes the examples,
   `lib/language`, the fixtures and what changed, `ci full` all. It wants a dated entry, R-402 stays whole
   (WORKFLOW-4).
@@ -1900,5 +1895,4 @@ For the designer. Each has a recommendation, and work that does not depend on on
 2026-12-30, at work. `cargo xtask ci full` ran on `892e8f5c0`, 63 minutes beside other work: one failure, a stale test
 of `tests/cli`, repaired since. Its wall-time clauses did not run. Step 1 of Order of work has landed but for the order
 of `Option` and the red tests; the short `if` stands on `feat/short-case-if`, in a worktree under `.claude/worktrees/`.
-An entry under Bugs goes when its branch lands. `cargo test --test cli` runs beside each `cargo xtask ci fast`, which
-leaves it out.
+An entry under Bugs goes when its branch lands.
