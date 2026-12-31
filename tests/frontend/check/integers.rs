@@ -1,8 +1,62 @@
 //! Number literals, constants and operands: the type each takes, what widens and what waits for the operand join.
 
 use harness::sim::Seed;
+use serde_json::Value;
 
 use super::super::check::{check_error_text, check_run, codes_and_lines, platform_with_std};
+
+/// A boolean type holds `true` and `false` alone, R-115, so a number is refused wherever one gives it a value, `0` and
+/// `1` too, whose bits a `b1` would hold.
+#[test]
+fn a_number_is_no_boolean_wherever_a_boolean_goes() {
+    let platform = platform_with_std(Seed(0));
+    let body = |statements: &str| format!("const main := fn() {{ {statements} }};");
+    let mismatch = |scalar: &str, noun: &str| format!("N0009: expected `{scalar}`, found {noun} literal");
+    for scalar in ["b1", "b8"] {
+        let refused = |source: &str, expected: &str| {
+            let source = format!("scope main;\n\n{source}\n");
+            let (_, code, diagnostics) = check_run(&platform, source.as_bytes());
+            let said = |told: &Value| {
+                format!("{}: {}", told["code"].as_str().expect("a code"), told["message"].as_str().expect("a message"))
+            };
+            let is_told = diagnostics.iter().any(|told| said(told).starts_with(expected));
+            assert!(code == 1 && is_told, "`{source}`: {code} {diagnostics:?}");
+        };
+        for (literal, noun) in
+            [("0", "an integer"), ("1", "an integer"), ("-0", "an integer"), ("-1", "an integer"), ("2", "an integer")]
+                .into_iter()
+                .chain([("0x0", "an integer"), ("1 - 1", "an integer"), ("0.0", "a float"), ("1.5", "a float")])
+        {
+            let expected = mismatch(scalar, noun);
+            refused(&body(&format!("let a: {scalar} = {literal};")), &expected);
+            refused(&format!("const HELD: {scalar} = {literal};"), &expected);
+        }
+        let expected = mismatch(scalar, "an integer");
+        for source in [
+            format!("const ZERO := 0;\n{}", body(&format!("let a: {scalar} = ZERO;"))),
+            format!("const f := fn(a: {scalar}) {{}};\n{}", body("f(0);")),
+            format!("const f := fn() -> {scalar} {{ return 0; }};"),
+            body(&format!("let a: {scalar} = true; let b := switch a {{ case 0: 1; case _: 2; }};")),
+            body(&format!("let a := {scalar}.(1);")),
+            body(&format!("let mut a: {scalar} = true; a = 0;")),
+            body(&format!("let a: {scalar}[2] = .{{ 0, 1 }};")),
+            body(&format!("let a: {scalar} = if true {{ 0 }} else {{ 1 }};")),
+        ] {
+            refused(&source, &expected);
+        }
+        // A field of type `b1` waits for a later phase.
+        if scalar == "b8" {
+            refused(&format!("const S := struct {{ a: b8; }};\n{}", body("let s := S.{ a = 1 };")), &expected);
+            refused(&format!("const S := struct {{ a: b8 = 0; }};\n{}", body("let s := S.{};")), &expected);
+        }
+        for operator in ["==", "+"] {
+            let expected = format!("N0015: no operator `{operator}` takes `{scalar}` and `s32`");
+            refused(&body(&format!("let a: {scalar} = true; let b := a {operator} 1;")), &expected);
+        }
+        let backed = format!("N0009: an enum is backed by an integer type, not by `{scalar}`");
+        refused(&format!("const E := enum {scalar} {{ a = 0; b = 1; }};"), &backed);
+    }
+}
 
 #[test]
 fn untyped_integer_constant_takes_its_places_type() {

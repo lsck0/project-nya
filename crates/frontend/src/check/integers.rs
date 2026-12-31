@@ -1233,7 +1233,7 @@ impl<'checker> BodyChecker<'checker> {
                 let read = other.map(|other| other.pointee(self.db).map_or(other, |(pointee, _)| pointee));
                 let read = lanes_type.or(read);
                 // Beside an error a literal takes the error, silent but for its own text, and never `s32`, R-380.
-                let is_number = |read: &Type| read.as_number(self.db).is_some_and(|scalar| scalar != Scalar::B8);
+                let is_number = |read: &Type| read.as_number(self.db).is_some_and(|scalar| !scalar.is_boolean());
                 let into = read.filter(|read| read.is_error() || is_number(read));
                 match operand {
                     Operand::Negated { operator, number } => self.negated_check(operator, number, into),

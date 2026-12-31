@@ -657,7 +657,7 @@ impl SignatureReader<'_> {
     fn number_constant_read(&mut self, literal: &str, declared: Option<Type>, span: Span) -> SignatureKind {
         let checked = literal_parse(literal).and_then(|number| match declared {
             Some(declared) if declared.is_error() => Ok(SignatureKind::Error),
-            Some(declared) => match declared.as_number(self.db).filter(|scalar| *scalar != Scalar::B8) {
+            Some(declared) => match declared.as_number(self.db).filter(|scalar| !scalar.is_boolean()) {
                 Some(scalar) => literal_value(&number, literal, scalar).map(|value| match value {
                     LiteralValue::Integer(value) => SignatureKind::Integer { value, declared: Some(declared) },
                     LiteralValue::Float(_) => {
