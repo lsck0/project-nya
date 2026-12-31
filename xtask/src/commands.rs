@@ -32,7 +32,10 @@ const PARENT_FLAG: CommandFlag = CommandFlag {
     summary: "the commit the change is judged against, found where it is not named, or none for a first commit",
 };
 const MODE_FLAG: CommandFlag = CommandFlag { name: "--mode", summary: "the mode of the gate whose tests it judges" };
-const FAILING_FLAG: CommandFlag = CommandFlag { name: "--failing", summary: "the listed tests that failed in it" };
+const FAILING_FLAG: CommandFlag =
+    CommandFlag { name: "--failing", summary: "the listed tests that failed in it on the development build" };
+const FAILING_RELEASE_FLAG: CommandFlag =
+    CommandFlag { name: "--failing-release", summary: "the listed tests that failed in it in release" };
 
 const COMMANDS: &[XtaskCommand] = &[
     XtaskCommand {
@@ -152,11 +155,15 @@ const COMMANDS: &[XtaskCommand] = &[
     },
     XtaskCommand {
         name: "parent",
-        forms: &["--mode <fast|full> [--failing <id>...] [--parent <sha|none>]", "--tier full [--parent <sha|none>]"],
+        forms: &[
+            "--mode <fast|full> [--failing <id>...] [--failing-release <id>...] [--parent <sha|none>]",
+            "--tier full [--parent <sha|none>]",
+        ],
         summary: "run the failed and the added tests on the parent, for a regression or a test that proves nothing",
         flags: &[
             MODE_FLAG,
             FAILING_FLAG,
+            FAILING_RELEASE_FLAG,
             CommandFlag { name: "--tier", summary: "run the full tier on the change itself, for a landing on ci fast" },
             PARENT_FLAG,
         ],
@@ -202,9 +209,9 @@ const COMMANDS: &[XtaskCommand] = &[
     },
     XtaskCommand {
         name: "trace",
-        forms: &["--mode <fast|full> [--failing <id>...]"],
+        forms: &["--mode <fast|full> [--failing <id>...] [--failing-release <id>...]"],
         summary: "trace each requirement to its tests, and each tick to their passing",
-        flags: &[MODE_FLAG, FAILING_FLAG],
+        flags: &[MODE_FLAG, FAILING_FLAG, FAILING_RELEASE_FLAG],
         run: |arguments| succeeded(trace::trace_run(arguments)),
     },
     XtaskCommand {

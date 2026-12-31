@@ -35,7 +35,7 @@ const REQUIREMENT_LENGTH: usize = 5;
 
 // --------------------------------------------------------------------------------------------------------- the command
 
-/// `trace --mode <fast|full> [--failing <id>...]`.
+/// `trace --mode <fast|full> [--failing <id>...] [--failing-release <id>...]`.
 pub fn trace_run(arguments: &[String]) -> Result<(), Failures> {
     let arguments = arguments_parse("trace", arguments)?;
     let current = current_phase_read()?;
@@ -304,7 +304,7 @@ pub struct Traceability<'a> {
     pub rows: &'a [PhaseRow],
     pub targets: &'a [TestTarget],
     /// The listed tests that ran in this `cargo xtask ci` run and failed, by id.
-    pub failing: &'a BTreeSet<String>,
+    pub failing: &'a FailingTests,
 }
 
 /// The listed tests of each requirement, by its id.
@@ -887,7 +887,8 @@ mod tests {
 
     /// The failure lines and the skip lines of a check under the mode.
     fn check_in(mode: Mode, world: &World, failing: &[&str]) -> (Vec<String>, Vec<String>) {
-        let failing = failing.iter().map(|id| (*id).to_owned()).collect();
+        let in_debug = failing.iter().map(|id| (*id).to_owned()).collect();
+        let failing = FailingTests { in_debug, ..FailingTests::default() };
         let trace = Traceability {
             current: "P0",
             mode,
@@ -1144,7 +1145,9 @@ mod tests {
         assert_eq!(parsed.failing.of_build(true).iter().collect::<Vec<_>>(), ["b", "c"]);
         let Ok(fast) = arguments_parse("trace", &strings(&["--mode", "fast"])) else { panic!("parses") };
         assert_eq!((fast.mode, fast.failing), (Mode::Fast, FailingTests::default()));
-        for wrong in [&["--mode", "sample"][..], &["fast"], &[], &["--mode", "fast", "--other"], &["--mode", "fast", "a"]] {
+        for wrong in
+            [&["--mode", "sample"][..], &["fast"], &[], &["--mode", "fast", "--other"], &["--mode", "fast", "a"]]
+        {
             let Err(failures) = arguments_parse("parent", &strings(wrong)) else { panic!("{wrong:?} parses") };
             assert_eq!(failures.lines, [format!("ci: FAIL xtask parent {}", command_usage("parent"))], "{wrong:?}");
         }

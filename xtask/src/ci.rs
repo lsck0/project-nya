@@ -45,8 +45,8 @@ use crate::passes::{
 };
 use crate::queue::{POLL, Queue, Ticket};
 use crate::trace::{
-    Mode, TestFunction, TestTarget, line_print, listed_function, manifest_names, table_row_cells, target_is_full,
-    test_targets_parse,
+    FailingTests, Mode, TestFunction, TestTarget, line_print, listed_function, manifest_names, table_row_cells,
+    target_is_full, test_targets_parse,
 };
 use crate::tree_writes::TreeTimes;
 use crate::{
@@ -364,8 +364,8 @@ struct Ci {
     /// What every process of the run gets beside the inherited environment, `None` a variable taken out of it.
     environment: BTreeMap<String, Option<String>>,
     failures: usize,
-    /// The listed tests that ran and failed, by id.
-    failing: Vec<String>,
+    /// The listed tests that ran and failed, by id, for each build.
+    failing: FailingTests,
     passing: BTreeSet<String>,
     golden_passing: Option<BTreeSet<String>>,
     /// How many processes ran every case of the golden document.
@@ -468,6 +468,13 @@ struct TestRun<'a> {
     skipped: &'a [GateTest],
 }
 
+/// The step and the build that a verdict comes from.
+#[derive(Clone, Copy)]
+struct VerdictOf<'a> {
+    step: &'a str,
+    release: bool,
+}
+
 #[derive(Clone, PartialEq, Eq, Debug)]
 enum Verdict {
     Passed,
@@ -545,7 +552,7 @@ impl Ci {
             mode,
             environment,
             failures: 0,
-            failing: Vec::new(),
+            failing: FailingTests::default(),
             passing: BTreeSet::new(),
             golden_passing: None,
             golden_runs: 0,
@@ -930,7 +937,8 @@ impl Ci {
                 self.fail(run.step, GOLDEN_TARGET, "did not say that it ran every case, `ci: golden ran <n> cases`");
             }
             for (test, verdict) in listed.iter().zip(verdicts) {
-                self.verdict_report(run.step, test, verdict, plan.current);
+                let run = VerdictOf { step: run.step, release: run.release };
+                self.verdict_report(run, test, verdict, plan.current);
             }
             self.part_end(&format!("{} {}", run.step, target.name));
         }
@@ -968,7 +976,8 @@ impl Ci {
             let ended = beside.process.and_then(Child::wait_with_output);
             let outcome = Outcome::from_ended(Path::new("timeout"), ended);
             self.skipped_wall_time_print(&outcome.stdout);
-            self.verdict_report(&beside.step, &beside.test, alone_verdict(&outcome), current);
+            let run = VerdictOf { step: &beside.step, release: false };
+            self.verdict_report(run, &beside.test, alone_verdict(&outcome), current);
         }
     }
 
@@ -1157,8 +1166,14 @@ impl Ci {
     /// Fails a listed test that is missing, or that fails though its phase or it has passed, or in the gate's run of its
     /// phase; any other is open.
     /// One that failed on the development build is not said again for the release.
-    fn verdict_report(&mut self, step: &str, test: &GateTest, verdict: Verdict, current: usize) {
-        if self.failing.contains(&test.id) {
+    fn verdict_report(&mut self, run: VerdictOf, test: &GateTest, verdict: Verdict, current: usize) {
+        let VerdictOf { step, release } = run;
+        let was_said = self.failing.contains(&test.id);
+        if matches!(verdict, Verdict::Stopped | Verdict::Failed { .. }) {
+            let failing = if release { &mut self.failing.in_release } else { &mut self.failing.in_debug };
+            failing.insert(test.id.clone());
+        }
+        if was_said {
             return;
         }
         match verdict {
@@ -1167,14 +1182,12 @@ impl Ci {
                 self.passing.insert(test.id.clone());
             }
             Verdict::Stopped => {
-                self.failing.push(test.id.clone());
                 let reason = format!("stopped after {} s", self.open_limit.as_secs());
                 self.open_print(&format!("{}, {reason}", test.id));
                 self.open.push(OpenTest { id: test.id.clone(), phase: test.phase.clone(), reason });
             }
             Verdict::Missing => self.fail(step, &test.id, "is listed but does not exist"),
             Verdict::Failed { output } => {
-                self.failing.push(test.id.clone());
                 let TestFunction { target, name } = test.function.clone();
                 let failed = FailedTest { target, name, output };
                 let is_gate = self.environment_holds("NYA_GATE");
@@ -1348,9 +1361,13 @@ impl Ci {
     /// Runs an xtask command that judges by the listed tests that failed.
     fn failing_tests_judge(&mut self, command: &[&str]) {
         let failing = self.failing.clone();
-        let failing: Vec<&str> = failing.iter().map(String::as_str).collect();
-        let options = ["--mode", self.mode.name(), "--failing"];
-        self.xtask_command_run(&[command, &options, &failing].concat());
+        let mut arguments = [command, &["--mode", self.mode.name(), "--failing"]].concat();
+        arguments.extend(failing.in_debug.iter().map(String::as_str));
+        if !failing.in_release.is_empty() {
+            arguments.push("--failing-release");
+            arguments.extend(failing.in_release.iter().map(String::as_str));
+        }
+        self.xtask_command_run(&arguments);
     }
 
     // --------------------------------------------------------------------------------------------------------- the end
@@ -1916,6 +1933,10 @@ mod tests {
         ci.file_read(&format!("{program}.log")).unwrap_or_default().lines().map(str::to_owned).collect()
     }
 
+    fn failing_in_debug(ci: &Ci) -> Vec<&str> {
+        ci.failing.in_debug.iter().map(String::as_str).collect()
+    }
+
     fn gate_test(name: &str, phase: &str) -> GateTest {
         let function = TestFunction { target: "t".to_owned(), name: name.to_owned() };
         GateTest {
@@ -2207,7 +2228,7 @@ mod tests {
             ]
         );
         assert_eq!(ci.failures, 2);
-        assert_eq!(ci.failing, ["tests/t.rs::bad", "tests/t.rs::past", "tests/t.rs::dies"]);
+        assert_eq!(failing_in_debug(&ci), ["tests/t.rs::bad", "tests/t.rs::dies", "tests/t.rs::past"]);
     }
 
     #[test]
@@ -2255,7 +2276,7 @@ mod tests {
         let (_scratch, ci) = run(Mode::Fast);
         let stopped = "ci: open tests/t.rs::sleeps, stopped after 1 s";
         assert_eq!(ci.printed, ["ci: open tests/t.rs::beside", past, stopped]);
-        assert_eq!(ci.failing, ["tests/t.rs::beside", "tests/t.rs::past", "tests/t.rs::sleeps"]);
+        assert_eq!(failing_in_debug(&ci), ["tests/t.rs::beside", "tests/t.rs::past", "tests/t.rs::sleeps"]);
         assert!(ci.root.join("began").exists(), "the child ran");
         assert!(!ci.root.join("ended").exists(), "the child ends with its test, not by itself");
 
@@ -2302,6 +2323,13 @@ mod tests {
         assert!(ci.printed[1].starts_with("ci: not run 1 listed tests, slow 1; "), "{:?}", ci.printed);
         ci.tests_run(&inputs.tier(true), &inputs.plan);
         assert_eq!(ci.printed[2..], [failed("optimized"), failed("slow")]);
+        assert_eq!(failing_in_debug(&ci), ["tests/t.rs::broken"]);
+        let in_release: Vec<&String> = ci.failing.in_release.iter().collect();
+        assert_eq!(in_release, ["tests/t.rs::broken", "tests/t.rs::optimized", "tests/t.rs::slow"]);
+        ci.failing_tests_judge(&["parent"]);
+        let failing = "--failing tests/t.rs::broken --failing-release tests/t.rs::broken tests/t.rs::optimized \
+                       tests/t.rs::slow";
+        assert_eq!(calls(&ci, "xtask"), [format!("parent --mode full {failing}")]);
     }
 
     /// The second run is one after a change that broke a test: what the first saw pass and marked is a failure there,
@@ -2377,7 +2405,8 @@ mod tests {
             ci.gate_budgets_select(&phase(gate));
             for (name, listed_phase) in [("now", "P1a"), ("later", "P1b")] {
                 let verdict = Verdict::Failed { output: String::new() };
-                ci.verdict_report("test", &gate_test(name, listed_phase), verdict, 1);
+                let run = VerdictOf { step: "test", release: false };
+                ci.verdict_report(run, &gate_test(name, listed_phase), verdict, 1);
             }
             ci.printed.retain(|line| !line.starts_with("ci: gate "));
             ci.printed
@@ -2451,7 +2480,7 @@ mod tests {
 
         let (_scratch, ci, _) = run("fails", "exit 101", "P0", &[]);
         assert_eq!(ci.printed, ["ci: FAIL test tests/t.rs::slow fails, and P0 has passed"]);
-        assert_eq!(ci.failing, ["tests/t.rs::slow"]);
+        assert_eq!(failing_in_debug(&ci), ["tests/t.rs::slow"]);
 
         let (_scratch, ci, _) = run("missing", "echo 'test result: ok. 0 passed'", "P3", &[]);
         assert_eq!(ci.printed, ["ci: FAIL test tests/t.rs::slow is listed but does not exist"]);
@@ -2473,8 +2502,8 @@ mod tests {
         {
             let (_scratch, mut ci) = stand_in(&format!("ci-slow-passes-{}", mode.name()), mode, body, "");
             listed_run(&mut ci, &[slow_test("slow", "P3")], &plan(&[]));
+            assert!(failing_in_debug(&ci).is_empty());
             assert_eq!((ci.printed, ci.failures), (vec![line], failures));
-            assert!(ci.failing.is_empty());
         }
     }
 

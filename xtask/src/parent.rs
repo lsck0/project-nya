@@ -6,9 +6,9 @@
 //! 1. With `--tier full` alone, `change_full_tier_run` runs the full tier's listed tests on the change; otherwise
 //!    `cargo xtask ci` names those that failed.
 //! 2. `candidates_select` picks the listed tests that failed and the tests the change adds under `tests/`.
-//! 3. `worktree_prepare` checks the parent out under `target/`, and `parent_nya_build` builds its `nya` where a test
-//!    runs it. Both trees build into one target directory, so dependencies are not built again.
-//! 4. `regressions_find` runs the failed tests on the parent. One that passes there is a regression, of whatever phase,
+//! 3. `worktree_prepare` checks the parent out under `target/`, and `workspace_nya_build` builds its `nya` where a test
+//!    runs it, both into a target directory of the parent's own.
+//! 4. `regressions_find` runs each failed test on the parent, in the build it failed in. One that passes there is a regression, of whatever phase,
 //!    unless a dated Decisions entry the change adds names it. After `cargo xtask ci fast` a test that the parent's
 //!    list marks `slow_while_open` too is left out: it was red there or stopped, and it may run for minutes.
 //! 5. `vacuous_tests_find` lays the change's `tests/` over the parent with `change_tests_overlay` and runs the added
@@ -16,14 +16,14 @@
 //!    or feature whose test never failed, and else only the line `ci: vacuous <test>`.
 //!
 //! `cargo xtask ci fast` checks the tests outside the full tier on the development build. `cargo xtask ci full` checks
-//! every test, the full tier's in release against the parent's own release `nya`. `cargo xtask parent --tier full`
+//! every test, each build's with the parent's own `nya` of that build. `cargo xtask parent --tier full`
 //! checks the full tier alone, which a landing on `cargo xtask ci fast` has not run, on the development build and with
 //! the fast budgets.
 //!
 //! What it cannot see: a unit test inside a source file changes with its code, so it has no parent to run against. One
 //! tree is judged against one commit: a test that an unlanded commit turned green and a later one broke is red on the
-//! parent and stays open, and at `origin/master` itself only the last commit's tests are judged, not those of a commit
-//! pushed with it.
+//! parent, so only the mark that a run gave its row, `passes`, makes it fail; and at `origin/master` itself only the last
+//! commit's tests are judged, not those of a commit pushed with it.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
@@ -36,8 +36,8 @@ use crate::ci::{
     tests_packages,
 };
 use crate::trace::{
-    Mode, TestFunction, TestTarget, arguments_parse, line_print, listed_function, manifest_names, rust_files,
-    target_is_full, target_runs_in_release, test_paths, test_targets, test_targets_parse, tests_found,
+    FailingTests, Mode, TestFunction, TestTarget, arguments_parse, line_print, listed_function, manifest_names,
+    rust_files, target_is_full, target_runs_in_release, test_paths, test_targets, test_targets_parse, tests_found,
 };
 use crate::{
     Failures, ListedTest, REQUIREMENTS_PATH, SlowMark, file_read, listed_tests_parse, requirements_listed_tests,
@@ -45,7 +45,9 @@ use crate::{
 };
 
 const WORKTREE_PATH: &str = "target/parent";
-const PARENT_BIN_PATH: &str = "target/parent-bin/nya";
+/// Where the parent is built, under the target directory. Cargo names what it builds by a package's path in its
+/// workspace and takes a source older than that for built, so in one directory each tree would be given the other's code.
+const PARENT_TARGET: &str = "parent-build";
 const TESTS_PATH: &str = "tests";
 const MANIFEST_PATH: &str = "Cargo.toml";
 /// The roots of the sources a test exercises: a change touching a file under one of them is a fix or feature, so a
@@ -62,7 +64,7 @@ pub fn parent_run(arguments: &[String]) -> Result<ExitCode, Failures> {
     let root = Path::new(".");
     let arguments = Change::from_arguments("parent", arguments, root)?;
     let mut tests = Tests::FullTier;
-    let mut failing = BTreeSet::new();
+    let mut failing = FailingTests::default();
     if arguments.rest == ["--tier", "full"] {
         if let Some(code) = environment_enter()? {
             return Ok(code);
@@ -111,11 +113,11 @@ pub enum Tests {
 #[derive(Clone, Copy)]
 struct ParentComparison<'a> {
     root: &'a Path,
-    /// The target directory both trees build into, absolute.
+    /// The change's target directory, absolute, which holds the parent's.
     target: &'a Path,
     tests: Tests,
-    /// The listed tests that failed on the change, by id, those `cargo xtask ci` ran.
-    failing: &'a BTreeSet<String>,
+    /// The listed tests that failed on the change, those `cargo xtask ci` ran.
+    failing: &'a FailingTests,
     listed: &'a [ListedTest],
     targets: &'a [TestTarget],
     /// The files under `tests/`.
@@ -126,11 +128,12 @@ struct ParentComparison<'a> {
     limits: [&'a str; 2],
 }
 
-/// A listed test that failed on the change, with its function on the parent.
+/// A listed test that failed on the change in one build, with its function on the parent.
 #[derive(Debug, PartialEq, Eq)]
 pub struct FailedTest {
     id: String,
     function: TestFunction,
+    in_release: bool,
 }
 
 /// The tests a run compares with the parent.
@@ -156,11 +159,15 @@ impl ParentComparison<'_> {
             nya: None,
             limits: self.limits,
             alone: self.alone,
+            in_release: false,
+            archives: &self.target.join("archives"),
             shuttle: false,
         };
         let failing = match self.tests {
             Tests::Of(_) => self.failing.clone(),
-            Tests::FullTier => self.change_full_tier_run(change, failures)?,
+            Tests::FullTier => {
+                FailingTests { in_debug: self.change_full_tier_run(change, failures)?, ..FailingTests::default() }
+            }
         };
         let candidates = self.candidates_select(parent, &failing, failures)?;
         let mut lines = Vec::new();
@@ -180,19 +187,40 @@ impl ParentComparison<'_> {
         }
 
         let worktree = worktree_prepare(self.root, parent)?;
-        let on_parent = Cargo { tree: "the parent", directory: &worktree, ..change };
-        let mut functions = regressions.iter().map(|test| &test.function).chain(added);
-        let needs_nya = functions.any(|function| target_runs_in_release(self.targets, &function.target));
-        let nya = if needs_nya { Some(parent_nya_build(&on_parent, &change, self.targets)?) } else { None };
-        let on_parent = Cargo { nya: nya.as_deref(), ..on_parent };
-        // In this order: the added tests run in a tree the overlay has changed.
-        if !regressions.is_empty() {
+        let parent_target = self.target.join(PARENT_TARGET);
+        let on_parent = Cargo { tree: "the parent", directory: &worktree, target: &parent_target, ..change };
+        // Both executables come before any test: the added tests run in a tree that the overlay has changed.
+        let mut nya_by_build = [None, None];
+        for in_release in [false, true] {
+            let failed = regressions.iter().filter(|test| test.in_release == in_release).map(|test| &test.function);
+            let added = added.iter().filter(|function| self.added_runs_in_release(function) == in_release);
+            if failed.chain(added).any(|function| target_runs_in_release(self.targets, &function.target)) {
+                nya_by_build[usize::from(in_release)] = Some(Cargo { in_release, ..on_parent }.workspace_nya_build()?);
+            }
+        }
+        for in_release in [false, true] {
+            let nya = nya_by_build[usize::from(in_release)].as_deref();
+            let on_parent = Cargo { nya, in_release, ..on_parent };
             lines.extend(self.regressions_find(parent, regressions, on_parent, failures)?);
         }
         if !added.is_empty() {
-            lines.extend(self.vacuous_tests_find(parent, &candidates, on_parent, failures)?);
+            change_tests_overlay(self.root, &worktree, self.paths)?;
+            let mut passed = BTreeSet::new();
+            for in_release in [false, true] {
+                let nya = nya_by_build[usize::from(in_release)].as_deref();
+                let on_parent = Cargo { nya, in_release, ..on_parent };
+                passed.extend(self.added_tests_run(&candidates, on_parent, failures)?);
+            }
+            let sources_changed = sources_changed(&changed_paths(self.root, parent)?);
+            lines.extend(vacuous_tests_report(commit_short(parent), added, &passed, sources_changed, failures));
         }
         Ok(lines)
+    }
+
+    /// The build of the parent's code that an added test has to fail in: under `full` the release of a target that
+    /// runs in both.
+    fn added_runs_in_release(&self, test: &TestFunction) -> bool {
+        self.tests == Tests::Of(Mode::Full) && target_runs_in_release(self.targets, &test.target)
     }
 
     /// Runs the listed tests of the full tier on the change and gives those that failed, by id.
@@ -204,9 +232,9 @@ impl ParentComparison<'_> {
                 functions_by_id.insert(&test.id, function);
             }
         }
-        let nya = change.nya_build(&nya_build_arguments(change.mode == Mode::Full, self.targets))?;
+        let nya = change.nya_build(&nya_build_arguments(change.in_release, self.targets))?;
         let functions: Vec<&TestFunction> = functions_by_id.values().collect();
-        let passed = Cargo { nya: Some(&nya), ..change }.tests_run(&functions, self.targets, true, failures)?;
+        let passed = Cargo { nya: Some(&nya), ..change }.tests_run(&functions, true, failures)?;
         let failed = functions_by_id.into_iter().filter(|(_, function)| !passed.contains(function));
         Ok(failed.map(|(id, _)| id.clone()).collect())
     }
@@ -215,7 +243,7 @@ impl ParentComparison<'_> {
     fn candidates_select(
         &self,
         parent: &str,
-        failing: &BTreeSet<String>,
+        failing: &FailingTests,
         failures: &mut Failures,
     ) -> Result<Candidates, Failures> {
         let Self { root, tests, targets, .. } = *self;
@@ -247,7 +275,7 @@ impl ParentComparison<'_> {
         Ok(Candidates { regressions, added, shuttle, left_out, slow_on_parent })
     }
 
-    /// Runs the failing tests on the parent's own tree.
+    /// Runs the tests that failed in one build on the parent's own tree in the same build.
     fn regressions_find(
         &self,
         parent: &str,
@@ -255,34 +283,33 @@ impl ParentComparison<'_> {
         on_parent: Cargo,
         failures: &mut Failures,
     ) -> Result<Vec<String>, Failures> {
+        let regressions = regressions.iter().filter(|test| test.in_release == on_parent.in_release);
         let mut passed = BTreeSet::new();
         for shuttle in [false, true] {
-            let candidates = regressions.iter().filter(|test| self.shuttle.contains(&test.id) == shuttle);
+            let candidates = regressions.clone().filter(|test| self.shuttle.contains(&test.id) == shuttle);
             let functions: Vec<&TestFunction> = candidates.map(|test| &test.function).collect();
-            passed.extend(Cargo { shuttle, ..on_parent }.tests_run(&functions, self.targets, false, failures)?);
+            passed.extend(Cargo { shuttle, ..on_parent }.tests_run(&functions, false, failures)?);
         }
         let decisions = Decisions::between("parent", self.root, parent, None)?;
         Ok(regressions_report(commit_short(parent), regressions, &passed, |name| decisions.names(name), failures))
     }
 
-    /// Runs the added tests over the parent's code.
-    fn vacuous_tests_find(
+    /// The added tests of one build that pass over the parent's code.
+    fn added_tests_run(
         &self,
-        parent: &str,
         candidates: &Candidates,
         on_parent: Cargo,
         failures: &mut Failures,
-    ) -> Result<Vec<String>, Failures> {
+    ) -> Result<BTreeSet<TestFunction>, Failures> {
         let Candidates { added, shuttle: shuttle_tests, .. } = candidates;
-        change_tests_overlay(self.root, on_parent.directory, self.paths)?;
+        let added = added.iter().filter(|function| self.added_runs_in_release(function) == on_parent.in_release);
         let mut passed = BTreeSet::new();
         for shuttle in [false, true] {
             let functions: Vec<&TestFunction> =
-                added.iter().filter(|function| shuttle_tests.contains(function) == shuttle).collect();
-            passed.extend(Cargo { shuttle, ..on_parent }.tests_run(&functions, self.targets, true, failures)?);
+                added.clone().filter(|function| shuttle_tests.contains(function) == shuttle).collect();
+            passed.extend(Cargo { shuttle, ..on_parent }.tests_run(&functions, true, failures)?);
         }
-        let sources_changed = sources_changed(&changed_paths(self.root, parent)?);
-        Ok(vacuous_tests_report(commit_short(parent), added, &passed, sources_changed, failures))
+        Ok(passed)
     }
 }
 
@@ -317,11 +344,11 @@ pub struct ComparedTests<'a> {
     pub parent: &'a BTreeMap<TestFunction, String>,
 }
 
-/// The listed tests that failed in the run, the candidates for a regression; one the parent lacks is red there, and
-/// one outside every target is pushed as a failure.
+/// The listed tests that failed in the run, the candidates for a regression, once for each build they failed in; one
+/// the parent lacks is red there, and one outside every target is pushed as a failure.
 pub fn regressions_select(
     listed: &[ListedTest],
-    failing: &BTreeSet<String>,
+    failing: &FailingTests,
     targets: &[TestTarget],
     compared: ComparedTests,
     failures: &mut Failures,
@@ -335,8 +362,11 @@ pub fn regressions_select(
                 continue;
             }
         };
-        if let Some(function) = test_on_parent_find(&function, compared) {
-            selected.push(FailedTest { id: test.id.clone(), function });
+        let Some(function) = test_on_parent_find(&function, compared) else { continue };
+        for in_release in [false, true] {
+            if failing.of_build(in_release).contains(&test.id) {
+                selected.push(FailedTest { id: test.id.clone(), function: function.clone(), in_release });
+            }
         }
     }
     selected
@@ -431,23 +461,6 @@ fn worktree_is_registered(worktree: &Path) -> bool {
     Path::new(top.trim()) == path
 }
 
-/// Builds the parent's `nya` and keeps it apart, then rebuilds the change's, since both land at the same place of the
-/// shared target directory.
-fn parent_nya_build(parent: &Cargo, change: &Cargo, targets: &[TestTarget]) -> Result<PathBuf, Failures> {
-    let io = |error| Failures::one("parent", PARENT_BIN_PATH, error);
-    // By the executable's name alone: the parent may hold it in another package than the change does.
-    let in_release = change.mode == Mode::Full;
-    let profile = if in_release { "release" } else { "test" };
-    let built = parent.nya_build(&["build", "--profile", profile, "--workspace", "--bin", "nya"])?;
-    let kept = change.directory.join(PARENT_BIN_PATH);
-    if let Some(directory) = kept.parent() {
-        fs::create_dir_all(directory).map_err(io)?;
-    }
-    fs::copy(built, &kept).map_err(io)?;
-    change.nya_build(&nya_build_arguments(in_release, targets))?;
-    fs::canonicalize(&kept).map_err(io)
-}
-
 /// The builds of `nya` that `cargo xtask same` compares, by absolute path.
 pub struct NyaPair {
     pub parent: PathBuf,
@@ -468,14 +481,15 @@ pub fn nya_pair_build(root: &Path, parent: &str, directory: &Path) -> Result<Nya
         nya: None,
         limits: LIMITS,
         alone: &[],
+        in_release: false,
+        archives: &target.join("archives"),
         shuttle: false,
     };
-    // Each in a target directory of its own, so that neither copy is taken of the other's build.
-    let parent_target = target.join("same-parent");
+    let parent_target = target.join(PARENT_TARGET);
     let on_parent = Cargo { tree: "the parent", directory: &worktree, target: &parent_target, ..change };
     let built_copy = |cargo: &Cargo, name: &str| {
         let copy = directory.join(name);
-        let built = cargo.nya_build(&["build", "--profile", "test", "--workspace", "--bin", "nya"])?;
+        let built = cargo.workspace_nya_build()?;
         fs::copy(built, &copy).map_err(|error| path_failure(&copy, &error))?;
         Ok(copy)
     };
@@ -516,17 +530,18 @@ fn path_failure(path: &Path, error: &std::io::Error) -> Failures {
 // ------------------------------------------------------------------------------------------------------------ verdicts
 
 /// Fails each regression, a candidate that passed on the parent, giving its report line where a decision names it.
-pub fn regressions_report(
+pub fn regressions_report<'tests>(
     parent: &str,
-    regressions: &[FailedTest],
+    regressions: impl Iterator<Item = &'tests FailedTest>,
     passed: &BTreeSet<TestFunction>,
     decides: impl Fn(&str) -> bool,
     failures: &mut Failures,
 ) -> Vec<String> {
     let mut decided = Vec::new();
-    for test in regressions.iter().filter(|test| passed.contains(&test.function)) {
+    for test in regressions.filter(|test| passed.contains(&test.function)) {
         let id = &test.id;
-        let how = format!("passes on the parent {parent} and fails on the change");
+        let build = if test.in_release { " in release" } else { "" };
+        let how = format!("passes on the parent {parent} and fails on the change{build}");
         if decides(id.rsplit("::").next().unwrap_or_default()) {
             decided.push(format!("ci: decided {id} {how}"));
         } else {
@@ -586,13 +601,14 @@ struct Cargo<'a> {
     limits: [&'a str; 2],
     /// The targets whose tests never run together, `[package.metadata.ci] alone`.
     alone: &'a [String],
+    in_release: bool,
+    archives: &'a Path,
     /// Whether it builds under `--cfg shuttle`, in release into a target directory of its own, as the gate does.
     shuttle: bool,
 }
 
 impl Cargo<'_> {
-    /// Runs the tests, one `cargo test` per target, one test at a time where `alone` names it, the full tier's in
-    /// release under `cargo xtask ci full`, and returns those that passed. A test that fails or ends its process is red
+    /// Runs the tests, one `cargo test` per target, one test at a time where `alone` names it, and returns those that passed. A test that fails or ends its process is red
     /// there. One without a result among the others runs alone, and what gives no verdict then either fails: a test
     /// that runs out of time or that the build left out, and a target of the parent's own that does not build, though
     /// it passed its gate. Under `overlaid`, the change's tests over the parent's code, one left out or not built is
@@ -600,7 +616,6 @@ impl Cargo<'_> {
     fn tests_run(
         &self,
         tests: &[&TestFunction],
-        targets: &[TestTarget],
         overlaid: bool,
         failures: &mut Failures,
     ) -> Result<BTreeSet<TestFunction>, Failures> {
@@ -610,8 +625,7 @@ impl Cargo<'_> {
         }
         let mut passed = BTreeSet::new();
         for (target, tests) in tests_by_target {
-            let in_release = self.shuttle || self.mode == Mode::Full && target_runs_in_release(targets, target);
-            passed.extend(self.target_tests_run(target, &tests, in_release, overlaid, failures)?);
+            passed.extend(self.target_tests_run(target, &tests, overlaid, failures)?);
         }
         Ok(passed)
     }
@@ -621,10 +635,10 @@ impl Cargo<'_> {
         &self,
         target: &str,
         tests: &[&TestFunction],
-        in_release: bool,
         overlaid: bool,
         failures: &mut Failures,
     ) -> Result<Vec<TestFunction>, Failures> {
+        let in_release = self.shuttle || self.in_release;
         let mut command = [&["test"], tests_packages(in_release), &["--test", target]].concat();
         if in_release {
             command.push("--release");
@@ -678,10 +692,16 @@ impl Cargo<'_> {
         Ok(results)
     }
 
+    /// By the executable's name alone: the parent may hold it in another package than the change does.
+    fn workspace_nya_build(&self) -> Result<PathBuf, Failures> {
+        let profile = if self.in_release { "release" } else { "test" };
+        self.nya_build(&["build", "--profile", profile, "--workspace", "--bin", "nya"])
+    }
+
     fn nya_build(&self, arguments: &[&str]) -> Result<PathBuf, Failures> {
         let output = self.cargo_output(arguments)?;
         if output.status.success() {
-            let directory = if self.mode == Mode::Full { "release" } else { "debug" };
+            let directory = if self.in_release { "release" } else { "debug" };
             return Ok(self.target.join(directory).join("nya"));
         }
         let mut failures = Failures::one("parent", self.directory.display(), "cargo build --bin nya failed");
@@ -709,8 +729,8 @@ impl Cargo<'_> {
 
     fn command_run(&self, command: &mut Command) -> Result<std::process::Output, Failures> {
         command.current_dir(self.directory).env("CARGO_TARGET_DIR", self.target).env("NYA_CI", self.mode.name());
-        // The parent's executable lies elsewhere and would not find the archives beside itself.
-        command.env("NYA_ARCHIVES", self.target.join("archives"));
+        // The parent's executable would find none beside itself.
+        command.env("NYA_ARCHIVES", self.archives);
         if self.shuttle {
             command.env("RUSTFLAGS", SHUTTLE_FLAGS).env("CARGO_TARGET_DIR", self.target.join("shuttle"));
         }
@@ -750,7 +770,7 @@ mod tests {
     use crate::trace::Tier;
 
     fn failed(id: &str, name: &str) -> FailedTest {
-        FailedTest { id: id.to_owned(), function: function("cli", name) }
+        FailedTest { id: id.to_owned(), function: function("cli", name), in_release: false }
     }
 
     fn function(target: &str, name: &str) -> TestFunction {
@@ -816,7 +836,7 @@ mod tests {
             listed("tests/cli/commands.rs::r023_renamed_failing", "P2"),
             listed("tests/examples.rs::r030_outside", "P0"),
         ];
-        let failing: BTreeSet<String> = [
+        let in_debug: BTreeSet<String> = [
             "tests/cli/commands.rs::r010_now_failing",
             "tests/cli/commands.rs::r020_later_failing",
             "tests/cli/commands.rs::r021_moved_failing",
@@ -827,6 +847,8 @@ mod tests {
         .into_iter()
         .map(str::to_owned)
         .collect();
+        let in_release = BTreeSet::from(["tests/cli/commands.rs::r020_later_failing".to_owned()]);
+        let failing = FailingTests { in_debug, in_release };
         let parent = found(&[
             ("cli", "commands::r010_now_failing", "1"),
             ("cli", "commands::r020_later_failing", "2"),
@@ -845,6 +867,10 @@ mod tests {
             [
                 failed("tests/cli/commands.rs::r010_now_failing", "commands::r010_now_failing"),
                 failed("tests/cli/commands.rs::r020_later_failing", "commands::r020_later_failing"),
+                FailedTest {
+                    in_release: true,
+                    ..failed("tests/cli/commands.rs::r020_later_failing", "commands::r020_later_failing")
+                },
                 failed("tests/cli/commands.rs::r021_moved_failing", "queries::r021_moved_failing"),
                 failed("tests/cli/commands.rs::r023_renamed_failing", "queries::r023_old_name"),
             ]
@@ -878,7 +904,7 @@ mod tests {
             .map(|name| failed(&format!("tests/cli/commands.rs::{name}"), &format!("commands::{name}")));
         let passed = BTreeSet::from([function("cli", "commands::r010_a"), function("cli", "commands::r010_c")]);
         let mut failures = Failures::default();
-        let decided = regressions_report("abc123", &regressions, &passed, |name| name == "r010_c", &mut failures);
+        let decided = regressions_report("abc123", regressions.iter(), &passed, |name| name == "r010_c", &mut failures);
         let how = "passes on the parent abc123 and fails on the change";
         assert_eq!(
             failures.lines,
@@ -950,15 +976,19 @@ mod tests {
         ]
         .map(|(name, phase)| listed(&format!("tests/cli.rs::{name}"), phase));
         let targets = test_targets_parse(&toml_parse(MANIFEST_PATH, manifest).unwrap_or_default());
+        let shuttle = ["tests/cli.rs::r6_shuttle".to_owned()];
         let judged = ParentComparison {
             root,
             target: &root.join("target/build"),
             tests: Tests::Of(Mode::Full),
-            failing: &listed.iter().map(|test| test.id.clone()).collect(),
+            failing: &FailingTests {
+                in_debug: listed.iter().map(|test| test.id.clone()).filter(|id| !shuttle.contains(id)).collect(),
+                in_release: shuttle.iter().cloned().collect(),
+            },
             listed: &listed,
             targets: &targets.unwrap_or_default(),
             paths: &["tests/cli.rs".to_owned(), "tests/other.rs".to_owned()],
-            shuttle: &["tests/cli.rs::r6_shuttle".to_owned()],
+            shuttle: &shuttle,
             alone: &["other".to_owned()],
             limits: LIMITS,
         };
@@ -970,7 +1000,8 @@ mod tests {
         };
         let how = |parent: &str| format!("passes on the parent {} and fails on the change", &parent[..12]);
         let broke = |parent: &str, name: &str| {
-            let how = how(parent);
+            let build = if name == "r6_shuttle" { " in release" } else { "" };
+            let how = how(parent) + build;
             format!("ci: FAIL parent tests/cli.rs::{name} {how} without a dated Decisions entry naming it")
         };
         let no_result = "ci: FAIL parent cli::r7_left_out has no result on the parent, so no regression shows";
@@ -1049,7 +1080,7 @@ mod tests {
             root,
             target: &root.join("target/build"),
             tests: Tests::FullTier,
-            failing: &BTreeSet::new(),
+            failing: &FailingTests::default(),
             listed: &ids.map(|id| listed(id, "P4")),
             targets: &test_targets_parse(&toml_parse(MANIFEST_PATH, manifest).unwrap_or_default()).unwrap_or_default(),
             paths: &["tests/cli.rs".to_owned(), "tests/other.rs".to_owned()],
@@ -1063,6 +1094,49 @@ mod tests {
         let how = format!("passes on the parent {} and fails on the change", &parent[..12]);
         let lost = format!("ci: FAIL parent {} {how} without a dated Decisions entry naming it", ids[0]);
         assert_eq!((failures.lines, lines), (vec![lost], Vec::new()));
+    }
+
+    /// A target of both builds under `full`: a fault of the development build alone is found though the release passes on
+    /// both sides, and a test that was red on that build before is no regression though the parent's release passes it.
+    #[test]
+    fn a_failure_is_judged_in_the_build_it_happened_in() {
+        let scratch = Scratch::new("parent-builds");
+        let root = &scratch.0;
+        let manifest = "[package]\nname = \"nya-tests\"\nedition = \"2024\"\nautotests = false\n\n\
+                        [workspace]\nmembers = [\"nya\"]\n\n[package.metadata.ci]\nboth = [\"cli\"]\n\n\
+                        [lib]\npath = \"lib.rs\"\n\n[[test]]\nname = \"cli\"\npath = \"tests/cli.rs\"\n";
+        let tests = "#[test]\nfn r1_broke() { assert!(nya_tests::holds()); }\n\
+                     #[test]\nfn r2_open() { assert!(!cfg!(debug_assertions)); }\n";
+        write(root, ".gitignore", "target/\n");
+        write(root, MANIFEST_PATH, manifest);
+        write(root, "lib.rs", "pub fn holds() -> bool { true }\n");
+        write(root, "nya/Cargo.toml", "[package]\nname = \"nya\"\nedition = \"2024\"\n");
+        write(root, "nya/src/main.rs", "fn main() {}\n");
+        write(root, "tests/cli.rs", tests);
+        write(root, crate::PROJECT_SPEC_PATH, "");
+        let parent = scratch.commit("first");
+        write(root, "lib.rs", "pub fn holds() -> bool { !cfg!(debug_assertions) }\n");
+
+        let ids = ["tests/cli.rs::r1_broke", "tests/cli.rs::r2_open"];
+        let in_debug = ids.map(str::to_owned).into();
+        let judged = ParentComparison {
+            root,
+            target: &root.join("target/build"),
+            tests: Tests::Of(Mode::Full),
+            failing: &FailingTests { in_debug, ..FailingTests::default() },
+            listed: &ids.map(|id| listed(id, "P4")),
+            targets: &test_targets_parse(&toml_parse(MANIFEST_PATH, manifest).unwrap_or_default()).unwrap_or_default(),
+            paths: &["tests/cli.rs".to_owned()],
+            shuttle: &[],
+            alone: &[],
+            limits: LIMITS,
+        };
+        let mut failures = Failures::default();
+        let lines =
+            judged.tests_compare(&parent, &mut failures).unwrap_or_else(|failures| panic!("{:?}", failures.lines));
+        let how = format!("passes on the parent {} and fails on the change", &parent[..12]);
+        let broke = format!("ci: FAIL parent {} {how} without a dated Decisions entry naming it", ids[0]);
+        assert_eq!((failures.lines, lines), (vec![broke], Vec::new()));
     }
 
     #[test]
