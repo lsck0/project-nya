@@ -594,8 +594,7 @@ Kinds that are missing, by worth:
   P0's exit (WORKFLOW-11).
 - [ ] `nya` does not build from a tree without git, as a source download is (WORKFLOW-15). `resolver-fold-test.patch` in
   `.git/findings-2026-12-25/` is a good test that the rule on vacuous tests kept out: land it alone (WORKFLOW-18).
-- [ ] `tests/bind/sdl3`, 2.3 MB, equals `vendor/sdl/include/SDL3`; `crates/cli` links `fuzz`, 15,084 lines, for one
-  hidden command (WORKFLOW-17).
+- [ ] `crates/cli` links `fuzz`, 15,084 lines, for one hidden command (WORKFLOW-17).
 
 ### Speed and memory of the compiler
 
@@ -738,9 +737,59 @@ parentheses, a 50 MB string and 5,000 imports in a row. The whole table with pla
   (QUERIES-7).
 - [ ] Dead or for tests alone: `Opcode::is_float_binary`, `context_hook_set` with its abort (HARNESS-17), three tables
   for each command (STYLE-10 to 14).
-- [ ] Headers that no longer hold: "week 4" in `lang.rs`, `std/core` for `language/core` at 14 places of the checker,
-  `calls.rs`, `early_return.rs`, `check.rs:1479`; 305 comment lines are wider than 120 columns, most in `database.rs`
-  (RESOLUTION-18, SYN-19).
+- [ ] Headers that no longer hold, once more: `early_return.rs` and `check.rs:1479`. 305 comment lines are wider than
+  120 columns, most in `database.rs` (RESOLUTION-18, SYN-19).
+
+### The reviews of 2026-12-31
+
+`.git/findings-2026-12-31/` holds them, with a place and a proposal for each finding: `review-file-tree.md` with 14,
+`review-comments.md` with 53 untrue comments and eight patterns, and `review-code-aesthetics.md` with 14. What an entry
+above already names is not repeated here. The number after a file's name is the finding's.
+
+The file tree, `review-file-tree.md`:
+
+- [ ] `crates/fuzz` becomes `crates/testing`, 132 files outside it, once the open branches have landed: it holds the
+  test library of the workspace. First `corpus_write` leaves `crates/cli` for `cargo xtask`, and `fuzz::fuzz`, the byte
+  mutator, becomes `mutate.rs` (8, and WORKFLOW-17).
+- [ ] The same split as `tests/frontend/check.rs` for `tests/backend/codegen_llvm.rs`, `tests/cli/commands.rs`,
+  `tests/backend/lower.rs`, `tests/simulation/main.rs`, and `tests/frontend/resolve.rs`, which mirrors no source (1).
+- [ ] The checker takes its record types from `query.rs`, which stands above it, and `loader.rs` its `Location`:
+  `check/recorded_names.rs` and `diagnostic.rs` hold them (2).
+- [ ] `syntax.rs` is four stages in 7,468 lines, and `stage.lex` and `stage.parse` name the same sources (5).
+- [ ] What tests and benches share gets a place of its own, `tests/support/` and `benches/support/` (7), and
+  `benches/compile_frontend.rs`, which benches the whole compiler, becomes `benches/stages.rs` (10).
+- [ ] The editor's four files go below `editor/`, and `check_ahead.rs`, `check_lowered.rs` and `constant_order.rs` to
+  what they are part of (11). `language_server.rs`, 4,539 lines, splits along its sections (12).
+- [ ] `.gitattributes` for generated and vendored files (13).
+- [ ] Names: `lang.rs`, `laws.rs`, `cli/src/queries.rs`, `fuzz/src/port.rs`, `kept.rs`, `tests/c_abi/` (14), xtask's
+  `counts.rs`, and its `compiler_cache.rs`, a program, below `src/bin/`, which compiles the devenv once more (3).
+- [ ] The specs against the tree: `[mutants.frontend]` and `MUTANT_FILES` name `resolve.rs`, which does not exist. The
+  map does not say which test files wait for a source of P4 or P5, COMPILER_SPEC says one file a stage where some have a
+  directory, and "coverage, not written yet" in the map is state.
+
+The comments, `review-comments.md`:
+
+- [ ] Patterns, section 2: the plan in the code, "week 4" and "of P1a", with a check that a phase in a comment stands
+  beside its `not_supported`; "`x`'s body" on its own; comments that repeat the name; a struct's fields told in one
+  paragraph above it; several rules in one sentence; the specs' own words, such as "circle" beside "cycle"; an R-id
+  that hides its subject. `cargo xtask style` could count comment lines over 120 columns.
+- [ ] 25 stages have a header in prose where AGENTS.md asks for numbered steps, `lower.rs` first (section 3).
+- [ ] Four limits do not say where they come from (section 4), and four names need a comment to be read (section 5).
+
+The code, `review-code-aesthetics.md`:
+
+- [ ] Before wave 3: accessors in place of 508 slot numbers (1), and `IndexRange` in place of `[u32; 2]` (9).
+- [ ] With the lanes of the refactor: names for the tuples of `codegen_spirv/body.rs` (3), the dense functions, with
+  `sizes_checked` and `body_layout` first (4), the methods of `Database` made by the macro of the queries (6), and one
+  type for "reported elsewhere" (7).
+- [ ] Between the open branches and wave 1, one crate a commit, each with `cargo xtask same --quick`: the helpers that
+  stand several times (10), `CheckedBody::reported_elsewhere` (7), `member_declared` and `name_declared` (8), the
+  booleans of `Named::find` and `pointer_to` (5), the diagnostics that the parser takes back (12), the sweeps of
+  `filter(|_|`, `for_each` on an option and `match` on a `bool` (4), and a struct for what `check_run` returns (13).
+- [ ] The three copies of "the declaration under the copy's root" do not agree: the one in `precedence.rs` does not ask
+  for the node's kind. No program is known that shows it (10).
+- [ ] `cargo xtask style` counts neither functions named by one word nor slot numbers nor `as usize`, and misses a
+  struct of 40 fields that every method writes.
 
 ### The specs
 
@@ -1895,10 +1944,15 @@ For the designer. Each has a recommendation, and work that does not depend on on
    or `ll` keep C's type instead, `pub const N: c_longlong = 5;`? Recommended: yes. The suffix says that the width
    matters, and `u` alone, as in `0x20u`, stays untyped. The price is a conversion where such a macro goes to an
    `int64_t`. The other way is an error at an untyped constant of a binding that is an argument of `...`.
-3. May a single file built for `none` give a static library, `out/bin/lib<name>.a` with its `@c_export` functions,
+4. May a single file built for `none` give a static library, `out/bin/lib<name>.a` with its `@c_export` functions,
    without a `build.nl`? R-008 says that a single file builds for every target but `none`, since only `build.nl` states
    the memory layout of an executable, R-181, which a library does not need. Recommended: yes. Otherwise the first
    program on an ESP32-C3 waits for `build.nl`, P5.
+5. From the review of the code of 2026-12-31, findings 13 and 14. May rustfmt break chains past 80 columns and struct
+   literals past 60, `chain_width` and `struct_lit_width`, where PROJECT_SPEC states one width of 120? It costs lines of
+   the budgets and one commit over every file. Recommended: yes, once no branch is open and a try on `expand.rs` shows
+   what it costs. And may listed tests be rewritten to a common helper, each rehashed? Recommended: no, new tests alone
+   use it.
 
 ## Last stop
 
