@@ -116,7 +116,7 @@ dump = "check"
 sources = ["crates/backend/src/lower.rs", "crates/backend/src/lower/**"]
 bench = "compile_frontend::lower"
 gate = "compile_frontend::lower"
-instructions = 36604711
+instructions = 33041628
 speedup_8 = 0
 fuzz = "check"
 tests = { unit = "crates/backend/src/lower.rs", property = "tests/fuzz/generate_body.rs::a_program_lowers_to_ir_that_verifies_and_to_the_hash_of_its_twin", simulation = "tests/simulation/main.rs::lower_schedules" }
@@ -464,7 +464,7 @@ instructions = 3264521696
 # The lowering that hashes each function, beside the `lower` row, over ten files of that program.
 [bench.lower_hash]
 bench = "compile_frontend::lower_hash"
-instructions = 50960907
+instructions = 48535809
 speedup_8 = 0
 
 [bench.shader]
@@ -584,7 +584,7 @@ renames = 16340
 
 [scaling.load]
 functions = 36350
-files = 77810
+files = 76810
 instances = 48495
 held_types = 12180
 captures = 24175
@@ -594,8 +594,8 @@ held_generics = 12165
 shaders = 24240
 errors = 24170
 requests = 37000
-references = 77530
-renames = 77650
+references = 76530
+renames = 76650
 
 [scaling.syntax]
 functions = 10
@@ -614,19 +614,19 @@ references = 10000
 renames = 10000
 
 [scaling.names]
-functions = 13010
-files = 27190
-instances = 8010
+functions = 9010
+files = 24190
+instances = 7010
 held_types = 123520
 captures = 1010
 signature_constants = 18010
-nested_counts = 12010
-held_generics = 121300
+nested_counts = 11010
+held_generics = 120300
 shaders = 1040
 errors = 1010
 requests = 18000
-references = 43000
-renames = 43000
+references = 42000
+renames = 42000
 
 [scaling.fold]
 functions = 3000
@@ -652,25 +652,25 @@ references = 2000
 renames = 2000
 
 [scaling.check]
-functions = 460590
-files = 150290
-instances = 1036250
+functions = 414590
+files = 132290
+instances = 872250
 held_types = 37330
-captures = 148230
-signature_constants = 437230
-nested_counts = 262240
-held_generics = 31050
-shaders = 272000
-errors = 69005
+captures = 137230
+signature_constants = 387230
+nested_counts = 249240
+held_generics = 30050
+shaders = 260000
+errors = 67005
 requests = 13000
-references = 11000
-renames = 11000
+references = 10000
+renames = 10000
 
 [scaling.constants]
 files = 3010
 instances = 24015
 signature_constants = 35005
-nested_counts = 197510
+nested_counts = 195510
 errors = 5
 requests = 12000
 
@@ -695,12 +695,12 @@ held_generics = 10
 shaders = 43000
 
 [scaling.codegen]
-functions = 32805
+functions = 32795
 files = 49460
 instances = 44035
 held_types = 10
 captures = 3425
-signature_constants = 4370
+signature_constants = 4040
 nested_counts = 18925
 held_generics = 5
 shaders = 1668000
@@ -724,7 +724,7 @@ references = 10
 renames = 10
 
 [scaling.language_server]
-requests = 151060
+requests = 149060
 references = 36180
 renames = 61000
 

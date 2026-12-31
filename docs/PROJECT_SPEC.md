@@ -12014,3 +12014,10 @@ Requirement ids point to where the rule lives now.
   object more to build where an edit begins or ends the calls of a function from other files. Rejected: a lower
   threshold of the inliner, which compiles as fast or faster but runs `matrix` at 3.0 times C, where it was 2.0; and the
   copies of `release`, for the reason that stands there.
+- 2026-12-31, 25 rows of `scaling` and the budgets of `lower` and `lower_hash` lowered to what they measure, decided by
+  the agent, under R-378, and none raised: `scaling.check` `instances` from 1,036,250 to 872,250, `functions` from
+  460,590 to 414,590, `signature_constants` from 437,230 to 387,230 and `files` from 150,290 to 132,290,
+  `scaling.names` `functions` from 13,010 to 9,010, `scaling.load` `files` from 77,810 to 76,810, `lower` from 36.6 to
+  33.0 million instructions and `lower_hash` from 51.0 to 48.5. The scope path of a file is made once, in one
+  allocation as the file is read, where every symbol made it anew. Rejected: a query for it, whose memo and text
+  raised `scaling.salsa` `files` by 1,000 and `scaling.names` `files` by 2,000.
