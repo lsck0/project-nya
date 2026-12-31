@@ -44,16 +44,16 @@ const main := fn() {
 
 /// Draws the message in the middle of the window.
 const frame_draw := fn(font: raylib.Font) {
-    const HEIGHT := convert.round_nearest(f32, FONT_SIZE);
-    const SPACING: f32 = 0.0;
+    const HEIGHT := c_float.(convert.round_nearest(f32, FONT_SIZE));
+    const SPACING: c_float = 0.0;
 
     raylib.BeginDrawing();
     defer raylib.EndDrawing();
     raylib.ClearBackground(BACKGROUND);
 
     let size := raylib.MeasureTextEx(font, MESSAGE, HEIGHT, SPACING);
-    let width := convert.round_nearest(f32, raylib.GetScreenWidth());
-    let height := convert.round_nearest(f32, raylib.GetScreenHeight());
+    let width := c_float.(convert.round_nearest(f32, raylib.GetScreenWidth()));
+    let height := c_float.(convert.round_nearest(f32, raylib.GetScreenHeight()));
     let place := raylib.Vector2.{ x = (width - size.x) / 2.0, y = (height - size.y) / 2.0 };
     raylib.DrawTextEx(font, MESSAGE, place, HEIGHT, SPACING, FOREGROUND);
 };

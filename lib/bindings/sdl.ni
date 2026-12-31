@@ -1,7 +1,7 @@
 //! Written by `nya bind SDL.h`, never by hand, for x86_64-linux.
 scope sdl;
 
-pub const SDL_SIZE_MAX: c_ulong = 18446744073709551615;
+pub const SDL_SIZE_MAX := 18446744073709551615;
 pub const Sint8 := s8;
 pub const SDL_MAX_SINT8: Sint8 = 127;
 pub const SDL_MIN_SINT8: Sint8 = -128;
@@ -29,7 +29,7 @@ pub const SDL_MIN_UINT64: u64 = 0;
 pub const SDL_Time := Sint64;
 pub const SDL_MAX_TIME: s64 = 9223372036854775807;
 pub const SDL_MIN_TIME: s64 = -9223372036854775808;
-pub const SDL_FLT_EPSILON: c_float = 1.1920929e-7;
+pub const SDL_FLT_EPSILON := 1.1920928955078125e-7;
 pub const SDL_PRIs64: *u8 = "ld";
 pub const SDL_PRIu64: *u8 = "lu";
 pub const SDL_PRIx64: *u8 = "lx";
@@ -392,7 +392,7 @@ pub const SDL_strncasecmp: fn(str1: ?*u8, str2: ?*u8, maxlen: u64) -> c_int;
 @c_import(.{ library = "sdl" })
 pub const SDL_strpbrk: fn(str: ?*u8, breakset: ?*u8) -> ?*mut u8;
 
-pub const SDL_INVALID_UNICODE_CODEPOINT: c_int = 65533;
+pub const SDL_INVALID_UNICODE_CODEPOINT := 65533;
 
 @c_import(.{ library = "sdl" })
 pub const SDL_StepUTF8: fn(pstr: ?*mut ?*u8, pslen: ?*mut u64) -> Uint32;
@@ -436,8 +436,8 @@ pub const SDL_randf_r: fn(state: ?*mut Uint64) -> c_float;
 @c_import(.{ library = "sdl" })
 pub const SDL_rand_bits_r: fn(state: ?*mut Uint64) -> Uint32;
 
-pub const SDL_PI_D: c_double = 3.141592653589793;
-pub const SDL_PI_F: c_float = 3.1415927;
+pub const SDL_PI_D := 3.141592653589793;
+pub const SDL_PI_F := 3.1415927410125732;
 
 @c_import(.{ library = "sdl" })
 pub const SDL_acos: fn(x: c_double) -> c_double;
@@ -624,10 +624,10 @@ pub const SDL_size_add_check_overflow: fn(a: u64, b: u64, ret: ?*mut u64) -> b8;
 pub const SDL_size_add_check_overflow_builtin: fn(a: u64, b: u64, ret: ?*mut u64) -> b8;
 
 pub const SDL_FunctionPointer := ?c_fn(fn());
-pub const SDL_PLATFORM_LINUX: c_int = 1;
-pub const SDL_PLATFORM_UNIX: c_int = 1;
-pub const SDL_ASSERT_LEVEL: c_int = 2;
-pub const SDL_NULL_WHILE_LOOP_CONDITION: c_int = 0;
+pub const SDL_PLATFORM_LINUX := 1;
+pub const SDL_PLATFORM_UNIX := 1;
+pub const SDL_ASSERT_LEVEL := 2;
+pub const SDL_NULL_WHILE_LOOP_CONDITION := 0;
 
 pub const SDL_AssertState := enum open u32 {
     SDL_ASSERTION_RETRY = 0;
@@ -814,10 +814,10 @@ pub const SDL_SetAtomicPointer: fn(a: ?*mut ?*mut u8, v: ?*mut u8) -> ?*mut u8;
 @c_import(.{ library = "sdl" })
 pub const SDL_GetAtomicPointer: fn(a: ?*mut ?*mut u8) -> ?*mut u8;
 
-pub const SDL_AUDIO_MASK_BITSIZE: c_uint = 255;
-pub const SDL_AUDIO_MASK_FLOAT: c_uint = 256;
-pub const SDL_AUDIO_MASK_BIG_ENDIAN: c_uint = 4096;
-pub const SDL_AUDIO_MASK_SIGNED: c_uint = 32768;
+pub const SDL_AUDIO_MASK_BITSIZE := 255;
+pub const SDL_AUDIO_MASK_FLOAT := 256;
+pub const SDL_AUDIO_MASK_BIG_ENDIAN := 4096;
+pub const SDL_AUDIO_MASK_SIGNED := 32768;
 
 pub const SDL_AudioFormat := enum open u32 {
     SDL_AUDIO_UNKNOWN = 0;
@@ -1101,10 +1101,10 @@ pub const SDL_GetAudioFormatName: fn(format: SDL_AudioFormat) -> ?*u8;
 @c_import(.{ library = "sdl" })
 pub const SDL_GetSilenceValueForFormat: fn(format: SDL_AudioFormat) -> c_int;
 
-pub const SDL_LIL_ENDIAN: c_int = 1234;
-pub const SDL_BIG_ENDIAN: c_int = 4321;
-pub const SDL_BYTEORDER: c_int = 1234;
-pub const SDL_FLOATWORDORDER: c_int = 1234;
+pub const SDL_LIL_ENDIAN := 1234;
+pub const SDL_BIG_ENDIAN := 4321;
+pub const SDL_BYTEORDER := 1234;
+pub const SDL_FLOATWORDORDER := 1234;
 
 @c_import(.{ library = "sdl", symbol = "nya_inline_SDL_SwapFloat" })
 pub const SDL_SwapFloat: fn(x: c_float) -> c_float;
@@ -1595,14 +1595,14 @@ pub const SDL_MostSignificantBitIndex32: fn(x: Uint32) -> c_int;
 pub const SDL_HasExactlyOneBitSet32: fn(x: Uint32) -> b8;
 
 pub const SDL_BlendMode := Uint32;
-pub const SDL_BLENDMODE_NONE: c_uint = 0;
-pub const SDL_BLENDMODE_BLEND: c_uint = 1;
-pub const SDL_BLENDMODE_BLEND_PREMULTIPLIED: c_uint = 16;
-pub const SDL_BLENDMODE_ADD: c_uint = 2;
-pub const SDL_BLENDMODE_ADD_PREMULTIPLIED: c_uint = 32;
-pub const SDL_BLENDMODE_MOD: c_uint = 4;
-pub const SDL_BLENDMODE_MUL: c_uint = 8;
-pub const SDL_BLENDMODE_INVALID: c_uint = 2147483647;
+pub const SDL_BLENDMODE_NONE := 0;
+pub const SDL_BLENDMODE_BLEND := 1;
+pub const SDL_BLENDMODE_BLEND_PREMULTIPLIED := 16;
+pub const SDL_BLENDMODE_ADD := 2;
+pub const SDL_BLENDMODE_ADD_PREMULTIPLIED := 32;
+pub const SDL_BLENDMODE_MOD := 4;
+pub const SDL_BLENDMODE_MUL := 8;
+pub const SDL_BLENDMODE_INVALID := 2147483647;
 
 pub const SDL_BlendOperation := enum open u32 {
     SDL_BLENDOPERATION_ADD = 1;
@@ -1710,10 +1710,10 @@ pub const SDL_ReleaseCameraFrame: fn(camera: ?*mut SDL_Camera, frame: ?*mut SDL_
 @c_import(.{ library = "sdl" })
 pub const SDL_CloseCamera: fn(camera: ?*mut SDL_Camera);
 
-pub const SDL_ALPHA_OPAQUE: c_int = 255;
-pub const SDL_ALPHA_OPAQUE_FLOAT: c_float = 1.0;
-pub const SDL_ALPHA_TRANSPARENT: c_int = 0;
-pub const SDL_ALPHA_TRANSPARENT_FLOAT: c_float = 0.0;
+pub const SDL_ALPHA_OPAQUE := 255;
+pub const SDL_ALPHA_OPAQUE_FLOAT := 1.0;
+pub const SDL_ALPHA_TRANSPARENT := 0;
+pub const SDL_ALPHA_TRANSPARENT_FLOAT := 0.0;
 
 pub const SDL_PixelType := enum open u32 {
     SDL_PIXELTYPE_UNKNOWN = 0;
@@ -2066,10 +2066,10 @@ pub const SDL_GetRGBA: fn(
 );
 
 pub const SDL_SurfaceFlags := Uint32;
-pub const SDL_SURFACE_PREALLOCATED: c_uint = 1;
-pub const SDL_SURFACE_LOCK_NEEDED: c_uint = 2;
-pub const SDL_SURFACE_LOCKED: c_uint = 4;
-pub const SDL_SURFACE_SIMD_ALIGNED: c_uint = 8;
+pub const SDL_SURFACE_PREALLOCATED := 1;
+pub const SDL_SURFACE_LOCK_NEEDED := 2;
+pub const SDL_SURFACE_LOCKED := 4;
+pub const SDL_SURFACE_SIMD_ALIGNED := 8;
 
 pub const SDL_ScaleMode := enum open s32 {
     SDL_SCALEMODE_INVALID = -1;
@@ -2583,7 +2583,7 @@ pub const SDL_HasClipboardData: fn(mime_type: ?*u8) -> b8;
 @c_import(.{ library = "sdl" })
 pub const SDL_GetClipboardMimeTypes: fn(num_mime_types: ?*mut u64) -> ?*mut ?*mut u8;
 
-pub const SDL_CACHELINE_SIZE: c_int = 128;
+pub const SDL_CACHELINE_SIZE := 128;
 
 @c_import(.{ library = "sdl" })
 pub const SDL_GetNumLogicalCPUCores: fn() -> c_int;
@@ -2770,10 +2770,10 @@ pub const SDL_WINDOW_VULKAN: u64 = 268435456;
 pub const SDL_WINDOW_METAL: u64 = 536870912;
 pub const SDL_WINDOW_TRANSPARENT: u64 = 1073741824;
 pub const SDL_WINDOW_NOT_FOCUSABLE: u64 = 2147483648;
-pub const SDL_WINDOWPOS_UNDEFINED_MASK: c_uint = 536805376;
-pub const SDL_WINDOWPOS_UNDEFINED: c_uint = 536805376;
-pub const SDL_WINDOWPOS_CENTERED_MASK: c_uint = 805240832;
-pub const SDL_WINDOWPOS_CENTERED: c_uint = 805240832;
+pub const SDL_WINDOWPOS_UNDEFINED_MASK := 536805376;
+pub const SDL_WINDOWPOS_UNDEFINED := 536805376;
+pub const SDL_WINDOWPOS_CENTERED_MASK := 805240832;
+pub const SDL_WINDOWPOS_CENTERED := 805240832;
 
 pub const SDL_FlashOperation := enum open u32 {
     SDL_FLASH_CANCEL = 0;
@@ -2836,20 +2836,20 @@ pub const SDL_GLAttr := enum open u32 {
 };
 
 pub const SDL_GLProfile := Uint32;
-pub const SDL_GL_CONTEXT_PROFILE_CORE: c_int = 1;
-pub const SDL_GL_CONTEXT_PROFILE_COMPATIBILITY: c_int = 2;
-pub const SDL_GL_CONTEXT_PROFILE_ES: c_int = 4;
+pub const SDL_GL_CONTEXT_PROFILE_CORE := 1;
+pub const SDL_GL_CONTEXT_PROFILE_COMPATIBILITY := 2;
+pub const SDL_GL_CONTEXT_PROFILE_ES := 4;
 pub const SDL_GLContextFlag := Uint32;
-pub const SDL_GL_CONTEXT_DEBUG_FLAG: c_int = 1;
-pub const SDL_GL_CONTEXT_FORWARD_COMPATIBLE_FLAG: c_int = 2;
-pub const SDL_GL_CONTEXT_ROBUST_ACCESS_FLAG: c_int = 4;
-pub const SDL_GL_CONTEXT_RESET_ISOLATION_FLAG: c_int = 8;
+pub const SDL_GL_CONTEXT_DEBUG_FLAG := 1;
+pub const SDL_GL_CONTEXT_FORWARD_COMPATIBLE_FLAG := 2;
+pub const SDL_GL_CONTEXT_ROBUST_ACCESS_FLAG := 4;
+pub const SDL_GL_CONTEXT_RESET_ISOLATION_FLAG := 8;
 pub const SDL_GLContextReleaseFlag := Uint32;
-pub const SDL_GL_CONTEXT_RELEASE_BEHAVIOR_NONE: c_int = 0;
-pub const SDL_GL_CONTEXT_RELEASE_BEHAVIOR_FLUSH: c_int = 1;
+pub const SDL_GL_CONTEXT_RELEASE_BEHAVIOR_NONE := 0;
+pub const SDL_GL_CONTEXT_RELEASE_BEHAVIOR_FLUSH := 1;
 pub const SDL_GLContextResetNotification := Uint32;
-pub const SDL_GL_CONTEXT_RESET_NO_NOTIFICATION: c_int = 0;
-pub const SDL_GL_CONTEXT_RESET_LOSE_CONTEXT: c_int = 1;
+pub const SDL_GL_CONTEXT_RESET_NO_NOTIFICATION := 0;
+pub const SDL_GL_CONTEXT_RESET_LOSE_CONTEXT := 1;
 
 @c_import(.{ library = "sdl" })
 pub const SDL_GetNumVideoDrivers: fn() -> c_int;
@@ -3173,8 +3173,8 @@ pub const SDL_GetWindowSurface: fn(window: ?*mut SDL_Window) -> ?*mut SDL_Surfac
 @c_import(.{ library = "sdl" })
 pub const SDL_SetWindowSurfaceVSync: fn(window: ?*mut SDL_Window, vsync: c_int) -> b8;
 
-pub const SDL_WINDOW_SURFACE_VSYNC_DISABLED: c_int = 0;
-pub const SDL_WINDOW_SURFACE_VSYNC_ADAPTIVE: c_int = -1;
+pub const SDL_WINDOW_SURFACE_VSYNC_DISABLED := 0;
+pub const SDL_WINDOW_SURFACE_VSYNC_ADAPTIVE := -1;
 
 @c_import(.{ library = "sdl" })
 pub const SDL_GetWindowSurfaceVSync: fn(window: ?*mut SDL_Window, vsync: ?*mut c_int) -> b8;
@@ -3346,7 +3346,7 @@ pub const SDL_ELF_NOTE_DLOPEN_PRIORITY_SUGGESTED: *u8 = "suggested";
 pub const SDL_ELF_NOTE_DLOPEN_PRIORITY_RECOMMENDED: *u8 = "recommended";
 pub const SDL_ELF_NOTE_DLOPEN_PRIORITY_REQUIRED: *u8 = "required";
 pub const SDL_ELF_NOTE_DLOPEN_VENDOR: *u8 = "FDO";
-pub const SDL_ELF_NOTE_DLOPEN_TYPE: c_uint = 1081871370;
+pub const SDL_ELF_NOTE_DLOPEN_TYPE := 1081871370;
 
 pub const SDL_EventType := enum open u32 {
     SDL_EVENT_FIRST = 0;
@@ -4512,8 +4512,8 @@ pub const SDL_JoystickConnectionState := enum open s32 {
     SDL_JOYSTICK_CONNECTION_WIRELESS = 2;
 };
 
-pub const SDL_JOYSTICK_AXIS_MAX: c_int = 32767;
-pub const SDL_JOYSTICK_AXIS_MIN: c_int = -32768;
+pub const SDL_JOYSTICK_AXIS_MAX := 32767;
+pub const SDL_JOYSTICK_AXIS_MIN := -32768;
 
 @c_import(.{ library = "sdl" })
 pub const SDL_LockJoysticks: fn();
@@ -4736,15 +4736,15 @@ pub const SDL_GetJoystickBall: fn(joystick: ?*mut SDL_Joystick, ball: c_int, dx:
 @c_import(.{ library = "sdl" })
 pub const SDL_GetJoystickHat: fn(joystick: ?*mut SDL_Joystick, hat: c_int) -> Uint8;
 
-pub const SDL_HAT_CENTERED: c_uint = 0;
-pub const SDL_HAT_UP: c_uint = 1;
-pub const SDL_HAT_RIGHT: c_uint = 2;
-pub const SDL_HAT_DOWN: c_uint = 4;
-pub const SDL_HAT_LEFT: c_uint = 8;
-pub const SDL_HAT_RIGHTUP: c_uint = 3;
-pub const SDL_HAT_RIGHTDOWN: c_uint = 6;
-pub const SDL_HAT_LEFTUP: c_uint = 9;
-pub const SDL_HAT_LEFTDOWN: c_uint = 12;
+pub const SDL_HAT_CENTERED := 0;
+pub const SDL_HAT_UP := 1;
+pub const SDL_HAT_RIGHT := 2;
+pub const SDL_HAT_DOWN := 4;
+pub const SDL_HAT_LEFT := 8;
+pub const SDL_HAT_RIGHTUP := 3;
+pub const SDL_HAT_RIGHTDOWN := 6;
+pub const SDL_HAT_LEFTUP := 9;
+pub const SDL_HAT_LEFTDOWN := 12;
 
 @c_import(.{ library = "sdl" })
 pub const SDL_GetJoystickButton: fn(joystick: ?*mut SDL_Joystick, button: c_int) -> b8;
@@ -4816,7 +4816,7 @@ pub const SDL_GetPowerInfo: fn(seconds: ?*mut c_int, percent: ?*mut c_int) -> SD
 pub const SDL_Sensor := struct {};
 
 pub const SDL_SensorID := Uint32;
-pub const SDL_STANDARD_GRAVITY: c_float = 9.80665;
+pub const SDL_STANDARD_GRAVITY := 9.806650161743164;
 
 pub const SDL_SensorType := enum open s32 {
     SDL_SENSOR_INVALID = -1;
@@ -4977,284 +4977,284 @@ pub const SDL_HasScreenKeyboardSupport: fn() -> b8;
 pub const SDL_ScreenKeyboardShown: fn(window: ?*mut SDL_Window) -> b8;
 
 pub const SDL_Keycode := Uint32;
-pub const SDLK_EXTENDED_MASK: c_uint = 536870912;
-pub const SDLK_SCANCODE_MASK: c_uint = 1073741824;
-pub const SDLK_UNKNOWN: c_uint = 0;
-pub const SDLK_RETURN: c_uint = 13;
-pub const SDLK_ESCAPE: c_uint = 27;
-pub const SDLK_BACKSPACE: c_uint = 8;
-pub const SDLK_TAB: c_uint = 9;
-pub const SDLK_SPACE: c_uint = 32;
-pub const SDLK_EXCLAIM: c_uint = 33;
-pub const SDLK_DBLAPOSTROPHE: c_uint = 34;
-pub const SDLK_HASH: c_uint = 35;
-pub const SDLK_DOLLAR: c_uint = 36;
-pub const SDLK_PERCENT: c_uint = 37;
-pub const SDLK_AMPERSAND: c_uint = 38;
-pub const SDLK_APOSTROPHE: c_uint = 39;
-pub const SDLK_LEFTPAREN: c_uint = 40;
-pub const SDLK_RIGHTPAREN: c_uint = 41;
-pub const SDLK_ASTERISK: c_uint = 42;
-pub const SDLK_PLUS: c_uint = 43;
-pub const SDLK_COMMA: c_uint = 44;
-pub const SDLK_MINUS: c_uint = 45;
-pub const SDLK_PERIOD: c_uint = 46;
-pub const SDLK_SLASH: c_uint = 47;
-pub const SDLK_0: c_uint = 48;
-pub const SDLK_1: c_uint = 49;
-pub const SDLK_2: c_uint = 50;
-pub const SDLK_3: c_uint = 51;
-pub const SDLK_4: c_uint = 52;
-pub const SDLK_5: c_uint = 53;
-pub const SDLK_6: c_uint = 54;
-pub const SDLK_7: c_uint = 55;
-pub const SDLK_8: c_uint = 56;
-pub const SDLK_9: c_uint = 57;
-pub const SDLK_COLON: c_uint = 58;
-pub const SDLK_SEMICOLON: c_uint = 59;
-pub const SDLK_LESS: c_uint = 60;
-pub const SDLK_EQUALS: c_uint = 61;
-pub const SDLK_GREATER: c_uint = 62;
-pub const SDLK_QUESTION: c_uint = 63;
-pub const SDLK_AT: c_uint = 64;
-pub const SDLK_LEFTBRACKET: c_uint = 91;
-pub const SDLK_BACKSLASH: c_uint = 92;
-pub const SDLK_RIGHTBRACKET: c_uint = 93;
-pub const SDLK_CARET: c_uint = 94;
-pub const SDLK_UNDERSCORE: c_uint = 95;
-pub const SDLK_GRAVE: c_uint = 96;
-pub const SDLK_A: c_uint = 97;
-pub const SDLK_B: c_uint = 98;
-pub const SDLK_C: c_uint = 99;
-pub const SDLK_D: c_uint = 100;
-pub const SDLK_E: c_uint = 101;
-pub const SDLK_F: c_uint = 102;
-pub const SDLK_G: c_uint = 103;
-pub const SDLK_H: c_uint = 104;
-pub const SDLK_I: c_uint = 105;
-pub const SDLK_J: c_uint = 106;
-pub const SDLK_K: c_uint = 107;
-pub const SDLK_L: c_uint = 108;
-pub const SDLK_M: c_uint = 109;
-pub const SDLK_N: c_uint = 110;
-pub const SDLK_O: c_uint = 111;
-pub const SDLK_P: c_uint = 112;
-pub const SDLK_Q: c_uint = 113;
-pub const SDLK_R: c_uint = 114;
-pub const SDLK_S: c_uint = 115;
-pub const SDLK_T: c_uint = 116;
-pub const SDLK_U: c_uint = 117;
-pub const SDLK_V: c_uint = 118;
-pub const SDLK_W: c_uint = 119;
-pub const SDLK_X: c_uint = 120;
-pub const SDLK_Y: c_uint = 121;
-pub const SDLK_Z: c_uint = 122;
-pub const SDLK_LEFTBRACE: c_uint = 123;
-pub const SDLK_PIPE: c_uint = 124;
-pub const SDLK_RIGHTBRACE: c_uint = 125;
-pub const SDLK_TILDE: c_uint = 126;
-pub const SDLK_DELETE: c_uint = 127;
-pub const SDLK_PLUSMINUS: c_uint = 177;
-pub const SDLK_CAPSLOCK: c_uint = 1073741881;
-pub const SDLK_F1: c_uint = 1073741882;
-pub const SDLK_F2: c_uint = 1073741883;
-pub const SDLK_F3: c_uint = 1073741884;
-pub const SDLK_F4: c_uint = 1073741885;
-pub const SDLK_F5: c_uint = 1073741886;
-pub const SDLK_F6: c_uint = 1073741887;
-pub const SDLK_F7: c_uint = 1073741888;
-pub const SDLK_F8: c_uint = 1073741889;
-pub const SDLK_F9: c_uint = 1073741890;
-pub const SDLK_F10: c_uint = 1073741891;
-pub const SDLK_F11: c_uint = 1073741892;
-pub const SDLK_F12: c_uint = 1073741893;
-pub const SDLK_PRINTSCREEN: c_uint = 1073741894;
-pub const SDLK_SCROLLLOCK: c_uint = 1073741895;
-pub const SDLK_PAUSE: c_uint = 1073741896;
-pub const SDLK_INSERT: c_uint = 1073741897;
-pub const SDLK_HOME: c_uint = 1073741898;
-pub const SDLK_PAGEUP: c_uint = 1073741899;
-pub const SDLK_END: c_uint = 1073741901;
-pub const SDLK_PAGEDOWN: c_uint = 1073741902;
-pub const SDLK_RIGHT: c_uint = 1073741903;
-pub const SDLK_LEFT: c_uint = 1073741904;
-pub const SDLK_DOWN: c_uint = 1073741905;
-pub const SDLK_UP: c_uint = 1073741906;
-pub const SDLK_NUMLOCKCLEAR: c_uint = 1073741907;
-pub const SDLK_KP_DIVIDE: c_uint = 1073741908;
-pub const SDLK_KP_MULTIPLY: c_uint = 1073741909;
-pub const SDLK_KP_MINUS: c_uint = 1073741910;
-pub const SDLK_KP_PLUS: c_uint = 1073741911;
-pub const SDLK_KP_ENTER: c_uint = 1073741912;
-pub const SDLK_KP_1: c_uint = 1073741913;
-pub const SDLK_KP_2: c_uint = 1073741914;
-pub const SDLK_KP_3: c_uint = 1073741915;
-pub const SDLK_KP_4: c_uint = 1073741916;
-pub const SDLK_KP_5: c_uint = 1073741917;
-pub const SDLK_KP_6: c_uint = 1073741918;
-pub const SDLK_KP_7: c_uint = 1073741919;
-pub const SDLK_KP_8: c_uint = 1073741920;
-pub const SDLK_KP_9: c_uint = 1073741921;
-pub const SDLK_KP_0: c_uint = 1073741922;
-pub const SDLK_KP_PERIOD: c_uint = 1073741923;
-pub const SDLK_APPLICATION: c_uint = 1073741925;
-pub const SDLK_POWER: c_uint = 1073741926;
-pub const SDLK_KP_EQUALS: c_uint = 1073741927;
-pub const SDLK_F13: c_uint = 1073741928;
-pub const SDLK_F14: c_uint = 1073741929;
-pub const SDLK_F15: c_uint = 1073741930;
-pub const SDLK_F16: c_uint = 1073741931;
-pub const SDLK_F17: c_uint = 1073741932;
-pub const SDLK_F18: c_uint = 1073741933;
-pub const SDLK_F19: c_uint = 1073741934;
-pub const SDLK_F20: c_uint = 1073741935;
-pub const SDLK_F21: c_uint = 1073741936;
-pub const SDLK_F22: c_uint = 1073741937;
-pub const SDLK_F23: c_uint = 1073741938;
-pub const SDLK_F24: c_uint = 1073741939;
-pub const SDLK_EXECUTE: c_uint = 1073741940;
-pub const SDLK_HELP: c_uint = 1073741941;
-pub const SDLK_MENU: c_uint = 1073741942;
-pub const SDLK_SELECT: c_uint = 1073741943;
-pub const SDLK_STOP: c_uint = 1073741944;
-pub const SDLK_AGAIN: c_uint = 1073741945;
-pub const SDLK_UNDO: c_uint = 1073741946;
-pub const SDLK_CUT: c_uint = 1073741947;
-pub const SDLK_COPY: c_uint = 1073741948;
-pub const SDLK_PASTE: c_uint = 1073741949;
-pub const SDLK_FIND: c_uint = 1073741950;
-pub const SDLK_MUTE: c_uint = 1073741951;
-pub const SDLK_VOLUMEUP: c_uint = 1073741952;
-pub const SDLK_VOLUMEDOWN: c_uint = 1073741953;
-pub const SDLK_KP_COMMA: c_uint = 1073741957;
-pub const SDLK_KP_EQUALSAS400: c_uint = 1073741958;
-pub const SDLK_ALTERASE: c_uint = 1073741977;
-pub const SDLK_SYSREQ: c_uint = 1073741978;
-pub const SDLK_CANCEL: c_uint = 1073741979;
-pub const SDLK_CLEAR: c_uint = 1073741980;
-pub const SDLK_PRIOR: c_uint = 1073741981;
-pub const SDLK_RETURN2: c_uint = 1073741982;
-pub const SDLK_SEPARATOR: c_uint = 1073741983;
-pub const SDLK_OUT: c_uint = 1073741984;
-pub const SDLK_OPER: c_uint = 1073741985;
-pub const SDLK_CLEARAGAIN: c_uint = 1073741986;
-pub const SDLK_CRSEL: c_uint = 1073741987;
-pub const SDLK_EXSEL: c_uint = 1073741988;
-pub const SDLK_FRONT: c_uint = 1073741989;
-pub const SDLK_KP_00: c_uint = 1073742000;
-pub const SDLK_KP_000: c_uint = 1073742001;
-pub const SDLK_THOUSANDSSEPARATOR: c_uint = 1073742002;
-pub const SDLK_DECIMALSEPARATOR: c_uint = 1073742003;
-pub const SDLK_CURRENCYUNIT: c_uint = 1073742004;
-pub const SDLK_CURRENCYSUBUNIT: c_uint = 1073742005;
-pub const SDLK_KP_LEFTPAREN: c_uint = 1073742006;
-pub const SDLK_KP_RIGHTPAREN: c_uint = 1073742007;
-pub const SDLK_KP_LEFTBRACE: c_uint = 1073742008;
-pub const SDLK_KP_RIGHTBRACE: c_uint = 1073742009;
-pub const SDLK_KP_TAB: c_uint = 1073742010;
-pub const SDLK_KP_BACKSPACE: c_uint = 1073742011;
-pub const SDLK_KP_A: c_uint = 1073742012;
-pub const SDLK_KP_B: c_uint = 1073742013;
-pub const SDLK_KP_C: c_uint = 1073742014;
-pub const SDLK_KP_D: c_uint = 1073742015;
-pub const SDLK_KP_E: c_uint = 1073742016;
-pub const SDLK_KP_F: c_uint = 1073742017;
-pub const SDLK_KP_XOR: c_uint = 1073742018;
-pub const SDLK_KP_POWER: c_uint = 1073742019;
-pub const SDLK_KP_PERCENT: c_uint = 1073742020;
-pub const SDLK_KP_LESS: c_uint = 1073742021;
-pub const SDLK_KP_GREATER: c_uint = 1073742022;
-pub const SDLK_KP_AMPERSAND: c_uint = 1073742023;
-pub const SDLK_KP_DBLAMPERSAND: c_uint = 1073742024;
-pub const SDLK_KP_VERTICALBAR: c_uint = 1073742025;
-pub const SDLK_KP_DBLVERTICALBAR: c_uint = 1073742026;
-pub const SDLK_KP_COLON: c_uint = 1073742027;
-pub const SDLK_KP_HASH: c_uint = 1073742028;
-pub const SDLK_KP_SPACE: c_uint = 1073742029;
-pub const SDLK_KP_AT: c_uint = 1073742030;
-pub const SDLK_KP_EXCLAM: c_uint = 1073742031;
-pub const SDLK_KP_MEMSTORE: c_uint = 1073742032;
-pub const SDLK_KP_MEMRECALL: c_uint = 1073742033;
-pub const SDLK_KP_MEMCLEAR: c_uint = 1073742034;
-pub const SDLK_KP_MEMADD: c_uint = 1073742035;
-pub const SDLK_KP_MEMSUBTRACT: c_uint = 1073742036;
-pub const SDLK_KP_MEMMULTIPLY: c_uint = 1073742037;
-pub const SDLK_KP_MEMDIVIDE: c_uint = 1073742038;
-pub const SDLK_KP_PLUSMINUS: c_uint = 1073742039;
-pub const SDLK_KP_CLEAR: c_uint = 1073742040;
-pub const SDLK_KP_CLEARENTRY: c_uint = 1073742041;
-pub const SDLK_KP_BINARY: c_uint = 1073742042;
-pub const SDLK_KP_OCTAL: c_uint = 1073742043;
-pub const SDLK_KP_DECIMAL: c_uint = 1073742044;
-pub const SDLK_KP_HEXADECIMAL: c_uint = 1073742045;
-pub const SDLK_LCTRL: c_uint = 1073742048;
-pub const SDLK_LSHIFT: c_uint = 1073742049;
-pub const SDLK_LALT: c_uint = 1073742050;
-pub const SDLK_LGUI: c_uint = 1073742051;
-pub const SDLK_RCTRL: c_uint = 1073742052;
-pub const SDLK_RSHIFT: c_uint = 1073742053;
-pub const SDLK_RALT: c_uint = 1073742054;
-pub const SDLK_RGUI: c_uint = 1073742055;
-pub const SDLK_MODE: c_uint = 1073742081;
-pub const SDLK_SLEEP: c_uint = 1073742082;
-pub const SDLK_WAKE: c_uint = 1073742083;
-pub const SDLK_CHANNEL_INCREMENT: c_uint = 1073742084;
-pub const SDLK_CHANNEL_DECREMENT: c_uint = 1073742085;
-pub const SDLK_MEDIA_PLAY: c_uint = 1073742086;
-pub const SDLK_MEDIA_PAUSE: c_uint = 1073742087;
-pub const SDLK_MEDIA_RECORD: c_uint = 1073742088;
-pub const SDLK_MEDIA_FAST_FORWARD: c_uint = 1073742089;
-pub const SDLK_MEDIA_REWIND: c_uint = 1073742090;
-pub const SDLK_MEDIA_NEXT_TRACK: c_uint = 1073742091;
-pub const SDLK_MEDIA_PREVIOUS_TRACK: c_uint = 1073742092;
-pub const SDLK_MEDIA_STOP: c_uint = 1073742093;
-pub const SDLK_MEDIA_EJECT: c_uint = 1073742094;
-pub const SDLK_MEDIA_PLAY_PAUSE: c_uint = 1073742095;
-pub const SDLK_MEDIA_SELECT: c_uint = 1073742096;
-pub const SDLK_AC_NEW: c_uint = 1073742097;
-pub const SDLK_AC_OPEN: c_uint = 1073742098;
-pub const SDLK_AC_CLOSE: c_uint = 1073742099;
-pub const SDLK_AC_EXIT: c_uint = 1073742100;
-pub const SDLK_AC_SAVE: c_uint = 1073742101;
-pub const SDLK_AC_PRINT: c_uint = 1073742102;
-pub const SDLK_AC_PROPERTIES: c_uint = 1073742103;
-pub const SDLK_AC_SEARCH: c_uint = 1073742104;
-pub const SDLK_AC_HOME: c_uint = 1073742105;
-pub const SDLK_AC_BACK: c_uint = 1073742106;
-pub const SDLK_AC_FORWARD: c_uint = 1073742107;
-pub const SDLK_AC_STOP: c_uint = 1073742108;
-pub const SDLK_AC_REFRESH: c_uint = 1073742109;
-pub const SDLK_AC_BOOKMARKS: c_uint = 1073742110;
-pub const SDLK_SOFTLEFT: c_uint = 1073742111;
-pub const SDLK_SOFTRIGHT: c_uint = 1073742112;
-pub const SDLK_CALL: c_uint = 1073742113;
-pub const SDLK_ENDCALL: c_uint = 1073742114;
-pub const SDLK_LEFT_TAB: c_uint = 536870913;
-pub const SDLK_LEVEL5_SHIFT: c_uint = 536870914;
-pub const SDLK_MULTI_KEY_COMPOSE: c_uint = 536870915;
-pub const SDLK_LMETA: c_uint = 536870916;
-pub const SDLK_RMETA: c_uint = 536870917;
-pub const SDLK_LHYPER: c_uint = 536870918;
-pub const SDLK_RHYPER: c_uint = 536870919;
+pub const SDLK_EXTENDED_MASK := 536870912;
+pub const SDLK_SCANCODE_MASK := 1073741824;
+pub const SDLK_UNKNOWN := 0;
+pub const SDLK_RETURN := 13;
+pub const SDLK_ESCAPE := 27;
+pub const SDLK_BACKSPACE := 8;
+pub const SDLK_TAB := 9;
+pub const SDLK_SPACE := 32;
+pub const SDLK_EXCLAIM := 33;
+pub const SDLK_DBLAPOSTROPHE := 34;
+pub const SDLK_HASH := 35;
+pub const SDLK_DOLLAR := 36;
+pub const SDLK_PERCENT := 37;
+pub const SDLK_AMPERSAND := 38;
+pub const SDLK_APOSTROPHE := 39;
+pub const SDLK_LEFTPAREN := 40;
+pub const SDLK_RIGHTPAREN := 41;
+pub const SDLK_ASTERISK := 42;
+pub const SDLK_PLUS := 43;
+pub const SDLK_COMMA := 44;
+pub const SDLK_MINUS := 45;
+pub const SDLK_PERIOD := 46;
+pub const SDLK_SLASH := 47;
+pub const SDLK_0 := 48;
+pub const SDLK_1 := 49;
+pub const SDLK_2 := 50;
+pub const SDLK_3 := 51;
+pub const SDLK_4 := 52;
+pub const SDLK_5 := 53;
+pub const SDLK_6 := 54;
+pub const SDLK_7 := 55;
+pub const SDLK_8 := 56;
+pub const SDLK_9 := 57;
+pub const SDLK_COLON := 58;
+pub const SDLK_SEMICOLON := 59;
+pub const SDLK_LESS := 60;
+pub const SDLK_EQUALS := 61;
+pub const SDLK_GREATER := 62;
+pub const SDLK_QUESTION := 63;
+pub const SDLK_AT := 64;
+pub const SDLK_LEFTBRACKET := 91;
+pub const SDLK_BACKSLASH := 92;
+pub const SDLK_RIGHTBRACKET := 93;
+pub const SDLK_CARET := 94;
+pub const SDLK_UNDERSCORE := 95;
+pub const SDLK_GRAVE := 96;
+pub const SDLK_A := 97;
+pub const SDLK_B := 98;
+pub const SDLK_C := 99;
+pub const SDLK_D := 100;
+pub const SDLK_E := 101;
+pub const SDLK_F := 102;
+pub const SDLK_G := 103;
+pub const SDLK_H := 104;
+pub const SDLK_I := 105;
+pub const SDLK_J := 106;
+pub const SDLK_K := 107;
+pub const SDLK_L := 108;
+pub const SDLK_M := 109;
+pub const SDLK_N := 110;
+pub const SDLK_O := 111;
+pub const SDLK_P := 112;
+pub const SDLK_Q := 113;
+pub const SDLK_R := 114;
+pub const SDLK_S := 115;
+pub const SDLK_T := 116;
+pub const SDLK_U := 117;
+pub const SDLK_V := 118;
+pub const SDLK_W := 119;
+pub const SDLK_X := 120;
+pub const SDLK_Y := 121;
+pub const SDLK_Z := 122;
+pub const SDLK_LEFTBRACE := 123;
+pub const SDLK_PIPE := 124;
+pub const SDLK_RIGHTBRACE := 125;
+pub const SDLK_TILDE := 126;
+pub const SDLK_DELETE := 127;
+pub const SDLK_PLUSMINUS := 177;
+pub const SDLK_CAPSLOCK := 1073741881;
+pub const SDLK_F1 := 1073741882;
+pub const SDLK_F2 := 1073741883;
+pub const SDLK_F3 := 1073741884;
+pub const SDLK_F4 := 1073741885;
+pub const SDLK_F5 := 1073741886;
+pub const SDLK_F6 := 1073741887;
+pub const SDLK_F7 := 1073741888;
+pub const SDLK_F8 := 1073741889;
+pub const SDLK_F9 := 1073741890;
+pub const SDLK_F10 := 1073741891;
+pub const SDLK_F11 := 1073741892;
+pub const SDLK_F12 := 1073741893;
+pub const SDLK_PRINTSCREEN := 1073741894;
+pub const SDLK_SCROLLLOCK := 1073741895;
+pub const SDLK_PAUSE := 1073741896;
+pub const SDLK_INSERT := 1073741897;
+pub const SDLK_HOME := 1073741898;
+pub const SDLK_PAGEUP := 1073741899;
+pub const SDLK_END := 1073741901;
+pub const SDLK_PAGEDOWN := 1073741902;
+pub const SDLK_RIGHT := 1073741903;
+pub const SDLK_LEFT := 1073741904;
+pub const SDLK_DOWN := 1073741905;
+pub const SDLK_UP := 1073741906;
+pub const SDLK_NUMLOCKCLEAR := 1073741907;
+pub const SDLK_KP_DIVIDE := 1073741908;
+pub const SDLK_KP_MULTIPLY := 1073741909;
+pub const SDLK_KP_MINUS := 1073741910;
+pub const SDLK_KP_PLUS := 1073741911;
+pub const SDLK_KP_ENTER := 1073741912;
+pub const SDLK_KP_1 := 1073741913;
+pub const SDLK_KP_2 := 1073741914;
+pub const SDLK_KP_3 := 1073741915;
+pub const SDLK_KP_4 := 1073741916;
+pub const SDLK_KP_5 := 1073741917;
+pub const SDLK_KP_6 := 1073741918;
+pub const SDLK_KP_7 := 1073741919;
+pub const SDLK_KP_8 := 1073741920;
+pub const SDLK_KP_9 := 1073741921;
+pub const SDLK_KP_0 := 1073741922;
+pub const SDLK_KP_PERIOD := 1073741923;
+pub const SDLK_APPLICATION := 1073741925;
+pub const SDLK_POWER := 1073741926;
+pub const SDLK_KP_EQUALS := 1073741927;
+pub const SDLK_F13 := 1073741928;
+pub const SDLK_F14 := 1073741929;
+pub const SDLK_F15 := 1073741930;
+pub const SDLK_F16 := 1073741931;
+pub const SDLK_F17 := 1073741932;
+pub const SDLK_F18 := 1073741933;
+pub const SDLK_F19 := 1073741934;
+pub const SDLK_F20 := 1073741935;
+pub const SDLK_F21 := 1073741936;
+pub const SDLK_F22 := 1073741937;
+pub const SDLK_F23 := 1073741938;
+pub const SDLK_F24 := 1073741939;
+pub const SDLK_EXECUTE := 1073741940;
+pub const SDLK_HELP := 1073741941;
+pub const SDLK_MENU := 1073741942;
+pub const SDLK_SELECT := 1073741943;
+pub const SDLK_STOP := 1073741944;
+pub const SDLK_AGAIN := 1073741945;
+pub const SDLK_UNDO := 1073741946;
+pub const SDLK_CUT := 1073741947;
+pub const SDLK_COPY := 1073741948;
+pub const SDLK_PASTE := 1073741949;
+pub const SDLK_FIND := 1073741950;
+pub const SDLK_MUTE := 1073741951;
+pub const SDLK_VOLUMEUP := 1073741952;
+pub const SDLK_VOLUMEDOWN := 1073741953;
+pub const SDLK_KP_COMMA := 1073741957;
+pub const SDLK_KP_EQUALSAS400 := 1073741958;
+pub const SDLK_ALTERASE := 1073741977;
+pub const SDLK_SYSREQ := 1073741978;
+pub const SDLK_CANCEL := 1073741979;
+pub const SDLK_CLEAR := 1073741980;
+pub const SDLK_PRIOR := 1073741981;
+pub const SDLK_RETURN2 := 1073741982;
+pub const SDLK_SEPARATOR := 1073741983;
+pub const SDLK_OUT := 1073741984;
+pub const SDLK_OPER := 1073741985;
+pub const SDLK_CLEARAGAIN := 1073741986;
+pub const SDLK_CRSEL := 1073741987;
+pub const SDLK_EXSEL := 1073741988;
+pub const SDLK_FRONT := 1073741989;
+pub const SDLK_KP_00 := 1073742000;
+pub const SDLK_KP_000 := 1073742001;
+pub const SDLK_THOUSANDSSEPARATOR := 1073742002;
+pub const SDLK_DECIMALSEPARATOR := 1073742003;
+pub const SDLK_CURRENCYUNIT := 1073742004;
+pub const SDLK_CURRENCYSUBUNIT := 1073742005;
+pub const SDLK_KP_LEFTPAREN := 1073742006;
+pub const SDLK_KP_RIGHTPAREN := 1073742007;
+pub const SDLK_KP_LEFTBRACE := 1073742008;
+pub const SDLK_KP_RIGHTBRACE := 1073742009;
+pub const SDLK_KP_TAB := 1073742010;
+pub const SDLK_KP_BACKSPACE := 1073742011;
+pub const SDLK_KP_A := 1073742012;
+pub const SDLK_KP_B := 1073742013;
+pub const SDLK_KP_C := 1073742014;
+pub const SDLK_KP_D := 1073742015;
+pub const SDLK_KP_E := 1073742016;
+pub const SDLK_KP_F := 1073742017;
+pub const SDLK_KP_XOR := 1073742018;
+pub const SDLK_KP_POWER := 1073742019;
+pub const SDLK_KP_PERCENT := 1073742020;
+pub const SDLK_KP_LESS := 1073742021;
+pub const SDLK_KP_GREATER := 1073742022;
+pub const SDLK_KP_AMPERSAND := 1073742023;
+pub const SDLK_KP_DBLAMPERSAND := 1073742024;
+pub const SDLK_KP_VERTICALBAR := 1073742025;
+pub const SDLK_KP_DBLVERTICALBAR := 1073742026;
+pub const SDLK_KP_COLON := 1073742027;
+pub const SDLK_KP_HASH := 1073742028;
+pub const SDLK_KP_SPACE := 1073742029;
+pub const SDLK_KP_AT := 1073742030;
+pub const SDLK_KP_EXCLAM := 1073742031;
+pub const SDLK_KP_MEMSTORE := 1073742032;
+pub const SDLK_KP_MEMRECALL := 1073742033;
+pub const SDLK_KP_MEMCLEAR := 1073742034;
+pub const SDLK_KP_MEMADD := 1073742035;
+pub const SDLK_KP_MEMSUBTRACT := 1073742036;
+pub const SDLK_KP_MEMMULTIPLY := 1073742037;
+pub const SDLK_KP_MEMDIVIDE := 1073742038;
+pub const SDLK_KP_PLUSMINUS := 1073742039;
+pub const SDLK_KP_CLEAR := 1073742040;
+pub const SDLK_KP_CLEARENTRY := 1073742041;
+pub const SDLK_KP_BINARY := 1073742042;
+pub const SDLK_KP_OCTAL := 1073742043;
+pub const SDLK_KP_DECIMAL := 1073742044;
+pub const SDLK_KP_HEXADECIMAL := 1073742045;
+pub const SDLK_LCTRL := 1073742048;
+pub const SDLK_LSHIFT := 1073742049;
+pub const SDLK_LALT := 1073742050;
+pub const SDLK_LGUI := 1073742051;
+pub const SDLK_RCTRL := 1073742052;
+pub const SDLK_RSHIFT := 1073742053;
+pub const SDLK_RALT := 1073742054;
+pub const SDLK_RGUI := 1073742055;
+pub const SDLK_MODE := 1073742081;
+pub const SDLK_SLEEP := 1073742082;
+pub const SDLK_WAKE := 1073742083;
+pub const SDLK_CHANNEL_INCREMENT := 1073742084;
+pub const SDLK_CHANNEL_DECREMENT := 1073742085;
+pub const SDLK_MEDIA_PLAY := 1073742086;
+pub const SDLK_MEDIA_PAUSE := 1073742087;
+pub const SDLK_MEDIA_RECORD := 1073742088;
+pub const SDLK_MEDIA_FAST_FORWARD := 1073742089;
+pub const SDLK_MEDIA_REWIND := 1073742090;
+pub const SDLK_MEDIA_NEXT_TRACK := 1073742091;
+pub const SDLK_MEDIA_PREVIOUS_TRACK := 1073742092;
+pub const SDLK_MEDIA_STOP := 1073742093;
+pub const SDLK_MEDIA_EJECT := 1073742094;
+pub const SDLK_MEDIA_PLAY_PAUSE := 1073742095;
+pub const SDLK_MEDIA_SELECT := 1073742096;
+pub const SDLK_AC_NEW := 1073742097;
+pub const SDLK_AC_OPEN := 1073742098;
+pub const SDLK_AC_CLOSE := 1073742099;
+pub const SDLK_AC_EXIT := 1073742100;
+pub const SDLK_AC_SAVE := 1073742101;
+pub const SDLK_AC_PRINT := 1073742102;
+pub const SDLK_AC_PROPERTIES := 1073742103;
+pub const SDLK_AC_SEARCH := 1073742104;
+pub const SDLK_AC_HOME := 1073742105;
+pub const SDLK_AC_BACK := 1073742106;
+pub const SDLK_AC_FORWARD := 1073742107;
+pub const SDLK_AC_STOP := 1073742108;
+pub const SDLK_AC_REFRESH := 1073742109;
+pub const SDLK_AC_BOOKMARKS := 1073742110;
+pub const SDLK_SOFTLEFT := 1073742111;
+pub const SDLK_SOFTRIGHT := 1073742112;
+pub const SDLK_CALL := 1073742113;
+pub const SDLK_ENDCALL := 1073742114;
+pub const SDLK_LEFT_TAB := 536870913;
+pub const SDLK_LEVEL5_SHIFT := 536870914;
+pub const SDLK_MULTI_KEY_COMPOSE := 536870915;
+pub const SDLK_LMETA := 536870916;
+pub const SDLK_RMETA := 536870917;
+pub const SDLK_LHYPER := 536870918;
+pub const SDLK_RHYPER := 536870919;
 pub const SDL_Keymod := Uint16;
-pub const SDL_KMOD_NONE: c_uint = 0;
-pub const SDL_KMOD_LSHIFT: c_uint = 1;
-pub const SDL_KMOD_RSHIFT: c_uint = 2;
-pub const SDL_KMOD_LEVEL5: c_uint = 4;
-pub const SDL_KMOD_LCTRL: c_uint = 64;
-pub const SDL_KMOD_RCTRL: c_uint = 128;
-pub const SDL_KMOD_LALT: c_uint = 256;
-pub const SDL_KMOD_RALT: c_uint = 512;
-pub const SDL_KMOD_LGUI: c_uint = 1024;
-pub const SDL_KMOD_RGUI: c_uint = 2048;
-pub const SDL_KMOD_NUM: c_uint = 4096;
-pub const SDL_KMOD_CAPS: c_uint = 8192;
-pub const SDL_KMOD_MODE: c_uint = 16384;
-pub const SDL_KMOD_SCROLL: c_uint = 32768;
-pub const SDL_KMOD_CTRL: c_uint = 192;
-pub const SDL_KMOD_SHIFT: c_uint = 3;
-pub const SDL_KMOD_ALT: c_uint = 768;
-pub const SDL_KMOD_GUI: c_uint = 3072;
+pub const SDL_KMOD_NONE := 0;
+pub const SDL_KMOD_LSHIFT := 1;
+pub const SDL_KMOD_RSHIFT := 2;
+pub const SDL_KMOD_LEVEL5 := 4;
+pub const SDL_KMOD_LCTRL := 64;
+pub const SDL_KMOD_RCTRL := 128;
+pub const SDL_KMOD_LALT := 256;
+pub const SDL_KMOD_RALT := 512;
+pub const SDL_KMOD_LGUI := 1024;
+pub const SDL_KMOD_RGUI := 2048;
+pub const SDL_KMOD_NUM := 4096;
+pub const SDL_KMOD_CAPS := 8192;
+pub const SDL_KMOD_MODE := 16384;
+pub const SDL_KMOD_SCROLL := 32768;
+pub const SDL_KMOD_CTRL := 192;
+pub const SDL_KMOD_SHIFT := 3;
+pub const SDL_KMOD_ALT := 768;
+pub const SDL_KMOD_GUI := 3072;
 
 pub const SDL_Scancode := enum open u32 {
     SDL_SCANCODE_UNKNOWN = 0;
@@ -5564,16 +5564,16 @@ pub const SDL_CursorFrameInfo := struct {
 };
 
 pub const SDL_MouseButtonFlags := Uint32;
-pub const SDL_BUTTON_LEFT: c_int = 1;
-pub const SDL_BUTTON_MIDDLE: c_int = 2;
-pub const SDL_BUTTON_RIGHT: c_int = 3;
-pub const SDL_BUTTON_X1: c_int = 4;
-pub const SDL_BUTTON_X2: c_int = 5;
-pub const SDL_BUTTON_LMASK: c_uint = 1;
-pub const SDL_BUTTON_MMASK: c_uint = 2;
-pub const SDL_BUTTON_RMASK: c_uint = 4;
-pub const SDL_BUTTON_X1MASK: c_uint = 8;
-pub const SDL_BUTTON_X2MASK: c_uint = 16;
+pub const SDL_BUTTON_LEFT := 1;
+pub const SDL_BUTTON_MIDDLE := 2;
+pub const SDL_BUTTON_RIGHT := 3;
+pub const SDL_BUTTON_X1 := 4;
+pub const SDL_BUTTON_X2 := 5;
+pub const SDL_BUTTON_LMASK := 1;
+pub const SDL_BUTTON_MMASK := 2;
+pub const SDL_BUTTON_RMASK := 4;
+pub const SDL_BUTTON_X1MASK := 8;
+pub const SDL_BUTTON_X2MASK := 16;
 pub const SDL_MouseMotionTransformCallback := ?c_fn(
     fn(
         argument_0: ?*mut u8,
@@ -5729,14 +5729,14 @@ pub const SDL_PenID := Uint32;
 pub const SDL_PEN_MOUSEID: SDL_MouseID = 4294967294;
 pub const SDL_PEN_TOUCHID: SDL_TouchID = 18446744073709551614;
 pub const SDL_PenInputFlags := Uint32;
-pub const SDL_PEN_INPUT_DOWN: c_uint = 1;
-pub const SDL_PEN_INPUT_BUTTON_1: c_uint = 2;
-pub const SDL_PEN_INPUT_BUTTON_2: c_uint = 4;
-pub const SDL_PEN_INPUT_BUTTON_3: c_uint = 8;
-pub const SDL_PEN_INPUT_BUTTON_4: c_uint = 16;
-pub const SDL_PEN_INPUT_BUTTON_5: c_uint = 32;
-pub const SDL_PEN_INPUT_ERASER_TIP: c_uint = 1073741824;
-pub const SDL_PEN_INPUT_IN_PROXIMITY: c_uint = 2147483648;
+pub const SDL_PEN_INPUT_DOWN := 1;
+pub const SDL_PEN_INPUT_BUTTON_1 := 2;
+pub const SDL_PEN_INPUT_BUTTON_2 := 4;
+pub const SDL_PEN_INPUT_BUTTON_3 := 8;
+pub const SDL_PEN_INPUT_BUTTON_4 := 16;
+pub const SDL_PEN_INPUT_BUTTON_5 := 32;
+pub const SDL_PEN_INPUT_ERASER_TIP := 1073741824;
+pub const SDL_PEN_INPUT_IN_PROXIMITY := 2147483648;
 
 pub const SDL_PenAxis := enum open u32 {
     SDL_PEN_AXIS_PRESSURE = 0;
@@ -5833,7 +5833,7 @@ pub const SDL_PathInfo := struct {
 };
 
 pub const SDL_GlobFlags := Uint32;
-pub const SDL_GLOB_CASEINSENSITIVE: c_uint = 1;
+pub const SDL_GLOB_CASEINSENSITIVE := 1;
 
 @c_import(.{ library = "sdl" })
 pub const SDL_CreateDirectory: fn(path: ?*u8) -> b8;
@@ -6043,13 +6043,13 @@ pub const SDL_GPUTextureFormat := enum open u32 {
 };
 
 pub const SDL_GPUTextureUsageFlags := Uint32;
-pub const SDL_GPU_TEXTUREUSAGE_SAMPLER: c_uint = 1;
-pub const SDL_GPU_TEXTUREUSAGE_COLOR_TARGET: c_uint = 2;
-pub const SDL_GPU_TEXTUREUSAGE_DEPTH_STENCIL_TARGET: c_uint = 4;
-pub const SDL_GPU_TEXTUREUSAGE_GRAPHICS_STORAGE_READ: c_uint = 8;
-pub const SDL_GPU_TEXTUREUSAGE_COMPUTE_STORAGE_READ: c_uint = 16;
-pub const SDL_GPU_TEXTUREUSAGE_COMPUTE_STORAGE_WRITE: c_uint = 32;
-pub const SDL_GPU_TEXTUREUSAGE_COMPUTE_STORAGE_SIMULTANEOUS_READ_WRITE: c_uint = 64;
+pub const SDL_GPU_TEXTUREUSAGE_SAMPLER := 1;
+pub const SDL_GPU_TEXTUREUSAGE_COLOR_TARGET := 2;
+pub const SDL_GPU_TEXTUREUSAGE_DEPTH_STENCIL_TARGET := 4;
+pub const SDL_GPU_TEXTUREUSAGE_GRAPHICS_STORAGE_READ := 8;
+pub const SDL_GPU_TEXTUREUSAGE_COMPUTE_STORAGE_READ := 16;
+pub const SDL_GPU_TEXTUREUSAGE_COMPUTE_STORAGE_WRITE := 32;
+pub const SDL_GPU_TEXTUREUSAGE_COMPUTE_STORAGE_SIMULTANEOUS_READ_WRITE := 64;
 
 pub const SDL_GPUTextureType := enum open u32 {
     SDL_GPU_TEXTURETYPE_2D = 0;
@@ -6076,12 +6076,12 @@ pub const SDL_GPUCubeMapFace := enum open u32 {
 };
 
 pub const SDL_GPUBufferUsageFlags := Uint32;
-pub const SDL_GPU_BUFFERUSAGE_VERTEX: c_uint = 1;
-pub const SDL_GPU_BUFFERUSAGE_INDEX: c_uint = 2;
-pub const SDL_GPU_BUFFERUSAGE_INDIRECT: c_uint = 4;
-pub const SDL_GPU_BUFFERUSAGE_GRAPHICS_STORAGE_READ: c_uint = 8;
-pub const SDL_GPU_BUFFERUSAGE_COMPUTE_STORAGE_READ: c_uint = 16;
-pub const SDL_GPU_BUFFERUSAGE_COMPUTE_STORAGE_WRITE: c_uint = 32;
+pub const SDL_GPU_BUFFERUSAGE_VERTEX := 1;
+pub const SDL_GPU_BUFFERUSAGE_INDEX := 2;
+pub const SDL_GPU_BUFFERUSAGE_INDIRECT := 4;
+pub const SDL_GPU_BUFFERUSAGE_GRAPHICS_STORAGE_READ := 8;
+pub const SDL_GPU_BUFFERUSAGE_COMPUTE_STORAGE_READ := 16;
+pub const SDL_GPU_BUFFERUSAGE_COMPUTE_STORAGE_WRITE := 32;
 
 pub const SDL_GPUTransferBufferUsage := enum open u32 {
     SDL_GPU_TRANSFERBUFFERUSAGE_UPLOAD = 0;
@@ -6094,13 +6094,13 @@ pub const SDL_GPUShaderStage := enum open u32 {
 };
 
 pub const SDL_GPUShaderFormat := Uint32;
-pub const SDL_GPU_SHADERFORMAT_INVALID: c_int = 0;
-pub const SDL_GPU_SHADERFORMAT_PRIVATE: c_uint = 1;
-pub const SDL_GPU_SHADERFORMAT_SPIRV: c_uint = 2;
-pub const SDL_GPU_SHADERFORMAT_DXBC: c_uint = 4;
-pub const SDL_GPU_SHADERFORMAT_DXIL: c_uint = 8;
-pub const SDL_GPU_SHADERFORMAT_MSL: c_uint = 16;
-pub const SDL_GPU_SHADERFORMAT_METALLIB: c_uint = 32;
+pub const SDL_GPU_SHADERFORMAT_INVALID := 0;
+pub const SDL_GPU_SHADERFORMAT_PRIVATE := 1;
+pub const SDL_GPU_SHADERFORMAT_SPIRV := 2;
+pub const SDL_GPU_SHADERFORMAT_DXBC := 4;
+pub const SDL_GPU_SHADERFORMAT_DXIL := 8;
+pub const SDL_GPU_SHADERFORMAT_MSL := 16;
+pub const SDL_GPU_SHADERFORMAT_METALLIB := 32;
 
 pub const SDL_GPUVertexElementFormat := enum open u32 {
     SDL_GPU_VERTEXELEMENTFORMAT_INVALID = 0;
@@ -6208,10 +6208,10 @@ pub const SDL_GPUBlendFactor := enum open u32 {
 };
 
 pub const SDL_GPUColorComponentFlags := Uint8;
-pub const SDL_GPU_COLORCOMPONENT_R: c_uint = 1;
-pub const SDL_GPU_COLORCOMPONENT_G: c_uint = 2;
-pub const SDL_GPU_COLORCOMPONENT_B: c_uint = 4;
-pub const SDL_GPU_COLORCOMPONENT_A: c_uint = 8;
+pub const SDL_GPU_COLORCOMPONENT_R := 1;
+pub const SDL_GPU_COLORCOMPONENT_G := 2;
+pub const SDL_GPU_COLORCOMPONENT_B := 4;
+pub const SDL_GPU_COLORCOMPONENT_A := 8;
 
 pub const SDL_GPUFilter := enum open u32 {
     SDL_GPU_FILTER_NEAREST = 0;
@@ -7201,33 +7201,33 @@ pub const SDL_GetGPUTextureFormatFromPixelFormat: fn(format: SDL_PixelFormat) ->
 @opaque
 pub const SDL_Haptic := struct {};
 
-pub const SDL_HAPTIC_INFINITY: c_uint = 4294967295;
+pub const SDL_HAPTIC_INFINITY := 4294967295;
 pub const SDL_HapticEffectType := Uint16;
-pub const SDL_HAPTIC_CONSTANT: c_uint = 1;
-pub const SDL_HAPTIC_SINE: c_uint = 2;
-pub const SDL_HAPTIC_SQUARE: c_uint = 4;
-pub const SDL_HAPTIC_TRIANGLE: c_uint = 8;
-pub const SDL_HAPTIC_SAWTOOTHUP: c_uint = 16;
-pub const SDL_HAPTIC_SAWTOOTHDOWN: c_uint = 32;
-pub const SDL_HAPTIC_RAMP: c_uint = 64;
-pub const SDL_HAPTIC_SPRING: c_uint = 128;
-pub const SDL_HAPTIC_DAMPER: c_uint = 256;
-pub const SDL_HAPTIC_INERTIA: c_uint = 512;
-pub const SDL_HAPTIC_FRICTION: c_uint = 1024;
-pub const SDL_HAPTIC_LEFTRIGHT: c_uint = 2048;
-pub const SDL_HAPTIC_RESERVED1: c_uint = 4096;
-pub const SDL_HAPTIC_RESERVED2: c_uint = 8192;
-pub const SDL_HAPTIC_RESERVED3: c_uint = 16384;
-pub const SDL_HAPTIC_CUSTOM: c_uint = 32768;
-pub const SDL_HAPTIC_GAIN: c_uint = 65536;
-pub const SDL_HAPTIC_AUTOCENTER: c_uint = 131072;
-pub const SDL_HAPTIC_STATUS: c_uint = 262144;
-pub const SDL_HAPTIC_PAUSE: c_uint = 524288;
+pub const SDL_HAPTIC_CONSTANT := 1;
+pub const SDL_HAPTIC_SINE := 2;
+pub const SDL_HAPTIC_SQUARE := 4;
+pub const SDL_HAPTIC_TRIANGLE := 8;
+pub const SDL_HAPTIC_SAWTOOTHUP := 16;
+pub const SDL_HAPTIC_SAWTOOTHDOWN := 32;
+pub const SDL_HAPTIC_RAMP := 64;
+pub const SDL_HAPTIC_SPRING := 128;
+pub const SDL_HAPTIC_DAMPER := 256;
+pub const SDL_HAPTIC_INERTIA := 512;
+pub const SDL_HAPTIC_FRICTION := 1024;
+pub const SDL_HAPTIC_LEFTRIGHT := 2048;
+pub const SDL_HAPTIC_RESERVED1 := 4096;
+pub const SDL_HAPTIC_RESERVED2 := 8192;
+pub const SDL_HAPTIC_RESERVED3 := 16384;
+pub const SDL_HAPTIC_CUSTOM := 32768;
+pub const SDL_HAPTIC_GAIN := 65536;
+pub const SDL_HAPTIC_AUTOCENTER := 131072;
+pub const SDL_HAPTIC_STATUS := 262144;
+pub const SDL_HAPTIC_PAUSE := 524288;
 pub const SDL_HapticDirectionType := Uint8;
-pub const SDL_HAPTIC_POLAR: c_int = 0;
-pub const SDL_HAPTIC_CARTESIAN: c_int = 1;
-pub const SDL_HAPTIC_SPHERICAL: c_int = 2;
-pub const SDL_HAPTIC_STEERING_AXIS: c_int = 3;
+pub const SDL_HAPTIC_POLAR := 0;
+pub const SDL_HAPTIC_CARTESIAN := 1;
+pub const SDL_HAPTIC_SPHERICAL := 2;
+pub const SDL_HAPTIC_STEERING_AXIS := 3;
 pub const SDL_HapticEffectID := c_int;
 
 @c_layout
@@ -7858,14 +7858,14 @@ pub const SDL_AddHintCallback: fn(name: ?*u8, callback: SDL_HintCallback, userda
 pub const SDL_RemoveHintCallback: fn(name: ?*u8, callback: SDL_HintCallback, userdata: ?*mut u8);
 
 pub const SDL_InitFlags := Uint32;
-pub const SDL_INIT_AUDIO: c_uint = 16;
-pub const SDL_INIT_VIDEO: c_uint = 32;
-pub const SDL_INIT_JOYSTICK: c_uint = 512;
-pub const SDL_INIT_HAPTIC: c_uint = 4096;
-pub const SDL_INIT_GAMEPAD: c_uint = 8192;
-pub const SDL_INIT_EVENTS: c_uint = 16384;
-pub const SDL_INIT_SENSOR: c_uint = 32768;
-pub const SDL_INIT_CAMERA: c_uint = 65536;
+pub const SDL_INIT_AUDIO := 16;
+pub const SDL_INIT_VIDEO := 32;
+pub const SDL_INIT_JOYSTICK := 512;
+pub const SDL_INIT_HAPTIC := 4096;
+pub const SDL_INIT_GAMEPAD := 8192;
+pub const SDL_INIT_EVENTS := 16384;
+pub const SDL_INIT_SENSOR := 32768;
+pub const SDL_INIT_CAMERA := 65536;
 
 pub const SDL_AppResult := enum open u32 {
     SDL_APP_CONTINUE = 0;
@@ -8032,14 +8032,14 @@ pub const SDL_GetLogOutputFunction: fn(callback: ?*mut SDL_LogOutputFunction, us
 pub const SDL_SetLogOutputFunction: fn(callback: SDL_LogOutputFunction, userdata: ?*mut u8);
 
 pub const SDL_MessageBoxFlags := Uint32;
-pub const SDL_MESSAGEBOX_ERROR: c_uint = 16;
-pub const SDL_MESSAGEBOX_WARNING: c_uint = 32;
-pub const SDL_MESSAGEBOX_INFORMATION: c_uint = 64;
-pub const SDL_MESSAGEBOX_BUTTONS_LEFT_TO_RIGHT: c_uint = 128;
-pub const SDL_MESSAGEBOX_BUTTONS_RIGHT_TO_LEFT: c_uint = 256;
+pub const SDL_MESSAGEBOX_ERROR := 16;
+pub const SDL_MESSAGEBOX_WARNING := 32;
+pub const SDL_MESSAGEBOX_INFORMATION := 64;
+pub const SDL_MESSAGEBOX_BUTTONS_LEFT_TO_RIGHT := 128;
+pub const SDL_MESSAGEBOX_BUTTONS_RIGHT_TO_LEFT := 256;
 pub const SDL_MessageBoxButtonFlags := Uint32;
-pub const SDL_MESSAGEBOX_BUTTON_RETURNKEY_DEFAULT: c_uint = 1;
-pub const SDL_MESSAGEBOX_BUTTON_ESCAPEKEY_DEFAULT: c_uint = 2;
+pub const SDL_MESSAGEBOX_BUTTON_RETURNKEY_DEFAULT := 1;
+pub const SDL_MESSAGEBOX_BUTTON_ESCAPEKEY_DEFAULT := 2;
 
 @c_layout
 pub const SDL_MessageBoxButtonData := struct {
@@ -8788,13 +8788,13 @@ pub const SDL_AddVulkanRenderSemaphores: fn(
 @c_import(.{ library = "sdl" })
 pub const SDL_SetRenderVSync: fn(renderer: ?*mut SDL_Renderer, vsync: c_int) -> b8;
 
-pub const SDL_RENDERER_VSYNC_DISABLED: c_int = 0;
-pub const SDL_RENDERER_VSYNC_ADAPTIVE: c_int = -1;
+pub const SDL_RENDERER_VSYNC_DISABLED := 0;
+pub const SDL_RENDERER_VSYNC_ADAPTIVE := -1;
 
 @c_import(.{ library = "sdl" })
 pub const SDL_GetRenderVSync: fn(renderer: ?*mut SDL_Renderer, vsync: ?*mut c_int) -> b8;
 
-pub const SDL_DEBUG_TEXT_FONT_CHARACTER_SIZE: c_int = 8;
+pub const SDL_DEBUG_TEXT_FONT_CHARACTER_SIZE := 8;
 
 @c_import(.{ library = "sdl" })
 pub const SDL_RenderDebugText: fn(renderer: ?*mut SDL_Renderer, x: c_float, y: c_float, str: ?*u8) -> b8;
@@ -9089,11 +9089,11 @@ pub const SDL_GetDayOfYear: fn(year: c_int, month: c_int, day: c_int) -> c_int;
 @c_import(.{ library = "sdl" })
 pub const SDL_GetDayOfWeek: fn(year: c_int, month: c_int, day: c_int) -> c_int;
 
-pub const SDL_MS_PER_SECOND: c_int = 1000;
-pub const SDL_US_PER_SECOND: c_int = 1000000;
-pub const SDL_NS_PER_SECOND: c_longlong = 1000000000;
-pub const SDL_NS_PER_MS: c_int = 1000000;
-pub const SDL_NS_PER_US: c_int = 1000;
+pub const SDL_MS_PER_SECOND := 1000;
+pub const SDL_US_PER_SECOND := 1000000;
+pub const SDL_NS_PER_SECOND := 1000000000;
+pub const SDL_NS_PER_MS := 1000000;
+pub const SDL_NS_PER_US := 1000;
 
 @c_import(.{ library = "sdl" })
 pub const SDL_GetTicks: fn() -> Uint64;
@@ -9140,11 +9140,11 @@ pub const SDL_TrayMenu := struct {};
 pub const SDL_TrayEntry := struct {};
 
 pub const SDL_TrayEntryFlags := Uint32;
-pub const SDL_TRAYENTRY_BUTTON: c_uint = 1;
-pub const SDL_TRAYENTRY_CHECKBOX: c_uint = 2;
-pub const SDL_TRAYENTRY_SUBMENU: c_uint = 4;
-pub const SDL_TRAYENTRY_DISABLED: c_uint = 2147483648;
-pub const SDL_TRAYENTRY_CHECKED: c_uint = 1073741824;
+pub const SDL_TRAYENTRY_BUTTON := 1;
+pub const SDL_TRAYENTRY_CHECKBOX := 2;
+pub const SDL_TRAYENTRY_SUBMENU := 4;
+pub const SDL_TRAYENTRY_DISABLED := 2147483648;
+pub const SDL_TRAYENTRY_CHECKED := 1073741824;
 pub const SDL_TrayCallback := ?c_fn(fn(argument_0: ?*mut u8, argument_1: ?*mut SDL_TrayEntry));
 pub const SDL_TrayClickCallback := ?c_fn(fn(argument_0: ?*mut u8, argument_1: ?*mut SDL_Tray) -> b8);
 
@@ -9232,10 +9232,10 @@ pub const SDL_GetTrayMenuParentTray: fn(menu: ?*mut SDL_TrayMenu) -> ?*mut SDL_T
 @c_import(.{ library = "sdl" })
 pub const SDL_UpdateTrays: fn();
 
-pub const SDL_MAJOR_VERSION: c_int = 3;
-pub const SDL_MINOR_VERSION: c_int = 5;
-pub const SDL_MICRO_VERSION: c_int = 0;
-pub const SDL_VERSION: c_int = 3005000;
+pub const SDL_MAJOR_VERSION := 3;
+pub const SDL_MINOR_VERSION := 5;
+pub const SDL_MICRO_VERSION := 0;
+pub const SDL_VERSION := 3005000;
 
 @c_import(.{ library = "sdl" })
 pub const SDL_GetVersion: fn() -> c_int;

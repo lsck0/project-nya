@@ -3,13 +3,13 @@
 //! wasm64-web.
 scope raylib;
 
-pub const RAYLIB_VERSION_MAJOR: c_int = 6;
-pub const RAYLIB_VERSION_MINOR: c_int = 2;
-pub const RAYLIB_VERSION_PATCH: c_int = 0;
+pub const RAYLIB_VERSION_MAJOR := 6;
+pub const RAYLIB_VERSION_MINOR := 2;
+pub const RAYLIB_VERSION_PATCH := 0;
 pub const RAYLIB_VERSION: *u8 = "6.2";
-pub const PI: c_float = 3.1415927;
-pub const DEG2RAD: c_float = 0.017453292;
-pub const RAD2DEG: c_float = 57.295776;
+pub const PI := 3.1415927410125732;
+pub const DEG2RAD := 0.01745329238474369;
+pub const RAD2DEG := 57.2957763671875;
 
 @c_layout
 pub const Vector2 := struct {

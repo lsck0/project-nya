@@ -619,6 +619,16 @@ public:
     bool has_typeof = false;
 };
 
+// Whether an expression holds literals and operators alone: no cast, `sizeof`, name or call, whose types C declares.
+class LiteralsOnly : public clang::RecursiveASTVisitor<LiteralsOnly> {
+public:
+    bool VisitStmt(clang::Stmt *part) {
+        return llvm::isa<
+            clang::IntegerLiteral, clang::FloatingLiteral, clang::CharacterLiteral, clang::ParenExpr,
+            clang::ImplicitCastExpr, clang::UnaryOperator, clang::BinaryOperator, clang::ConditionalOperator>(part);
+    }
+};
+
 class Reader final : public clang::ASTConsumer {
 public:
     Reader(Header &header, llvm::StringRef root, const std::vector<MacroFound> &found, std::vector<uint32_t> &fixed)
@@ -826,6 +836,7 @@ private:
                 row.text = header.text_add(literal->getBytes());
             }
         } else if (value->EvaluateAsRValue(result, *context) && !result.HasSideEffects) {
+            row.is_literal = LiteralsOnly().TraverseStmt(const_cast<clang::Expr *>(value));
             // The address of a declaration is the linker's to know, not a constant.
             if (!result.Val.isLValue() || !result.Val.getLValueBase()) row.kind = MacroKind::Formless;
             if (result.Val.isInt() && result.Val.getInt().getBitWidth() <= 64) {
@@ -1043,6 +1054,7 @@ private:
                 // `size_t` and `ptrdiff_t` as clang itself writes them, `sizeof`'s type among them.
                 if (llvm::isa<clang::PredefinedSugarType>(node)) {
                     row.kind = next->isSignedIntegerType() ? TypeKind::LongLong : TypeKind::UnsignedLongLong;
+                    row.flags |= Type_SIZE;
                 }
                 return row;
             }

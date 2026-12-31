@@ -105,7 +105,7 @@ const FORMS_INTERFACE: &str = r#"
 pub const Opaque := struct {};
 
 pub const FormsFlags := u32;
-pub const FORMS_LIMIT: c_int = 16;
+pub const FORMS_LIMIT := 16;
 pub const FORMS_WIDE: u64 = 32;
 pub const FORMS_NAME: *u8 = "a \"name\"";
 
@@ -504,7 +504,7 @@ const EDGES: &[(&str, &[&str], &[&str])] = &[
             "    held: ?*mut Range_ = .none;",
             "pub const Array_ := struct {",
             "pub const Branch_ := enum",
-            "pub const PRECEDENCE_: c_int = 3;",
+            "pub const PRECEDENCE_ := 3;",
             "pub const walk := struct {",
             "symbol = \"String\" })\npub const String_: fn(of: ?*mut Array_) -> c_int;",
         ],
@@ -623,7 +623,42 @@ const EDGES: &[(&str, &[&str], &[&str])] = &[
     ),
     ("enum { FIRST = 1 };\n#define FIRST FIRST", &["pub const FIRST: c_int = 1;"], &[]),
     // A value that depends on where the macro is used is no constant.
-    ("#define HERE __LINE__\n#define FILE_HERE (__FILE__)\n#define COUNT 2", &["pub const COUNT: c_int = 2;\n"], &[]),
+    ("#define HERE __LINE__\n#define FILE_HERE (__FILE__)\n#define COUNT 2", &["pub const COUNT := 2;\n"], &[]),
+    // A macro of literals alone has no type of its own, but one that names a type or a declaration has.
+    (
+        "#include <stdint.h>\n#define VIDEO 0x20u\n#define SAMPLER (1u << 1)\n#define BOTH (VIDEO | SAMPLER)\n\
+         #define ALL (~0u)\n#define LOWEST (-1)\n#define LETTER 'a'\n#define LONG 1LL\n#define SMALL UINT32_C(5)\n\
+         #define TENTH 0.1f\n#define QUARTER (1.0 / 4)\n#define PICKED (VIDEO > 3 ? 6 : 7)",
+        &[
+            "pub const VIDEO := 32;",
+            "pub const SAMPLER := 2;",
+            "pub const BOTH := 34;",
+            "pub const ALL := 4294967295;",
+            "pub const LOWEST := -1;",
+            "pub const LETTER := 97;",
+            "pub const LONG := 1;",
+            "pub const SMALL := 5;",
+            "pub const TENTH := 0.10000000149011612;",
+            "pub const QUARTER := 0.25;",
+            "pub const PICKED := 6;",
+        ],
+        &[],
+    ),
+    (
+        "#include <stdint.h>\ntypedef uint32_t Flags;\nenum { FIRST = 1 };\n#define VIDEO ((unsigned)32)\n\
+         #define MASK (~(Flags)0)\n#define BOTH (VIDEO | 1)\n#define SECOND (FIRST + 1)\n#define SIZE sizeof(int)\n\
+         #define HALF ((float)0.5)\n#define WIDE INT64_C(7)",
+        &[
+            "pub const VIDEO: c_uint = 32;",
+            "pub const MASK: Flags = 4294967295;",
+            "pub const BOTH: c_uint = 33;",
+            "pub const SECOND: c_int = 2;",
+            "pub const SIZE: u64 = 4;",
+            "pub const HALF: c_float = 0.5;",
+            "pub const WIDE: s64 = 7;",
+        ],
+        &[],
+    ),
     // An array of any length has a zero where its element does.
     (
         "enum Mode { ON = 1 };\nunion Either { int whole; float real; };\nstruct Lists {\n    int *pointers[300];\n    \
@@ -718,13 +753,8 @@ fn r304_every_c_number_type_binds_to_its_own() {
         let turn = format!("turn_{name}: fn(value: {name}, others: ?*{pointee}) -> {name};");
         assert!(text.contains(&turn), "`{turn}`: {text}");
     }
-    let lines = [
-        "pub const Four := s32x4;",
-        "held: u8[4] = .{};",
-        "wide: c_longdouble[2];",
-        "FLAG: c_uint = 4;",
-        "HALF: c_float = 0.5;",
-    ];
+    let lines =
+        ["pub const Four := s32x4;", "held: u8[4] = .{};", "wide: c_longdouble[2];", "FLAG := 4;", "HALF := 0.5;"];
     for line in lines {
         assert!(text.contains(line), "`{line}`: {text}");
     }
@@ -1247,7 +1277,7 @@ fn a_header_sees_the_vector_extension_of_androids_riscv() {
         "lanes",
         "#if defined(__riscv_vector) && defined(__riscv_zbb)\n#define LANES 4\n#else\n#define LANES 1\n#endif\n",
     );
-    assert!(text_of(&binding, "lanes.riscv64-android.ni").contains("pub const LANES: c_int = 4;"));
-    assert!(text_of(&binding, "lanes.ni").contains("pub const LANES: c_int = 1;"));
+    assert!(text_of(&binding, "lanes.riscv64-android.ni").contains("pub const LANES := 4;"));
+    assert!(text_of(&binding, "lanes.ni").contains("pub const LANES := 1;"));
     assert_eq!(binding.interfaces.len(), 2, "no other target has it");
 }

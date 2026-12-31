@@ -855,7 +855,12 @@ const Frame.pass_start := fn(frame: *mut Frame) {
         color.load_op = sdl.SDL_GPU_LOADOP_LOAD;
         if let .some(cleared) := frame.clear {
             color.load_op = sdl.SDL_GPU_LOADOP_CLEAR;
-            color.clear_color = .{ r = cleared.x, g = cleared.y, b = cleared.z, a = cleared.w };
+            color.clear_color = .{
+                r = c_float.(cleared.x),
+                g = c_float.(cleared.y),
+                b = c_float.(cleared.z),
+                a = c_float.(cleared.w),
+            };
         }
         color.store_op = sdl.SDL_GPU_STOREOP_STORE;
         if surface.resolves[index] is .some(_) {
@@ -1537,8 +1542,12 @@ const display_light := fn(view: *window.Window) -> DisplayLight {
     };
     let properties := sdl.SDL_GetWindowProperties(raw);
     return .{
-        white = sdl.SDL_GetFloatProperty(properties, sdl.SDL_PROP_WINDOW_SDR_WHITE_LEVEL_FLOAT, 1.0),
-        headroom = sdl.SDL_GetFloatProperty(properties, sdl.SDL_PROP_WINDOW_HDR_HEADROOM_FLOAT, f32.infinity),
+        white = f32.(sdl.SDL_GetFloatProperty(properties, sdl.SDL_PROP_WINDOW_SDR_WHITE_LEVEL_FLOAT, 1.0)),
+        headroom = f32.(sdl.SDL_GetFloatProperty(
+            properties,
+            sdl.SDL_PROP_WINDOW_HDR_HEADROOM_FLOAT,
+            c_float.(f32.infinity),
+        )),
     };
 };
 

@@ -231,11 +231,11 @@ const window_read := fn(_: *mut window.Display, view: *mut window.Window) {
     if sdl.SDL_GetWindowPosition(raw, &mut across, &mut down) {
         view.position_points = .{ across, down };
     }
-    let density := sdl.SDL_GetWindowPixelDensity(raw);
+    let density := f32.(sdl.SDL_GetWindowPixelDensity(raw));
     if density > 0.0 {
         view.density = density;
     }
-    let scale := sdl.SDL_GetWindowDisplayScale(raw);
+    let scale := f32.(sdl.SDL_GetWindowDisplayScale(raw));
     if scale > 0.0 {
         view.scale = scale;
     }
@@ -254,7 +254,7 @@ const window_read := fn(_: *mut window.Display, view: *mut window.Window) {
     view.is_shown = (state & sdl.SDL_WINDOW_HIDDEN) == 0;
     view.is_occluded = (state & sdl.SDL_WINDOW_OCCLUDED) != 0;
     view.has_focus = (state & sdl.SDL_WINDOW_INPUT_FOCUS) != 0;
-    let opacity := sdl.SDL_GetWindowOpacity(raw);
+    let opacity := f32.(sdl.SDL_GetWindowOpacity(raw));
     if opacity >= 0.0 {
         view.opacity = opacity;
     }
@@ -280,7 +280,7 @@ const window_change := fn(
         };
         case .size_minimum_points(size): { sdl.SDL_SetWindowMinimumSize(raw, signed(size.x), signed(size.y)) };
         case .size_maximum_points(size): { sdl.SDL_SetWindowMaximumSize(raw, signed(size.x), signed(size.y)) };
-        case .aspect(range): { sdl.SDL_SetWindowAspectRatio(raw, range.x, range.y) };
+        case .aspect(range): { sdl.SDL_SetWindowAspectRatio(raw, c_float.(range.x), c_float.(range.y)) };
         case .mode(mode): { mode_set(raw, mode) };
         case .shown(is_shown): { if is_shown { sdl.SDL_ShowWindow(raw) } else { sdl.SDL_HideWindow(raw) } };
         case .raised: { sdl.SDL_RaiseWindow(raw) };
@@ -288,7 +288,7 @@ const window_change := fn(
         case .border(is_on): { sdl.SDL_SetWindowBordered(raw, is_on) };
         case .on_top(is_on): { sdl.SDL_SetWindowAlwaysOnTop(raw, is_on) };
         case .focusable(is_on): { sdl.SDL_SetWindowFocusable(raw, is_on) };
-        case .opacity(opacity): { sdl.SDL_SetWindowOpacity(raw, opacity) };
+        case .opacity(opacity): { sdl.SDL_SetWindowOpacity(raw, c_float.(opacity)) };
         // The GPU module reads the window's field with the next frame.
         case .vertical_sync(_): { true };
         case .icon(bytes): {
@@ -434,7 +434,7 @@ const screens_read := fn(_: *mut window.Display, memory: *mut arena.Arena) -> Re
         }
         let name := if let .some(words) := sdl.SDL_GetDisplayName(id) { text.from_c(words).or("") } else { "" };
         let (density, refresh_rate): (f32, f32) = if let .some(mode) := sdl.SDL_GetCurrentDisplayMode(id) {
-            (mode.pixel_density, mode.refresh_rate)
+            (f32.(mode.pixel_density), f32.(mode.refresh_rate))
         } else {
             (1.0, 0.0)
         };
@@ -847,9 +847,9 @@ const view_find := fn(id: sdl.SDL_WindowID) -> ?*mut window.Window {
 };
 
 /// In pixels of the window, for SDL tells points.
-const place_in := fn(view: ?*mut window.Window, x: f32, y: f32) -> f32x2 {
+const place_in := fn(view: ?*mut window.Window, x: c_float, y: c_float) -> f32x2 {
     let density := if let .some(found) := view { found.density } else { 1.0 };
-    return .{ x * density, y * density };
+    return .{ f32.(x) * density, f32.(y) * density };
 };
 
 const handle_of := fn(view: ?*mut window.Window) -> ?window.Handle {
@@ -1024,7 +1024,7 @@ const event_translate := fn(table: *mut window.Display, happened: *sdl.SDL_Event
                 .{
                     kind = .mouse_wheel(
                         .{
-                            amount = f32x2.{ wheel.x, wheel.y } * convert.round_nearest(f32, turn),
+                            amount = f32x2.{ f32.(wheel.x), f32.(wheel.y) } * convert.round_nearest(f32, turn),
                             steps = .{ wheel.integer_x * turn, wheel.integer_y * turn },
                             position = place_in(view, wheel.mouse_x, wheel.mouse_y),
                             is_flipped,
@@ -1042,10 +1042,10 @@ const event_translate := fn(table: *mut window.Display, happened: *sdl.SDL_Event
             // SDL tells shares of the window here and points everywhere else.
             let finger := event.Finger.{
                 finger = touch.fingerID,
-                position = size * f32x2.{ touch.x, touch.y },
-                delta = size * f32x2.{ touch.dx, touch.dy },
+                position = size * f32x2.{ f32.(touch.x), f32.(touch.y) },
+                delta = size * f32x2.{ f32.(touch.dx), f32.(touch.dy) },
                 window_size = size,
-                pressure = touch.pressure,
+                pressure = f32.(touch.pressure),
             };
             .some(
                 .{
@@ -1154,7 +1154,7 @@ const window_event_translate := fn(kind: sdl.SDL_EventType, happened: *sdl.SDL_E
         .{
             // Restored may still be fullscreen, so what the window is now decides.
             kind = if kind == .SDL_EVENT_WINDOW_DISPLAY_SCALE_CHANGED {
-                .window_scale_changed(sdl.SDL_GetWindowDisplayScale(raw))
+                .window_scale_changed(f32.(sdl.SDL_GetWindowDisplayScale(raw)))
             } else if read is .window_mode_changed(_) {
                 .window_mode_changed(mode_of(raw))
             } else {

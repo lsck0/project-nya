@@ -205,7 +205,7 @@ pub const TextureOptions := struct {
     samples: u32 = 1;
     format: sdl.SDL_GPUTextureFormat = sdl.SDL_GPU_TEXTUREFORMAT_R8G8B8A8_UNORM;
     kind: sdl.SDL_GPUTextureType = sdl.SDL_GPU_TEXTURETYPE_2D;
-    usage: sdl.SDL_GPUTextureUsageFlags = u32.(sdl.SDL_GPU_TEXTUREUSAGE_SAMPLER);
+    usage: sdl.SDL_GPUTextureUsageFlags = sdl.SDL_GPU_TEXTUREUSAGE_SAMPLER;
     sampler: SamplerOptions = .{};
 };
 
@@ -238,7 +238,7 @@ pub const BufferEntry := struct {
 pub const BufferOptions := struct {
     name: String = "";
     size: u32;
-    usage: sdl.SDL_GPUBufferUsageFlags = u32.(sdl.SDL_GPU_BUFFERUSAGE_VERTEX);
+    usage: sdl.SDL_GPUBufferUsageFlags = sdl.SDL_GPU_BUFFERUSAGE_VERTEX;
 };
 
 const Retired := union {
@@ -791,7 +791,7 @@ pub const Device.sampler := fn(device: *mut Device, options: SamplerOptions) -> 
     information.address_mode_w = address;
     information.max_lod = 1000.0;
     information.enable_anisotropy = options.anisotropy > 0.0;
-    information.max_anisotropy = options.anisotropy;
+    information.max_anisotropy = c_float.(options.anisotropy);
     if let .some(comparison) := options.compare {
         information.enable_compare = true;
         information.compare_op = comparison;

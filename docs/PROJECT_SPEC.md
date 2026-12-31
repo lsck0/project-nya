@@ -12242,6 +12242,15 @@ Requirement ids point to where the rule lives now.
   header's own `u8` or `s16` stay nya numbers, whose width no target changes. Rejected: each width asked of clang by
   the checker, which reads no C; a `distinct` over a type chosen by `build.target` in `core.nl`, which writes the table
   a second time in the prelude every program reads.
+- 2026-12-31, a macro of number literals binds untyped, `pub const SDL_INIT_VIDEO := 32;`, decided by the agent, under
+  R-261, R-304 and the principle that a program writes the C call as it stands in C. The entry above speaks of what C
+  declares with a type. `0x20u` or `(1u << 1)` is no declaration but a number, and typed `c_uint` it did not fit the
+  `Uint32` it is made for: `SDL_Init(SDL_INIT_VIDEO)` and `flags & SDL_GPU_TEXTUREUSAGE_SAMPLER` were errors. Untyped it
+  takes `u32` and `c_uint` alike. Clang's syntax tree says what is a literal: a cast, a `sizeof`, a call or the name of
+  a declaration in the macro keeps the type C gives it, as `INT64_C` and `UINT64_C` do. What is lost is C's type where
+  no place gives one: a variadic argument is an `s32` or an `f64`, and a value past `s32` an error there. A float is
+  written with all digits of its `f64`, since C's `0.1f` in a `double` is no `0.1`. Rejected: `u32` for a macro of
+  unsigned literals, which does not fit a parameter of `unsigned int`; `c_uint` with a conversion at each use.
 - 2026-12-31, `c_longdouble` holds bytes and is no number, decided by the agent, under R-030 and R-303: nya has neither
   an 80-bit nor a 128-bit float. It is `@opaque`, R-133, so a program holds one and never reads its bytes. Clang passes
   it as its own `long double`, so it crosses by value in registers and in memory as C has it. Arithmetic, a literal or a

@@ -1251,7 +1251,8 @@ impl<'header> Writer<'header> {
     fn type_write(&self, id: u32) -> Result<String, Unbound> {
         let header = self.header;
         let found = self.type_of(id);
-        if let Some(name) = scalar_type(found.kind) {
+        let shared = shared_type(found.kind).filter(|_| found.has(Type::SIZE));
+        if let Some(name) = shared.or_else(|| scalar_type(found.kind)) {
             return Ok(name.to_owned());
         }
         match found.kind {
@@ -1613,7 +1614,7 @@ impl<'header> Writer<'header> {
             let constant = if enumerators.iter().all(|row| fits(row.value)) { "c_int" } else { integer };
             for enumerator in enumerators {
                 let value = integer_literal(enumerator.value, signed);
-                self.constant_write(enumeration.symbol, self.header.text(enumerator.name), constant, &value);
+                self.constant_write(enumeration.symbol, self.header.text(enumerator.name), Some(constant), &value);
             }
             return;
         }
@@ -1797,12 +1798,16 @@ impl<'header> Writer<'header> {
     }
 
     /// A constant, or a macro over a declaration of its name, `#define FIRST FIRST`, which says it again or is left out.
-    fn constant_write(&mut self, symbol: Symbol, written: &str, constant_type: &str, value: &str) {
+    /// Without a type it is untyped, R-261, and takes the one of each place it stands in.
+    fn constant_write(&mut self, symbol: Symbol, written: &str, constant_type: Option<&str>, value: &str) {
         let name = match self.ordinary_name(written) {
             Ok(name) => name,
             Err(reason) => return self.skip(symbol, written, &reason),
         };
-        let text = format!("pub const {name}: {constant_type} = {value};\n");
+        let text = match constant_type {
+            Some(constant_type) => format!("pub const {name}: {constant_type} = {value};\n"),
+            None => format!("pub const {name} := {value};\n"),
+        };
         match self.taken.get(&name).map(|taken| *taken == text) {
             None => {
                 self.add(symbol, &name, ItemKind::Constant, &text);
@@ -1836,16 +1841,22 @@ impl<'header> Writer<'header> {
             MacroKind::Float if self.canonical(found.type_id).kind == TypeKind::LongDouble => None,
             MacroKind::Float => {
                 let number = f64::from_bits(found.bits);
-                // The shortest digits that read back as the value, in its own width.
+                // The shortest digits that read back as the value: in its own width, or untyped in an `f64` too, where
+                // C's `0.1f` is no `0.1`.
                 let literal = match self.canonical(found.type_id).kind {
-                    TypeKind::Float => format!("{:?}", number as f32),
+                    TypeKind::Float if !found.is_literal => format!("{:?}", number as f32),
                     _ => format!("{number:?}"),
                 };
                 self.type_text(found.type_id).ok().map(|constant| (constant, literal))
             }
         };
+        // A value of literals alone is no declaration with a C type, but `UINT64_C` states one.
+        let is_untyped = found.is_literal && found.fixed_bits != 64;
         match bound {
-            Some((constant_type, value)) => self.constant_write(found.symbol, written, &constant_type, &value),
+            Some((constant_type, value)) => {
+                let constant_type = (!is_untyped).then_some(constant_type.as_str());
+                self.constant_write(found.symbol, written, constant_type, &value);
+            }
             None => self.skip(found.symbol, written, "nya has no literal for its value"),
         }
     }

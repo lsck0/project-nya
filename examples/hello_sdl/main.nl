@@ -125,7 +125,7 @@ const shader_create := fn(
         code_size = code.count,
         code = code.start,
         entrypoint = entry,
-        format = u32.(sdl.SDL_GPU_SHADERFORMAT_SPIRV),
+        format = sdl.SDL_GPU_SHADERFORMAT_SPIRV,
         stage,
     };
     return sdl.SDL_CreateGPUShader(device, &info);

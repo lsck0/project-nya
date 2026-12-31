@@ -61,7 +61,7 @@ fn r304_a_macro_of_more_tokens_than_clang_can_hold_is_no_constant() {
         let header = format!("#define TWICE(x) (x + x)\n{hostile}#define KEPT TWICE(TWICE(2))\n#define SELF SELF\n");
         let binding = bind_text("doubled", &header);
         let text = &binding.interfaces[0].text;
-        assert!(text.contains("pub const KEPT: c_int = 8;"), "{hostile:.80}: {text}");
+        assert!(text.contains("pub const KEPT := 8;"), "{hostile:.80}: {text}");
         assert!(!text.contains("A39"), "{hostile:.80}: {text}");
         assert!(!text.contains("NESTED"), "{hostile:.80}: {text}");
     }
@@ -113,8 +113,8 @@ fn r304_a_macro_too_large_for_clang_is_told_of() {
     for (header, last, reason) in headers {
         let binding = bind_text("tall", &format!("{header}#define KEPT 7\n"));
         let text = &binding.interfaces[0].text;
-        assert!(text.contains("pub const KEPT: c_int = 7;"), "{header:.200}: {text}");
-        assert!(!text.contains(&format!("{last}:")), "{header:.200}: {text}");
+        assert!(text.contains("pub const KEPT := 7;"), "{header:.200}: {text}");
+        assert!(!text.contains(&format!("pub const {last}")), "{header:.200}: {text}");
         let told = format!("`{last}` is not bound: {reason}");
         let is_told = binding.diagnostics.iter().any(|found| found.message == told);
         assert!(is_told, "{header:.200}: {:?}", binding.diagnostics);
@@ -208,7 +208,7 @@ fn r304_a_header_past_its_size_loses_its_last_macros() {
     let [interface] = binding.interfaces.as_slice() else {
         panic!("the targets differ: {:?}", binding.diagnostics);
     };
-    let is_bound = |index: usize| interface.text.contains(&format!("pub const V{index}: c_int = 4096;"));
+    let is_bound = |index: usize| interface.text.contains(&format!("pub const V{index} := 4096;"));
     let count = (0..200).take_while(|&index| is_bound(index)).count();
     assert!((100..200).contains(&count), "{count} are bound");
     for index in count..200 {
@@ -233,8 +233,8 @@ fn r304_a_macro_whose_expansion_is_small_is_a_constant() {
     let binding = bind_text("small", &header);
     let text = &binding.interfaces[0].text;
     for line in [
-        "pub const BIGGEST: c_int = 5;",
-        "pub const DROPPED: c_int = 6;",
+        "pub const BIGGEST := 5;",
+        "pub const DROPPED := 6;",
         "pub const NAMED: *u8 = \"A40\";",
         "pub const FIRST: c_int = 1;",
     ] {
@@ -248,7 +248,7 @@ fn r304_a_macro_takes_no_other_ones_value_along() {
     let lone = ["F(", "(", ")", ") + (", "[", "(]", "{", "1; int stray", "F(1", "F(1))"];
     for lone in lone {
         let binding = bind_text("lone", &format!("#define F(x) x\n#define LONE {lone}\n#define KEPT F(3)\n"));
-        assert!(binding.interfaces[0].text.ends_with("scope lone;\n\npub const KEPT: c_int = 3;\n"), "{lone}");
+        assert!(binding.interfaces[0].text.ends_with("scope lone;\n\npub const KEPT := 3;\n"), "{lone}");
     }
 }
 
@@ -259,7 +259,7 @@ fn r304_a_scope_operator_stops_no_bind() {
                   #define SIZED sizeof ::f\n#define CHOSEN _Generic(1, int: 4)\n#define PARTS (1 ? 2 : 3)\n";
     let binding = bind_text("scoped", header);
     assert!(
-        binding.interfaces[0].text.ends_with("pub const CHOSEN: c_int = 4;\npub const PARTS: c_int = 2;\n"),
+        binding.interfaces[0].text.ends_with("pub const CHOSEN: c_int = 4;\npub const PARTS := 2;\n"),
         "{}",
         binding.interfaces[0].text
     );
