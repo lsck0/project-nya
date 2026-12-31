@@ -606,14 +606,15 @@ impl<'summary> DeclarationCopy<'summary> {
 }
 
 impl FilePrecedence {
-    /// Runs `read` over the declaration's copy without its body.
+    /// Runs `read` over the declaration's copy, its body included, since a copy without it would be made for every
+    /// operator of `std/`, most of which no program uses. An edit of a body ends here, where the answer stays equal.
     fn declaration_read(
         &mut self,
         db: Db<'_>,
         declaration: Declaration,
         read: impl FnOnce(&mut Self, &CopyView<'_>, NodeIndex),
     ) {
-        let Some(syntax) = queries::signature_syntax(db, declaration) else {
+        let Some(syntax) = queries::declaration_syntax(db, declaration) else {
             self.unparsed.push(declaration.signature(db) as u64);
             self.broken = true;
             return;
