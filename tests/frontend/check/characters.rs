@@ -255,6 +255,25 @@ fn a_character_in_a_branch_takes_the_type_of_its_place() {
     called("const f := fn(x: (char, u8)) -> u8 { return x.1; };", "('a', 'b')", "u8");
 }
 
+/// An operator that does not fold gives an untyped integer over characters too, never a character, R-100.
+#[test]
+fn a_wrapping_operator_counts_characters_as_their_scalar_values() {
+    assert_clean(&[
+        "let sum := 'a' +% 'b'; let same: s32 = sum;",
+        "let sum := LETTER -% 'a'; let same: s32 = sum;",
+        "let sum := 'a' +% 1; let same: s32 = sum;",
+        "let sum := 'a' +% (if byte == 1 { 1 } else { 2 }); let same: s32 = sum;",
+        "let sum: u8 = 'a' *% 'b';",
+        "let sum := byte +% 'a'; let same: u8 = sum;",
+        "let sum := -'a'; let same: s32 = sum;",
+    ]);
+    error_of("let sum: char = 'a' +% 1;", "expected `char`");
+    error_of("let sum: char = 'a' +% 'b';", "expected `char`");
+    error_of("let sum := letter +% 1;", "no operator `+%` takes `char`");
+    error_of("let sum := -letter;", "no operator `-` takes `char`");
+    error_of("let sum := ~letter;", "no operator `~` takes `char`");
+}
+
 /// `take(csv)` for a shape that asks a constant of `asked`, which `Csv` attaches without a type.
 #[test]
 fn a_character_constant_meets_a_shape_that_asks_for_a_type_it_has() {

@@ -75,7 +75,8 @@ impl BodyChecker<'_> {
             parts.push(OpenPart { node: operands[1].side, argument: Argument::Value(count) });
         }
         let is_told = !is_shift(symbol) && parts.iter().all(|&part| self.open_default(part).is_some());
-        let default = self.defaults_join(numbers.iter().copied()).filter(|_| is_told);
+        let of_characters = numbers.is_empty().then_some(Type::scalar(Scalar::S32));
+        let default = self.defaults_join(numbers.iter().copied()).or(of_characters).filter(|_| is_told);
         let is_whole = |part: OpenPart| self.open_default(part).is_some_and(is_integer);
         if !default.is_none_or(is_integer)
             && parts.iter().any(|&part| is_whole(part) && self.divides_whole(part.argument))
