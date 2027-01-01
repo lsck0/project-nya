@@ -12211,3 +12211,8 @@ Requirement ids point to where the rule lives now.
   - `r443_marks_in_any_order_count_and_another_line_is_an_error_before_a_test_runs` and
     `r443_each_program_of_a_project_judges_its_own_marks` write a root as `main.nl` where they wrote `main`, and are
     hashed again. Rejected: a second reading of the old form, which no program has.
+- 2026-12-31, the golden case `s28_test_constant_false_assert_error` states its code, `N0048`, that of a trap while
+  compiling, R-121, decided by the agent, under the rule that no run passes for a wrong reason: it named only a place,
+  where `N0003` stands as long as `assert` is no form, and it would have been marked as passing. It leaves
+  `tests/golden/passing.txt` and stays open until `assert` is there. Rejected: the mark now and a note to look at it
+  later.

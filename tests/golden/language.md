@@ -87322,7 +87322,7 @@ const arithmetic_is_wrong := fn() {
 ```expected
 exit: 1
 diagnostics:
-- error main.nl:5:5
+- error N0048 main.nl:5:5
 ```
 
 ### #traps(.bounds) passes on a bounds trap
