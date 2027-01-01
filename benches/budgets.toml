@@ -101,7 +101,7 @@ sources = [
 ]
 bench = "compile_frontend::check"
 gate = "compile_frontend::check"
-instructions = 6514334
+instructions = 6897695
 speedup_8 = 0
 fuzz = "check"
 tests = { unit = "crates/frontend/src/lang.rs", property = "tests/properties.rs::check_literals_take_their_type_or_one_error", simulation = "tests/simulation/main.rs::check_schedules" }
@@ -165,7 +165,7 @@ dump = "check"
 sources = ["crates/frontend/src/query.rs"]
 bench = "compile_frontend::query"
 gate = "compile_frontend::query"
-instructions_per_byte = 743
+instructions_per_byte = 742
 fuzz = "query"
 tests = { unit = "crates/frontend/src/query.rs", property = "tests/properties.rs::query_references_are_the_calls_a_program_was_written_with", simulation = "tests/simulation/main.rs::query_schedules" }
 probes = ["declaration_names", "query.target", "query.type", "query.definition", "query.references", "query.symbols", "query.symbol_find"]
@@ -307,7 +307,7 @@ paths = ["crates/frontend/src/loader.rs", "crates/frontend/src/project.rs", "cra
          "crates/frontend/src/checkout.rs", "crates/frontend/src/summary.rs", "crates/frontend/src/interface.rs",
          "crates/frontend/src/laws.rs"]
 [component.type_checker]        # Line budgets: type checker
-lines = 27380
+lines = 28280
 paths = ["crates/frontend/src/check.rs", "crates/frontend/src/check_ahead.rs", "crates/frontend/src/check_lowered.rs",
          "crates/frontend/src/lang.rs", "crates/frontend/src/layout.rs", "crates/frontend/src/exact.rs",
          "crates/frontend/src/check/**"]
@@ -342,7 +342,7 @@ paths = ["crates/backend/src/codegen_llvm.rs", "crates/backend/src/codegen_llvm/
 lines = 5000
 paths = ["crates/backend/src/codegen_spirv.rs", "crates/backend/src/codegen_spirv/**"]
 [component.linking]             # Line budgets: linking, targets, C import, packaging, runners
-lines = 6266
+lines = 5366
 paths = ["crates/backend/src/link.rs", "crates/backend/src/package.rs", "crates/backend/src/asm.rs",
          "crates/backend/src/c_import.rs", "crates/cli/src/runner.rs"]
 [component.bind]                # Line budgets: nya bind
@@ -553,18 +553,18 @@ salsa_calls_per_deep_handle_max = 64
 
 [scaling.salsa]
 functions = 46655
-files = 68180
-instances = 87750
-held_types = 26950
+files = 68210
+instances = 87755
+held_types = 26960
 captures = 24460
 signature_constants = 54680
-nested_counts = 80755
-held_generics = 22410
+nested_counts = 80760
+held_generics = 22420
 shaders = 19680
 errors = 16455
 requests = 48000
-references = 41510
-renames = 41500
+references = 41550
+renames = 41540
 
 [scaling.exempt]
 requests = 80000
