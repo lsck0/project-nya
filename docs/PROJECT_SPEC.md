@@ -531,7 +531,8 @@ benches/                    harness = false benchmarks, one per pipeline stage a
   runtime_release.rs        benches/runtime_release of R-069: nya programs beside their C twins under callgrind, at
                             `-O0` and `-O2`, printing one table each; from R-378's refactor on its wall times hold
                             R-014's ceilings, 1.5 for `release` and 2 for `debug`, those of
-                            `debug` above it reported with a value that only falls
+                            `debug` above it reported with a value that only falls; the gate of
+                            the `debug` ceiling is not built yet
 
   compile_twins.rs          [P0] the build of each pair of runtime_release/ by nya and by clang, R-014's ceiling, from
                             the refactor of R-378 on
