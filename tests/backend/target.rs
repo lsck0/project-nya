@@ -49,8 +49,7 @@ fn each_row_is_what_llvm_says_of_its_triple() {
         assert!(data_layout.starts_with('e'), "{}: every target is little-endian", target.name);
         let pointer_bits = data_layout_bits(data_layout, "p", 1).unwrap_or(64);
         assert_eq!(pointer_bits, 8 * target.pointer_bytes(), "{}: {data_layout}", target.name);
-        // Every triple with a row states it but where it is LLVM's own, 64 bits aligned to themselves.
-        let wide_align_bits = data_layout_bits(data_layout, "i64", 1).unwrap_or(64);
+        let wide_align_bits = data_layout_bits(data_layout, "i64", 1).expect("the triple of each row states it");
         assert_eq!(wide_align_bits, 8 * target.align_of_8_bytes, "{}: {data_layout}", target.name);
     }
 }

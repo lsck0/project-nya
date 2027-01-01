@@ -12316,3 +12316,6 @@ Requirement ids point to where the rule lives now.
     which are mostly right. What it misses, the tests over the 32-bit descriptions find, R-330.
   - `nya bind` writes no interface for `riscv32-none` before its code is generated, P8. Rejected: at once, since every
     committed interface would change for a target nothing can link.
+  - An array on a target with 32-bit pointers has at most 2^32 - 1 values, `N0025` past it, R-330, so a count is never
+    cut. Without the limit an array of more values without bytes had a slice of too few. Rejected: a trap in each
+    slicing, which every program would pay for.

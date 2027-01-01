@@ -249,6 +249,11 @@ impl Target {
         if self.pointer_bytes() == 4 { (1 << 31) - 1 } else { (1 << 61) - 1 }
     }
 
+    /// The most values of an array, whatever their size, R-330: the largest `.count`, as wide as a pointer, R-012.
+    pub const fn array_count_max(&self) -> u64 {
+        u64::MAX >> (64 - 8 * self.pointer_bytes())
+    }
+
     /// Whether C's `char` is unsigned, R-304: Arm and RISC-V have it so but on Windows.
     pub fn char_is_unsigned(&self) -> bool {
         let is_unsigned =

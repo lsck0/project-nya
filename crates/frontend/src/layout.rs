@@ -51,7 +51,7 @@ pub enum LayoutKind {
     Storage,
     /// A type that holds itself by value, R-198, which has no size.
     Cyclic,
-    /// A type past `Target::type_bytes_max`, or one that holds such a type by value.
+    /// A type past `Target::type_bytes_max`, an array past `Target::array_count_max`, or a type that holds one by value.
     TooLarge,
 }
 
@@ -160,15 +160,16 @@ fn type_layout_among(db: Db<'_>, written: Type, within: &mut LayoutsWithin) -> A
         // One bit a slot, in whole `u64` words, R-277.
         TypeKey::Storage { element, count } if element.as_scalar() == Some(Scalar::B1) => {
             let word = scalar_layout(target(db), Scalar::U64);
-            let words = count.as_value(db).unwrap_or(0).div_ceil(64);
-            let bytes = words.checked_mul(word.size).filter(|&bytes| bytes <= target(db).type_bytes_max());
+            let bytes = array_count(db, *count).and_then(|count| count.div_ceil(64).checked_mul(word.size));
+            let bytes = bytes.filter(|&bytes| bytes <= target(db).type_bytes_max());
             let layout = |bytes| TypeLayout::of(bytes, word.align, LayoutKind::Storage);
             Arc::new(bytes.map_or_else(TypeLayout::too_large, layout))
         }
         TypeKey::Storage { element, count } => {
             let element = type_layout_among(db, *element, within);
             let size_max = target(db).type_bytes_max();
-            let size = element.size.checked_mul(count.as_value(db).unwrap_or(0)).filter(|&size| size <= size_max);
+            let size = array_count(db, *count).and_then(|count| element.size.checked_mul(count));
+            let size = size.filter(|&size| size <= size_max);
             Arc::new(match (&element.kind, size) {
                 (LayoutKind::Cyclic, _) => TypeLayout::cyclic(),
                 (LayoutKind::TooLarge, _) | (_, None) => TypeLayout::too_large(),
@@ -365,6 +366,11 @@ pub(crate) fn declaration_layout_build(db: Db<'_>, instance: Instance) -> TypeLa
         return TypeLayout::clone(&type_layout(db, base));
     }
     members_layout(db, &members, &mut BTreeMap::new())
+}
+
+/// The count of a storage, `None` past the most values an array has.
+fn array_count(db: Db<'_>, count: Type) -> Option<u64> {
+    Some(count.as_value(db).unwrap_or(0)).filter(|&count| count <= target(db).array_count_max())
 }
 
 fn scalar_layout(target: &Target, scalar: Scalar) -> TypeLayout {

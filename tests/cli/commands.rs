@@ -1538,6 +1538,52 @@ const main := fn() {
     assert!(errors.contains("nya build: not supported yet: P8"), "{errors}");
 }
 
+/// On a target with 32-bit pointers a slicing takes its count as a `u32`, which holds the count of every array: one of
+/// more values is no type, R-330, though its values have no bytes.
+#[test]
+fn a_count_on_a_target_with_32_bit_pointers_holds_that_of_every_array() {
+    let check = |body: &str, target: &str| {
+        let console = Arc::new(SimulatedConsole::new());
+        let platform = platform_simulated_with_std(console.clone());
+        let source = format!(
+            "scope main;\n\nconst meta := scope \"std/meta\";\n\nconst Nothing := struct {{}};\n{body}\
+             \nconst main := fn() {{}};\n"
+        );
+        platform.files.write(Path::new(SOURCE_PATH), source.as_bytes()).expect("the simulated file system writes");
+        let code = cli::run(&arguments(&["check", SOURCE_PATH, "-target", target]), &platform);
+        (code, String::from_utf8_lossy(&[console.output(), console.error()].concat()).into_owned())
+    };
+    let counted = |element: &str, count: u64| {
+        format!(
+            "const MANY: Array({element}, {count}) = meta.zero(Array({element}, {count}));\n\
+             const counted := fn() -> u64 {{ let many := MANY; let all := many[1..]; return all.count; }};\n\
+             pub const COUNTED: u64 = 1 / (counted() - {});\n",
+            count - 1
+        )
+    };
+    let (code, errors) = check(&counted("u8", 5), "riscv32-none");
+    assert!(errors.contains("traps with `division` in `COUNTED`"), "a slicing counts what it takes: {errors}");
+    assert_eq!(code, cli::EXIT_PROGRAM, "{errors}");
+    let (_, errors) = check(&counted("Nothing", u64::from(u32::MAX)), "riscv32-none");
+    assert!(errors.contains("traps with `division` in `COUNTED`"), "the most values an array has there: {errors}");
+    let past = counted("Nothing", u64::from(u32::MAX) + 2);
+    let (code, errors) = check(&past, "riscv32-none");
+    assert!(errors.contains("error[N0025]"), "its count is no `u32`: {errors}");
+    assert!(errors.contains("more than 4294967295 values"), "{errors}");
+    assert_eq!(code, cli::EXIT_PROGRAM, "{errors}");
+    let (_, errors) = check(&past, "riscv64-linux");
+    assert!(errors.contains("traps with `division` in `COUNTED`"), "a count is a `u64` there: {errors}");
+
+    let indexed = "const FOUR: Array(u8, 4) = meta.zero(Array(u8, 4));\n\
+                   const at := fn(index: u64) -> u8 { let four := FOUR; let all := four[..]; return all[index]; };\n\
+                   pub const FIRST: u8 = at(0);\npub const PAST: u8 = at(4294967296);\n";
+    let (code, errors) = check(indexed, "riscv32-none");
+    assert!(errors.contains("traps with `bounds`"), "no bit of the index is cut: {errors}");
+    assert!(errors.contains("called by `PAST`"), "{errors}");
+    assert!(!errors.contains("`FIRST`"), "{errors}");
+    assert_eq!(code, cli::EXIT_PROGRAM, "{errors}");
+}
+
 /// Two imports of one C function agree where C sees one signature, R-057: a pointer that may be absent is a pointer,
 /// R-254, and an enum its integer, R-037.
 #[test]

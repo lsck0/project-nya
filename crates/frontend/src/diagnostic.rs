@@ -15,6 +15,7 @@ use std::fmt;
 use std::fmt::Write as _;
 use std::ops::Range;
 
+use harness::target::Target;
 use serde_json::{Map, Value, json};
 use unicode_width::UnicodeWidthChar;
 
@@ -577,9 +578,14 @@ impl Diagnostic {
             .with_help("defer less, or move deferred code that has a `defer` of its own into a function")
     }
 
-    /// N0025: a type named `written` past the target's largest size, `size_max`, at the name of the declaration.
-    pub fn type_too_large(span: Span, written: &str, size_max: u64) -> Self {
-        let message = format!("`{written}` is larger than a type may be, {size_max} bytes");
+    /// N0025: a type named `written` past the target's largest size or most values, at the name of the declaration. The
+    /// second limit is named where a program meets it, with 32-bit pointers.
+    pub fn type_too_large(span: Span, written: &str, target: &Target) -> Self {
+        let (bytes_max, count_max) = (target.type_bytes_max(), target.array_count_max());
+        let mut message = format!("`{written}` is larger than a type may be, {bytes_max} bytes");
+        if count_max < u64::MAX {
+            let _ = write!(message, ", or holds an array of more than {count_max} values");
+        }
         Self::error(Code::TypeTooLarge, message).with_primary(span, "too large")
     }
 

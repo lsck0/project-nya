@@ -3809,7 +3809,8 @@ const Permissions := flags(Permission);
       fields packed into one word placed as a field of that word's alignment, so `meta.type_info`, R-225, gives the same
       offsets on every executor and target. Padding has no value: nothing reads it but a byte copy, and a copy of a
       value moves its padding bytes as they are. A type is at most 2^61 - 1 bytes, so its bits fit a `u64`, and 2^31 - 1
-      on a target with 32-bit pointers, R-012, so a distance within one fits an `s32`; a larger one is one error at the
+      on a target with 32-bit pointers, R-012, so a distance within one fits an `s32`. An array there has
+      at most 2^32 - 1 values, whatever their size, so a `u32` holds its count. A type past either is one error at the
       name of the first declaration whose parts each have a size, never at a type that holds it. An instance of a type
       constructor has no declaration of its own, so the function that holds one, or that reads a part of one behind a
       pointer or steps over one, has the error, and a pointer to one that is only passed on is none. Where the arguments

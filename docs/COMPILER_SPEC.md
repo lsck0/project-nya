@@ -2159,12 +2159,13 @@ libraries, R-403, whose archives `cargo xtask archives` builds, R-404. `link.rs`
 `SOURCE`s state.
 
 **One description of a target.** `target.rs` of `crates/nya_native`, which the harness gives every crate, holds one row
-for each pair of R-012, and nothing else in the compiler says what a target is: the size of a pointer, the alignment of
+for each pair of R-012, and everything else asks it for what it holds: the size of a pointer, the alignment of
 8 bytes, whether C's `char` is unsigned, LLVM's triple, features and ABI, the relocation mode, the widest atomic access,
 how it links, and from which phase it is checked and built. The type of a count and the largest type follow from the
 size of a pointer. The row stands beside `lib/` in what a program's database is made with and never changes there, so
 the checker, the interpreter, the lowering and the queries read the same one, R-080, and no query records that it did;
-the code generator, the linker and `nya bind` read the row of their own target. LLVM's data layout is not written down a
+the code generator, the linker and `nya bind` read the row of their own target. What one tool alone takes stands in
+that tool, as clang's names of processors in `bind.rs`. LLVM's data layout is not written down a
 second time: a test reads it from LLVM for each row and holds the row to it. The rule `pointer_sizes` of `cargo xtask
 style` finds a pointer's size written as a number outside that file: a constant named for it, or the arm of a `match`
 that gives it for the variant `Pointer`.
