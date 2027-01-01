@@ -263,9 +263,10 @@ Found by writing `tests/syntax/exposition.nl`, LANGUAGE-1, section 7:
   not checked against its niche, R-329, R-330.
 - [ ] A `char` constant as the value an enum states, `const C: char = 'a'; const E := enum u8 { a = C; };`, is told as
   "not supported yet: P3", where a type error would be truer.
-- [ ] A character beside a branch is refused in four forms whose folded form is taken, R-100: `'\u{E9}' + (if c { 1 }
-  else { 2 })` into `u8`; `'a' + (if c { 1.0 } else { 2.0 })` into `f64`; `'a' + (if c { 'b' } else { 'c' })`; and
-  `'a' + (if c { 'b' } else { 3 })`, while `'a' + (if c { 3 } else { 'b' })` is taken.
+- [ ] A character beside a branch is refused in five forms whose folded form is taken, R-100: `'\u{E9}' + (if c { 1 }
+  else { 2 })` into `u8`; `'a' + (if c { 1.0 } else { 2.0 })` into `f64`; `'a' + (if c { 'b' } else { 'c' })`;
+  `'a' + (if c { 'b' } else { 3 })`, while `'a' + (if c { 3 } else { 'b' })` is taken; and a branch of characters beside
+  a number, `(if c { 'a' } else { 'b' }) + 1`. The wrapping operators refuse the last one too.
 - [ ] A string inside another pattern, `.name("a")`, and a constant of a string that the interpreter gives its value are
   no `case` yet, R-212, P6. A `switch` over a string takes a literal and a constant whose value is one.
 - [ ] `nya format` leaves a `T.{ ... }` where `T` is expected anyway, `return Size.{ ... }` in a function that gives a

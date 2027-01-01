@@ -11863,9 +11863,6 @@ Requirement ids point to where the rule lives now.
   to write, `math.div_truncate` and its siblings for a signed `/`. Rejected: a body `0 - value` in the prelude, whose
   trap would name the prelude's line in place of the operator; and an opcode `negate`, one more row for each emitter
   with nothing that `subtract` lacks.
-- 2027-01-01, `component.overload_resolution` raised from 4,000 to 4,010 lines and `component.linking` lowered from
-  7,011 to 7,001, the total unchanged, decided by the agent: the rule of the next entry, and the inherited operator that
-  its error names. Rejected: leaving the inherited operator out of the error, which R-192 has name both.
 - 2027-01-01, a program's own operator beside the one that a distinct type inherits, decided by the agent, under R-033,
   R-192 and R-283: one attached to the type replaces the inherited one wherever it takes the operands, through a pointer
   and with a `*mut T` passing as a `*T` too. A free one over the same types replaces nothing: the inherited one is
@@ -12432,3 +12429,23 @@ Requirement ids point to where the rule lives now.
   `RawTable<salsa::interned::ValueKey>` over the four runs of `shaders` in the one order and 584 in the other, and no
   other caller in the compiler differed. Rejected: an order of the prelude chosen for its rows, which the next
   declaration undoes, and rows that are red with every declaration `language/core` gains.
+- 2027-01-02, `component.overload_resolution` raised from 4,010 to 4,020 lines and `component.linking` lowered from
+  5,366 to 5,356, the total unchanged, decided by the agent as COMPILER_SPEC, Line budgets, allows. The rule for a
+  program's own operator beside the one a distinct type inherits, and the inherited operator that its error names, bring
+  the resolver from 4,004 to 4,014 lines. Rejected: leaving the inherited operator out of the error, which R-192 has
+  name both.
+- 2027-01-02, `stage.check` `instructions` raised from 6,897,695 to 7,071,474 and `stage.query` `instructions_per_byte`
+  from 742 to 759, decided by the agent, under R-378. Each row is set to what it measures, the second one, 758.1,
+  rounded up. The cause is the 40 declarations of prefix `-`, `~`, `+%`, `-%` and `*%` in `language/core`, which both
+  inputs read whole: with the prelude of before, the same compiler takes 6,897,812 for `check`, 117 more than the row,
+  and 46,849,607 for `query` in place of 50,973,295. The same 40 declarations under plain names, `u8.plain_add`, which
+  no operator looks up, take 6,982,150 and 50,857,874, so 84,338 of the 173,662 of `check` are what any declaration
+  costs, and the other 89,324 come with their being operators. Rejected: one declaration over every integer type, since
+  an intrinsic is named by its scalar, and the operators in a module of their own, which each program that negates an
+  integer would have to import.
+- 2027-01-02, `scaling.salsa` set to what it measures, decided by the agent, under R-378: `errors` raised from 16,450 to
+  16,470, `files` from 68,210 to 68,260, `held_generics` from 22,420 to 22,425 and `nested_counts` from 80,760 to
+  80,765, and seven rows lowered by 5 to 20. The rows count the allocator's calls for 1,000 more items. With the prelude
+  of before, every row is what it was; with the 40 new declarations under plain names, five rows rise by 5 to 30 and
+  four fall by 5 to 100. So no item makes a call more, and the cause is that of the entry on seven rows of this date,
+  how often salsa's tables double. Rejected: the same as there.
