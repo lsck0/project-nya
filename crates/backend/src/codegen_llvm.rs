@@ -166,7 +166,8 @@ impl Target {
     }
 }
 
-/// What every module of one build is generated with.
+/// What every module of one build is generated with. `links_internal` makes a function that no other module of a whole
+/// program names its module's own; without it every function is external.
 #[derive(Clone, PartialEq, Eq, Debug)]
 pub struct CodegenOptions {
     pub target: TargetOptions,
@@ -177,7 +178,6 @@ pub struct CodegenOptions {
     /// Keeps each module's LLVM IR on both sides of LLVM's passes, for `-compiler_dump llvm` and `llvm_passes`.
     pub passes: bool,
     pub optimization: Optimization,
-    /// Whether a function that no other module of a whole program names is its module's own, else external.
     pub links_internal: bool,
     /// The most instructions a function outside `std` has that every module naming it takes a copy of; `None` copies
     /// those of `std` alone.
@@ -329,7 +329,7 @@ pub fn modules_generate(
     let split = modules_split(ordered);
     let accepted: Vec<Arc<ModulePart>> = split.parts.iter().flatten().cloned().collect();
     let can_trap = split.modules.iter().any(|module| module.can_trap);
-    let sharings = match parts_share(executor, split.modules, &accepted, SharingRule::of(options)) {
+    let sharings = match parts_share(executor, split.modules, &accepted, SharingRule::from_options(options)) {
         Ok(sharings) => sharings,
         Err(record) => return vec![Err(CodegenError::crashed("the program", record))],
     };

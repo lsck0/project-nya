@@ -63,7 +63,7 @@ pub(super) struct SharingRule {
 }
 
 impl SharingRule {
-    pub(super) fn of(options: &CodegenOptions) -> Self {
+    pub(super) fn from_options(options: &CodegenOptions) -> Self {
         Self { links_internal: options.links_internal, copied_instructions_max: options.copied_instructions_max }
     }
 }
@@ -383,7 +383,7 @@ impl SharingWalk {
 
     /// Walks the program under `options` and counts the copies its LLVM modules take.
     pub fn copies(&self, executor: &dyn Executor, options: &CodegenOptions) -> Result<usize, PanicRecord> {
-        let shared = parts_share(executor, self.modules.clone(), &self.parts, SharingRule::of(options))?;
+        let shared = parts_share(executor, self.modules.clone(), &self.parts, SharingRule::from_options(options))?;
         Ok(shared.iter().map(|part| part.copies.len()).sum())
     }
 }
@@ -441,7 +441,7 @@ mod tests {
         let first: Vec<String> = (0..200).map(|index| format!("first.f{index}")).collect();
         let first: Vec<&str> = first.iter().map(String::as_str).collect();
         let modules = [module_with(&first, 0), module_with(&["second.f"], 0)];
-        let names = names_collect(&ThreadExecutor::new(1), &modules, SharingRule::of(&CodegenOptions::dev()))
+        let names = names_collect(&ThreadExecutor::new(1), &modules, SharingRule::from_options(&CodegenOptions::dev()))
             .expect("no job panics");
         for (module, ordered) in (0..).zip(&modules) {
             for function in 0..ordered.module.functions.len() as u32 {

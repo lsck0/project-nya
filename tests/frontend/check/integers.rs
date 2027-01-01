@@ -20,7 +20,8 @@ fn a_number_is_no_boolean_wherever_a_boolean_goes() {
                 format!("{}: {}", told["code"].as_str().expect("a code"), told["message"].as_str().expect("a message"))
             };
             let is_told = diagnostics.iter().any(|told| said(told).starts_with(expected));
-            assert!(code == 1 && is_told, "`{source}`: {code} {diagnostics:?}");
+            assert_eq!(code, 1, "`{source}`: {diagnostics:?}");
+            assert!(is_told, "`{source}`: {diagnostics:?}");
         };
         for (literal, noun) in
             [("0", "an integer"), ("1", "an integer"), ("-0", "an integer"), ("-1", "an integer"), ("2", "an integer")]
