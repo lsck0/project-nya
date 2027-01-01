@@ -1322,6 +1322,36 @@ const main := fn() { f(); };
 # never_receiver_with_literal: N0042 N0042
 const f := fn() -> s32 { let x := ({ return 3; }).sum(.{ x = 1 }, .red); return 5; };
 const main := fn() { f(); };
+# never_operand_of_numbers_characters_and_texts: ok
+const K := distinct s32;
+const O := distinct s32;
+const O.(_ + _) := fn(a: O, b: O) -> O { return a; };
+const O.(-_) := fn(a: O) -> O { return a; };
+const f := fn(n: s32, k: K, o: O) -> s32 {
+    if n == 0 { let x := 1 +% { return 3; }; }
+    if n == 1 { let x := n -% { return 3; }; }
+    if n == 2 { let x := ({ return 3; }) *% 2; }
+    if n == 3 { let x := -({ return 3; }); }
+    if n == 4 { let x := 1 +% -({ return 3; }); }
+    if n == 5 { let x := 'a' + { return 3; }; }
+    if n == 6 { let x := ({ return 3; }) - 'a'; }
+    if n == 7 { let x := 'a' +% { return 3; }; }
+    if n == 8 { let x := 'a' == { return 3; }; }
+    if n == 9 { let x := k + { return 3; }; }
+    if n == 10 { let x := ({ return 3; }) +% k; }
+    if n == 11 { let x := k == { return 3; }; }
+    if n == 12 { let x := o + { return 3; }; }
+    if n == 13 { let x := -(o + { return 3; }); }
+    if n == 14 { let x := "a" == { return 3; }; }
+    if n == 15 { let x := ({ return 3; }) == "a"; }
+    return ~({ return 3; });
+ };
+const main := fn() { f(1, K.(1), O.(1)); };
+# never_operand_beside_an_own_operator: N0009
+const O := distinct s32;
+const O.(_ + _) := fn(a: O, b: O) -> b8 { return true; };
+const f := fn(o: O) -> s32 { let x: s32 = o + { return 3; }; return 5; };
+const main := fn() { f(O.(1)); };
 "#;
 
 /// One program of the table.

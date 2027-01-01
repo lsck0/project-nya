@@ -238,3 +238,19 @@ fn r060_an_operand_that_never_ends_decides_nothing() {
         returns(name, body, expected);
     }
 }
+
+/// The same beside the operators that negate, invert and wrap, a character, a `distinct` number and a text.
+#[test]
+fn an_operand_that_never_ends_ends_every_operator() {
+    const LOGGED: &str = "let mut log: s32 = n;\n    let x := logged(&mut log, 1)";
+    for (name, body, expected) in [
+        ("never_wrapping", "let x := 1 +% { return 3; };\n    return 9;", [3; 3]),
+        ("never_wrapping_behind", &format!("{LOGGED} +% {{ return log; }};\n    return 9;")[..], [1, 11, 21]),
+        ("never_negated", "let x := -({ return n; });\n    return 9;", [0, 1, 2]),
+        ("never_inverted", "let x := ~({ return 3; });\n    return 9;", [3; 3]),
+        ("never_character", "let x := 'a' + { return 3; };\n    return 9;", [3; 3]),
+        ("never_text", "let x := \"a\" == { return 3; };\n    return 9;", [3; 3]),
+    ] {
+        returns(name, body, expected);
+    }
+}

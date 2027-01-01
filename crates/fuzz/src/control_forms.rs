@@ -109,6 +109,8 @@ pub const PLACES: &[FormPlace] = &[
     form_place("parentheses", "return (@);", |_, form| form()),
     form_place("left_operand", "return (@) + 1;", |_, form| Ok(form()? + 1)),
     form_place("right_operand", "return 1 + @;", |_, form| Ok(1 + form()?)),
+    form_place("wrapping_operand", "return 1 +% @;", |_, form| Ok(1i32.wrapping_add(form()?))),
+    form_place("negated_operand", "return -@;", |_, form| Ok(-form()?)),
     form_place("last_operand", "return n * 2 - 1 - @;", |n, form| Ok(n * 2 - 1 - form()?)),
     form_place("compared", "let t := 4 == @;\n    return if t { 1 } else { 0 };", |_, form| {
         Ok(i32::from(4 == form()?))
