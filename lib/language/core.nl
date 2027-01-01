@@ -849,11 +849,12 @@ const bytes_are_equal := fn(left: *u8, right: *u8, count: u64) -> b8 {
 /// `cases`, and its index, `CASE_NONE` in a free slot, which there is always one of.
 @lang(.string_switch)
 const string_case_find := fn(text: String, cases: String, longest: u64, table: Slice(*u32)) -> u32 {
-    if text.count > longest {
+    let count: u64 = text.count;
+    if count > longest {
         return CASE_NONE;
     }
     let hash := bytes_hash(text);
-    let slot_last := table.count / 4 - 1;
+    let slot_last: u64 = table.count / 4 - 1;
     let mut slot := u64.(hash) & slot_last;
     loop limit none {
         let words := meta.element(table.start, slot * 4);
@@ -864,7 +865,7 @@ const string_case_find := fn(text: String, cases: String, longest: u64, table: S
         if *words == hash {
             let start := u64.(*meta.element(words, 1));
             let end := u64.(*meta.element(words, 2));
-            if text == String.{ start = meta.element(cases.start, start), count = end - start } {
+            if text == String.{ start = meta.element(cases.start, start), count = meta.count_of(end - start) } {
                 return index;
             }
         }
@@ -876,8 +877,9 @@ const CASE_NONE: u32 = 0xFFFFFFFF;
 /// FNV-1a over 32 bits, which the checker computes alike for each case.
 const bytes_hash := fn(text: String) -> u32 {
     let mut hash: u64 = 0x811C9DC5;
+    let count: u64 = text.count;
     let mut index: u64 = 0;
-    while index < text.count limit none {
+    while index < count limit none {
         let byte: u64 = u64.(*meta.element(text.start, index));
         hash = ((hash ^ byte) * 0x01000193) & 0xFFFFFFFF;
         index = index + 1;
@@ -1219,11 +1221,12 @@ requires R: Slicing
         case true: {};
         case false: { meta.trap(.bounds, "slice inside a character"); };
     }
-    return String.{ start = meta.element(text.start, taken.start), count = taken.count };
+    return String.{ start = meta.element(text.start, taken.start), count = meta.count_of(taken.count) };
 };
 /// Whether a character starts at the byte `at` of a text, or the text ends there.
 const is_character_edge := fn(text: String, at: u64) -> b8 {
-    return at == text.count or (*meta.element(text.start, at) & 0xC0) != 0x80;
+    let count: u64 = text.count;
+    return at == count or (*meta.element(text.start, at) & 0xC0) != 0x80;
 };
 
 // An array of `b1` is packed, R-277: its bits have no address, so it is read and written by value and has no slice.

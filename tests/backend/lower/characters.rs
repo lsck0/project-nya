@@ -1,7 +1,9 @@
 //! Characters and strings, R-100 and R-106 to R-111, alike in a built program and in what the compiler evaluates.
 
 use super::scalars::truths_run;
-use super::{assert_traps, source_run};
+use super::{assert_traps, database_for, program_module, source_run};
+use backend::ir::module_verify;
+use harness::target::Target;
 
 const CHARACTERS: &str = r#"const NOT_ONE: u32 = 0xFFFFFFFF;
 
@@ -54,6 +56,10 @@ const is_chosen := fn(is_first: b8, character: char) -> b8 {
     return character == (if is_first { 'a' } else { 'b' });
 };
 
+/// A character beside a number of a branch, as its scalar value.
+const added := fn(is_first: b8) -> u8 { return 'a' + (if is_first { 1 } else { 2 }); };
+const is_number_chosen := fn(is_first: b8) -> b8 { return 'a' == (if is_first { 97 } else { 2 }); };
+
 const EVALUATED_TEXT: u32 = text_sum("a\u{1F600}");
 const EVALUATED_COUNT: u32 = counted('\u{D7FE}', '\u{E001}');
 const EVALUATED_SCALAR: u32 = checked(0x10FFFF);
@@ -77,6 +83,8 @@ fn characters_hold_scalar_values_alone_at_every_edge() {
         "same('a').value() == 97".to_owned(),
         "letter_chosen(true) == 'a' and letter_chosen(false).value() == 0x1F600".to_owned(),
         "byte_chosen(true, 7) == 97 and byte_chosen(false, 7) == 7".to_owned(),
+        "added(true) == 98 and added(false) == 99".to_owned(),
+        "is_number_chosen(true) and not is_number_chosen(false)".to_owned(),
         "is_chosen(true, 'a') and not is_chosen(false, 'a') and is_chosen(false, 'b')".to_owned(),
         r"same('\'').value() == 39".to_owned(),
         r"same('\u{1F600}').value() == 0x1F600".to_owned(),
@@ -269,4 +277,42 @@ fn a_write_of_the_niche_to_its_field_traps_with_tag() {
          const WRITTEN: u32 = written(9);\n"
     );
     assert_eq!(truths_run("niche_writes", &functions, &truths), Vec::<String>::new());
+}
+
+const COUNTED: &str = r#"scope main;
+
+const kind := fn(text: String) -> u32 {
+    return switch text { case "code": 1; case "index": 2; case _: 3; };
+};
+const is_same := fn(left: String, right: String) -> b8 { return left == right; };
+const part := fn(text: String, start: u64, end: u64) -> String { return text[start .. end]; };
+const bytes := fn(text: String) -> Slice(*u8) { return text.bytes(); };
+const sum := fn(text: String) -> u32 {
+    let mut total: u32 = 0;
+    for character in text { total += character.value(); }
+    return total;
+};
+const after := fn(character: char) -> ?char { return char.from(character.value() + 1); };
+
+const KIND: u64 = kind(part("an index", 3, 8));
+const SUM: u64 = sum("\u{E9}a");
+const SAME: u64 = if is_same("code", "code") and not is_same("code", "cod") { 5 } else { 4 };
+
+// Each checks only where the constant has the value written out.
+const kind_known := fn(cells: u8[KIND]) -> u8[2] { return cells; };
+const sum_known := fn(cells: u8[SUM]) -> u8[330] { return cells; };
+const same_known := fn(cells: u8[SAME]) -> u8[5] { return cells; };
+
+const main := fn() {};
+"#;
+
+/// R-012, R-107: what reads a text holds its count in the bits of the target's pointers, while the program compiles and
+/// in the code of a built one.
+#[test]
+fn texts_lower_and_evaluate_with_the_count_of_their_target() {
+    for name in ["riscv32-none", "x86_64-linux"] {
+        let target = Target::find(name).expect("a target of the table");
+        let module = program_module(&database_for(COUNTED.as_bytes(), target), "lower_texts");
+        assert_eq!(module_verify(&module), Ok(()), "{name}");
+    }
 }
