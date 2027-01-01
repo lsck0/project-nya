@@ -12385,29 +12385,28 @@ Requirement ids point to where the rule lives now.
   waits. The helper of `r111_string_switch_is_one_lookup_built_at_compile_time` finds the functions named `rank` by
   `rank(`: it looked for symbols that end in `rank`, while those of R-025 end in the result's type, so it found none.
   Rejected: the tests deleted, which hold how a later phase is reported.
-- 2026-12-31, `component.type_checker` raised from 26,700 to 27,600 lines and `component.linking` lowered from 7,701 to
-  6,801, the total unchanged, decided by the agent as COMPILER_SPEC, Line budgets, allows. Character literals, the
-  `switch` over a string and `@niche` bring the checker to 27,587 lines. Rejected: a raise of the total.
-- 2026-12-31, `stage.check` `instructions` raised from 6,356,040 to 6,905,639 and `stage.query` `instructions_per_byte`
-  from 653 to 735, decided by the agent, under R-378. Both inputs read all of `language/core`, which grew by 190 lines.
-  How the rise divides was counted by callgrind over `nya check` of a program with an empty `main`, which takes 578,997
-  instructions more than its base, 1.3%. 371,645 of them go when the new declarations are taken out of `language/core`:
-  172,197 with the mark `string_switch` alone and 81,555 with the mark `char` alone, since every check reads the
-  signature of each language item, R-401. The other 207,352 are the checker's own. A program of 3,000 functions takes
-  0.18% more, 1,545,579 instructions. `query` checks the body of each declaration of the prelude, whose operators were
-  intrinsics without one, while the comparisons and walks of characters and strings are functions with one. Rejected:
-  the item `string_switch` read only by a program that has such a `switch`, since a broken prelude is then reported by
-  some programs alone.
-- 2026-12-31, `scaling.salsa` raised, `captures` from 24,425 to 24,440, `errors` from 16,455 to 16,460, `functions` from
-  46,640 to 46,650, `held_generics` from 22,405 to 22,425, `nested_counts` from 80,740 to 80,755, `references` from
-  41,470 to 41,510, `renames` from 41,460 to 41,500, `shaders` from 19,560 to 19,680, decided by the agent, under R-378.
+- 2026-12-31, `component.type_checker` raised from 27,220 to 28,120 lines and `component.linking` lowered from 6,661 to
+  5,761, the total unchanged, decided by the agent as COMPILER_SPEC, Line budgets, allows. Character literals, the
+  `switch` over a string and `@niche` bring the checker to 28,101 lines. Rejected: a raise of the total.
+- 2026-12-31, `stage.check` and `stage.query` keep their rows, decided by the agent, under R-378: both inputs read all
+  of `language/core`, which grew by 190 lines, and both counts stay within the tenth over its row that the gate allows.
+  Counted by callgrind over `nya check` of a program with an empty `main`, 371,645 instructions go when the new
+  declarations are taken out of `language/core`: 172,197 with the mark `string_switch` alone and 81,555 with the mark
+  `char` alone, since every check reads the signature of each language item, R-401. `query` checks the body of each
+  declaration of the prelude, whose operators were intrinsics without one, while the comparisons and walks of characters
+  and strings are functions with one. Rejected: the item `string_switch` read only by a program that has such a
+  `switch`, since a broken prelude is then reported by some programs alone.
+- 2026-12-31, six rows of `scaling.salsa` raised, decided by the agent, under R-378: `held_generics` from 22,400 to
+  22,435, `held_types` from 26,950 to 26,980, `nested_counts` from 80,735 to 80,750, `references` from 41,490 to 41,590,
+  `renames` from 41,480 to 41,580 and `shaders` from 19,560 to 19,660.
   No item makes a call more. What moves is how often salsa's tables of interned values double: they are split into
   shards, an entry's shard follows from the hash of its key, and the ids in the keys follow from the order of the
-  prelude's declarations. Measured by taking declarations out of `language/core` and running the axes again: without all
-  of the new ones each row is what it was; without the mark `@lang(.char)` alone `shaders` falls by 60 while `captures`
-  rises by 25; without the range operator of `char` `shaders` falls by 20 and `captures` rises by 20; and with the same
-  declarations in another order, `char` moved down the file, `shaders` falls by 80 and `functions` rises by 15. Of five
-  private functions renamed one at a time, one moves `references` and `renames` by 10 and four move no row. callgrind
-  counts 580 growths of `RawTable<salsa::interned::ValueKey>` over the four runs of `shaders` in the one order and 584
-  in the other, and no other caller in the compiler differs. Rejected: an order of the prelude chosen for its rows,
-  which the next declaration undoes, and rows that are red with every declaration `language/core` gains.
+  prelude's declarations. Measured on the base before the judging of arguments changed, where other rows rose, by taking
+  declarations out of `language/core` and running the axes again: without all of the new ones each row is what it was;
+  without the mark `@lang(.char)` alone `shaders` falls by 60 while `captures` rises by 25; without the range operator
+  of `char` `shaders` falls by 20 and `captures` rises by 20; and with the same declarations in another order, `char`
+  moved down the file, `shaders` falls by 80 and `functions` rises by 15. Of five private functions renamed one at a
+  time, one moves `references` and `renames` by 10 and four move no row. callgrind counted 580 growths of
+  `RawTable<salsa::interned::ValueKey>` over the four runs of `shaders` in the one order and 584 in the other, and no
+  other caller in the compiler differed. Rejected: an order of the prelude chosen for its rows, which the next
+  declaration undoes, and rows that are red with every declaration `language/core` gains.
