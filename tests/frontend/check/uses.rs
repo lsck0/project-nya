@@ -500,6 +500,36 @@ fn an_own_operator_over_a_distinct_number_or_its_pointers_stands_before_the_inhe
     assert_eq!(callees.len(), 1, "an attached one that takes an operand by a conversion replaces the inherited one");
 }
 
+/// A free operator over `M` beside an attached one over `*M` and the other way round: the one that takes every operand
+/// without a conversion is called, R-186, which a `*mut M` decides for `M`, and where both do so the use sees both.
+#[test]
+fn a_free_and_an_attached_operator_over_a_distinct_number_and_its_pointer_go_by_their_tiers() {
+    let mut wrong = String::new();
+    for (own, free) in [("*M", "M"), ("M", "*M")] {
+        let declared = |owner: &str, parameter: &str| {
+            format!("const {owner}(_ - _) := fn(a: {parameter}, b: {parameter}) -> u32 {{\n    return 9;\n}};\n")
+        };
+        let owners = format!("const M := distinct s32;\n{}{}", declared("M.", own), declared("", free));
+        for left in ["value", "reading", "writing"] {
+            for right in ["value", "reading", "writing"] {
+                let given = "value: M, reading: *M, writing: *mut M";
+                let source = beside_struct(&owners, given, &format!("let r := {left} - {right};"));
+                let (body, callees) = body_named(&database_of(&source), "f");
+                let codes: Vec<String> = body.diagnostics.iter().map(|error| error.code.to_string()).collect();
+                let is_told = [left, right].contains(&"writing");
+                let is_right = match callees.as_slice() {
+                    [callee] => is_told && callee.contains("(main.M, main.M)") && codes.is_empty(),
+                    _ => !is_told && codes == ["N0018"],
+                };
+                if !is_right {
+                    wrong += &format!("attached {own}, free {free}, {left} - {right}: {codes:?} {callees:?}\n");
+                }
+            }
+        }
+    }
+    assert!(wrong.is_empty(), "{wrong}");
+}
+
 #[test]
 fn a_shift_keeps_its_left_type_and_widens_its_amount() {
     let shift = "@precedence(.shift) const A.(_ << _) := fn(a: A, by: u32) -> A {\n    return a;\n};\n";
