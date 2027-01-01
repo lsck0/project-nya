@@ -103,6 +103,8 @@ The designer's answers stand in the specs, PROJECT_SPEC, Decisions. What each as
   constants. Its test: 40 constants of 1 GB each, behind one hover.
 - [ ] `trap` events, helps in `short`, `NO_COLOR` and `FORCE_COLOR`, the hint for `--format`, R-336, with the messages.
 - [ ] References and rename under 500 ms at a million lines, 0.3 to 1.1 s today, with rows in `benches/budgets.toml`.
+- [ ] For P5, the designer's choice: `build.test` takes the name of the prelude's tag `test`, N0030 at
+  `lib/std/build/index.nl:489`. Proposed is `build.tests(builder, .{ ... })`, with R-009 and R-440 changed to it.
 - [ ] Before P5: `trusted` in `nya lsp` and the plugin, R-081; grants from the root alone and `out/generated/`, R-307.
   At P5: `unroll for:label`, spliced arms, R-255.
 - [ ] `core.nl`'s `Result.(_!)` takes the `site` of R-036.

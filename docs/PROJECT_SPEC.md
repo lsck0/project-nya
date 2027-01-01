@@ -12216,3 +12216,12 @@ Requirement ids point to where the rule lives now.
   where `N0003` stands as long as `assert` is no form, and it would have been marked as passing. It leaves
   `tests/golden/passing.txt` and stays open until `assert` is there. Rejected: the mark now and a note to look at it
   later.
+- 2026-12-31, `build.test` needs another name, decided by the agent, under R-258 and R-210, the name itself left to the
+  designer: `pub const test` in `lib/std/build/index.nl` takes the name of the prelude's tag, which is `N0030`. The
+  error stays also for a constant that others reach as a member alone. To let it pass, a bare `test` in that file would
+  have to mean the prelude's, so each lookup of a file's own name, which now ends in the file's table, would ask the
+  prelude's table too, in the checker, in rename and in completion; and a file that declares `pub const Option` would
+  read the prelude's `Option` two lines below without a word. A search of the file for a bare use alone does not tell a
+  use from a field, a variant or a local, which `index.nl` all has under this name. The proposal is
+  `build.tests(builder, .{ ... })`, and docs/TODO.md has it under what P5 needs. Rejected: another name for the
+  prelude's tag, which every test writes, for one call in a `build.nl`.
