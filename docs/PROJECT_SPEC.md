@@ -12225,3 +12225,6 @@ Requirement ids point to where the rule lives now.
   use from a field, a variant or a local, which `index.nl` all has under this name. The proposal is
   `build.tests(builder, .{ ... })`, and docs/TODO.md has it under what P5 needs. Rejected: another name for the
   prelude's tag, which every test writes, for one call in a `build.nl`.
+- 2027-01-01, `component.queries` raised from 4,300 to 4,320 lines and `component.linking` lowered from 6,681 to 6,661,
+  the total unchanged, decided by the agent as COMPILER_SPEC, Line budgets, allows. The queries measure 4,304, with the
+  one that lists a program's tests beside the settled check of the language server. Rejected: a raise of the total.
