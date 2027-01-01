@@ -1838,6 +1838,13 @@ For the designer. Each has a recommendation, and work that does not depend on on
    2.05, measured on 2026-12-31 on a loaded machine. `scan` may not be able to meet it, since C with the same checks
    takes 2.01. May the six stay reported without failing the gate until they are fixed? Recommended: yes, each named
    with its measured value, which may only fall, while every other program is held at 2.0.
+5. `#define N 5ll` binds untyped, `pub const N := 5;`, R-304, as every macro of number literals does, so that
+   `SDL_Init(SDL_INIT_VIDEO)` checks for `u32` and `c_uint` alike. Where nothing gives `N` a type it is an `s32`, R-261:
+   `printf("%lld", N)` compiles, and the variadic C function reads eight bytes where four were passed. R-304 asks the
+   caller for `c_longlong.(N)`, and no error says so where it is missing. May a macro whose literals have the suffix `l`
+   or `ll` keep C's type instead, `pub const N: c_longlong = 5;`? Recommended: yes. The suffix says that the width
+   matters, and `u` alone, as in `0x20u`, stays untyped. The price is a conversion where such a macro goes to an
+   `int64_t`. The other way is an error at an untyped constant of a binding that is an argument of `...`.
 
 ## Last stop
 
