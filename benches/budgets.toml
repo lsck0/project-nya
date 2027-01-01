@@ -654,16 +654,16 @@ references = 2000
 renames = 2000
 
 [scaling.check]
-functions = 384590
+functions = 382590
 files = 132290
-instances = 872250
+instances = 869250
 held_types = 37330
 captures = 137230
-signature_constants = 387230
-nested_counts = 249240
+signature_constants = 385230
+nested_counts = 247240
 held_generics = 30050
-shaders = 254000
-errors = 67005
+shaders = 253000
+errors = 63005
 requests = 13000
 references = 10000
 renames = 10000
