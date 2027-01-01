@@ -1065,10 +1065,10 @@ pub trait Processes: Send + Sync {
     /// Runs the command to its end and returns its exit code and output.
     fn run(&self, command: &ProcessCommand) -> io::Result<ProcessOutput>;
 
-    /// Runs the command to its end, gives `run.receive` the bytes of each stream
-    /// as they come, in their order, and returns the exit code, `None` when a signal ended the process. A stream that
-    /// takes no more is closed, so the process ends as it would writing to a closed stream itself. A process that it
-    /// left running is not waited for, and what that one writes after its end is lost.
+    /// Runs the command to its end, gives `run.receive` the bytes of each stream as they come, in their order, and
+    /// returns the exit code, `None` when a signal ended the process. A stream that takes no more is closed, so the
+    /// process ends as it would writing to a closed stream itself. A process that it left running is not waited for,
+    /// and what that one writes after its end is lost.
     fn run_streamed(&self, command: &ProcessCommand, run: StreamedRun<'_>) -> io::Result<Option<i32>> {
         let ran = self.run(command)?;
         (run.started)();

@@ -56,12 +56,14 @@ pub(crate) enum MarksError {
 
 /// Where a program's marks stand and what they call its root.
 ///
+/// - `project`, links followed, is the project's root, from which every symbol is told.
 /// - `directory`, links followed, holds the marks at `path`, and a run that writes them has the lock of `lock_path`.
 /// - `scope` is the path of `directory` in the symbols of the project, `game.`, empty at the project's root. A line
 ///   leaves it out, so it stays right wherever the project begins.
 /// - `further` are the directories further up with a marks file, above the project's root too: a `build.nl` that came or
 ///   went moved that root, and the program is to have no mark left there.
 pub(crate) struct MarksPlace {
+    project: PathBuf,
     pub directory: PathBuf,
     pub path: PathBuf,
     pub root: PathBuf,
@@ -82,7 +84,7 @@ pub(crate) fn marks_place(files: &dyn FileSystem, project: &Path, root: &Path) -
     let root = file.strip_prefix(&directory).unwrap_or(&file).to_path_buf();
     let scope = scope_of(directory.strip_prefix(&project).unwrap_or(Path::new("")));
     let lock_path = project.join(OBJECT_DIRECTORY).join(LOCK_FILE);
-    Ok(MarksPlace { path: directory.join(MARKS_FILE), directory, root, lock_path, scope, further })
+    Ok(MarksPlace { project, path: directory.join(MARKS_FILE), directory, root, lock_path, scope, further })
 }
 
 pub(crate) fn marks_read(files: &dyn FileSystem, place: &MarksPlace) -> Result<Marks, MarksError> {
@@ -93,14 +95,23 @@ pub(crate) fn marks_read(files: &dyn FileSystem, place: &MarksPlace) -> Result<M
         let marks = marks_parse(&MarksText { bytes: &bytes_read(files, &file)?, file: &file, scope: "" })?;
         let first = marks.iter().filter(|(key, _)| key.root == root).min_by_key(|(_, mark)| mark.line);
         if let Some((MarkKey { name, .. }, mark)) = first {
-            let name = name.strip_prefix(&scope_of(below)).unwrap_or(name).to_owned();
+            let key = MarkKey { name: symbol_from_further(name, directory, &place.project), root: place.root.clone() };
             let mut moved = String::new();
-            let key = MarkKey { name, root: place.root.clone() };
-            mark_add(&mut moved, &MarkLine { key: &key, hash: mark.hash, scope: "" });
+            mark_add(&mut moved, &MarkLine { key: &key, hash: mark.hash, scope: &place.scope });
             return Err(MarksError::Elsewhere { file, line: mark.line, moved: moved.trim_end().to_owned() });
         }
     }
     marks_parse(&MarksText { bytes: &bytes_read(files, &place.path)?, file: &place.path, scope: &place.scope })
+}
+
+/// The symbol in `project` of the test that a line of the marks file in `directory`, further up, calls `name`. Above the
+/// project the name begins with the path down to it, which a symbol of the project does not have.
+fn symbol_from_further(name: &str, directory: &Path, project: &Path) -> String {
+    if let Ok(inside) = directory.strip_prefix(project) {
+        return symbol_from_line(name.to_owned(), &scope_of(inside));
+    }
+    let above = scope_of(project.strip_prefix(directory).unwrap_or(Path::new("")));
+    name.strip_prefix(&above).unwrap_or(name).to_owned()
 }
 
 /// The path of a directory as the symbols of what is below it begin, `game.`.

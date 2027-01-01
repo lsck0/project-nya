@@ -2063,6 +2063,7 @@ rename_candidate_rate = 0.0
 "tests/frontend/expand.rs::r276_a_guard_is_ignored_by_the_coverage_check" = "cf352242ccb0e3e0b2c13e6e83fe7704"
 
 [gate.P7.tests]
+"tests/cli/passed_tests.rs::r443_the_line_for_a_test_outside_the_directory_it_moves_to_is_one_that_counts" = "9a769fded70597aa1d2e3fd02ec814ef"
 "tests/cli/test_command.rs::r009_a_test_reads_nothing_of_what_its_run_is_given" = "26977e93b3d05042b3820c2143092cb3"
 "tests/cli/passed_tests.rs::r443_marks_above_the_root_of_a_project_are_an_error_that_says_where_they_go" = "1957b68e4b809ead179ed31879626f12"
 "tests/cli/passed_tests.rs::r443_a_line_of_another_form_further_up_is_an_error_too" = "197c6a5ffe1e64f23762e28b6980c14b"

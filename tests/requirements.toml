@@ -2300,5 +2300,6 @@ tests = [
     { test = "tests/cli/passed_tests.rs::r443_a_root_of_any_path_keeps_its_marks", phase = "P7" },
     { test = "tests/cli/passed_tests.rs::r443_marks_hold_when_a_project_grows_around_a_program", phase = "P7" },
     { test = "tests/cli/passed_tests.rs::r443_marks_above_the_root_of_a_project_are_an_error_that_says_where_they_go", phase = "P7" },
+    { test = "tests/cli/passed_tests.rs::r443_the_line_for_a_test_outside_the_directory_it_moves_to_is_one_that_counts", phase = "P7" },
     { test = "tests/cli/passed_tests.rs::r443_a_line_of_another_form_further_up_is_an_error_too", phase = "P7" },
 ]

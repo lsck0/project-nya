@@ -305,6 +305,29 @@ fn r443_marks_above_the_root_of_a_project_are_an_error_that_says_where_they_go()
 }
 
 #[test]
+fn r443_the_line_for_a_test_outside_the_directory_it_moves_to_is_one_that_counts() {
+    let project = Project::new("r443_moved_outside", "");
+    project.file_write("build.nl", BUILD);
+    let shared = ADDS.replace("adds", "shared");
+    project.file_write("common.nl", &format!("scope common;\npub const used: u32 = 1;\n{shared}"));
+    let imported = "const common := scope \"common\";\nconst used := common.used;\n";
+    project.file_write("sub/main.nl", &format!("scope main;\n{imported}{PROGRAM}"));
+    assert_code(&project.run_file("sub/main.nl", "json", &[]), 0);
+    assert_eq!(project.marked(), ["common.shared()"]);
+    project.file_write("sub/passed_tests.txt", "");
+    let run = project.run_file("sub/main.nl", "json", &["+check"]);
+    assert_code(&run, 1);
+    let advised = run.stderr.split_once("as `").and_then(|(_, behind)| behind.split_once('`'));
+    let (line, _) = advised.expect("the error gives the line to write");
+    assert!(line.ends_with(" main.nl /common.shared()"), "{line}");
+    project.file_write("sub/passed_tests.txt", &format!("{line}\n"));
+    project.file_remove(MARKS_FILE);
+    let run = project.run_file("sub/main.nl", "json", &["+check"]);
+    assert_code(&run, 0);
+    assert_eq!(run.outcomes(), ["common.shared()=passed"]);
+}
+
+#[test]
 fn r443_a_line_of_another_form_further_up_is_an_error_too() {
     let project = Project::new("r443_lines_above", "");
     project.file_write("sub/main.nl", &format!("scope main;\n{PROGRAM}{ADDS}"));
