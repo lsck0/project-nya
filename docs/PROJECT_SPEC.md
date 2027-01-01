@@ -12485,10 +12485,11 @@ Requirement ids point to where the rule lives now.
   always begins a statement, where a reader looks for it. Branches that end differently: one that never reaches its end
   gives no type, `void` stands only beside `void`, and a value beside `void` is an error, as the checker already had it.
   Rejected: `a or return`, a second way to write a guard, which has one short form, R-275.
-- 2026-12-31, `component.generator` raised from 12,351 to 12,800 lines and `component.linking` lowered from 7,011 to
-  6,522, with 40 more for `component.syntax`, 6,940, the total unchanged, decided by the agent as COMPILER_SPEC, Line
-  budgets, allows. The tables of control forms and places bring the generator to about 12,750 lines. Rejected: the table
-  twice, in the tests of the parsers and of the backend.
+- 2027-01-02, `component.generator` raised from 12,351 to 12,800 lines, `component.syntax` from 6,900 to 6,940 and
+  `component.linking` lowered from 5,356 to 4,867, the total unchanged, decided by the agent as COMPILER_SPEC, Line
+  budgets, allows. The tables of control forms and places take 384 lines of the generator, which has 12,716, and the
+  forms behind an operator 91 of the syntax, which has 6,912. Rejected: the table twice, in the tests of the parsers and
+  of the backend.
 - 2026-12-31, an operand, an index or an argument of `noreturn` decides nothing, decided by the agent, under R-060,
   R-061 and R-282. The values beside it and the place choose as they would beside a value of any type, and where they
   leave several, `1 + { return 3; }`, nothing is chosen and the whole is `noreturn`, since no overload is ever called.
@@ -12503,13 +12504,14 @@ Requirement ids point to where the rule lives now.
   type is a guess that what follows would be judged by; the whole as `noreturn` wherever one value in it is, which would
   drop the type and the mistakes that the others tell; and one type for the overloads that agree in their result, a rule
   more for a value that never is.
-- 2026-12-31, `component.overload_resolution` raised from 4,000 to 4,110 lines, `component.type_checker` from 26,890 to
-  26,910 and `component.linking` lowered from 6,522 to 6,392, the total unchanged, decided by the agent as
-  COMPILER_SPEC, Line budgets, allows. Evaluating a tree of uses up to the argument that never returns, `uses_end`, and
-  the types that only such an argument binds take 105 lines of the first; which entries of a clause name such a type
-  takes the lines of the second. Rejected: a raise of the total.
-- 2027-01-02, a value of `noreturn` cannot be called, decided by the agent, under "one thing decided at a time" and no
-  feature without a use. `({ return 3; })(1)` and `(exit(1))(1)` ended in an internal error, and are now `N0017` at the
-  callee: the value never exists, so there is nothing to call. The arguments are checked as those of any callee that is
-  no function. Rejected: the call as `noreturn`, whose arguments no parameter gives a type, so each would need rules of
-  its own for a call that never happens.
+- 2027-01-02, `component.overload_resolution` raised from 4,020 to 4,130 lines, `component.type_checker` from 28,280 to
+  28,300 and `component.linking` lowered from 4,867 to 4,737, the total unchanged, decided by the agent as
+  COMPILER_SPEC, Line budgets, allows. The resolver grows by 105 lines to 4,119: 67 evaluate a tree of uses up to the
+  argument that never returns, and 38 find the types that only such an argument binds. The type checker grows by 27
+  lines to 28,287: 20 tell which entries of a clause name such a type, 4 say why a value of `noreturn` cannot be called,
+  and 3 keep it out of the rules for untyped numbers and vectors. Rejected: a raise of the total.
+- 2027-01-02, a value of `noreturn` cannot be called, decided by the agent, under R-060 and R-061: no value of
+  `noreturn` exists, so nothing can be called, and a mistake is reported where it stands. `({ return 3; })(1)` and
+  `(exit(1))(1)` ended in an internal error, and are now `N0017` at the callee. The arguments are checked as those of
+  any callee that is no function. Rejected: the call as `noreturn`, whose arguments no parameter gives a type, so each
+  would need rules of its own for a call that never happens.
