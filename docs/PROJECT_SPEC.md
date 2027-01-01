@@ -12388,14 +12388,15 @@ Requirement ids point to where the rule lives now.
 - 2026-12-31, `component.type_checker` raised from 27,220 to 28,120 lines and `component.linking` lowered from 6,661 to
   5,761, the total unchanged, decided by the agent as COMPILER_SPEC, Line budgets, allows. Character literals, the
   `switch` over a string and `@niche` bring the checker to 28,101 lines. Rejected: a raise of the total.
-- 2026-12-31, `stage.check` and `stage.query` keep their rows, decided by the agent, under R-378: both inputs read all
-  of `language/core`, which grew by 190 lines, and both counts stay within the tenth over its row that the gate allows.
-  Counted by callgrind over `nya check` of a program with an empty `main`, 371,645 instructions go when the new
-  declarations are taken out of `language/core`: 172,197 with the mark `string_switch` alone and 81,555 with the mark
-  `char` alone, since every check reads the signature of each language item, R-401. `query` checks the body of each
-  declaration of the prelude, whose operators were intrinsics without one, while the comparisons and walks of characters
-  and strings are functions with one. Rejected: the item `string_switch` read only by a program that has such a
-  `switch`, since a broken prelude is then reported by some programs alone.
+- 2026-12-31, `stage.query` `instructions_per_byte` raised from 653 to 743, the least that the gate takes, and
+  `stage.check` kept, decided by the agent, under R-378. Both inputs read all of `language/core`, which grew by 190
+  lines: `query` counts 45,573,284 instructions for 37,405,304 before, and `check` 6,583,908 for 6,207,601, within the
+  tenth over its row that the gate allows. Counted by callgrind over `nya check` of a program with an empty `main`,
+  371,645 instructions go when the new declarations are taken out of `language/core`: 172,197 with the mark
+  `string_switch` alone and 81,555 with the mark `char` alone, since every check reads the signature of each language
+  item, R-401. `query` checks the body of each declaration of the prelude, whose operators were intrinsics without one,
+  while the comparisons and walks of characters and strings are functions with one. Rejected: the item `string_switch`
+  read only by a program that has such a `switch`, since a broken prelude is then reported by some programs alone.
 - 2026-12-31, six rows of `scaling.salsa` raised, decided by the agent, under R-378: `held_generics` from 22,400 to
   22,435, `held_types` from 26,950 to 26,980, `nested_counts` from 80,735 to 80,750, `references` from 41,490 to 41,590,
   `renames` from 41,480 to 41,580 and `shaders` from 19,560 to 19,660.
