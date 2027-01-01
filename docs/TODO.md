@@ -1308,6 +1308,7 @@ Types, calls and generics:
   count in `rows_extra`.
 - Shifts, R-116, P5: `1 << n` takes no type from a conversion, `u64.(1 << n)` is `N0042`; a call's parameter and a
   range's other end give one; a count that shifts bits out reports P3.
+- An array length over a wrapping operator, `u32[1 +% 2]`, R-032, is refused with "not supported yet: P3".
 - The functions of `std/math` beside the operators, R-116, do not check: `div_truncate`, `div_floor`, `div_euclid`, the
   `rem_` ones, `bits`, `shl_exact` and `shift_right_arithmetic` stand in `lib/std/math/index.nl` over `T.zero`, `T.one`,
   `T.divide`, `T.remainder`, `T.shift_right` and the shape `Signed`, none of them in `language/core`. The errors of a
