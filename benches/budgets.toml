@@ -101,7 +101,7 @@ sources = [
 ]
 bench = "compile_frontend::check"
 gate = "compile_frontend::check"
-instructions = 6399086
+instructions = 6514334
 speedup_8 = 0
 fuzz = "check"
 tests = { unit = "crates/frontend/src/lang.rs", property = "tests/properties.rs::check_literals_take_their_type_or_one_error", simulation = "tests/simulation/main.rs::check_schedules" }
@@ -342,14 +342,14 @@ paths = ["crates/backend/src/codegen_llvm.rs", "crates/backend/src/codegen_llvm/
 lines = 5000
 paths = ["crates/backend/src/codegen_spirv.rs", "crates/backend/src/codegen_spirv/**"]
 [component.linking]             # Line budgets: linking, targets, C import, packaging, runners
-lines = 6441
+lines = 6266
 paths = ["crates/backend/src/link.rs", "crates/backend/src/package.rs", "crates/backend/src/asm.rs",
          "crates/backend/src/c_import.rs", "crates/cli/src/runner.rs"]
 [component.bind]                # Line budgets: nya bind
 lines = 1590
 paths = ["crates/backend/src/bind.rs"]
 [component.nya_native]          # Line budgets: nya_native: LLVM facade, C++ shims, signal handler, memory, counter
-lines = 6665
+lines = 6840
 paths = ["crates/nya_native/**"]
 [component.debug_info]          # Line budgets: debug info
 lines = 2500
@@ -552,19 +552,19 @@ salsa_calls_per_handle_max = 28
 salsa_calls_per_deep_handle_max = 64
 
 [scaling.salsa]
-functions = 46645
-files = 68190
+functions = 46655
+files = 68180
 instances = 87750
 held_types = 26950
-captures = 24450
+captures = 24460
 signature_constants = 54680
-nested_counts = 80760
-held_generics = 22400
+nested_counts = 80755
+held_generics = 22410
 shaders = 19680
-errors = 16475
+errors = 16455
 requests = 48000
-references = 41500
-renames = 41490
+references = 41510
+renames = 41500
 
 [scaling.exempt]
 requests = 80000

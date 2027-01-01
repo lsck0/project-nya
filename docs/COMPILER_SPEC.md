@@ -2159,16 +2159,16 @@ libraries, R-403, whose archives `cargo xtask archives` builds, R-404. `link.rs`
 `SOURCE`s state.
 
 **One description of a target.** `target.rs` of `crates/nya_native`, which the harness gives every crate, holds one row
-for each pair of R-012, and everything else asks it for what it holds: the size of a pointer, the alignment of
-8 bytes, whether C's `char` is unsigned, LLVM's triple, features and ABI, the relocation mode, the widest atomic access,
-how it links, and from which phase it is checked and built. The type of a count and the largest type follow from the
-size of a pointer. The row stands beside `lib/` in what a program's database is made with and never changes there, so
-the checker, the interpreter, the lowering and the queries read the same one, R-080, and no query records that it did;
-the code generator, the linker and `nya bind` read the row of their own target. What one tool alone takes stands in
-that tool, as clang's names of processors in `bind.rs`. LLVM's data layout is not written down a
-second time: a test reads it from LLVM for each row and holds the row to it. The rule `pointer_sizes` of `cargo xtask
-style` finds a pointer's size written as a number outside that file: a constant named for it, or the arm of a `match`
-that gives it for the variant `Pointer`.
+for each pair of R-012, and everything else asks it for what it holds: the size of a pointer, the alignment of 8 bytes,
+whether C's `char` is unsigned, the widths of its `long` and `long double`, LLVM's triple, features and ABI, the
+relocation mode, the widest atomic access, how it links, and from which phase it is checked and built. The type of a
+count and the largest type follow from the size of a pointer. The row stands beside `lib/` in what a program's database
+is made with and never changes there, so the checker, the interpreter, the lowering and the queries read the same one,
+R-080, and no query records that it did; the code generator, the linker and `nya bind` read the row of their own target.
+What one tool alone takes stands in that tool, as clang's names of processors in `bind.rs`. LLVM's data layout is not
+written down a second time: a test reads it from LLVM for each row and holds the row to it. The rule `pointer_sizes` of
+`cargo xtask style` finds a pointer's size written as a number outside that file: a constant named for it, or the arm of
+a `match` that gives it for the variant `Pointer`.
 
 The targets with 32-bit pointers, each a row, its features and its tests. `riscv32-none` comes first and its code
 generation next; the others follow in this order when the designer asks for one:
@@ -3115,7 +3115,8 @@ folded ahead took 30 more for the type checker that day, 26,730, which left link
 arguments took 160, 26,890, and 500 for overload resolution, 4,000, and the scopes of earlier revisions that a bound of
 R-229 counts took 200, 27,090, which left linking 6,811. The tests of `nya test` took 130, 27,220, and 20 for the
 queries, 4,320. C's number types took 220: 160 for the type checker, 27,380, 10 for overload resolution, 4,010, 30 for
-`nya bind`, 1,590, and 20 for `nya_native`, 6,665, which leaves linking 6,441.
+`nya bind`, 1,590, and 20 for `nya_native`, 6,665, which left linking 6,441. The table of targets took 175 for
+`nya_native`, 6,840, which leaves linking 6,266.
 
 Each row is calibrated against the prototypes' code lines per component, counted by `tokei` over `src/`, code only,
 set against how much of that component's v1 scope they cover, then the v1 scope bottom-up (design repo:
@@ -3139,9 +3140,9 @@ unmeasured is reset at its first measurement, P3's spikes or P10.
 | IR and lowering | `crates/backend/src/{ir,lower}.rs`, `crates/backend/src/{ir,lower}/**` | 7.5k | measured 0.97 to 1.08k with a verifier over scalars, structs, calls, loops, unions and `tail`, 15 to 20% of v1's |
 | LLVM backend, native macros | `crates/backend/src/{codegen_llvm,macro_native,trap_report}.rs`, `crates/backend/src/codegen_llvm/**` | 10.5k | measured 0.45 to 0.76k with ORC, tier-up and an object cache; tier-up sharing the step counter, `linkonce_odr` placement |
 | SPIR-V backend | `crates/backend/src/codegen_spirv.rs`, `crates/backend/src/codegen_spirv/**` | 5k | unmeasured; reset after P3's compute shader spike |
-| linking, targets, C import, packaging, runners | `crates/backend/src/{link,package,asm,c_import}.rs`, `crates/cli/src/runner.rs` | 6.441k | unmeasured beyond the lld shim; 1.5k of it the runners of R-287, qemu-user, qemu-system with the serial state channel, Wine, adb, WebDriver BiDi and the WebSocket |
+| linking, targets, C import, packaging, runners | `crates/backend/src/{link,package,asm,c_import}.rs`, `crates/cli/src/runner.rs` | 6.266k | unmeasured beyond the lld shim; 1.5k of it the runners of R-287, qemu-user, qemu-system with the serial state channel, Wine, adb, WebDriver BiDi and the WebSocket |
 | `nya bind`, C headers to `.ni` | `crates/backend/src/bind.rs` | 1.59k | unmeasured; reset after P3's SDL3 spike |
-| `nya_native`: LLVM facade, C++ shims, signal handler, memory, counter of allocator calls | `crates/nya_native/**` | 6.665k | measured 0.6 to 0.7k of Rust and up to 101 lines of C for a facade over the slice, ORC and lld; the `SimpleRemoteEPC` and `MemoryAccess` shims, `CodeGenABITypes` and the temporary `OrcTargetProcess`; the memory system, the counting allocator, LLVM's arena and TPDE's shim |
+| `nya_native`: LLVM facade, C++ shims, signal handler, memory, counter of allocator calls | `crates/nya_native/**` | 6.84k | measured 0.6 to 0.7k of Rust and up to 101 lines of C for a facade over the slice, ORC and lld; the `SimpleRemoteEPC` and `MemoryAccess` shims, `CodeGenABITypes` and the temporary `OrcTargetProcess`; the memory system, the counting allocator, LLVM's arena and TPDE's shim |
 | debug info: the origin policy, inlined frames | `crates/backend/src/debug_info.rs` | 2.5k | unmeasured |
 | debug adapter, record and replay | `crates/backend/src/debug_adapter.rs` | 4k | unmeasured; reset at P10 |
 | hot reload, compiler side | `crates/backend/src/hot.rs` | 2.5k | measured 0.1 to 0.17k for one patch path; revisions, coalescing, deleted-function stubs, signature patches with the caller frame check, the socket and token |

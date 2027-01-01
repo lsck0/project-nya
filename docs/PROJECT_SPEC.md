@@ -12321,3 +12321,18 @@ Requirement ids point to where the rule lives now.
     `meta.count_of` traps with `overflow` on a `u64` that the count does not hold, so a count is never cut. Without the
     limit an array of more values without bytes had no slice of all of them. Rejected: `meta.count_of` unchecked, since
     any file can call it, and a second, unchecked one for `array[range]`, which would save one compare each.
+  - C's number types read the target's row, 2027-01-01, in place of `frontend::lang::C_NUMBERS`, the table of the entry
+    on them above: `long` is as wide as a pointer but on Windows, `long double` has 8 bytes on `aarch64-windows` and 16
+    elsewhere. So `c_long` has 4 bytes on `riscv32-none`. The test `every_target_row_has_its_own_c_numbers` went with
+    the table, since it held the pairs of two tables to each other. Clang still holds every row, through `nya bind` and,
+    for `riscv32-none`, a test of its own. Rejected: a second table with a row for each target.
+  - 2027-01-01, `component.nya_native` raised from 6,665 to 6,840 lines and `component.linking` lowered from 6,441 to
+    6,266, the total unchanged, as COMPILER_SPEC, Line budgets, allows. The table of targets stands in `nya_native`, the
+    lowest crate that reads it, and brings it to 6,838. Rejected: a raise of the total.
+  - 2027-01-01, `stage.check` `instructions` raised from 6,399,086 to 6,514,334, what it measures, for the lookup of
+    `meta.Count`, which the prelude names where it wrote `u64`. The commit before `meta.Count` measured 6,402,659, so
+    the count and its conversion cost 111,675 and the table of targets 3,573. Of `scaling.salsa`, which passed at that
+    commit, `functions` rises from 46,645 to 46,655, `captures` from 24,450 to 24,460, `held_generics` from 22,400 to
+    22,410, `references` from 41,500 to 41,510 and `renames` from 41,490 to 41,500: 10 allocator calls for 1,000 more
+    items, while `files`, `nested_counts` and `errors` fell by 10, 5 and 20, which fits tables growing at other sizes.
+    Rejected: `u32` or `u64` chosen in the prelude by a condition on the target, as above.
