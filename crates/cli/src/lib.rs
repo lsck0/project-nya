@@ -1329,7 +1329,8 @@ fn program_run(
         output_lost |= end == Some(StreamEnd::Failed);
         end.is_none()
     };
-    let run = StreamedRun { are_own: output.streams_own(), started: &mut started, receive: &mut receive };
+    let are_own = output.streams_own();
+    let run = StreamedRun { are_own, has_input: true, started: &mut started, receive: &mut receive };
     let code = platform.processes.run_streamed(&command, run)?;
     output.own_streams_written();
     for (stream, text) in waiting.iter().filter(|(_, text)| !text.is_empty()) {

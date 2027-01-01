@@ -750,6 +750,20 @@ pub fn file_replace(files: &dyn FileSystem, replacement: &Replacement) -> Result
     replaced.map(|()| staged.path)
 }
 
+/// Makes a file with its whole contents in one step, `file_replace` for a path where nothing stands: what stands there
+/// by then is an error and stays. The digits of the hidden file are drawn, so no two calls write one.
+pub fn file_create(platform: &Platform, path: &Path, bytes: &[u8]) -> io::Result<()> {
+    let files = &*platform.files;
+    let mut digits = [0; 8];
+    platform.entropy.fill(&mut digits);
+    let beside = path_beside(path, u64::from_le_bytes(digits))?;
+    let placed = files.write_synced(&beside, bytes).and_then(|()| match files.entry_kind(path) {
+        Some(_) => Err(io::Error::new(io::ErrorKind::AlreadyExists, "it was made during the run")),
+        None => files.rename(&beside, path),
+    });
+    placed.inspect_err(|_| drop(files.remove_file(&beside)))
+}
+
 /// Replaces every file or none: all new contents and all old ones stand beside their files before the first rename, and
 /// a file whose rename fails is undone, with those before it, by renames alone. A file that no longer holds its old
 /// contents right before its rename was saved by someone else, which fails the run and leaves the save. No failed read,
@@ -1027,9 +1041,11 @@ pub type StreamReceiver<'a> = dyn FnMut(ProcessStream, &[u8]) -> bool + 'a;
 ///
 /// - `are_own` says by `ProcessStream` whether the process writes to this process's own stream, a terminal, itself, so
 ///   that it sees one, its size and every change of it. `receive` gets nothing of such a stream.
+/// - `has_input` says whether it reads this process's own standard input. One without reads the end at once.
 /// - `started` is called once the process runs its program, whose file may change from then on.
 pub struct StreamedRun<'run> {
     pub are_own: [bool; 2],
+    pub has_input: bool,
     pub started: &'run mut dyn FnMut(),
     pub receive: &'run mut StreamReceiver<'run>,
 }
@@ -1049,7 +1065,7 @@ pub trait Processes: Send + Sync {
     /// Runs the command to its end and returns its exit code and output.
     fn run(&self, command: &ProcessCommand) -> io::Result<ProcessOutput>;
 
-    /// Runs the command to its end on this process's own standard input, gives `run.receive` the bytes of each stream
+    /// Runs the command to its end, gives `run.receive` the bytes of each stream
     /// as they come, in their order, and returns the exit code, `None` when a signal ended the process. A stream that
     /// takes no more is closed, so the process ends as it would writing to a closed stream itself. A process that it
     /// left running is not waited for, and what that one writes after its end is lost.
@@ -1534,6 +1550,9 @@ fn command_stream(
     }
     if !error_is_own {
         command.stderr(error_writer.try_clone()?);
+    }
+    if !run.has_input {
+        command.stdin(std::process::Stdio::null());
     }
     let writers = [output_writer, error_writer];
     let streams = &ProcessStreams { mark, is_marked: AtomicBool::default(), writers, are_closed: Default::default() };
@@ -3029,7 +3048,12 @@ mod tests {
                         std::thread::sleep(Duration::from_millis(50));
                         if thread == refused { REFUSED_STACK_BYTES } else { STREAM_STACK_BYTES }
                     };
-                    let run = StreamedRun { are_own: [false; 2], started: &mut || {}, receive: &mut |_, _| true };
+                    let run = StreamedRun {
+                        are_own: [false; 2],
+                        has_input: true,
+                        started: &mut || {},
+                        receive: &mut |_, _| true,
+                    };
                     let _gone = sender.send(command_stream(command, &stack_of, run).is_err());
                 });
                 let is_refused = ended.recv_timeout(Duration::from_secs(20));

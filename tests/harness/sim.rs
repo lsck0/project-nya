@@ -57,7 +57,7 @@ fn shell_stream(script: &str, argument: &Path, receive: &mut StreamReceiver<'_>)
     let argument = argument.to_str().expect("the path is UTF-8");
     let arguments = ["-c", script, argument].map(str::to_owned).to_vec();
     let command = ProcessCommand { program: "sh".into(), arguments, directory: None, environment: Vec::new() };
-    let run = StreamedRun { are_own: [false; 2], started: &mut || {}, receive };
+    let run = StreamedRun { are_own: [false; 2], has_input: true, started: &mut || {}, receive };
     RealProcesses {}.run_streamed(&command, run).expect("the shell starts")
 }
 

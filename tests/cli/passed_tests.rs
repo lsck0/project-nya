@@ -2,7 +2,7 @@
 
 use serde_json::Value;
 
-use crate::test_command::{ADDS, ADDS_BROKEN, KEEPS, MARKS_FILE, Project, assert_code};
+use crate::test_command::{ADDS, ADDS_BROKEN, KEEPS, MARKS_FILE, Project, assert_code, nya_path};
 
 #[test]
 fn r443_a_test_that_passed_once_and_fails_is_a_regression_and_another_is_none() {
@@ -95,7 +95,7 @@ fn r443_marks_in_any_order_count_and_another_line_is_an_error_before_a_test_runs
     assert_code(&project.run(&[]), 0);
     let marks = project.marks().expect("there are marks");
     let backwards: String = marks.lines().rev().map(|line| format!("{line}\n")).collect();
-    project.file_write(MARKS_FILE, &format!("{backwards}0000000000000000 main main.adds()\n{backwards}"));
+    project.file_write(MARKS_FILE, &format!("{backwards}0000000000000000 main.nl main.adds()\n{backwards}"));
     assert_code(&project.run(&[]), 0);
     assert_eq!(project.marks().as_deref(), Some(marks.as_str()));
     let conflict = format!("<<<<<<< HEAD\n{marks}");
@@ -133,7 +133,7 @@ fn r443_each_program_of_a_project_judges_its_own_marks() {
     let run = project.run_file("other.nl", "json", &[]);
     assert_eq!((run.count("passed"), run.count("missing"), run.count("elsewhere")), (1, 0, 2));
     let short = project.run_file("other.nl", "short", &[]);
-    assert!(short.stderr.contains("the marks of `main` are judged by their own runs"), "{}", short.stderr);
+    assert!(short.stderr.contains("the marks of `main.nl` are judged by their own runs"), "{}", short.stderr);
     // Without its root's file a program has no run of its own, so the next one judges its marks.
     project.file_remove("main.nl");
     let run = project.run_file("other.nl", "json", &[]);
@@ -189,4 +189,127 @@ fn r443_what_a_run_says_and_writes_is_the_same_at_any_number_of_threads() {
     assert_eq!(marks.as_deref().map(|marks| marks.lines().count()), Some(copies.len()));
     let (second, marks_second) = said("8");
     assert_eq!((first, marks), (second, marks_second));
+}
+
+/// A project's build program, which no test here runs: it marks where the project begins.
+const BUILD: &str = "scope build;\n";
+const PROGRAM: &str = "const main := fn() { };\n";
+
+#[test]
+fn r443_a_run_that_overlaps_another_judges_its_own_executable() {
+    let project = Project::new("r443_overlap", "");
+    project.file_write("build.nl", BUILD);
+    project.file_write("b/main.nl", &format!("scope main;\n{PROGRAM}{}", three_tests([""; 3])));
+    // The middle test of three runs the other program's tests to their end, whichever of the three begins first.
+    let other = format!("{} test {}\\0", nya_path(), project.path_of("b/main.nl"));
+    let system = "@c_import(.{ library = \"c\" })\nconst system: fn(line: *u8) -> s32;\n";
+    let trap = "let none: u32 = 0; let divided := 6 / none;";
+    let tests = three_tests([trap, "system(OTHER.start);", trap]);
+    let own = format!("scope main;\n{PROGRAM}{system}const OTHER := \"{other}\";\n{tests}");
+    project.file_write("a/main.nl", &own);
+    let run = project.run_file("a/main.nl", "json", &["-compiler_threads", "1"]);
+    assert_code(&run, 1);
+    assert_eq!(run.outcomes(), ["a.main.first()=failed", "a.main.second()=passed", "a.main.third()=failed"]);
+    assert_eq!(project.marked(), ["a.main.second()", "b.main.first()", "b.main.second()", "b.main.third()"]);
+    let mut left = project.file_names("out/bin");
+    left.extend(project.file_names("out/cache/tests").into_iter().filter(|name| name.ends_with(".link")));
+    assert!(left.is_empty(), "a run leaves no executable: {left:?}");
+}
+
+fn three_tests(bodies: [&str; 3]) -> String {
+    let named = ["first", "second", "third"].iter().zip(bodies);
+    named.map(|(name, body)| format!("#test\nconst {name} := fn() {{ {body} }};\n")).collect()
+}
+
+#[test]
+fn r443_a_run_leaves_every_build_as_it_was() {
+    let project = Project::new("r443_builds", ADDS);
+    project.file_write("main-tests.nl", &format!("scope main;\n{PROGRAM}"));
+    assert_code(&project.command_run(["build", "main-tests.nl"], &["-format", "json"]), 0);
+    let built = project.bytes_of("out/bin/main-tests");
+    assert_code(&project.run(&[]), 0);
+    assert!(built == project.bytes_of("out/bin/main-tests"), "the build of `main-tests.nl` is another file");
+}
+
+#[test]
+fn r443_a_root_of_any_path_keeps_its_marks() {
+    let project = Project::new("r443_paths", ADDS);
+    project.file_write("build.nl", BUILD);
+    assert_code(&project.run(&[]), 0);
+    let roots = ["v1.2/main.nl", "my program/main.nl", "back\\slash/main.nl", "line\nfeed/main.nl", " a  b /main.nl"];
+    for root in roots {
+        project.file_write(root, &format!("scope main;\n{PROGRAM}{ADDS}"));
+        assert_code(&project.run_file(root, "json", &[]), 0);
+    }
+    for root in roots.into_iter().chain(["main.nl"]) {
+        let run = project.run_file(root, "json", &["+check"]);
+        assert_code(&run, 0);
+        assert_eq!((run.count("missing"), run.count("elsewhere")), (0, roots.len() as u64), "{root}");
+    }
+}
+
+#[test]
+fn r443_marks_hold_when_a_project_grows_around_a_program() {
+    let project = Project::new("r443_grown", "");
+    project.file_write("sub/main.nl", &format!("scope main;\n{PROGRAM}{ADDS}"));
+    assert_code(&project.run_file("sub/main.nl", "json", &[]), 0);
+    let marks = project.marks_in("sub/passed_tests.txt").expect("a file that stands alone has its marks beside it");
+    project.file_write("build.nl", BUILD);
+    project.file_write("sub/main.nl", &format!("scope main;\n{PROGRAM}{ADDS_BROKEN}"));
+    let run = project.run_file("sub/main.nl", "json", &[]);
+    assert_code(&run, 1);
+    assert_eq!((run.count("regressions"), run.count("missing"), project.marks()), (1, 0, None));
+    project.file_write("sub/main.nl", &format!("scope main;\n{PROGRAM}{ADDS}"));
+    assert_code(&project.run_file("sub/main.nl", "json", &["+check"]), 0);
+    assert_eq!(project.marks_in("sub/passed_tests.txt").as_ref(), Some(&marks), "each line is right as it was");
+    // The same program marked in two files has no one answer.
+    project.file_write(MARKS_FILE, &marks.replace(" main.nl ", " sub/main.nl "));
+    let run = project.run_file("sub/main.nl", "json", &["+check"]);
+    assert_code(&run, 1);
+    assert!(run.stderr.contains("passed_tests.txt:1:1: error[marks]"), "{}", run.stderr);
+    assert!(run.stderr.contains("the marks of this program belong in `"), "{}", run.stderr);
+    assert_eq!(run.tests().count(), 0);
+}
+
+#[test]
+fn r443_marks_above_the_root_of_a_project_are_an_error_that_says_where_they_go() {
+    let project = Project::new("r443_moved_project", "");
+    let source = |tests: &str| format!("scope main;\n{PROGRAM}{tests}");
+    project.file_write("build.nl", BUILD);
+    project.file_write("sub/main.nl", &source(&format!("{ADDS}{KEEPS}")));
+    assert_code(&project.run_file("sub/main.nl", "json", &[]), 0);
+    let marks = project.marks().expect("the marks stand at the project's root");
+    // Once with a project of its own below the marks, once with none at all, and `adds` is gone in both.
+    project.file_write("sub/main.nl", &source(KEEPS));
+    project.file_write("sub/build.nl", BUILD);
+    for is_alone in [false, true] {
+        if is_alone {
+            project.file_remove("sub/build.nl");
+            project.file_remove("build.nl");
+        }
+        for words in [&[][..], &["+check"]] {
+            let run = project.run_file("sub/main.nl", "json", words);
+            assert_code(&run, 1);
+            assert!(run.stderr.contains("passed_tests.txt:1:1: error[marks]"), "{}", run.stderr);
+            let moved = marks.lines().next().map(|line| line.replace("sub/main.nl sub.main.", "main.nl main."));
+            assert!(run.stderr.contains(&format!("as `{}`", moved.expect("there is a mark"))), "{}", run.stderr);
+            assert_eq!((project.marks().as_ref(), project.marks_in("sub/passed_tests.txt")), (Some(&marks), None));
+        }
+    }
+    let moved = marks.replace(" sub/main.nl sub.main.", " main.nl main.");
+    project.file_write("sub/passed_tests.txt", &moved);
+    project.file_remove(MARKS_FILE);
+    let run = project.run_file("sub/main.nl", "json", &["+check"]);
+    assert_code(&run, 1);
+    assert_eq!(run.outcomes(), ["main.keeps()=passed", "main.adds()=missing"]);
+}
+
+#[test]
+fn r443_a_line_of_another_form_further_up_is_an_error_too() {
+    let project = Project::new("r443_lines_above", "");
+    project.file_write("sub/main.nl", &format!("scope main;\n{PROGRAM}{ADDS}"));
+    project.file_write(MARKS_FILE, "<<<<<<< HEAD\n");
+    let run = project.run_file("sub/main.nl", "json", &[]);
+    assert_code(&run, 1);
+    assert!(run.stderr.contains("r443_lines_above/passed_tests.txt:1:1: error[marks]"), "{}", run.stderr);
 }

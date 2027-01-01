@@ -7029,30 +7029,49 @@ const indexing_past_the_end_traps := fn() {
       have passed, so one that passed once and fails now is told apart from one that never passed, and none of them is
       lost without a word. A program's author writes nothing for it and switches nothing on. The marks are the lines of
       `passed_tests.txt` at the project's root, R-442, one a test of a program, `<hash> <root> <name>`, in the order of
-      the names, committed with the program, so a fresh clone and a CI run know them. The root is the scope path of the
-      file whose program ran the test, `main`, so each program of a project knows its own tests. The name is the test's
-      stable symbol, R-025, without its return type, `main.adds()`, since a test that begins to return its failure is
-      the same test, and the hash that of the function's tokens without its name, 16 hexadecimal digits, which no
-      comment and no blank changes. A run marks each test it saw pass, which is one that returned, so a test that ends
-      its process by itself has failed whatever the status. It writes a changed hash anew, and writes the file only
-      where a line differs. A marked test that fails is a regression: it fails the run as every failed test does, exit
-      1, R-337, and its message says `fails, and it passed once` where another's says `fails`. A marked test that the
-      program no longer has, being deleted, renamed or without its `#test`, is `missing` and fails the run too, unless a
-      test without a mark has its hash: that is the same test under a new name or in another file, which takes the mark
-      over and is a regression when it fails. A test whose file the program loads no more is `missing` as well, and so
-      is one renamed and changed in one edit, under its former name. A test is given up on purpose by removing its line,
-      which the diff of the commit shows, and the message of a missing one says so. The marks of another program are
-      judged by that one's run, and this run counts them as `elsewhere` and names their roots on standard error, under
-      `json` in the count alone. A program whose root file is gone has no run, so the next run of any other judges its
-      marks, and its own test of the same name takes one over. `-only` and `-match` judge and mark the tests they select
-      and say nothing of the others; either that selects no test is a usage error, exit 2, naming the mark where the
-      test passed once. One mark stands for every build: a pass in any kind and for any target sets it, and a failure in
-      any is told with it, the words of the line in its `repro`, R-338, naming the build. `nya test +check` writes
-      nothing and fails, exit 1, where a test passes and has no line of its name, as `nya format +check` fails where it
-      would write, so a CI run neither changes the tree nor lets an unmarked test through. The lines are read in any
-      order and a name may stand twice, the last line then counting, so a merge that keeps both sides' lines is right; a
-      line of another form, a conflict marker among them, is an error that names it, and no test runs. Nothing about a
-      mark depends on the clock, on the order the tests ran in or on how many ran at once.
+      the names, committed with the program, so a fresh clone and a CI run know them. The root is the file whose program
+      ran the test, `src/main.nl`, by its path from the directory of the marks, links followed and `/` between the names
+      on every system, so each program of a project knows its own tests. In the root and in the name a control
+      character, a `\` and a byte that is no UTF-8 are written as `\` and two hexadecimal digits, `\0a`, and so is a
+      space in the root, `my\20game/main.nl`, so a line holds every path and name that a program can have. A
+      `passed_tests.txt` in the directory of the root file, or above it and below the project's root, is read and
+      written in place of the one at the project's root, the nearest one first: the marks of a file that stood alone
+      hold when a `build.nl` appears above it, and a vendored package keeps its own. A mark of the program in one
+      further up, above the project's root too, is an error that gives the line to write in the program's own file, and
+      no test runs: so a `build.nl` that comes or goes between the two loses none. A line of another form there is one
+      as well. The name is the test's stable symbol, R-025, without its return type, `main.adds()`, since a test that
+      begins to return its failure is the same test, and without the path of the directory of the marks, or with a `/`
+      before it where the test stands outside that directory, so a line stays right wherever the project begins. The
+      hash is that of the function's tokens without its name, 16 hexadecimal digits, which no comment and no blank
+      changes. A run marks each test it saw pass. A test has passed when its call returned no failure in the process
+      that the run started for it, and that process then ended by itself with the status 0. The run draws a value for
+      each process, which the root writes to a copy of standard error taken before the call, once the call returned and
+      only in that process. So nothing passes that ends its process by itself, whatever it writes and whatever the
+      status, nor by the return of a child that it forked, and neither a closed standard error nor a child that writes
+      there afterwards fails a pass. The run waits for no such child. A test reads an empty standard input, whatever
+      `nya test` is given. A test that looks for the value on its own command line and writes it is not found out. Runs
+      that overlap, of one program or of two, each start an executable of their own, which goes at their end and has the
+      name of no build's. It writes a changed hash anew, and writes the file only where a line differs, whole or not at
+      all. One that changed while the tests ran is read again, so that neither side's marks are lost, and where it
+      changes once more in that moment the run ends with exit 3. A marked test that fails is a regression: it fails the
+      run as every failed test does, exit 1, R-337, and its message says `fails, and it passed once` where another's
+      says `fails`. A marked test that the program no longer has, being deleted, renamed or without its `#test`, is
+      `missing` and fails the run too, unless a test without a mark has its hash: that is the same test under a new name
+      or in another file, which takes the mark over and is a regression when it fails. A test whose file the program
+      loads no more is `missing` as well, and so is one renamed and changed in one edit, under its former name. A test
+      is given up on purpose by removing its line, which the diff of the commit shows, and the message of a missing one
+      says so. The marks of another program are judged by that one's run, and this run counts them as `elsewhere` and
+      names their roots on standard error, under `json` in the count alone. A program whose root file is gone has no
+      run, so the next run of any other judges its marks, and its own test of the same name takes one over. `-only` and
+      `-match` judge and mark the tests they select and say nothing of the others; either that selects no test is a
+      usage error, exit 2, naming the mark where the test passed once. One mark stands for every build: a pass in any
+      kind and for any target sets it, and a failure in any is told with it, the words of the line in its `repro`,
+      R-338, naming the build. `nya test +check` writes nothing and fails, exit 1, where a test passes and has no line
+      of its name, as `nya format +check` fails where it would write, so a CI run neither changes the tree nor lets an
+      unmarked test through. The lines are read in any order and a name may stand twice, the last line then counting, so
+      a merge that keeps both sides' lines is right; a line of another form, a conflict marker among them, is an error
+      that names it, and no test runs. Nothing about a mark depends on the clock, on the order the tests ran in or on
+      how many ran at once.
 - [ ] **R-207** A library, `std/test`, not the language: `#traps(.bounds)` beside `#test` runs the test in its own
       process and passes only when it ends in a trap of that `meta.TrapKind`, R-121. It skips the leak check, R-318,
       and its crash report is deleted when it passes. On `none` and `wasm64-web` the trap ends that run and the runner

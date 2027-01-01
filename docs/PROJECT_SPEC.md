@@ -12134,13 +12134,13 @@ Requirement ids point to where the rule lives now.
     first run in `release` that it never passed.
   - `+check` is the word `nya format` has for a run that writes nothing and fails on what it would write. Rejected: a CI
     found by its environment variables, which makes one line do two things.
-  - A mark names the program that ran the test, by its root's scope. So a file that a program loads no more leaves its
+  - A mark names the program that ran the test, by its root file. So a file that a program loads no more leaves its
     tests `missing` there, where a mark without a root could only be counted, since the file may belong to another
     program: a test would have stopped running with exit 0. The review of the project's own rule found that hole, and
     those of a rename that breaks in the same edit and of a pass for a wrong reason. Rejected: one line a test for all
     programs; a mark that names no program and is judged by none.
-  - A test has passed when it returned: the root writes a line of its own after the call, and a status alone is no pass,
-    since a test that ends its process by itself chooses that. Rejected: a status that no program is likely to choose.
+  - A test has passed when it returned in the process that the run started for it: a status alone is no pass, since a
+    test that ends its process by itself chooses that. Rejected: a status that no program is likely to choose.
   - `+check` fails on a test whose mark still stands under a former name, since that mark is lost once the test changes
     too.
 - 2026-12-31, the core of `nya test`, R-009, lands ahead of P7, decided by the agent for the order above: functions
@@ -12174,3 +12174,40 @@ Requirement ids point to where the rule lives now.
   check takes a tenth less than before the tag. An edit of such an operator's body runs `file_precedence` again, whose
   answer stays equal and ends it there. Rejected: a raise of `stage.check`; and a tag that no `@lang` marks, found by
   its name, since the compiler finds a declaration of the prelude by its mark alone, R-401.
+- 2026-12-31, what the review of `nya test` found in R-443 and R-009, each shown by a test first, decided by the agent,
+  under the principles that no test passes for a wrong reason and that no mark goes without a word:
+  - Each run links an executable of its own, below `out/cache/tests` under 16 digits of the platform's entropy, and
+    removes it at its end. Both runs of two programs `main.nl` started `out/bin/main-tests`, so the second one's file
+    stood in for the first one's in mid run and traps were marked as passes, and a program `main-tests.nl` built to that
+    name too. Rejected: the lock of the project's executables held while the tests run, which makes a second run wait
+    for a slow first one.
+  - A mark names its root by the file's path from the directory of the marks. A scope path turned back into a path is
+    wrong for `v1.2/main.nl`, `vendor/github.com/x/y/main.nl` and a file of the library, and called valid marks
+    `missing`. Rejected: the scope path beside a rule for the dots, since two paths may have one.
+  - In a line a control character, a `\` and a byte that is no UTF-8 are written as `\` and two hexadecimal digits, a
+    space only in the root, which ends at one. So a name stays readable, `main.sums(a, b)`, one line is one mark, and an
+    ordinary line has no escape at all. Rejected: quotes, whose own escapes come on top; a tab between the parts, which
+    an editor may turn into spaces and which a path may hold as well.
+  - The pass is a line with a value drawn for each process through `Entropy`, which the root gets as an argument and
+    writes after the call to a copy of standard error that it made before it, if it still is the process that it began
+    in. The words of a fixed line could be written by the test itself, a child that a test forked returned in its place,
+    and one that lived on wrote behind the line and failed a pass. The run no longer waits for such a child. A test that
+    reads its own arguments to pretend is no concern. Rejected: a pipe of its own for the value, which `Processes` would
+    have to hand to a process on every system, while a copy of standard error does the same.
+  - The marks of a program stand in the nearest `passed_tests.txt` from its root file up to the project's root. A
+    `build.nl` that appeared above a program moved the project's root, and all its marks were forgotten with exit 0. As
+    a line names the root and the test from its own directory, it holds where it is, whatever project it is in. A mark
+    of the program further up, in the project or above it, is an error at its line that gives the line to write instead,
+    since a `build.nl` that appears below the marks, or goes away, moves the project's root as well, and another
+    program's run said of such marks that their own run judges them. Rejected: an error that asks for every line to be
+    moved and written anew, and marks that move by themselves, since a vendored package's file is its author's.
+  - A test's process reads an empty standard input, `StreamedRun`'s `has_input`: what a caller pipes into `nya test`
+    decided a test, and a pipe that stays open kept the run waiting. Rejected: the input passed on, which all tests
+    would share.
+  - Runs take turns to write the marks by a lock below `out/`, and one that finds the file changed by somebody else, git
+    or an editor, reads it again and tries once more, where it ended with exit 3 and its passes were lost. The first
+    file is made whole beside its place and renamed, `harness::sim::file_create`. Rejected: tries without an end, which
+    one bad disk keeps going.
+  - `r443_marks_in_any_order_count_and_another_line_is_an_error_before_a_test_runs` and
+    `r443_each_program_of_a_project_judges_its_own_marks` write a root as `main.nl` where they wrote `main`, and are
+    hashed again. Rejected: a second reading of the old form, which no program has.

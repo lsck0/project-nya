@@ -379,8 +379,12 @@ for each test and the marks of those that passed once. All below is refused as n
 - [ ] A failed test says that it returned a failure and neither which nor its trace, R-242, and `Result(void,
   error.Error)` waits for P6. The rule on what a `#test` stands on is the checker's own until `testing.Test.check`
   states it, R-175.
-- [ ] `s28_test_constant_false_assert_error` of the golden document passes since `assert` is no form yet, N0003 at the
-  same place. The case names no code; it is to name that of a constant false `assert` once there is one.
+- [ ] `s28_test_constant_false_assert_error` of the golden document waits for `assert`: it expects N0048 and gets N0003,
+  as `assert` is no form yet.
+- [ ] A marks file below which no program is left is read by no run, so its marks go without a word. A run over a
+  directory, P5, can find it.
+- [ ] A run ended from outside, by Ctrl-C, leaves its executable in `out/cache/tests/`, as a build leaves the linker's
+  file.
 - [ ] `#test` on a function in a body is refused as P7, though R-009 takes one wherever it stands.
 - [ ] No `assert` and no `testing.check` in a test before `std` checks: a test fails by a trap or a returned failure.
 - [ ] A directory as the target, P5: one run then judges the marks of every program in it.

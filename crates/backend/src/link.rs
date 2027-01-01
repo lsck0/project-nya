@@ -274,6 +274,38 @@ pub fn executable_link_held<'platform>(
     result
 }
 
+/// An executable that no build replaces and no other run starts, since nobody else knows its name. It goes when it is
+/// dropped, and one whose process was ended from outside stays, as a linker's own file does.
+pub struct ExecutableOwn<'platform> {
+    file: OwnFile<'platform>,
+}
+
+impl<'platform> ExecutableOwn<'platform> {
+    /// Its name under `object_directory`, where nothing stands before `link`.
+    pub fn draw(platform: &'platform Platform, object_directory: &Path) -> Self {
+        Self { file: OwnFile::draw(platform, object_directory) }
+    }
+
+    pub fn path(&self) -> &Path {
+        &self.file.path
+    }
+
+    /// Links `objects` as `executable_link` does. It is started where it is and never shipped, so no notices stand
+    /// beside it.
+    pub fn link(&self, objects: &[Object], libraries: &Libraries) -> Result<(), LinkError> {
+        let _owner = owner_enter(Owner::Link);
+        let object_count = objects.len() as u64;
+        let _span = harness::probe!("link", object_count);
+        objects_link(objects, libraries, &self.file)
+    }
+}
+
+impl Drop for ExecutableOwn<'_> {
+    fn drop(&mut self) {
+        self.file.remove();
+    }
+}
+
 /// The file in the object directory whose lock every build of the project takes to change its executables.
 const LOCK_NAME: &str = "executables.lock";
 

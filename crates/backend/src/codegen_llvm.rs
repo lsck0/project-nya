@@ -55,7 +55,6 @@ use crate::ir::{
     Class, Constant, Data, DataRelocation, Edge, Field, Instruction, IrFunction, Layout, Module, SymbolIndex,
     SymbolKind, Type, Value, VerifyError, YIELD_SYMBOL, module_verify,
 };
-use crate::lower::TEST_RETURNED_LINE;
 pub use crate::trap_report::REPORT_OBJECT;
 use crate::trap_report::{HANDLER_FUNCTIONS, TrapPlace, TrapReport, Traps};
 
@@ -2642,38 +2641,61 @@ impl<'part, 'writer, 'context> PartWriter<'part, 'writer, 'context> {
         self.writer.return_value(Some(zero))
     }
 
-    /// The C `main` of the root that runs one test: it calls `root` with the number its one argument spells, writes the
-    /// line that says it returned and returns what `root` does, or 0 without an argument.
+    /// The C `main` of the root that runs one test. Its first argument spells the number that it calls `root` with and
+    /// its second is a line that nobody else knows. It writes that line once `root` returned, to a copy of standard
+    /// error that the test cannot close or point elsewhere by its number, and only in the process it began in, so not
+    /// in one that the test forked. It returns what `root` does, or 0 without both arguments.
     fn c_main_of_tests_write(&mut self, root: FunctionId) -> Result<(), NativeError> {
         // temporary(test_root): until P7
         let integer = ValueType::Integer(32);
-        let number_parse = self.writer.function_declare("atoi", &[ValueType::Pointer], Some(integer))?;
         let main = self.writer.function_declare("main", &[integer, ValueType::Pointer], Some(integer))?;
         self.writer.function_body_begin(main)?;
         let context = self.writer.stack_slot(0, 8)?;
-        let [with_number, without_number] = [self.writer.block_create()?, self.writer.block_create()?];
+        let [with_test, without_test] = [self.writer.block_create()?, self.writer.block_create()?];
+        let [in_own_process, in_forked_one] = [self.writer.block_create()?, self.writer.block_create()?];
         let [argument_count, arguments] = [self.writer.parameter(0)?, self.writer.parameter(1)?];
-        let one = self.writer.integer_constant(32, 1)?;
-        let has_number = self.writer.compare(Predicate::GreaterSigned, argument_count, one)?;
-        self.writer.branch(has_number, with_number, without_number)?;
-        self.writer.block_begin(with_number)?;
-        let second = self.writer.integer_constant(64, 1)?;
-        let written_place = self.writer.element_address(arguments, second, 8)?;
-        let written = self.writer.load(ValueType::Pointer, written_place, 8)?;
-        let number = self.writer.call(number_parse, &[written])?;
-        let number = number.ok_or_else(|| invalid("`atoi` returns a number"))?;
+        let two = self.writer.integer_constant(32, 2)?;
+        let has_both = self.writer.compare(Predicate::GreaterSigned, argument_count, two)?;
+        self.writer.branch(has_both, with_test, without_test)?;
+
+        self.writer.block_begin(with_test)?;
+        let number_text = self.c_argument_load(arguments, 1)?;
+        let line = self.c_argument_load(arguments, 2)?;
+        let number = self.c_function_call("atoi", &[(ValueType::Pointer, number_text)], integer)?;
+        let line_size = self.c_function_call("strlen", &[(ValueType::Pointer, line)], ValueType::Integer(64))?;
+        let own_error = self.c_function_call("dup", &[(integer, two)], integer)?;
+        let process = self.c_function_call("getpid", &[], integer)?;
         let status = self.writer.call(root, &[context, number])?;
-        let word = ValueType::Integer(64);
-        let write = self.writer.function_declare("write", &[integer, ValueType::Pointer, word], Some(word))?;
-        let standard_error = self.writer.integer_constant(32, 2)?;
-        let line = self.string_global(TEST_RETURNED_LINE)?;
-        let line = self.writer.address(Address::Global(line))?;
-        let line_size = self.writer.integer_constant(64, TEST_RETURNED_LINE.len() as u128)?;
-        self.writer.call(write, &[standard_error, line, line_size])?;
+        let process_now = self.c_function_call("getpid", &[], integer)?;
+        let is_own = self.writer.compare(Predicate::Equal, process, process_now)?;
+        self.writer.branch(is_own, in_own_process, in_forked_one)?;
+
+        self.writer.block_begin(in_own_process)?;
+        let written = [(integer, own_error), (ValueType::Pointer, line), (ValueType::Integer(64), line_size)];
+        self.c_function_call("write", &written, ValueType::Integer(64))?;
         self.writer.return_value(status)?;
-        self.writer.block_begin(without_number)?;
+        self.writer.block_begin(in_forked_one)?;
+        self.writer.return_value(status)?;
+        self.writer.block_begin(without_test)?;
         let zero = self.writer.integer_constant(32, 0)?;
         self.writer.return_value(Some(zero))
+    }
+
+    fn c_argument_load(&mut self, arguments: ValueId, index: u128) -> Result<ValueId, NativeError> {
+        let index = self.writer.integer_constant(64, index)?;
+        let place = self.writer.element_address(arguments, index, 8)?;
+        self.writer.load(ValueType::Pointer, place, 8)
+    }
+
+    fn c_function_call(
+        &mut self,
+        name: &str,
+        arguments: &[(ValueType, ValueId)],
+        returned: ValueType,
+    ) -> Result<ValueId, NativeError> {
+        let (types, values): (Vec<ValueType>, Vec<ValueId>) = arguments.iter().copied().unzip();
+        let function = self.writer.function_declare(name, &types, Some(returned))?;
+        self.writer.call(function, &values)?.ok_or_else(|| invalid("a function of C that returns a value"))
     }
 }
 

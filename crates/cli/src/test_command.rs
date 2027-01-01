@@ -1,9 +1,10 @@
 //! `nya test <file>`, R-009, and what it says of a test that passed once, R-443.
 //!
-//! 1. `check` checks the program as every command does, and `marks_read` reads which tests have passed.
+//! 1. `check` checks the program as every command does, `marks_place` finds its marks and `marks_read` reads which
+//!    tests have passed.
 //! 2. `tests_select` takes the tests that `-only` or `-match` names, all without either.
 //! 3. `tests_refuse` ends the run at a selected test that this compiler cannot run.
-//! 4. `tests_build` gives one executable that runs the test whose number it is given.
+//! 4. `tests_build` gives one executable of this run alone, which runs the test whose number it is given.
 //! 5. `tests_run` starts it once for each test, on all threads, and `process_judge` says how each ended.
 //! 6. `outcomes_report` writes what became of each test in the order of their names, a failure of a marked one as a
 //!    regression.
@@ -12,33 +13,34 @@
 //! 8. `marks_write` marks the tests that passed, but under `+check`.
 
 use std::collections::BTreeSet;
+use std::io;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use backend::codegen_llvm::{self, CodegenOptions, modules_generate};
-use backend::{link, lower};
+use backend::link::{ExecutableOwn, libraries_read};
+use backend::lower;
 use frontend::check::{TestFunction, TestResult};
 use frontend::diagnostic::{Event, Format, Position};
-use frontend::loader::{Loaded, SOURCE_EXTENSION};
+use frontend::loader::Loaded;
 use harness::jobs::{self, Executor};
-use harness::sim::{Platform, ProcessCommand, ProcessOutput, ProcessStream};
+use harness::sim::{Platform, ProcessCommand, ProcessOutput, ProcessStream, Processes, StreamedRun};
 use serde_json::{Map, Value, json};
 
 use crate::commands::{Invocation, suggestion};
 use crate::passed_tests::{
-    JudgedProgram, MARKS_FILE, MarkChange, MarkKey, Marks, MarksError, marks_judge, marks_read, marks_write,
+    JudgedProgram, MarkChange, MarkKey, Marks, MarksError, MarksPlace, marks_judge, marks_place, marks_read,
+    marks_write,
 };
 use crate::{
-    EXECUTABLE_DIRECTORY, EXIT_ENVIRONMENT, EXIT_PROGRAM, EXIT_SUCCESS, EXIT_USAGE, OBJECT_DIRECTORY, Output, Target,
-    archives_directory, check, link_report, objects_or_crash, output_event, shell_quote,
+    EXIT_ENVIRONMENT, EXIT_PROGRAM, EXIT_SUCCESS, EXIT_USAGE, OBJECT_DIRECTORY, Output, Target, archives_directory,
+    check, link_report, objects_or_crash, output_event, shell_quote,
 };
 
 /// The status of a program that a trap ended, R-121, and how the line it writes then starts.
 const TRAP_STATUS: i32 = 101;
 const TRAP_LINE_START: &str = "trap: ";
-/// What the tests' executable and the directory of its objects add to the names a build gives, so neither meets a
-/// build's own.
-const EXECUTABLE_SUFFIX: &str = "-tests";
+/// The directory of the tests' objects and executables below that of every build's objects.
 const TEST_OBJECT_DIRECTORY: &str = "tests";
 
 /// The line that asks for the tests and what it runs on.
@@ -51,13 +53,12 @@ pub(crate) struct TestLine<'run> {
     pub output: &'run Output<'run>,
 }
 
-/// A checked program, the line that runs its tests and the scope of the root file, under which its marks stand.
+/// A checked program, the line that runs its tests and where its marks stand.
 struct TestRun<'run> {
     line: TestLine<'run>,
     loaded: Loaded,
     root: PathBuf,
-    root_scope: String,
-    marks_path: PathBuf,
+    marks: MarksPlace,
 }
 
 pub(crate) fn test(line: TestLine<'_>) -> u8 {
@@ -74,17 +75,21 @@ pub(crate) fn test(line: TestLine<'_>) -> u8 {
     let (exit_code, loaded) = check(invocation, target, platform, executor, output);
     let Some((loaded, root)) = loaded.filter(|_| exit_code == EXIT_SUCCESS) else { return exit_code };
     output.counts.name(&["passed", "failed", "regressions", "missing", "elsewhere", "unmarked"]);
-    let marks_path = loaded.database.layout().project.join(MARKS_FILE);
-    let root_file = loaded.database.file(&root).expect("a program that checked holds its root");
-    let root_scope = loaded.database.scope_path(root_file);
-    let run = TestRun { line, loaded, root, root_scope, marks_path };
-    let marks = match marks_read(&*platform.files, &run.marks_path) {
+    let place = match marks_place(&*platform.files, &loaded.database.layout().project, &root) {
+        Ok(place) => place,
+        Err(error) => {
+            output.error(&format!("nya test: the directory of `{}` cannot be read: {error}", target.path_shown(&root)));
+            return EXIT_ENVIRONMENT;
+        }
+    };
+    let run = TestRun { line, loaded, root, marks: place };
+    let marks = match marks_read(&*platform.files, &run.marks) {
         Ok(marks) => marks,
         Err(error) => return run.marks_error_report(&error),
     };
     let tests = run.loaded.database.test_functions();
-    let root_exists = |scope: &str| run.root_exists(scope);
-    let judged = marks_judge(marks, &JudgedProgram { root: &run.root_scope, tests: &tests, root_exists: &root_exists });
+    let root_exists = |root: &Path| platform.files.exists(&run.marks.directory.join(root));
+    let judged = marks_judge(marks, &JudgedProgram { root: &run.marks.root, tests: &tests, root_exists: &root_exists });
     let is_selection = invocation.text("only").or(invocation.text("match")).is_some();
     let (selected, marked_as) = run.tests_select(&tests, judged.marked_as);
     if selected.is_empty() && is_selection {
@@ -102,7 +107,7 @@ pub(crate) fn test(line: TestLine<'_>) -> u8 {
             Ok(executable) => executable,
             Err(exit_code) => return exit_code,
         };
-        let ended = match run.tests_run(&executable, selected.len()) {
+        let ended = match run.tests_run(executable.path(), selected.len()) {
             Ok(ended) => ended,
             Err(exit_code) => return exit_code,
         };
@@ -113,7 +118,7 @@ pub(crate) fn test(line: TestLine<'_>) -> u8 {
         run.elsewhere_report(&judged.elsewhere);
     }
     if !invocation.boolean("check")
-        && let Err(error) = marks_write(&*platform.files, &run.marks_path, &changes)
+        && let Err(error) = marks_write(platform, &run.marks, &changes)
     {
         return run.marks_error_report(&error);
     }
@@ -121,7 +126,19 @@ pub(crate) fn test(line: TestLine<'_>) -> u8 {
     if failures > 0 { EXIT_PROGRAM } else { EXIT_SUCCESS }
 }
 
-/// How the process of a test ended.
+/// What a test's process is told: the number of its test, and the line that says it returned.
+struct TestProcess {
+    number: usize,
+    returned_line: String,
+}
+
+/// A test's process that ended. `has_returned` says that the test did, in that process.
+struct TestEnded {
+    output: ProcessOutput,
+    has_returned: bool,
+}
+
+/// How a test ended.
 enum TestEnd {
     Passed,
     Failed(Finding),
@@ -189,7 +206,7 @@ impl TestRun<'_> {
     }
 
     /// Builds the executable of the selected tests, or gives the exit code of a failed link.
-    fn tests_build(&self, row: &'static codegen_llvm::Target, tests: &[TestFunction]) -> Result<PathBuf, u8> {
+    fn tests_build(&self, row: &'static codegen_llvm::Target, tests: &[TestFunction]) -> Result<ExecutableOwn<'_>, u8> {
         let _span = harness::probe!("test.build", tests.len() as u64);
         let loaded = &self.loaded;
         let reached = lower::tests_reach(loaded, tests);
@@ -203,37 +220,26 @@ impl TestRun<'_> {
         };
         let options = CodegenOptions { target: row.options(), ..mode };
         let objects = objects_or_crash(modules_generate(self.line.executor, modules, &options));
-        let project = &loaded.database.layout().project;
-        let stem = self.root.file_stem().unwrap_or_default().to_string_lossy();
-        let executable = project.join(EXECUTABLE_DIRECTORY).join(format!("{stem}{EXECUTABLE_SUFFIX}"));
-        let object_directory = project.join(OBJECT_DIRECTORY).join(TEST_OBJECT_DIRECTORY);
         let names = lower::program_libraries(loaded, &reached);
-        link::libraries_read(self.line.platform, row, &archives_directory(self.line.platform), &names)
-            .and_then(|libraries| {
-                link::executable_link(self.line.platform, &objects, &libraries, &object_directory, &executable)
-            })
+        // No build writes there.
+        let object_directory = loaded.database.layout().project.join(OBJECT_DIRECTORY).join(TEST_OBJECT_DIRECTORY);
+        let executable = ExecutableOwn::draw(self.line.platform, &object_directory);
+        libraries_read(self.line.platform, row, &archives_directory(self.line.platform), &names)
+            .and_then(|libraries| executable.link(&objects, &libraries))
             .map_err(|error| link_report(loaded, &self.root, &error, self.line.output))?;
         Ok(executable)
     }
 
     /// Runs each test in a process of its own and gives what each wrote and its status, in the order of their numbers.
-    fn tests_run(&self, executable: &Path, test_count: usize) -> Result<Vec<ProcessOutput>, u8> {
+    fn tests_run(&self, executable: &Path, test_count: usize) -> Result<Vec<TestEnded>, u8> {
         let _span = harness::probe!("test.run", test_count as u64);
         let processes = Arc::clone(&self.line.platform.processes);
         let program = executable.to_path_buf();
-        let run_one = move |number: usize| {
-            let arguments = vec![number.to_string()];
-            processes.run(&ProcessCommand {
-                program: program.clone(),
-                arguments,
-                directory: None,
-                environment: Vec::new(),
-            })
-        };
+        let run_one = move |process: TestProcess| process_run(&*processes, &program, process);
         let mut ended = Vec::with_capacity(test_count);
-        for ran in jobs::map(self.line.executor, (0..test_count).collect(), Arc::new(run_one)) {
+        for ran in jobs::map(self.line.executor, self.processes_draw(test_count), Arc::new(run_one)) {
             match ran {
-                Ok(Ok(output)) => ended.push(output),
+                Ok(Ok(test)) => ended.push(test),
                 Ok(Err(error)) => {
                     self.line.output.error(&format!("nya test: `{}` did not start: {error}", executable.display()));
                     return Err(EXIT_ENVIRONMENT);
@@ -244,19 +250,28 @@ impl TestRun<'_> {
         Ok(ended)
     }
 
+    /// The processes of the tests, each with a line that holds a value drawn for it.
+    fn processes_draw(&self, test_count: usize) -> Vec<TestProcess> {
+        let mut drawn = vec![0; test_count * size_of::<u64>()];
+        self.line.platform.entropy.fill(&mut drawn);
+        let (values, _) = drawn.as_chunks();
+        let lines = values.iter().map(|value| format!("nya test: returned {:016x}\n", u64::from_le_bytes(*value)));
+        lines.enumerate().map(|(number, returned_line)| TestProcess { number, returned_line }).collect()
+    }
+
     /// Writes what each test wrote and what became of it, and gives the marks of those that passed or have a new name.
     fn outcomes_report(
         &self,
         tests: &[TestFunction],
         marked_as: Vec<Option<MarkKey>>,
-        ended: Vec<ProcessOutput>,
+        ended: Vec<TestEnded>,
     ) -> Vec<MarkChange> {
         let mut changes = Vec::with_capacity(tests.len());
         for ((test, marked_as), mut ended) in tests.iter().zip(marked_as).zip(ended) {
             let end = process_judge(&mut ended);
-            self.program_output_write(&test.name, ProcessStream::Output, &ended.stdout);
-            self.program_output_write(&test.name, ProcessStream::Error, &ended.stderr);
-            let key = MarkKey { name: test.name.clone(), root: self.root_scope.clone() };
+            self.program_output_write(&test.name, ProcessStream::Output, &ended.output.stdout);
+            self.program_output_write(&test.name, ProcessStream::Error, &ended.output.stderr);
+            let key = MarkKey { name: test.name.clone(), root: self.marks.root.clone() };
             let has_passed = matches!(end, TestEnd::Passed);
             match end {
                 TestEnd::Passed => self.passed_report(test, marked_as.as_ref() == Some(&key)),
@@ -319,24 +334,19 @@ impl TestRun<'_> {
             let message = "restore it, or give it up by removing this line".to_owned();
             let finding = Finding { kind: "missing", message };
             let event = TestEvent { name, place, outcome: "missing", is_regression: false };
-            self.failure_write(&event, &finding, &format!("{name} passed once and is no test of `{root}` any more"));
+            let said = format!("{name} passed once and is no test of `{}` any more", root.display());
+            self.failure_write(&event, &finding, &said);
         }
     }
 
     /// Counts the marks of the project's other programs, whose own runs judge them, and names those.
     fn elsewhere_report(&self, elsewhere: &Marks) {
         self.line.output.counts.add("elsewhere", elsewhere.len() as u64);
-        let roots: BTreeSet<&str> = elsewhere.keys().map(|key| key.root.as_str()).collect();
+        let roots: BTreeSet<&Path> = elsewhere.keys().map(|key| key.root.as_path()).collect();
         if !roots.is_empty() {
-            let roots: Vec<String> = roots.iter().map(|root| format!("`{root}`")).collect();
+            let roots: Vec<String> = roots.iter().map(|root| format!("`{}`", root.display())).collect();
             self.notice_write(&format!("the marks of {} are judged by their own runs", roots.join(", ")));
         }
-    }
-
-    /// Whether the project still has the file of a program's root.
-    fn root_exists(&self, scope: &str) -> bool {
-        let relative = format!("{}.{SOURCE_EXTENSION}", scope.replace('.', "/"));
-        self.line.platform.files.exists(&self.loaded.database.layout().project.join(relative))
     }
 
     /// Writes what a run that succeeds has to say beside its tests, on standard error. `json` has it in the counts.
@@ -387,24 +397,35 @@ impl TestRun<'_> {
     }
 
     fn marks_path_shown(&self) -> String {
-        self.line.target.path_shown(&self.marks_path)
+        self.line.target.path_shown(&self.marks.path)
     }
 
     /// Reports marks that cannot be used, so that no test runs whose mark would be lost.
     fn marks_error_report(&self, error: &MarksError) -> u8 {
-        let file = self.marks_path_shown();
-        match error {
-            MarksError::Malformed { line } => {
-                self.line.output.error(&format!(
-                    "{file}:{line}:1: error[marks]: a line is 16 hexadecimal digits, a program's root scope and a test's name"
-                ));
-                EXIT_PROGRAM
+        let shown = |file: &Path| self.line.target.path_shown(file);
+        let (said, exit_code) = match error {
+            MarksError::Malformed { file, line } => (
+                format!(
+                    "{}:{line}:1: error[marks]: a line is 16 hexadecimal digits, a program's root file and a test's name",
+                    shown(file)
+                ),
+                EXIT_PROGRAM,
+            ),
+            MarksError::Elsewhere { file, line, moved } => (
+                format!(
+                    "{}:{line}:1: error[marks]: the marks of this program belong in `{}`: move the line there as \
+                     `{moved}`, or remove it",
+                    shown(file),
+                    self.marks_path_shown()
+                ),
+                EXIT_PROGRAM,
+            ),
+            MarksError::Unread { file, error } => {
+                (format!("nya test: `{}` cannot be read and written: {error}", shown(file)), EXIT_ENVIRONMENT)
             }
-            MarksError::Unread(error) => {
-                self.line.output.error(&format!("nya test: `{file}` cannot be read and written: {error}"));
-                EXIT_ENVIRONMENT
-            }
-        }
+        };
+        self.line.output.error(&said);
+        exit_code
     }
 }
 
@@ -444,28 +465,53 @@ impl TestEvent<'_> {
     }
 }
 
-/// How a test's process ended. Only the line that the root writes after the call says that the test returned, whatever
-/// the status, since a test that ends its process has not passed. That line and a trap's are taken out of what the test
-/// wrote.
-fn process_judge(ended: &mut ProcessOutput) -> TestEnd {
-    let Some(status) = ended.code else {
+/// Runs the process of one test to its end and takes out of what it wrote the line that says the test returned. A child
+/// that the test left running is not waited for.
+fn process_run(processes: &dyn Processes, program: &Path, process: TestProcess) -> io::Result<TestEnded> {
+    let TestProcess { number, returned_line } = process;
+    let command = ProcessCommand {
+        program: program.to_path_buf(),
+        arguments: vec![number.to_string(), returned_line.clone()],
+        directory: None,
+        environment: Vec::new(),
+    };
+    let mut output = ProcessOutput { code: None, stdout: Vec::new(), stderr: Vec::new() };
+    let mut receive = |stream: ProcessStream, bytes: &[u8]| {
+        match stream {
+            ProcessStream::Output => output.stdout.extend_from_slice(bytes),
+            ProcessStream::Error => output.stderr.extend_from_slice(bytes),
+        }
+        true
+    };
+    // What the caller gives `nya test` to read decides no test.
+    let run = StreamedRun { are_own: [false; 2], has_input: false, started: &mut || {}, receive: &mut receive };
+    output.code = processes.run_streamed(&command, run)?;
+    let returned_at = output.stderr.windows(returned_line.len()).position(|bytes| bytes == returned_line.as_bytes());
+    if let Some(start) = returned_at {
+        output.stderr.drain(start..start + returned_line.len());
+    }
+    Ok(TestEnded { output, has_returned: returned_at.is_some() })
+}
+
+/// How a test ended, by what its process says and never by the status alone, which a test that ends its process by
+/// itself chooses. The line of a trap is taken out of what the test wrote.
+fn process_judge(ended: &mut TestEnded) -> TestEnd {
+    let Some(status) = ended.output.code else {
         return TestEnd::Failed(Finding { kind: "signal", message: "a signal ended its process".to_owned() });
     };
-    if ended.stderr.ends_with(lower::TEST_RETURNED_LINE) {
-        ended.stderr.truncate(ended.stderr.len() - lower::TEST_RETURNED_LINE.len());
-        if status == i32::from(lower::TEST_PASSED) {
-            return TestEnd::Passed;
-        }
-        if status == i32::from(lower::TEST_FAILED) {
-            return TestEnd::Failed(Finding { kind: "failure", message: "it returned a failure".to_owned() });
-        }
+    if ended.has_returned && status == i32::from(lower::TEST_PASSED) {
+        return TestEnd::Passed;
+    }
+    if ended.has_returned && status == i32::from(lower::TEST_FAILED) {
+        return TestEnd::Failed(Finding { kind: "failure", message: "it returned a failure".to_owned() });
     }
     if status == TRAP_STATUS
-        && let Some(message) = trap_line_take(&mut ended.stderr)
+        && let Some(message) = trap_line_take(&mut ended.output.stderr)
     {
         return TestEnd::Failed(Finding { kind: "trap", message });
     }
-    let message = format!("it ended its process with exit code {status} and did not return");
+    let how = if ended.has_returned { "after it returned" } else { "and did not return" };
+    let message = format!("it ended its process with exit code {status} {how}");
     TestEnd::Failed(Finding { kind: "exit", message })
 }
 

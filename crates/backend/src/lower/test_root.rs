@@ -5,7 +5,8 @@
 //! 2. `modules_lower` gives the modules of what they reach, as it does for a build.
 //! 3. `test_root_lower` gives the root's own module of one function: it takes the number of a test, calls that test and
 //!    returns how it ended, `TEST_PASSED` or `TEST_FAILED`. The C `main` takes the number from the command line, so each
-//!    test runs in a process of its own and one that traps ends no other.
+//!    test runs in a process of its own and one that traps ends no other. After the call it writes the line that the
+//!    command line gives it, since a test that ends its process by itself chooses the status and has not passed.
 // temporary(test_root): until P7
 
 use std::sync::Arc;
@@ -26,9 +27,6 @@ pub const TEST_PASSED: u8 = 0;
 pub const TEST_FAILED: u8 = 1;
 /// What the root returns for a number that no test has.
 const TEST_UNKNOWN: u8 = 2;
-/// What the C `main` writes to standard error once the test returned, since a test that ends its process by itself
-/// chooses the status and has not passed.
-pub const TEST_RETURNED_LINE: &[u8] = b"nya test: returned\n";
 
 /// The root's symbol, which no path spells.
 const ROOT_SYMBOL: &str = "test root";
