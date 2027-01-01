@@ -1549,7 +1549,14 @@ impl BodyChecker<'_> {
     pub(super) fn fits_named(&self, mut error: Diagnostic, checked: &Use, fits: &[u32]) -> Diagnostic {
         let mut named: Vec<Declaration> = Vec::new();
         for &fit in fits {
-            let Some(index) = checked.fits[fit as usize].candidate else { continue };
+            let Fit { candidate, function, .. } = &checked.fits[fit as usize];
+            let Some(index) = *candidate else {
+                let name = if checked.nodes.len() == 1 { &*checked.name } else { checked.name.trim_matches('_') };
+                let inherited = self.inherited_operator_find(name, function.parameters());
+                let span = inherited.and_then(|inherited| declaration_name_span(self.db, inherited.declaration));
+                error = span.into_iter().fold(error, |error, span| error.with_secondary(span, "the inherited one"));
+                continue;
+            };
             let candidate = &checked.candidates[index];
             if !named.contains(&candidate.declaration) {
                 named.push(candidate.declaration);

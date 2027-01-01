@@ -1280,6 +1280,7 @@ rename_candidate_rate = 0.0
 "tests/checklist.rs::r003_salsa_macros_only_in_the_database_module" = "6d77e276afd57f5ed3da89617aae537e"
 
 [gate.P3.tests]
+"tests/backend/lower/number_operators.rs::r116_an_own_operator_over_pointers_replaces_the_inherited_one" = "f7f8e51ad19bf05b289d488a6220a73f"
 "tests/backend/lower/number_operators.rs::r116_the_operators_read_distinct_numbers_through_pointers_beside_overloads" = "017ed376a437f783c6fd24f862aef6de"
 "tests/backend/lower/number_operators.rs::r116_the_operators_wait_for_a_type_and_read_distinct_numbers_through_pointers" = "9952d98aa75f8af953982a8cfef7943f"
 "tests/backend/lower/number_operators.rs::r116_the_operators_take_literals_constants_distinct_types_and_pointers" = "4d1bed5bc594515ec0f46701d5cc534b"

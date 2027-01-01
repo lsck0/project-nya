@@ -424,6 +424,77 @@ fn a_free_operator_beside_the_attached_one_is_an_error_at_a_use() {
     assert_eq!(located(free, "a: u16, b: u16", "let r := a + b;"), [], "`u16`'s own fits exactly");
 }
 
+/// An operand of the table below: how it is written, and whether a parameter of each pointer to its type takes it.
+struct TableOperand {
+    written: &'static str,
+    reads: bool,
+    writes: bool,
+}
+
+/// A distinct number `M`, a `*M`, a `*mut M`, a `mut` place of an `M`, and a number without a type.
+const TABLE_OPERANDS: &[TableOperand] = &[
+    TableOperand { written: "value", reads: true, writes: false },
+    TableOperand { written: "reading", reads: true, writes: false },
+    TableOperand { written: "writing", reads: true, writes: true },
+    TableOperand { written: "place", reads: true, writes: true },
+    TableOperand { written: "1", reads: true, writes: false },
+];
+
+/// A program's own operator over `M`, `*M` or `*mut M` beside the one that `M` inherits, for every pair of operands:
+/// one attached to `M` replaces the inherited one wherever it takes the operands, R-033, a free one leaves two that a
+/// use cannot choose between, R-192, and where the own one does not take them the inherited one does.
+#[test]
+fn an_own_operator_over_a_distinct_number_or_its_pointers_stands_before_the_inherited_one() {
+    let mut wrong = String::new();
+    for (owner, parameter) in ["M.", ""].into_iter().flat_map(|owner| ["M", "*M", "*mut M"].map(|own| (owner, own))) {
+        let mut source = format!(
+            "scope main;\n\nconst M := distinct s32;\n\n\
+             const {owner}(_ + _) := fn(left: {parameter}, right: {parameter}) -> u32 {{\n    return 9;\n}};\n\
+             const {owner}(_ == _) := fn(left: {parameter}, right: {parameter}) -> u32 {{\n    return 9;\n}};\n\
+             const {owner}(-_) := fn(operand: {parameter}) -> u32 {{\n    return 9;\n}};\n"
+        );
+        let mut uses: Vec<(String, bool)> = Vec::new();
+        for left in TABLE_OPERANDS {
+            let is_taken = |operand: &TableOperand| match parameter {
+                "*mut M" => operand.writes,
+                _ => operand.reads,
+            };
+            if left.written != "1" {
+                uses.push((format!("-{}", left.written), is_taken(left)));
+            }
+            for right in TABLE_OPERANDS.iter().filter(|right| [left.written, right.written] != ["1", "1"]) {
+                for symbol in ["+", "=="] {
+                    let written = format!("{} {symbol} {}", left.written, right.written);
+                    uses.push((written, is_taken(left) && is_taken(right)));
+                }
+            }
+        }
+        for (index, (written, _)) in uses.iter().enumerate() {
+            source += &format!(
+                "const f{index} := fn(value: M, reading: *M, writing: *mut M) {{\n    let mut place := value;\n    \
+                 let given := {written};\n}};\n"
+            );
+        }
+        let database = database_of(&source);
+        for (index, (written, is_taken)) in uses.iter().enumerate() {
+            let (body, callees) = body_named(&database, &format!("f{index}"));
+            let codes: Vec<String> = body.diagnostics.iter().map(|error| error.code.to_string()).collect();
+            let (own, expected_codes): (usize, &[&str]) = match (owner, is_taken) {
+                ("M.", true) => (1, &[]),
+                ("", true) => (0, &["N0018"]),
+                _ => (0, &[]),
+            };
+            if codes != expected_codes || callees.len() != own {
+                wrong += &format!("{owner}({parameter}) {written}: {codes:?} {callees:?}\n");
+            }
+        }
+    }
+    assert!(wrong.is_empty(), "{wrong}");
+    let free = "const M := distinct s32;\nconst (_ + _) := fn(a: *M, b: *M) -> M {\n    return M.(9);\n};\n";
+    let error = error_of(&beside_struct(free, "a: *mut M, b: M", "let r := a + b;"));
+    assert_eq!((error.code.as_str(), error.others.len()), ("N0018", 2), "both are named: {:?}", error.others);
+}
+
 #[test]
 fn a_shift_keeps_its_left_type_and_widens_its_amount() {
     let shift = "@precedence(.shift) const A.(_ << _) := fn(a: A, by: u32) -> A {\n    return a;\n};\n";

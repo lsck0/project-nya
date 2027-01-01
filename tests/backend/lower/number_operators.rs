@@ -479,6 +479,54 @@ const main := fn() {{
     }
 }
 
+const OWN: &str = "scope main;
+
+const io := scope \"std/io\";
+
+const M := distinct s32;
+const N := distinct s32;
+
+const M.(_ + _) := fn(left: *M, right: *M) -> M {
+    return M.(9);
+};
+const M.(-_) := fn(operand: *M) -> M {
+    return M.(9);
+};
+const M.(_ < _) := fn(left: *M, right: *M) -> b8 {
+    return false;
+};
+const N.(_ + _) := fn(left: *N, right: *N) -> u32 {
+    return 9;
+};
+
+const taken := fn(value: M, writing: *mut M, other: *mut N) -> b8 {
+    let infix := writing + value == M.(9) and value + writing == M.(9) and writing + writing == M.(9);
+    let literal := writing + M.(1) == M.(9) and writing + 1 == M.(9) and 1 + writing == M.(9);
+    let prefix := -writing == M.(9) and -value == M.(9);
+    let compared := writing < M.(8) or value < writing;
+    let counted: u32 = other + other;
+    return infix and literal and prefix and not compared and counted == 9 and writing * value == M.(6);
+};
+
+const main := fn() {
+    let mut place := M.(3);
+    let mut other := N.(3);
+    if taken(M.(2), &mut place, &mut other) {
+        io.println(\"own\");
+    }
+};
+";
+
+/// An operator attached to a distinct number over pointers replaces the inherited one for a `*mut` operand too, which
+/// passes as a `*`, R-033, R-283, and the symbols that the program leaves stay inherited.
+#[test]
+fn r116_an_own_operator_over_pointers_replaces_the_inherited_one() {
+    for mode in ["debug", "release"] {
+        let run = mode_run(&format!("number_own_{mode}"), OWN, mode);
+        assert_eq!((run.code, run.stdout.as_str()), (0, "own\n"), "{mode}: {}", run.stderr);
+    }
+}
+
 /// The smallest value of each signed type has no negative one, R-116.
 #[test]
 fn r116_a_negated_minimum_traps_at_its_operator_in_every_signed_type() {

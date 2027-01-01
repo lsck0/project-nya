@@ -553,8 +553,9 @@ impl BodyChecker<'_> {
     // --------------------------------------------------------------------------------- the operators of the language
 
     /// Adds the operators that the language itself has over the types that the operands may have, R-282: those that a
-    /// distinct type inherits, R-033, those over lanes, R-045, and the comparisons of an enum, R-110. An operator that is
-    /// declared for the same types stands in their place.
+    /// distinct type inherits, R-033, those over lanes, R-045, and the comparisons of an enum, R-110. One attached to the
+    /// type that takes the operands stands in their place, and a free one over the same types, read through pointers,
+    /// does too, but beside an inherited one, where the use sees both and is an error, R-192.
     pub(super) fn language_fits_add(&self, checked: &Use, given: &GivenTypes, fits: &mut Vec<Fit>) {
         let symbol = checked.name.trim_matches('_');
         if !checked.form.is_operator() || !CORE_SYMBOLS.contains(&symbol) || is_postfix_operator(&checked.name) {
@@ -562,15 +563,21 @@ impl BodyChecker<'_> {
         }
         let declared = fits.len();
         let mut add = |function: FitFunction| {
-            let read = |written: Type| written.pointee(self.db).map_or(written, |(pointee, _)| pointee);
-            let is_declared = |fit: &Fit| {
-                let mut taken = fit.function.parameters().iter().zip(function.parameters());
-                fit.passing == Passing::Exact && taken.all(|(&own, &given)| read(own) == read(given))
-            };
-            if fits[..declared].iter().any(is_declared) {
-                return;
-            }
+            let over = self.pointee_or_self(function.parameters()[0]);
             let passing = Passing::Exact;
+            for fit in &mut fits[..declared] {
+                let owner = fit.candidate.and_then(|index| checked.candidates[index].owner(self.db));
+                let own = fit.function.parameters().iter().map(|&own| self.pointee_or_self(own));
+                let is_same = own.clone().eq(function.parameters().iter().map(|&given| self.pointee_or_self(given)));
+                let is_attached = owner == Owner::of(self.db, over) && own.clone().any(|own| own == over);
+                if matches!(fit.passing, Passing::Unwritable(_)) || !is_same && !is_attached {
+                    continue;
+                }
+                if is_attached || over.distinct_base(self.db).is_none() {
+                    return;
+                }
+                fit.passing = passing;
+            }
             fits.push(Fit { candidate: None, arguments: Vec::new(), function, passing, is_open: false });
         };
         if given.len() == 1 {

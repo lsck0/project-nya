@@ -1666,9 +1666,11 @@ Ada's does, R-282, and never backtracks.
   names both.
 - An operator that no declaration writes is a candidate as one that a program declares: the operators that a distinct
   type inherits, R-033, with that type in the place of its base, the language's own over vectors and matrices, R-045,
-  and the comparisons of an enum, R-110, each over the types its operands may have. One that is declared for the same
-  types stands in its place. So `k * k` over a distinct type finds the inherited one beside a declared `(_ * _)` as
-  `make(1) * make(1)` does, whether an operand waits or not.
+  and the comparisons of an enum, R-110, each over the types its operands may have. One that is attached to the type and
+  takes the operands stands in its place, R-033, a `*mut T` passing to its `*T` included. A free one over the same
+  types, each read through its pointer, stands in the place of the language's own over vectors and enums, while beside
+  an inherited one, which is attached, the use sees both and is the error of R-192. So `k * k` over a distinct type
+  finds the inherited one beside a declared `(_ * _)` as `make(1) * make(1)` does, whether an operand waits or not.
 - What a choice costs: each candidate reads each argument's types once, so a use costs the candidates times the types
   its arguments may have, and an open call costs that once for each type it is asked for. All lists are on loan from the
   worker's pools, R-378, which a process fills for one kind of item when a program first needs it, so a use calls the

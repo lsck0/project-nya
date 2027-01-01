@@ -166,7 +166,7 @@ pub(super) enum Operand {
 
 /// The operator of its base that a distinct type has, R-033, and what it gives over that type.
 pub(super) struct InheritedOperator {
-    declaration: Declaration,
+    pub(super) declaration: Declaration,
     distinct: Type,
     base: Type,
     pub(super) result: Type,

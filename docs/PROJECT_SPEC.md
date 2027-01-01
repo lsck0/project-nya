@@ -11863,6 +11863,15 @@ Requirement ids point to where the rule lives now.
   to write, `math.div_truncate` and its siblings for a signed `/`. Rejected: a body `0 - value` in the prelude, whose
   trap would name the prelude's line in place of the operator; and an opcode `negate`, one more row for each emitter
   with nothing that `subtract` lacks.
+- 2027-01-01, `component.overload_resolution` raised from 4,000 to 4,010 lines and `component.linking` lowered from
+  7,011 to 7,001, the total unchanged, decided by the agent: the rule of the next entry, and the inherited operator that
+  its error names. Rejected: leaving the inherited operator out of the error, which R-192 has name both.
+- 2027-01-01, a program's own operator beside the one that a distinct type inherits, decided by the agent, under R-033,
+  R-192 and R-283: one attached to the type replaces the inherited one wherever it takes the operands, through a pointer
+  and with a `*mut T` passing as a `*T` too. A free one over the same types replaces nothing: the inherited one is
+  attached, and "a use that sees both cannot choose and is the error of R-186, naming both". Until now COMPILER_SPEC had
+  the free one win in silence, which contradicted R-192. An own operator that does not take the operands leaves the
+  inherited one. Rejected: letting any own operator that fits win, which hides a choice that R-192 calls an error.
 - 2026-12-31, a listed test that passed once is held, decided by the agent, under the first honesty rule: its rows in
   `tests/requirements.toml` say `passed = true`, which the run that sees it pass writes, and it then fails a run
   whatever its phase. Before, the failure of a test of the current or a later phase was `ci: open` unless the parent
