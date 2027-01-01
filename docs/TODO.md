@@ -1308,6 +1308,11 @@ Types, calls and generics:
   count in `rows_extra`.
 - Shifts, R-116, P5: `1 << n` takes no type from a conversion, `u64.(1 << n)` is `N0042`; a call's parameter and a
   range's other end give one; a count that shifts bits out reports P3.
+- A free operator over two vectors, `(_ + _)` over `(s32x4, s32x4)`, is not seen beside the language's own, and is taken
+  where an operand waits. R-045 has the vector type attach its operators, so by R-192 each such use is N0018.
+- A distinct type's own `(_ == _)` leaves the inherited `!=`, so `q == m` and `q != m` can both be true, while R-192
+  derives `!=` from `==`.
+- N0018 between a free and an attached or inherited operator has no help that says to attach the operator to the type.
 - An array length over a wrapping operator, `u32[1 +% 2]`, R-032, is refused with "not supported yet: P3".
 - The functions of `std/math` beside the operators, R-116, do not check: `div_truncate`, `div_floor`, `div_euclid`, the
   `rem_` ones, `bits`, `shl_exact` and `shift_right_arithmetic` stand in `lib/std/math/index.nl` over `T.zero`, `T.one`,
