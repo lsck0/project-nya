@@ -619,7 +619,7 @@ fn shaders_random() -> Vec<Shader> {
     )
 }
 
-/// The two shaders of `examples/image/image.nl` and a seeded corpus of generated compute entries, half of them with
+/// The two shaders that draw an image and a seeded corpus of generated compute entries, half of them with
 /// traps, through `shaders_generate`. The input is IR built without the frontend, so the count measures the SPIR-V
 /// back end and the generator alone.
 pub fn shader() {

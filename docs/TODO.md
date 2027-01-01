@@ -737,8 +737,7 @@ parentheses, a 50 MB string and 5,000 imports in a row. The whole table with pla
   (QUERIES-7).
 - [ ] Dead or for tests alone: `Opcode::is_float_binary`, `context_hook_set` with its abort (HARNESS-17), three tables
   for each command (STYLE-10 to 14).
-- [ ] Headers that no longer hold, once more: `early_return.rs` and `check.rs:1479`. 305 comment lines are wider than
-  120 columns, most in `database.rs` (RESOLUTION-18, SYN-19).
+- [ ] 305 comment lines are wider than 120 columns, most in `database.rs` (SYN-19).
 
 ### The reviews of 2026-12-31
 
@@ -755,7 +754,7 @@ The file tree, `review-file-tree.md`:
   `tests/backend/lower.rs`, `tests/simulation/main.rs`, and `tests/frontend/resolve.rs`, which mirrors no source (1).
 - [ ] The checker takes its record types from `query.rs`, which stands above it, and `loader.rs` its `Location`:
   `check/recorded_names.rs` and `diagnostic.rs` hold them (2).
-- [ ] `syntax.rs` is four stages in 7,468 lines, and `stage.lex` and `stage.parse` name the same sources (5).
+- [ ] `syntax.rs` is four stages in 7,488 lines, and `stage.lex` and `stage.parse` name the same sources (5).
 - [ ] What tests and benches share gets a place of its own, `tests/support/` and `benches/support/` (7), and
   `benches/compile_frontend.rs`, which benches the whole compiler, becomes `benches/stages.rs` (10).
 - [ ] The editor's four files go below `editor/`, and `check_ahead.rs`, `check_lowered.rs` and `constant_order.rs` to
@@ -763,9 +762,8 @@ The file tree, `review-file-tree.md`:
 - [ ] `.gitattributes` for generated and vendored files (13).
 - [ ] Names: `lang.rs`, `laws.rs`, `cli/src/queries.rs`, `fuzz/src/port.rs`, `kept.rs`, `tests/c_abi/` (14), xtask's
   `counts.rs`, and its `compiler_cache.rs`, a program, below `src/bin/`, which compiles the devenv once more (3).
-- [ ] The specs against the tree: `[mutants.frontend]` and `MUTANT_FILES` name `resolve.rs`, which does not exist. The
-  map does not say which test files wait for a source of P4 or P5, COMPILER_SPEC says one file a stage where some have a
-  directory, and "coverage, not written yet" in the map is state.
+- [ ] The specs against the tree: the map does not say which test files wait for a source of P4 or P5, COMPILER_SPEC
+  says one file a stage where some have a directory, and "coverage, not written yet" in the map is state.
 
 The comments, `review-comments.md`:
 

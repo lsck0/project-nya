@@ -6807,6 +6807,8 @@ Requirement ids point to where the rule lives now.
   `r330_tuples_pack_b1_parts_from_bit_zero` and `r032_checked_math_returns_overflow_and_propagates`, are deleted, the P6
   ones standing. Rejected: running the parent check before the bench step alone (cargo's lock files write too), and
   comparing with the last passed commit (no record of one is kept).
+  Since 2026-12-31: a listed test that moves to another file with its name, phase, hash and mark needs no entry, a
+  listed test that moves to another file.
 - 2026-12-23, one place for project commands, by the designer: `cargo xtask`. Scripts of `devenv.nix`, the Nushell file
   `ci` and `cargo xtask` all ran things, and a reader could not tell where a command lived. The gate is `cargo xtask ci
   fast` and `cargo xtask ci full`, still exactly two modes with the same lines and exit codes, in `xtask/src/ci.rs` over
