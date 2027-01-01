@@ -260,6 +260,8 @@ Found by writing `tests/syntax/exposition.nl`, LANGUAGE-1, section 7:
     `r112_strings_have_no_concatenation_operator_and_join_into_an_arena`.
 - [ ] A `char` or another type with a `@niche` that a C function gives, or that is loaded through a pointer from C, is
   not checked against its niche, R-329, R-330.
+- [ ] A `char` constant as the value an enum states, `const C: char = 'a'; const E := enum u8 { a = C; };`, is told as
+  "not supported yet: P3", where a type error would be truer.
 - [ ] A string inside another pattern, `.name("a")`, and a constant of a string that the interpreter gives its value are
   no `case` yet, R-212, P6. A `switch` over a string takes a literal and a constant whose value is one.
 - [ ] `nya format` leaves a `T.{ ... }` where `T` is expected anyway, `return Size.{ ... }` in a function that gives a
@@ -1794,7 +1796,7 @@ named here and on one named here that checks clean:
 `accounts/model.nl`, `accounts/passkey.nl`, `accounts/password.nl`, `accounts/risk.nl`, `accounts/second_factor.nl`,
 `accounts/throttle.nl`, `allocation.nl`, `arena.nl`, `bench.nl`, `bits.nl`, `build/index.nl`, `check.nl`, `cli.nl`,
 `color.nl`, `console/builtin.nl`, `console/call.nl`, `console/command.nl`, `console/complete.nl`, `console/follow.nl`,
-`console/line.nl`, `console/prompt.nl`, `console/shell.nl`, `console/variable.nl`, `container.nl`, `context.nl`,
+`console/line.nl`, `console/shell.nl`, `console/variable.nl`, `container.nl`, `context.nl`,
 `control/index.nl`, `convert.nl`, `cpu.nl`, `crash.nl`, `crypto/aead.nl`, `crypto/big_numbers.nl`, `crypto/counter.nl`,
 `crypto/ecdsa.nl`, `crypto/encoding.nl`, `crypto/exchange.nl`, `crypto/hash.nl`, `crypto/minisign.nl`,
 `crypto/secret.nl`, `crypto/totp.nl`, `db/backup.nl`, `db/blob.nl`, `db/connection.nl`, `db/database.nl`,
