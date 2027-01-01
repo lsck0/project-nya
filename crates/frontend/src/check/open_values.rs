@@ -14,7 +14,7 @@ use super::control::Wanted;
 use super::names::Scope;
 use super::union_conversions::wrap_plans_find;
 use super::uses::{Argument, Passing, Scratch, row_count};
-use super::{BodyChecker, Db, Expression, Type};
+use super::{Block, BodyChecker, Db, Expression, Statement, Type};
 use crate::database as queries;
 use crate::diagnostic::Span;
 use crate::lang::Scalar;
@@ -663,6 +663,27 @@ impl BodyChecker<'_> {
         self.scope = around;
         self.path_ended = path_ended;
         wanted.or(ended)
+    }
+
+    /// Values of which one never returns, as one value of `noreturn`: those before it run, those behind it do not.
+    pub(super) fn ended_value(&mut self, values: &[u32]) -> u32 {
+        if values.iter().any(|&value| self.type_of(value).is_error()) {
+            return self.error_expression();
+        }
+        let is_end = |&value: &u32| self.type_of(value).is_never(self.db);
+        let end = values.iter().position(is_end).expect("one of the values never returns");
+        self.unreached.extend(&values[end + 1..]);
+        self.path_ended = true;
+        if end == 0 {
+            return values[0];
+        }
+        let start = row_count(self.body.statements.len());
+        self.body.statements.extend(values[..end].iter().map(|&value| Statement::Expression(value)));
+        self.body.blocks.push(Block { statements: [start, start + row_count(end)], value: Some(values[end]) });
+        self.rows_extra.blocks += 1;
+        self.rows_extra.statements += end as isize + 1;
+        let block = row_count(self.body.blocks.len()) - 1;
+        self.push(Expression::Block { block, target: None }, self.type_of(values[end]))
     }
 
     /// Moves a value into a row kept free for it.

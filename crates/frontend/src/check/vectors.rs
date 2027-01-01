@@ -85,10 +85,6 @@ impl BodyChecker<'_> {
         let types = operands.map(|operand| self.type_of(operand));
         let (_, lanes) = types.iter().find_map(|&written| self.lanes_read(written))?;
         let lane = lanes.lane;
-        // An operand of `noreturn` leaves the choice to the other, R-282's.
-        if types.iter().any(|written| written.is_never(self.db)) {
-            return Some(self.value_waits("P2"));
-        }
         let scalar = Type::scalar(lane);
         let [left, right] = types.map(|written| self.lanes_operand_read(written, scalar));
         let operation = lanes_operation(symbol, left, right, scalar);
@@ -309,6 +305,11 @@ impl BodyChecker<'_> {
         let written = self.type_of(checked);
         if written.is_error() {
             return None;
+        }
+        if written.is_never(self.db) {
+            let object = self.place_value(object);
+            let ended = self.ended_value(&[object, checked]);
+            return Some(self.place_of(ended));
         }
         let read = written.pointee(self.db).map_or(written, |(pointee, _)| pointee);
         if !read.as_scalar().is_some_and(Scalar::is_integer) {

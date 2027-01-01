@@ -121,7 +121,7 @@ fn an_untyped_operator_folds_beside_floats_and_vectors() {
     let never = b"scope main;\n\nconst fail := fn() -> noreturn {\n    loop {}\n};\n\n\
         const f := fn(v: f32x4) {\n    let never := v + fail();\n};\n";
     let (_, code, diagnostics) = check_run(&platform, never);
-    assert_eq!((code, diagnostics.len()), (2, 0), "an operand of `noreturn` waits: {diagnostics:?}");
+    assert_eq!((code, diagnostics.len()), (0, 0), "an operand of `noreturn` decides nothing: {diagnostics:?}");
 }
 
 /// R-115: a constant of `true` or `false` is a `b8`, and a type that is no boolean takes neither.

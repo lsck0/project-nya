@@ -1673,6 +1673,11 @@ Ada's does, R-282, and never backtracks.
   free one is not seen, unless an operand waits, where the free one is taken; R-192 wants the error there too,
   `docs/TODO.md`. So `k * k` over a distinct type finds the inherited one beside a declared `(_ * _)` as `make(1) *
   make(1)` does, whether an operand waits or not.
+- An argument of `noreturn` passes every parameter exactly and binds a `$T` only after all others, R-061. Where the fits
+  it leaves are several, or there are none and an operator or a clause is why, `uses_end` takes the tree of the use
+  apart instead of choosing: the arguments before that one become the statements of a block whose value it is, and those
+  behind it are rows that nothing evaluates, each checked by itself, so a call among them that fits several ways is in
+  error.
 - What a choice costs: each candidate reads each argument's types once, so a use costs the candidates times the types
   its arguments may have, and an open call costs that once for each type it is asked for. All lists are on loan from the
   worker's pools, R-378, which a process fills for one kind of item when a program first needs it, so a use calls the

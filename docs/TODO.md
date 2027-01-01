@@ -1018,10 +1018,8 @@ Designer's order of 2026-12-26:
   to PROJECT_SPEC's File system structure, its import rule beside R-403 and R-021, and a Decisions entry; it also
   settles what stays the engine's, since the spec says whatever wraps SDL is the engine's, P12 and P13, and `std/gpu`
   and the GPU device row of the library table (R-406) are the first overlap to decide.
-- An operand of the type `noreturn` where the overload is chosen by it, R-060: `a[exit(1)]`, an index whose every branch
-  leaves, is `N0012`, no overload of the subscript takes `noreturn`, and `s64.(if c { return 1; } else { return 2; })`
-  is `N0018`, twelve conversions fit. The empty type fits every parameter, so a call is not ambiguous for it: what never
-  runs needs no choice.
+- A `switch` over a value of `noreturn`, R-060, R-061: `switch exit(1) { case 1: 2; case _: 3; }` is `N0009`, since no
+  literal is a pattern of `noreturn`. What never runs needs no check of its patterns.
 
 Raw findings and reviews that are not repeated here, since this file is public. Each open item they lead to stands in
 this file:

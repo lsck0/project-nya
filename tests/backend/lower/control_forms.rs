@@ -57,6 +57,14 @@ const logged := fn(log: *mut s32, digit: s32) -> s32 {
     return digit;
 };
 
+const picked := fn(first: s32, second: s32) -> s32 {
+    return first;
+};
+
+const picked := fn(first: s32, second: u8) -> u8 {
+    return second;
+};
+
 const nothing := fn() {
 };
 ";
@@ -197,6 +205,34 @@ fn r060_a_form_takes_the_type_of_the_branches_that_end() {
             "void_label",
             "let v := block:out {\n        if n == 1 { break out; }\n        nothing()\n    };\n    return n;",
             [0, 1, 2],
+        ),
+    ] {
+        returns(name, body, expected);
+    }
+}
+
+/// What stands before an operand that never ends runs and nothing behind it does, whichever overload would fit.
+#[test]
+fn r060_an_operand_that_never_ends_decides_nothing() {
+    const PICKED: &str = "let mut log: s32 = 0;\n    let x := picked(logged(&mut log, n), { return log + 5; });\n";
+    for (name, body, expected) in [
+        ("never_literal", "let x := 1 + loop { return 3; };\n    return 9;", [3; 3]),
+        ("never_branches", "let x := 1 + if n == 1 { return 7; } else { return 8; };\n    return 9;", [8, 7, 8]),
+        ("never_both", "let x := ({ return 1; }) == { return 2; };\n    return 9;", [1; 3]),
+        ("never_left", "let x := (({ return n; }) + 1) * 2;\n    return 9;", [0, 1, 2]),
+        ("never_index", "let a := s32[2].{ 4, 5 };\n    let x := a[{ return 3; }] + 1;\n    return 9;", [3; 3]),
+        ("never_lane", "let v := f32x4.{ 1, 2, 3, 4 };\n    let x := v[{ return 3; }];\n    return 9;", [3; 3]),
+        ("never_written", "let mut a := s32[2].{ 4, 5 };\n    a[{ return 3; }] = 4;\n    return 9;", [3; 3]),
+        ("never_compound", "let mut x: u8 = 1;\n    x += { return 3; };\n    return 9;", [3; 3]),
+        ("never_shift", "let x := 1 << { return 3; };\n    return 9;", [3; 3]),
+        ("never_converted", "let w := s64.({ return 3; });\n    let x := w > 3;\n    return 9;", [3; 3]),
+        ("never_in_branch", "let x := if n == 1 { 1 + { return 7; } } else { n };\n    return x;", [0, 7, 2]),
+        ("never_behind", "let mut a: s32 = n;\n    let x := ({ a = 4; a }) + { return a; };\n    return 9;", [4; 3]),
+        ("never_argument", &format!("{PICKED}    return 9;"), [5, 6, 7]),
+        (
+            "never_before",
+            "let mut log: s32 = 0;\n    defer log = 1;\n    let x := picked({ return log; }, logged(&mut log, 8));\n    return 9;",
+            [0; 3],
         ),
     ] {
         returns(name, body, expected);

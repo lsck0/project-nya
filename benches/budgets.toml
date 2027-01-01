@@ -312,7 +312,7 @@ paths = ["crates/frontend/src/check.rs", "crates/frontend/src/check_ahead.rs", "
          "crates/frontend/src/lang.rs", "crates/frontend/src/layout.rs", "crates/frontend/src/exact.rs",
          "crates/frontend/src/check/**"]
 [component.overload_resolution] # Line budgets: overload resolution
-lines = 4020
+lines = 4100
 paths = ["crates/frontend/src/check/uses.rs", "crates/frontend/src/check/operator_uses.rs",
          "crates/frontend/src/check/candidates.rs", "crates/frontend/src/check/open_values.rs"]
 [component.expansion]           # Line budgets: expansion
@@ -342,7 +342,7 @@ paths = ["crates/backend/src/codegen_llvm.rs", "crates/backend/src/codegen_llvm/
 lines = 5000
 paths = ["crates/backend/src/codegen_spirv.rs", "crates/backend/src/codegen_spirv/**"]
 [component.linking]             # Line budgets: linking, targets, C import, packaging, runners
-lines = 4867
+lines = 4787
 paths = ["crates/backend/src/link.rs", "crates/backend/src/package.rs", "crates/backend/src/asm.rs",
          "crates/backend/src/c_import.rs", "crates/cli/src/runner.rs"]
 [component.bind]                # Line budgets: nya bind
@@ -1875,6 +1875,7 @@ rename_candidate_rate = 0.0
 "tests/backend/hot.rs::r016_inline_marked_function_edit_under_watch_regenerates_its_inliners" = "1d5313ff3dfe5ebccbab17b423423525"
 
 [gate.P6.tests]
+"tests/backend/lower/control_forms.rs::r060_an_operand_that_never_ends_decides_nothing" = "fe14bf57a27bbd4178290faf3494ae1a"
 "tests/backend/lower/control_forms.rs::r061_a_form_of_literals_takes_the_type_its_place_wants" = "f682a06cbefbb4274e1db1f91a9f20f2"
 "tests/frontend/control_forms.rs::r061_the_table_of_forms_holds_each_form_of_both_parsers" = "289377633c480c8a49b9046fe6a3397d"
 "tests/frontend/control_forms.rs::r061_both_parsers_and_the_formatter_take_a_form_in_every_place" = "b473935d8c11477edca25cadae2dc8fb"

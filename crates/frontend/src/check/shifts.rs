@@ -47,7 +47,8 @@ impl BodyChecker<'_> {
     ) -> Option<Operand> {
         let OperatorWritten { name: symbol, operator } = written;
         let is_untyped = |read: &OperandRead| self.is_untyped_operand(read.operand);
-        let is_counted = is_shift(symbol) && is_untyped(&operands[0]) && !is_untyped(&operands[1]);
+        let is_typed = |read: &OperandRead| !is_untyped(read) && !self.is_operand_ending(read.operand);
+        let is_counted = is_shift(symbol) && is_untyped(&operands[0]) && is_typed(&operands[1]);
         let is_open = operands.iter().all(is_untyped);
         if !CORE_SYMBOLS.contains(&symbol)
             || !(is_open || is_counted)
@@ -230,10 +231,6 @@ impl BodyChecker<'_> {
     pub(super) fn shift_check(&mut self, operands: [u32; 2], symbol: &str, operator: NodeIndex) -> u32 {
         let [value, count] = operands;
         let (value_type, count_type) = (self.type_of(value), self.type_of(count));
-        // An operand of `noreturn` leaves the choice to the other, R-282's.
-        if value_type.is_never(self.db) || count_type.is_never(self.db) {
-            return self.value_waits("P2");
-        }
         let Some((value_read, declaration)) = self.shift_find(symbol, value_type) else {
             return self.shift_error(symbol, [value_type, count_type], Refused::Value, operator);
         };

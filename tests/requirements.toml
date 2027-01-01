@@ -467,6 +467,7 @@ tests = [
     { test = "tests/frontend/check.rs::r060_the_empty_type_and_every_type_holding_it_by_value_have_size_zero", phase = "P6" },
     { test = "tests/frontend/check.rs::r060_a_payload_holding_noreturn_by_value_needs_no_arm_and_noreturn_array_of_zero_does", phase = "P6" },
     { test = "tests/backend/lower/control_forms.rs::r060_a_form_takes_the_type_of_the_branches_that_end", phase = "P6", passed = true },
+    { test = "tests/backend/lower/control_forms.rs::r060_an_operand_that_never_ends_decides_nothing", phase = "P6", passed = true },
 ]
 
 [R-061]
@@ -477,7 +478,7 @@ tests = [
     { test = "tests/frontend/control_forms.rs::r061_a_form_ends_the_operators_it_stands_behind", phase = "P6", passed = true },
     { test = "tests/frontend/control_forms.rs::r061_the_table_of_forms_holds_each_form_of_both_parsers", phase = "P6", passed = true },
     { test = "tests/backend/lower/control_forms.rs::r061_a_form_gives_its_value_in_every_place_of_an_expression", phase = "P6", passed = true },
-    { test = "tests/backend/lower/control_forms.rs::r061_a_form_of_literals_takes_the_type_its_place_wants", phase = "P6" },
+    { test = "tests/backend/lower/control_forms.rs::r061_a_form_of_literals_takes_the_type_its_place_wants", phase = "P6", passed = true },
     { test = "tests/backend/lower/control_forms.rs::r061_a_block_builds_its_value_before_its_defers_run", phase = "P6", passed = true },
 ]
 

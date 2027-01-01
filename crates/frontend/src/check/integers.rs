@@ -1120,6 +1120,9 @@ impl<'checker> BodyChecker<'checker> {
         if left_type.is_error() || right_type.is_error() {
             return self.error_expression();
         }
+        if left_type.is_never(self.db) || right_type.is_never(self.db) {
+            return self.ended_value(&[left, right]);
+        }
         if is_shift(symbol) {
             if left_type.distinct_base(self.db).or(right_type.distinct_base(self.db)).is_some() {
                 harness::not_supported("P2");

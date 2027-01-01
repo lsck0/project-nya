@@ -12489,3 +12489,17 @@ Requirement ids point to where the rule lives now.
   6,522, with 40 more for `component.syntax`, 6,940, the total unchanged, decided by the agent as COMPILER_SPEC, Line
   budgets, allows. The tables of control forms and places bring the generator to about 12,750 lines. Rejected: the table
   twice, in the tests of the parsers and of the backend.
+- 2026-12-31, an operand, an index or an argument of `noreturn` decides nothing, decided by the agent, under R-060,
+  R-061 and R-282. The values beside it and the place choose as they would beside a value of any type, and where they
+  leave several, `1 + { return 3; }`, nothing is chosen and the whole is `noreturn`, since no overload is ever called.
+  The same holds where a clause asks for the type, `a[exit(1)]`, and for an operator that nothing beside it takes,
+  `Color.red == { return 3; }`, since the value may be of a type that brings one. What was `N0018`, `N0012` or `N0015`
+  there is accepted. A call stays in error where no overload takes the other arguments or their count, or gives what the
+  place wants, and where a call that runs before the value fits several ways by itself. A `$T` is bound by `noreturn`
+  only where nothing else binds it, so `pair({ return 3; }, 1)` is an `s32`. Rejected: the first overload that fits,
+  whose type is a guess that what follows would be judged by; the whole as `noreturn` wherever one value in it is, which
+  would drop the type and the mistakes that the others tell; and one type for the overloads that agree in their result,
+  a rule more for a value that never is.
+- 2026-12-31, `component.overload_resolution` raised from 4,000 to 4,080 lines and `component.linking` lowered from
+  6,522 to 6,442, the total unchanged, decided by the agent as COMPILER_SPEC, Line budgets, allows. Evaluating a tree of
+  uses up to the argument that never returns, `uses_end`, takes 67 lines. Rejected: a raise of the total.

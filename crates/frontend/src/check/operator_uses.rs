@@ -82,13 +82,6 @@ impl BodyChecker<'_> {
     pub(super) fn binary_symbol_operand(&mut self, read: [OperandRead; 2], written: OperatorWritten<'_>) -> Operand {
         let OperatorWritten { name: symbol, operator } = written;
         let [left, right] = read.map(|read| read.operand);
-        if let (Operand::Checked(left), Operand::Checked(right)) = (left, right)
-            && [left, right].into_iter().all(|value| self.type_of(value).is_never(self.db))
-        {
-            // The left one ends the path, so nothing evaluates the right one.
-            self.unreached.push(right);
-            return Operand::Checked(left);
-        }
         // What stands beside an operand in error is not judged, since the operator might have told what it means.
         if self.is_operand_in_error(left) || self.is_operand_in_error(right) {
             for waiting in [left, right].into_iter().filter(|operand| !matches!(operand, Operand::Use(_))) {
@@ -150,8 +143,11 @@ impl BodyChecker<'_> {
         }
         let given = self.arguments_given(&checked);
         let waits = operands.iter().any(|read| self.is_waiting(read.operand));
-        let is_fitting = || !self.fits_find(&checked, &given, None).is_empty();
-        if !checked.candidates.is_empty() || waits && is_fitting() {
+        let is_judged = || {
+            let is_ending = checked.arguments.iter().any(|&argument| self.is_ending(argument));
+            is_ending || waits && !self.fits_find(&checked, &given, None).is_empty()
+        };
+        if !checked.candidates.is_empty() || is_judged() {
             return Some(self.use_check(checked, None));
         }
         if !waits {
@@ -172,6 +168,11 @@ impl BodyChecker<'_> {
 
     fn is_operand_in_error(&self, operand: Operand) -> bool {
         matches!(operand, Operand::Checked(value) if self.type_of(value).is_error())
+    }
+
+    /// Whether an operand never returns.
+    pub(super) fn is_operand_ending(&self, operand: Operand) -> bool {
+        matches!(operand, Operand::Checked(value) if self.type_of(value).is_never(self.db))
     }
 
     /// The use of an operator over its operands, with what it may mean.
@@ -306,7 +307,8 @@ impl BodyChecker<'_> {
         if operands.iter().any(|read| self.is_operand_in_error(read.operand)) {
             return false;
         }
-        if !is_core || operands.iter().any(|read| self.is_waiting(read.operand)) {
+        let is_untold = |read: &OperandRead| self.is_waiting(read.operand) || self.is_operand_ending(read.operand);
+        if !is_core || operands.iter().any(is_untold) {
             return true;
         }
         if self.is_of_lanes(symbol, operands) {

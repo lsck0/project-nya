@@ -592,12 +592,14 @@ impl BodyChecker<'_> {
         // What a call gives says a `$T` before a literal does, R-084.
         let positions = 0..function.parameters.len();
         let is_typed = |held| matches!(held, Argument::Value(_) | Argument::Use(_) | Argument::Asked(_));
-        let holds_call = |&position: &usize| self.holds(checked.arguments[position], &is_typed);
-        let calls = positions.clone().filter(holds_call);
-        let ordered = calls.chain(positions.filter(|position| !holds_call(position)));
+        let is_never = |&position: &usize| given[position].first().is_some_and(|written| written.is_never(self.db));
+        let holds_call = |position: &usize| !is_never(position) && self.holds(checked.arguments[*position], &is_typed);
+        let literals = positions.clone().filter(|position| !holds_call(position) && !is_never(position));
+        // What never returns binds only what nothing else does.
+        let ordered = positions.clone().filter(holds_call).chain(literals).chain(positions.filter(is_never));
         for position in ordered.clone() {
             let parameter = function.parameters[position];
-            if !given[position].is_empty() && !given[position][0].is_never(self.db)
+            if !given[position].is_empty() && !is_never(&position)
                 || signature.known_function_taken(self.db, parameter).is_some()
             {
                 continue;

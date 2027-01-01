@@ -1196,6 +1196,55 @@ const f := fn(c: b8) {
 };
 # branches_convert_out_of_range: N0011 N0010
 const f := fn(c: b8) { let a := u8.(if c { 300 } else { 1 }); let b := u8.(300); };
+# never_operand: ok
+const f := fn(n: s32) -> s32 { let w := s64.(if n == 0 { return 1; } else { return 2; }); let big := w > 3; return 5; };
+const g := fn(n: s32) -> s32 { let x: u8 = (1 + loop { return 3; }) * 2; let y := 1 << { return 4; }; return 5; };
+const main := fn() { f(1); g(1); };
+# never_operand_typed_beside: N0009
+const f := fn(y: s64) -> s32 { let x: u8 = y + { return 3; }; return 5; };
+const main := fn() { f(1); };
+# never_operand_of_any_type: ok
+const Color := enum { red; green; };
+const Meters := distinct s32;
+const f := fn() -> s32 { let x := Color.red == { return 3; }; return 5; };
+const g := fn(m: Meters, v: f32x4) -> s32 { let x := m + { return 3; }; let y := v * { return 4; }; return 5; };
+const main := fn() { f(); g(Meters.(1), .{ 1, 2, 3, 4 }); };
+# never_operand_of_no_wanted_type: N0009
+const Box := struct { v: s32; };
+const f := fn() -> s32 { let p: Box = 1 + { return 3; }; return 5; };
+const main := fn() { f(); };
+# never_index: ok
+const f := fn(a: *s32[2], v: f32x4) -> s32 { let x := a[{ return 3; }]; let y := v[{ return 4; }]; return 5; };
+const main := fn() { let a := s32[2].{ 1, 2 }; f(&a, .{ 1, 2, 3, 4 }); };
+# never_argument: ok
+const f := fn(x: s32) -> R1 { return .{}; };
+const f := fn(x: u8) -> R2 { return .{}; };
+const g := fn(x: s32, y: s32) -> R1 { return .{}; };
+const g := fn(x: u8, y: u8) -> R2 { return .{}; };
+const a := fn() -> s32 { let r := f({ return 3; }); is_1(r); is_2(r); return 5; };
+const b := fn(y: u8) -> s32 { let r := g(y, { return 3; }); is_2(r); return 5; };
+const main := fn() { a(); b(1); };
+# never_argument_typed_beside: N0009
+const g := fn(x: s32, y: s32) -> R1 { return .{}; };
+const g := fn(x: u8, y: u8) -> R2 { return .{}; };
+const b := fn(y: u8) -> s32 { let r := g(y, { return 3; }); is_1(r); return 5; };
+const main := fn() { b(1); };
+# never_argument_of_one_parameter: ok
+const same := fn(x: $T, y: T) -> T { return x; };
+const f := fn() -> s32 { let x: u8 = same({ return 3; }, 1); let y := same(2, { return 3; }); return y; };
+const main := fn() { f(); };
+# never_argument_too_few: N0012
+const f := fn(x: s32, y: s32) { };
+const f := fn(x: u8, y: u8) { };
+const a := fn() -> s32 { f({ return 3; }); return 5; };
+const main := fn() { a(); };
+# never_argument_behind_ambiguous: N0018
+const g := fn(x: s32, y: s32) { };
+const g := fn(x: u8, y: u8) { };
+const h := fn() -> s32 { return 1; };
+const h := fn() -> u8 { return 1; };
+const a := fn() -> s32 { g(h(), { return 3; }); return 5; };
+const main := fn() { a(); };
 "#;
 
 /// One program of the table.

@@ -123,9 +123,9 @@ fn an_untyped_operator_folds_into_the_type_its_place_wants() {
     }
 }
 
-/// The operand that never returns leaves the choice of the operator to the other, which no phase does yet.
+/// The operand that never returns may be a lane or a vector, so the sum is `noreturn`, R-061.
 #[test]
-fn a_vector_beside_a_call_that_never_returns_waits() {
-    let (code, diagnostics) = statement_run("let never := v + fail();");
-    assert_eq!((code, diagnostics.len()), (2, 0), "{diagnostics:?}");
+fn a_vector_beside_a_call_that_never_returns_is_noreturn() {
+    let (code, diagnostics) = statement_run("let never: u8 = v + fail();");
+    assert_eq!((code, diagnostics.len()), (0, 0), "{diagnostics:?}");
 }

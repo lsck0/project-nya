@@ -9,8 +9,8 @@
 //!    1. `fits_pick` narrows the fits of every use from the root down to those whose result the place takes.
 //!    2. `literals_default` gives untyped literals their default types where only they tell the fits left apart, and
 //!       the fits are narrowed again.
-//!    3. `uses_build` writes the one fit left of every use as a row, arguments first, or `undecided_report` says why
-//!       several are left.
+//!    3. `uses_build` writes the one fit left of every use as a row, arguments first. Where several are left,
+//!       `uses_end` evaluates the arguments up to one that never returns, or `undecided_report` says why they are.
 //!
 //! Nothing backtracks: the fits of a use are found once, and narrowing visits each a fixed number of times. A generic
 //! candidate has a fit for each choice of the types it binds from arguments that wait, `BINDINGS_MAX` at most.
@@ -661,6 +661,15 @@ impl BodyChecker<'_> {
             if expected.is_none() && misfits.iter().any(|missed| self.is_told_by_place(&checked, missed)) {
                 return self.open_use_push(checked);
             }
+            // An argument that never returns may be of a type that a clause asks for, or that has the operator.
+            if (checked.form.is_operator()
+                || misfits.iter().any(|missed| matches!(missed.misfit, Misfit::Requirement(_))))
+                && checked.arguments.iter().any(|&argument| self.is_ending(argument))
+            {
+                self.uses.push(checked);
+                let ended = self.uses_end(row_count(self.uses.len()) - 1);
+                return Operand::Checked(ended.expect("an argument never returns"));
+            }
             self.none_fits_report(&checked, &given, &misfits);
             return Operand::Checked(self.error_expression());
         };
@@ -1083,7 +1092,7 @@ impl BodyChecker<'_> {
         }
         let is_mistaken = self.is_argument_mistaken(Argument::Use(root));
         if !is_mistaken && expected.is_none() && self.shifts_untyped(&self.uses[root as usize]) {
-            return self.shift_untyped_report(root);
+            return self.uses_end(root).unwrap_or_else(|| self.shift_untyped_report(root));
         }
         if self.uses[root as usize].is_open
             && let Some(refused) = self.open_use_close(root, expected)
@@ -1107,9 +1116,52 @@ impl BodyChecker<'_> {
             Err(_) if is_mistaken => self.error_expression(),
             Err(undecided) => {
                 let mistake = self.root_unwanted(root, expected).unwrap_or(undecided);
-                self.undecided_report(root, expected, &mistake)
+                let is_unwanted = matches!(mistake, Undecided::Unwanted { .. });
+                let ended = if is_unwanted { None } else { self.uses_end(root) };
+                ended.unwrap_or_else(|| self.undecided_report(root, expected, &mistake))
             }
         }
+    }
+
+    /// The value of a tree of uses in which an argument never returns, R-060, and which so needs no choice: what stands
+    /// before that argument, then the argument. `None` where there is none such.
+    fn uses_end(&mut self, root: u32) -> Option<u32> {
+        let mut ending: Scratch<u32> = Scratch::new();
+        let mut rows: Scratch<u32> = Scratch::new();
+        for &index in self.uses_below(root).iter() {
+            let ended_row = |argument: Argument| {
+                let Argument::Use(below) = argument else { return None };
+                ending.binary_search(&below).ok().map(|position| rows[position])
+            };
+            let arguments = &self.uses[index as usize].arguments;
+            if !arguments.iter().any(|&argument| self.is_ending(argument) || ended_row(argument).is_some()) {
+                continue;
+            }
+            let checked = self.uses[index as usize].taken();
+            let mut values: Scratch<u32> = Scratch::new();
+            for (&argument, &node) in checked.arguments.iter().zip(&checked.nodes) {
+                values.push(if let Some(row) = ended_row(argument) {
+                    row
+                } else if let Argument::Place(receiver) = argument {
+                    self.place_value(receiver.place)
+                } else {
+                    self.open_value(OpenPart { node, argument }, None)
+                });
+            }
+            let value = self.ended_value(&values);
+            self.use_seen(&checked, value);
+            ending.push(index);
+            rows.push(value);
+        }
+        rows.last().copied()
+    }
+
+    /// Whether an argument never returns.
+    pub(super) fn is_ending(&self, argument: Argument) -> bool {
+        if let Argument::Place(receiver) = argument {
+            return self.receiver_type(receiver).is_never(self.db);
+        }
+        self.argument_value(argument).is_some_and(|value| self.type_of(value).is_never(self.db))
     }
 
     /// The error of a chosen fit that writes what cannot be written, the first of a tree.
