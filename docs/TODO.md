@@ -1018,6 +1018,8 @@ Designer's order of 2026-12-26:
   to PROJECT_SPEC's File system structure, its import rule beside R-403 and R-021, and a Decisions entry; it also
   settles what stays the engine's, since the spec says whatever wraps SDL is the engine's, P12 and P13, and `std/gpu`
   and the GPU device row of the library table (R-406) are the first overlap to decide.
+- A function attached to no number, called on an operator over a value of `noreturn`, R-061: `(1 + { return 3;
+  }).sum(1)` is `N0008`, since the operator still waits for its type, while `({ return 3; }).sum(1)` checks.
 - A `switch` over a value of `noreturn`, R-060, R-061: `switch exit(1) { case 1: 2; case _: 3; }` is `N0009`, since no
   literal is a pattern of `noreturn`. What never runs needs no check of its patterns.
 

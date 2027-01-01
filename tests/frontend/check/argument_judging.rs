@@ -1274,6 +1274,54 @@ const main := fn() { f(); };
 # never_given_as_a_type: N0012
 const size := fn(T: type) -> s32 requires T == u8 { return 1; };
 const main := fn() { let x := size(noreturn); };
+# never_called_with_good: N0017 N0017 N0017 N0017 N0017
+const over := fn(x: s32) -> s32 { return x; };
+const over := fn(x: u8) -> u8 { return x; };
+const exit := fn(status: s32) -> noreturn { loop {} };
+const f := fn(a: *s32[2]) -> s32 {
+    if a[0] == 0 { let x := ({ return 3; })(1); }
+    if a[0] == 1 { let x := (exit(1))(1); }
+    if a[0] == 2 { let x := (1 + ({ return 3; }))(1); }
+    if a[0] == 3 { let x := a[{ return 3; }](1); }
+    if a[0] == 4 { let x := over({ return 3; })(1); }
+    return 5;
+ };
+const main := fn() { let a := s32[2].{ 1, 2 }; f(&a); };
+# never_called_with_wrong: N0017 N0008 N0017 N0008 N0017 N0008 N0017 N0008 N0017 N0008
+const over := fn(x: s32) -> s32 { return x; };
+const over := fn(x: u8) -> u8 { return x; };
+const exit := fn(status: s32) -> noreturn { loop {} };
+const f := fn(a: *s32[2]) -> s32 {
+    if a[0] == 0 { let x := ({ return 3; })(missing); }
+    if a[0] == 1 { let x := (exit(1))(missing); }
+    if a[0] == 2 { let x := (1 + ({ return 3; }))(missing); }
+    if a[0] == 3 { let x := a[{ return 3; }](missing); }
+    if a[0] == 4 { let x := over({ return 3; })(missing); }
+    return 5;
+ };
+const main := fn() { let a := s32[2].{ 1, 2 }; f(&a); };
+# never_called_with_literal: N0017 N0017 N0017 N0017 N0017
+const over := fn(x: s32) -> s32 { return x; };
+const over := fn(x: u8) -> u8 { return x; };
+const exit := fn(status: s32) -> noreturn { loop {} };
+const f := fn(a: *s32[2]) -> s32 {
+    if a[0] == 0 { let x := ({ return 3; })(.{ x = 1 }, .red); }
+    if a[0] == 1 { let x := (exit(1))(.{ x = 1 }, .red); }
+    if a[0] == 2 { let x := (1 + ({ return 3; }))(.{ x = 1 }, .red); }
+    if a[0] == 3 { let x := a[{ return 3; }](.{ x = 1 }, .red); }
+    if a[0] == 4 { let x := over({ return 3; })(.{ x = 1 }, .red); }
+    return 5;
+ };
+const main := fn() { let a := s32[2].{ 1, 2 }; f(&a); };
+# never_receiver: ok
+const f := fn() -> s32 { let x := ({ return 3; }).sum(1); return 5; };
+const main := fn() { f(); };
+# never_receiver_with_wrong: N0008
+const f := fn() -> s32 { let x := ({ return 3; }).sum(missing); return 5; };
+const main := fn() { f(); };
+# never_receiver_with_literal: N0042 N0042
+const f := fn() -> s32 { let x := ({ return 3; }).sum(.{ x = 1 }, .red); return 5; };
+const main := fn() { f(); };
 "#;
 
 /// One program of the table.

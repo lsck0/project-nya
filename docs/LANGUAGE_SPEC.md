@@ -1954,20 +1954,21 @@ What gives a value, and what is a statement. A form gives its value in every pla
       reaches its end the form is `noreturn` and fits every place, R-060. As an operand, an index or an argument a value
       of `noreturn` decides nothing: the values beside it and the place choose the operator, conversion or overload as
       they would beside a value of any type. Where that leaves several, or an operator or a clause would ask for its
-      type, or the value itself is called, none is chosen and the whole is `noreturn`, since it is never evaluated to
-      its end: what stands before the value runs and nothing behind it does. So `y + { return 1; }` is of `y`'s type,
-      `a[{ return 1; }]` is `noreturn`, and so is `1 + { return 1; }` where no place says a type. Where every branch
-      ends in a `void` expression without `;` the form is `void`, and one that gives a value beside one that gives
-      `void` is an error at the later. Where the place wants `void`, as `let v: void =` does, a branch may end without a
-      value, and in a statement each branch ends as it likes, what it gives being dropped. The value is built before the
-      block's defers run, R-056, and a form is evaluated in its turn among the operands around it, R-326. A form that
-      ends in a block ends its expression: an operator behind it, on its line or a later one, and a call or a member
-      that touches the last `}` are an error whose `certain` fix writes the form in parentheses, `(if c { a } else { b
-      }) + 1`. In the head of another form it stands in parentheses too, R-270. A function still returns such a value
-      with `return`, R-050. `else _` takes a block or another `if`, a `requires` entry over its `meta.Code` operand,
-      `requires (otherwise.kind == .block or otherwise.word == "if")`, R-268, so `else if` and `else if let`, R-212,
-      chain, `else 2` fails the build, and a chain used as a value needs its final `else`. An `if` used as a value
-      without its final `else` is an error at the last `if`, where the `else` goes.
+      type, none is chosen and the whole is `noreturn`, since it is never evaluated to its end: what stands before the
+      value runs and nothing behind it does. So `y + { return 1; }` is of `y`'s type, `a[{ return 1; }]` is `noreturn`,
+      and so is `1 + { return 1; }` where no place says a type. Called, such a value is an error at the callee, `({
+      return 1; })(2)`, since it never exists and there is nothing to call. Where every branch ends in a `void`
+      expression without `;` the form is `void`, and one that gives a value beside one that gives `void` is an error at
+      the later. Where the place wants `void`, as `let v: void =` does, a branch may end without a value, and in a
+      statement each branch ends as it likes, what it gives being dropped. The value is built before the block's defers
+      run, R-056, and a form is evaluated in its turn among the operands around it, R-326. A form that ends in a block
+      ends its expression: an operator behind it, on its line or a later one, and a call or a member that touches the
+      last `}` are an error whose `certain` fix writes the form in parentheses, `(if c { a } else { b }) + 1`. In the
+      head of another form it stands in parentheses too, R-270. A function still returns such a value with `return`,
+      R-050. `else _` takes a block or another `if`, a `requires` entry over its `meta.Code` operand, `requires
+      (otherwise.kind == .block or otherwise.word == "if")`, R-268, so `else if` and `else if let`, R-212, chain, `else
+      2` fails the build, and a chain used as a value needs its final `else`. An `if` used as a value without its final
+      `else` is an error at the last `if`, where the `else` goes.
 - [ ] **R-060** `noreturn` is `language/core`'s `pub const noreturn := union {};`, the return type of a function that
       never returns and the type of `return`, `break`, `continue` and a `loop` without `break`, R-401. Those three are
       statements and no operands: where a value goes, a block that ends in one stands for it, `if c { size } else {

@@ -138,14 +138,18 @@ impl BodyChecker<'_> {
         self.callee_with_value(checked, callee)
     }
 
-    /// A checked value as a callee, an error unless its type is a function's.
+    /// A checked value as a callee, an error unless its type is a function's, R-061.
     fn callee_with_value(&mut self, checked: u32, callee: NodeIndex) -> Callees {
         let found = self.type_of(checked);
         if found.as_function(self.db).is_some() || found.as_c_function(self.db).is_some() {
             return Callees::Value(checked);
         }
-        if !found.is_error() && !found.is_never(self.db) {
-            let message = format!("a value of type `{}` is no function", self.name(found));
+        if !found.is_error() {
+            let message = if found.is_never(self.db) {
+                "a value of `noreturn` never exists, so there is nothing to call".to_owned()
+            } else {
+                format!("a value of type `{}` is no function", self.name(found))
+            };
             self.error(Code::KindWrong, message, self.view.span(callee), "called here");
             return Callees::NoFunction;
         }

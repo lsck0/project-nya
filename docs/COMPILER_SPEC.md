@@ -1678,7 +1678,8 @@ Ada's does, R-282, and never backtracks.
   leaves the entries that name that type open and judges the others. Where the fits are several, one of them has such an
   open entry, or an operator has none, `uses_end` takes the tree of the use apart instead of choosing: the arguments
   before that one become the statements of a block whose value it is, and those behind it are rows that nothing
-  evaluates, each checked by itself, so a call among them that fits several ways is in error.
+  evaluates, each checked by itself, so a call among them that fits several ways is in error. A callee of `noreturn` is
+  `N0017`, and its arguments are checked as those of any callee that is no function.
 - What a choice costs: each candidate reads each argument's types once, so a use costs the candidates times the types
   its arguments may have, and an open call costs that once for each type it is asked for. All lists are on loan from the
   worker's pools, R-378, which a process fills for one kind of item when a program first needs it, so a use calls the
