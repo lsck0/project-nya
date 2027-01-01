@@ -12071,7 +12071,7 @@ Requirement ids point to where the rule lives now.
   converts an `s32`, where `2 - mk(3)` is in error, as it did before this design. Rejected: the widest of the typed
   arguments for `T`, which R-084 does not have; and refusing such branches as the call alone is, which would break
   programs that are correct today.
-- 2026-12-31, `component.type_checker` raised from 26,700 to 26,850 lines and `component.overload_resolution` from 3,500
-  to 4,000, and `component.linking` lowered from 7,701 to 7,051, the total unchanged, decided by the agent as
+- 2026-12-31, `component.type_checker` raised from 26,730 to 26,890 lines and `component.overload_resolution` from 3,500
+  to 4,000, and `component.linking` lowered from 7,671 to 7,011, the total unchanged, decided by the agent as
   COMPILER_SPEC, Line budgets, allows. Arguments, tuples and branches whose type their place says are
   `check/open_values.rs`, counted with the resolver. Rejected: a raise of the total.

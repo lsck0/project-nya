@@ -116,7 +116,6 @@ The designer's answers stand in the specs, PROJECT_SPEC, Decisions. What each as
 Each in a worktree under `.claude/worktrees/`, on this machine alone until it lands; an entry goes when its branch does:
 
 - `fix/circle-edits`: what `nya lsp` shows after an edit that makes a circle, and what scope parameters left under Bugs.
-- `fix/argument-judging`: step 2 of Order of work, one design for how an argument is judged.
 - `feat/c-types`: each number type of C as a type of its own, and what `nya bind` writes for it.
 - `feat/expressions`: a control form with a value wherever an expression may stand.
 - `feat/characters-and-text`: characters and text while a program runs.
