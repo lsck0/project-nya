@@ -11,8 +11,7 @@ use super::patterns::variant_index;
 use super::types::count_type;
 use super::values::is_cyclic;
 use super::{
-    BodyChecker, CheckedBody, Expression, FieldSignature, SITE_NONE, SignatureKind, Type, TypeKey, View,
-    declaration_name_span,
+    BodyChecker, CheckedBody, Expression, FieldSignature, SignatureKind, Type, TypeKey, View, declaration_name_span,
 };
 use crate::database::{
     self as queries, Declaration, DeclarationKind, Instance, declaration_file_id, declaration_name, name_text,
@@ -833,7 +832,7 @@ impl BodyChecker<'_> {
         }
     }
 
-    /// `meta.count_of(value)`: the value itself where a count is a `u64`, else its low bits, which hold all of it.
+    /// `meta.count_of(value)`: the value itself where a count is a `u64`, else converted, which traps with `overflow`.
     fn count_check(&mut self, value: NodeIndex) -> u32 {
         let wide = Type::scalar(Scalar::U64);
         let count = count_type(self.db);
@@ -842,8 +841,8 @@ impl BodyChecker<'_> {
             return checked;
         }
         let target = count.as_scalar().expect("a count is an integer");
-        let intrinsic = Intrinsic { operand: Scalar::U64, operation: Operation::ConvertWrap, target };
-        self.lanes_intrinsic(intrinsic, &[checked], count, SITE_NONE)
+        let intrinsic = Intrinsic { operand: Scalar::U64, operation: Operation::Convert, target };
+        self.lanes_intrinsic(intrinsic, &[checked], count, self.view.start(value))
     }
 
     pub(super) fn pointer_wanted(&mut self, written: Type, node: NodeIndex) -> u32 {

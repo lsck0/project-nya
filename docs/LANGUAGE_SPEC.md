@@ -6026,12 +6026,14 @@ const cycles_read := fn() -> u64 {
       value, R-053. A `.count` and an index are `u32` where a pointer is 4 bytes and in shader code, R-091, and `u64`
       everywhere else; `language/core` names that type `meta.Count`, which is `u32` or `u64` itself and never a third
       type, so a program that puts a `u64` in a count is an error on a target with 32-bit pointers, and one that reads a
-      count into a `u64` widens it, R-031. An index operator takes any integer type, R-278, and compares it before it
-      narrows it, so an index past 2^32 traps with kind `bounds`. `meta.size_of`, `meta.align_of` and a parameter
-      `count: u64` of a type stay `u64` on every target. Every target is little-endian, and an integer or a float is
-      aligned to its size, but for a target whose C aligns one below that, as `x86` Linux aligns 8 bytes to 4 within a
-      struct, where nya does as C, R-330. A layout's bytes are therefore the same on every target whose pointers and
-      alignments are the same, and never assumed to be the host's.
+      count into a `u64` widens it, R-031. `meta.count_of(value)` makes a count of a `u64`: it traps with kind
+      `overflow` where the target's count does not hold the value, and is the value itself where a count is a `u64`. An
+      index operator takes any integer type, R-278, and compares it before it narrows it, so an index past 2^32 traps
+      with kind `bounds`. `meta.size_of`, `meta.align_of` and a parameter `count: u64` of a type stay `u64` on every
+      target. Every target is little-endian, and an integer or a float is aligned to its size, but for a target whose C
+      aligns one below that, as `x86` Linux aligns 8 bytes to 4 within a struct, where nya does as C, R-330. A layout's
+      bytes are therefore the same on every target whose pointers and alignments are the same, and never assumed to be
+      the host's.
 - [ ] **R-013** `build.nl` names C sources and static C archives, and the linker pulls the objects `@c_import` needs
       from them, each a field of the executable's options, R-008, `.{ name = "game", root = "src/main.nl", c_sources =
       .{ "c/sqlite3.c" }, c_archives = .{ "lib/libbox2d.a" } }`. `nya` compiles C through the clang it links beside

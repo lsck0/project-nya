@@ -1574,6 +1574,20 @@ fn a_count_on_a_target_with_32_bit_pointers_holds_that_of_every_array() {
     let (_, errors) = check(&past, "riscv64-linux");
     assert!(errors.contains("traps with `division` in `COUNTED`"), "a count is a `u64` there: {errors}");
 
+    let named = |count: u64| {
+        format!(
+            "const counted := fn(value: u64) -> u64 {{ return meta.count_of(value); }};\n\
+             pub const COUNTED: u64 = counted({count});\n"
+        )
+    };
+    let (code, errors) = check(&named(u64::from(u32::MAX)), "riscv32-none");
+    assert_eq!(code, cli::EXIT_SUCCESS, "the largest count: {errors}");
+    let (code, errors) = check(&named(u64::from(u32::MAX) + 2), "riscv32-none");
+    assert!(errors.contains("traps with `overflow`"), "`meta.count_of` cuts no value: {errors}");
+    assert_eq!(code, cli::EXIT_PROGRAM, "{errors}");
+    let (code, errors) = check(&named(u64::from(u32::MAX) + 2), "riscv64-linux");
+    assert_eq!(code, cli::EXIT_SUCCESS, "a count is a `u64` there: {errors}");
+
     let indexed = "const FOUR: Array(u8, 4) = meta.zero(Array(u8, 4));\n\
                    const at := fn(index: u64) -> u8 { let four := FOUR; let all := four[..]; return all[index]; };\n\
                    pub const FIRST: u8 = at(0);\npub const PAST: u8 = at(4294967296);\n";

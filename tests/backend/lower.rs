@@ -4580,6 +4580,10 @@ const number := fn(index: u64) -> u32 {
     return NUMBERS[index];
 };
 
+const counted := fn(value: u64) -> meta.Count {
+    return meta.count_of(value);
+};
+
 const main := fn() {};
 ";
 
@@ -4623,5 +4627,13 @@ fn a_program_lowers_with_the_pointers_of_its_target() {
             let read = constants_read(&root_function(&module, function));
             assert_eq!(read, [ConstantRead { bytes, relocations }], "{function} on {name}");
         }
+
+        // Checked, so a value past the count traps with `overflow`, and no code where a count is a `u64`.
+        let counted = root_function(&module, "counted");
+        let is_conversion = |opcode: &Opcode| matches!(opcode, Opcode::Convert | Opcode::ConvertWrap);
+        let opcodes = counted.instructions.iter().map(|instruction| instruction.opcode);
+        let conversions: Vec<Opcode> = opcodes.filter(is_conversion).collect();
+        let expected: &[Opcode] = if word == 4 { &[Opcode::Convert] } else { &[] };
+        assert_eq!(conversions, expected, "{name}");
     }
 }

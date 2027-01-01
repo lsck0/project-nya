@@ -50,5 +50,5 @@ pub const storage_bit_set: fn(storage: *mut storage(b1, $count), index: u64, val
 
 /// The type of a `.count`, `u64`, and `u32` where the target's pointers are 4 bytes, R-012.
 @intrinsic("meta.Count") pub const Count: type;
-/// `value` as a count, unchecked: at most the count of something that is.
+/// `value` as a count, which traps with kind `overflow` where the target's count does not hold it, R-012.
 @intrinsic("meta.count_of") pub const count_of: fn(value: u64) -> Count;
