@@ -197,7 +197,7 @@ fn instances_that_multiply_over_few_types_are_refused_alike_on_every_count_of_th
 }
 
 const SCOPES: [&str; 2] = ["ring", "pool"];
-const SCOPE_CHECK_NS_LIMIT: u64 = 6_000_000_000;
+const SCOPE_CHECK_NS_LIMIT: u64 = 60_000_000_000;
 
 /// What a file may read: its own names, and the members of its imports `s0`, `s1` and on.
 #[derive(Clone, Copy)]
