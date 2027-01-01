@@ -101,7 +101,7 @@ sources = [
 ]
 bench = "compile_frontend::check"
 gate = "compile_frontend::check"
-instructions = 6356040
+instructions = 6207745
 speedup_8 = 0
 fuzz = "check"
 tests = { unit = "crates/frontend/src/lang.rs", property = "tests/properties.rs::check_literals_take_their_type_or_one_error", simulation = "tests/simulation/main.rs::check_schedules" }
@@ -190,7 +190,7 @@ sources = ["crates/frontend/src/completion.rs", "crates/frontend/src/editor.rs",
            "crates/frontend/src/rename.rs"]
 bench = "compile_frontend::editor"
 gate = "compile_frontend::editor"
-instructions = 8995034
+instructions = 8887095
 fuzz = "language_server"
 tests = { unit = "crates/frontend/src/completion.rs", property = "tests/properties.rs::hint_edits_write_the_types_the_checker_found", simulation = "tests/simulation/main.rs::language_server_schedules" }
 probes = ["editor.describe", "editor.hints", "completion.complete", "completion.call_help", "query.members", "query.placeholder"]
@@ -456,7 +456,7 @@ instructions = 285883
 # The `check` row's program over a `language/core` of ten times the size, so what a declaration no program names costs.
 [bench.check_grown_std]
 bench = "compile_frontend::check_grown_std"
-instructions_per_byte = 314
+instructions_per_byte = 311
 
 # `nya check` whole over the generated program of 84,305 lines the compiler's speed is measured with, on one worker.
 [bench.check_program]

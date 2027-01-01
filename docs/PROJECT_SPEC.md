@@ -12228,3 +12228,6 @@ Requirement ids point to where the rule lives now.
 - 2027-01-01, `component.queries` raised from 4,300 to 4,320 lines and `component.linking` lowered from 6,681 to 6,661,
   the total unchanged, decided by the agent as COMPILER_SPEC, Line budgets, allows. The queries measure 4,304, with the
   one that lists a program's tests beside the settled check of the language server. Rejected: a raise of the total.
+- 2027-01-01, `stage.check` lowered by hand from 6,356,040 to the 6,207,745 instructions it counts, decided by the
+  agent, under the principle that a gain is held. The ratchet lowers a row only when its count is more than 10% below
+  it, and would have left this one. Rejected: the count plus 10%, which is above the row that stood.
