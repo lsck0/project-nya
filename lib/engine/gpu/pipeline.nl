@@ -645,8 +645,8 @@ const PipelineEntry.variant_make := fn(
     information.rasterizer_state.cull_mode = options.cull;
     information.rasterizer_state.front_face = options.front;
     information.rasterizer_state.enable_depth_bias = options.depth_bias != 0.0 or options.depth_bias_slope != 0.0;
-    information.rasterizer_state.depth_bias_constant_factor = options.depth_bias;
-    information.rasterizer_state.depth_bias_slope_factor = options.depth_bias_slope;
+    information.rasterizer_state.depth_bias_constant_factor = c_float.(options.depth_bias);
+    information.rasterizer_state.depth_bias_slope_factor = c_float.(options.depth_bias_slope);
     information.rasterizer_state.enable_depth_clip = options.clips_depth;
     information.multisample_state.sample_count = sample_count_raw(shape.samples);
     // SDL reads the comparison even with the test off.

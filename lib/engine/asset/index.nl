@@ -449,7 +449,7 @@ pub const Uploads.texture := fn(
         return .value(.none);
     };
     let levels: u32 = if has_levels { levels_of(pixels.width, pixels.height) } else { 1 };
-    let drawn := if levels > 1 { sdl.SDL_GPU_TEXTUREUSAGE_COLOR_TARGET } else { 0 };
+    let drawn: sdl.SDL_GPUTextureUsageFlags = if levels > 1 { sdl.SDL_GPU_TEXTUREUSAGE_COLOR_TARGET } else { 0 };
     let texture := switch device.texture_create(
         .{
             name,

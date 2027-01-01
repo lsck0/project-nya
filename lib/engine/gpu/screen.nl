@@ -1113,10 +1113,10 @@ const Frame.draw_run := fn(frame: *mut Frame, draw: *Draw) -> Outcome {
         sdl.SDL_SetGPUViewport(
             open_pass,
             &.{
-                x = convert.round_nearest(f32, viewport.x),
-                y = convert.round_nearest(f32, viewport.y),
-                w = convert.round_nearest(f32, viewport.width),
-                h = convert.round_nearest(f32, viewport.height),
+                x = c_float.(convert.round_nearest(f32, viewport.x)),
+                y = c_float.(convert.round_nearest(f32, viewport.y)),
+                w = c_float.(convert.round_nearest(f32, viewport.width)),
+                h = c_float.(convert.round_nearest(f32, viewport.height)),
                 min_depth = 0.0,
                 max_depth = 1.0,
             },

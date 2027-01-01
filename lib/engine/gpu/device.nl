@@ -1091,7 +1091,7 @@ requires pixels.count == u64.(size.x) * u64.(size.y) * 4
         }
     }
     // SDL draws each level from the one above.
-    let usage := if levels > 1 {
+    let usage: sdl.SDL_GPUTextureUsageFlags = if levels > 1 {
         sdl.SDL_GPU_TEXTUREUSAGE_SAMPLER | sdl.SDL_GPU_TEXTUREUSAGE_COLOR_TARGET
     } else {
         sdl.SDL_GPU_TEXTUREUSAGE_SAMPLER

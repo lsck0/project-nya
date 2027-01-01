@@ -1010,7 +1010,7 @@ pub const target_ensure := fn(
         device.texture_release(texture);
         *held = .none;
     }
-    let usage := sdl.SDL_GPU_TEXTUREUSAGE_COLOR_TARGET | sdl.SDL_GPU_TEXTUREUSAGE_SAMPLER;
+    let usage: sdl.SDL_GPUTextureUsageFlags = sdl.SDL_GPU_TEXTUREUSAGE_COLOR_TARGET | sdl.SDL_GPU_TEXTUREUSAGE_SAMPLER;
     let made := device.texture_create(.{ name, width = size.x, height = size.y, format, usage })!;
     *held = .some(made);
     return .value(made);
