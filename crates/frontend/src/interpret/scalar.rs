@@ -39,6 +39,7 @@ pub(super) fn operate(
         Opcode::SubtractWrap => Ok(left.wrapping_sub(right) & mask(scalar)),
         Opcode::MultiplyWrap => Ok(left.wrapping_mul(right) & mask(scalar)),
         Opcode::BitNot => Ok(!left & mask(scalar)),
+        Opcode::Negate if scalar.is_signed() => integer_operate(Opcode::Subtract, scalar, 0, left),
         _ => match scalar {
             Scalar::F32 => Ok(float_operate(opcode, &SINGLE, [first, left, right])),
             Scalar::F64 => Ok(float_operate(opcode, &DOUBLE, [first, left, right])),

@@ -249,8 +249,15 @@ impl Lowerer<'_, '_> {
         });
         let opcode = self.opcode(intrinsic.operation);
         let vector = vector_type(lanes);
+        let zero = (intrinsic.operation == Operation::Negate).then(|| {
+            let zero = self.builder.integer(class_of(lanes.lane), 0);
+            self.vector_repeat(lanes, zero)
+        });
         let apply = |lowerer: &mut Self, column: u32| {
             let left = lowerer.column(left.shape, left.value, column);
+            if let Some(zero) = zero {
+                return lowerer.builder.binary(opcode, vector, zero, left);
+            }
             let Some(right) = right else { return lowerer.builder.unary(opcode, vector, left) };
             let right = lowerer.column(right.shape, right.value, column);
             if intrinsic.operation.is_compare() {

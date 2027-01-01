@@ -234,7 +234,7 @@ pub(super) fn opcode_of(operation: Operation) -> Opcode {
         Operation::ShiftLeft => Opcode::ShiftLeft,
         Operation::ShiftRight => Opcode::ShiftRight,
         Operation::FloatMultiplyAdd => Opcode::MultiplyAdd,
-        Operation::FloatNegate => Opcode::Negate,
+        Operation::Negate | Operation::FloatNegate => Opcode::Negate,
         Operation::Convert => Opcode::Convert,
         Operation::ConvertWrap => Opcode::ConvertWrap,
         Operation::ConvertRound => Opcode::ConvertRound,

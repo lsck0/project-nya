@@ -807,7 +807,8 @@ pub fn item_row(name: &str) -> Option<&'static ItemRow> {
 // ------------------------------------------------------------------------------------------------------- intrinsics
 
 /// A scalar intrinsic's operation, `<scalar>.<opcode>` of COMPILER_SPEC, Intrinsics: each a row of nya IR's opcode
-/// table by the same name, which the lowering maps one to one.
+/// table by the same name, which the lowering maps one to one, but `Negate`, the difference of zero and a signed
+/// integer, which `subtract` gives.
 #[repr(u8)]
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
 pub enum Operation {
@@ -831,6 +832,7 @@ pub enum Operation {
     CompareGreaterEqual,
     ShiftLeft,
     ShiftRight,
+    Negate,
     FloatAdd,
     FloatSubtract,
     FloatMultiply,
@@ -866,6 +868,7 @@ impl Operation {
         Self::CompareGreaterEqual,
         Self::ShiftLeft,
         Self::ShiftRight,
+        Self::Negate,
         Self::FloatAdd,
         Self::FloatSubtract,
         Self::FloatMultiply,
@@ -902,6 +905,7 @@ impl Operation {
             Self::CompareGreaterEqual => "compare_greater_equal",
             Self::ShiftLeft => "shift_left",
             Self::ShiftRight => "shift_right",
+            Self::Negate => "negate",
             Self::FloatAdd => "float_add",
             Self::FloatSubtract => "float_subtract",
             Self::FloatMultiply => "float_multiply",
@@ -945,7 +949,7 @@ impl Operation {
     /// The operands of the operation, each of its operand scalar but a shift's count.
     pub fn operand_count(self) -> usize {
         match self {
-            Self::BitNot | Self::FloatNegate => 1,
+            Self::BitNot | Self::Negate | Self::FloatNegate => 1,
             Self::FloatMultiplyAdd => 3,
             operation if operation.is_conversion() => 1,
             _ => 2,
@@ -965,13 +969,14 @@ impl Operation {
         )
     }
 
-    /// Whether the scalar takes the operation, no conversion: arithmetic, bitwise and order on integers, IEEE 754
-    /// arithmetic and order on floats, R-116, `==` and `!=` on `b8` too, R-030.
+    /// Whether the scalar takes the operation, no conversion: arithmetic, bitwise and order on integers, `negate` on
+    /// signed ones, IEEE 754 arithmetic and order on floats, R-116, `==` and `!=` on `b8` too, R-030.
     fn takes(self, scalar: Scalar) -> bool {
         match self {
             Self::Equal | Self::NotEqual => true,
             _ if self.is_compare() => scalar.is_integer() || scalar.is_float(),
             _ if self.is_float_arithmetic() => scalar.is_float(),
+            Self::Negate => scalar.is_signed(),
             _ => scalar.is_integer(),
         }
     }
@@ -1497,6 +1502,9 @@ mod tests {
         let signature = |name: &str| intrinsic_parse(name).map(Intrinsic::signature);
         assert_eq!(signature("u32.bit_not"), Ok((vec![Scalar::U32], Scalar::U32)));
         assert_eq!(signature("s64.multiply_wrap"), Ok((vec![Scalar::S64; 2], Scalar::S64)));
+        assert_eq!(signature("s64.negate"), Ok((vec![Scalar::S64], Scalar::S64)));
+        assert_eq!(intrinsic_parse("u64.negate"), Err(IntrinsicProblem::Unknown), "no unsigned one is negative");
+        assert_eq!(intrinsic_parse("f64.negate"), Err(IntrinsicProblem::Unknown), "a float's row is `float_negate`");
         assert_eq!(signature("f32.float_add"), Ok((vec![Scalar::F32; 2], Scalar::F32)));
         assert_eq!(signature("f64.float_negate"), Ok((vec![Scalar::F64], Scalar::F64)));
         assert_eq!(signature("f64.float_multiply_add"), Ok((vec![Scalar::F64; 3], Scalar::F64)));

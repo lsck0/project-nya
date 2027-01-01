@@ -9,11 +9,12 @@ use super::{Arithmetic, Lowerer, TWO_WORDS_BYTES_MAX, class_of};
 use crate::ir::opcode::Opcode;
 use crate::ir::{Class, SymbolIndex, SymbolKind, Type, Value};
 
-/// The row an intrinsic's operation names, R-247: the row of its name in the opcode table, which a unit test holds.
+/// The row an intrinsic's operation names, R-247: the row of its name in the opcode table, which a unit test holds, and
+/// `subtract` for `negate`, whose first operand `intrinsic` writes.
 pub const fn opcode_of(operation: Operation) -> Opcode {
     match operation {
         Operation::Add => Opcode::Add,
-        Operation::Subtract => Opcode::Subtract,
+        Operation::Subtract | Operation::Negate => Opcode::Subtract,
         Operation::Multiply => Opcode::Multiply,
         Operation::Divide => Opcode::Divide,
         Operation::Remainder => Opcode::Remainder,
@@ -50,7 +51,7 @@ pub const fn opcode_of(operation: Operation) -> Opcode {
 const fn wrapping_opcode_of(operation: Operation) -> Opcode {
     match operation {
         Operation::Add => Opcode::AddWrap,
-        Operation::Subtract => Opcode::SubtractWrap,
+        Operation::Subtract | Operation::Negate => Opcode::SubtractWrap,
         Operation::Multiply => Opcode::MultiplyWrap,
         Operation::Divide => Opcode::DivideWrap,
         Operation::Remainder => Opcode::RemainderWrap,
@@ -122,6 +123,10 @@ impl Lowerer<'_, '_> {
             return Some(value);
         }
         let value = match (intrinsic.operation, values) {
+            (Operation::Negate, [operand]) => {
+                let zero = self.builder.integer(class_of(intrinsic.operand), 0);
+                self.builder.binary(opcode, Type::class(class_of(intrinsic.operand)), zero, *operand)
+            }
             (_, [operand]) => self.builder.unary(opcode, Type::class(class_of(intrinsic.target)), *operand),
             (operation, [left, right]) if operation.is_compare() => {
                 let truth = self.builder.compare(opcode, *left, *right);
@@ -195,7 +200,7 @@ mod tests {
 
     #[test]
     fn every_operation_has_its_row() {
-        for &operation in Operation::ALL {
+        for &operation in Operation::ALL.iter().filter(|&&operation| operation != Operation::Negate) {
             assert_eq!(opcode_of(operation).row().name, operation.name());
         }
     }
