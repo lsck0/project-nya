@@ -15,6 +15,7 @@ use super::uses::{Argument, Scratch, UseName, is_integer, row_count};
 use super::{BodyChecker, Implementation, Owner, Type, prelude, prelude_broken};
 use crate::database::{self as queries, Declaration};
 use crate::diagnostic::{Applicability, Code, Diagnostic};
+use crate::exact::FoldValue;
 use crate::lang::Scalar;
 use crate::precedence::FoldRef;
 use crate::syntax::NodeIndex;
@@ -35,7 +36,8 @@ impl BodyChecker<'_> {
 
     /// An operator of the language over operands that are untyped and do not fold, `0.5 * (if c { 1.0 } else { 2.0 })`,
     /// which is as untyped as they are, R-061, R-261, and a shift of one, `1 << n`, whose count may have a type, R-116.
-    /// A comparison of two is a `b8`, so they take their default. `None` where an operand gives a type or is no number.
+    /// A comparison of two is a `b8`, so they take their default. A character beside such operands counts as its scalar
+    /// value, R-100. `None` where an operand gives a type or is no number.
     pub(super) fn untyped_operator_open(
         &mut self,
         operands: &[OperandRead],
@@ -54,13 +56,18 @@ impl BodyChecker<'_> {
             return None;
         }
         let mut parts: Scratch<OpenPart> = Scratch::new();
+        let mut numbers: Scratch<OpenPart> = Scratch::new();
         for &read in &operands[..operands.len() - usize::from(is_counted)] {
             let part = OpenPart { node: read.side, argument: self.operand_argument(read, operator) };
+            parts.push(part);
+            if matches!(self.operand_untyped_value(read.operand), Ok(FoldValue::Character(_))) {
+                continue;
+            }
             let default = self.open_default(part);
             if !self.is_open_number(part, default) || is_shift(symbol) && !default.is_none_or(is_integer) {
                 return None;
             }
-            parts.push(part);
+            numbers.push(part);
         }
         if is_counted {
             // A count that has a type keeps it, whatever the shift's becomes.
@@ -68,7 +75,7 @@ impl BodyChecker<'_> {
             parts.push(OpenPart { node: operands[1].side, argument: Argument::Value(count) });
         }
         let is_told = !is_shift(symbol) && parts.iter().all(|&part| self.open_default(part).is_some());
-        let default = self.defaults_join(parts.iter().copied()).filter(|_| is_told);
+        let default = self.defaults_join(numbers.iter().copied()).filter(|_| is_told);
         let is_whole = |part: OpenPart| self.open_default(part).is_some_and(is_integer);
         if !default.is_none_or(is_integer)
             && parts.iter().any(|&part| is_whole(part) && self.divides_whole(part.argument))

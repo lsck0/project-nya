@@ -44,10 +44,21 @@ const byte_sum := fn(text: String) -> u32 {
     return sum;
 };
 
+/// A character in a branch, as the type that the value beside it or its place has.
+const letter_chosen := fn(is_first: b8) -> char { return same(if is_first { 'a' } else { '\u{1F600}' }); };
+const byte_chosen := fn(is_first: b8, byte: u8) -> u8 {
+    let chosen := if is_first { 'a' } else { byte };
+    return chosen;
+};
+const is_chosen := fn(is_first: b8, character: char) -> b8 {
+    return character == (if is_first { 'a' } else { 'b' });
+};
+
 const EVALUATED_TEXT: u32 = text_sum("a\u{1F600}");
 const EVALUATED_COUNT: u32 = counted('\u{D7FE}', '\u{E001}');
 const EVALUATED_SCALAR: u32 = checked(0x10FFFF);
 const EVALUATED_SURROGATE: u32 = checked(0xD800);
+const EVALUATED_CHOICE: u32 = letter_chosen(false).value();
 
 "#;
 
@@ -59,10 +70,14 @@ fn characters_hold_scalar_values_alone_at_every_edge() {
         "EVALUATED_SCALAR == 0x10FFFF".to_owned(),
         "EVALUATED_SURROGATE == NOT_ONE".to_owned(),
         "EVALUATED_COUNT == 4".to_owned(),
+        "EVALUATED_CHOICE == 0x1F600".to_owned(),
         "counted('a', 'z') == 26 and counted('z', 'a') == 0 and counted('a', 'a') == 1".to_owned(),
         r"summed('\u{D7FF}', '\u{E000}') == 0xD7FF + 0xE000".to_owned(),
         r"counted('\u{10FFFE}', '\u{10FFFF}') == 2 and counted('\0', '\u{FF}') == 256".to_owned(),
         "same('a').value() == 97".to_owned(),
+        "letter_chosen(true) == 'a' and letter_chosen(false).value() == 0x1F600".to_owned(),
+        "byte_chosen(true, 7) == 97 and byte_chosen(false, 7) == 7".to_owned(),
+        "is_chosen(true, 'a') and not is_chosen(false, 'a') and is_chosen(false, 'b')".to_owned(),
         r"same('\'').value() == 39".to_owned(),
         r"same('\u{1F600}').value() == 0x1F600".to_owned(),
         "same('a') == 'a'".to_owned(),

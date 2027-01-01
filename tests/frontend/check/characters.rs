@@ -214,6 +214,47 @@ fn a_character_is_a_char_first_among_arguments_and_variants() {
     error_of("let mut found := 'a';", "states no type");
 }
 
+/// A character in a branch or a tuple waits for the type of its place as any literal does, R-061, and is a `char` where
+/// nothing says one.
+#[test]
+fn a_character_in_a_branch_takes_the_type_of_its_place() {
+    assert_clean(&[
+        "let taken := if byte == 1 { 'a' } else { 'b' }; let same: char = taken;",
+        "let taken: u8 = if byte == 1 { 'a' } else { LETTER };",
+        "let taken := if byte == 1 { letter } else { 'b' }; let same: char = taken;",
+        "let taken := if byte == 1 { 'a' } else { byte }; let same: u8 = taken;",
+        "let taken := if byte == 1 { 'a' } else { .none }; let same: ?char = taken;",
+        "let is_same := letter == (if byte == 1 { 'a' } else { 'b' });",
+        "let is_same := byte == (if byte == 1 { 'a' } else { 'b' });",
+        "let is_same := (if byte == 1 { 'a' } else { 'b' }) == 'a';",
+        "let is_same := (if byte == 1 { 'a' } else { 'b' }) == (if byte == 2 { 'a' } else { 'b' });",
+        "let sum := word + (if byte == 1 { 'a' } else { 'b' }); let same: u32 = sum;",
+        "let sum := 'a' + (if byte == 1 { 1 } else { 2 });",
+        "let sum: u8 = 'a' + (if byte == 1 { 1 } else { 2 });",
+    ]);
+    error_of("let taken: b8 = if byte == 1 { 'a' } else { true };", "found a character literal");
+    error_of("let taken := if byte == 1 { letter } else { 65 };", "expected `char`, found an integer literal");
+    error_of("let taken: u8 = if byte == 1 { '\\u{E9}' } else { 'b' };", "is no ASCII character");
+
+    let called = |declaration: &str, argument: &str, result: &str| {
+        let source = format!(
+            "{declaration}\nconst g := fn(c: b8, byte: u8, letter: char) {{ let same: {result} = f({argument}); }};"
+        );
+        assert_eq!(declarations_run(&source), (0, Vec::new()), "{source}");
+    };
+    let chosen = "if c { 'a' } else { 'b' }";
+    let of_char_and_byte = "const f := fn(x: u8) -> u8 { return x; };\nconst f := fn(x: char) -> char { return x; };";
+    let of_one_type = "const f := fn(a: $T, b: T) -> T { return b; };";
+    called("const f := fn(x: $T) -> T { return x; };", chosen, "char");
+    called("const f := fn(x: u8) -> u8 { return x; };", chosen, "u8");
+    called(of_char_and_byte, chosen, "char");
+    called(of_char_and_byte, "'a'", "char");
+    called(of_char_and_byte, "if c { 'a' } else { byte }", "u8");
+    called(of_one_type, &format!("byte, {chosen}"), "u8");
+    called(of_one_type, &format!("letter, {chosen}"), "char");
+    called("const f := fn(x: (char, u8)) -> u8 { return x.1; };", "('a', 'b')", "u8");
+}
+
 /// `take(csv)` for a shape that asks a constant of `asked`, which `Csv` attaches without a type.
 #[test]
 fn a_character_constant_meets_a_shape_that_asks_for_a_type_it_has() {
