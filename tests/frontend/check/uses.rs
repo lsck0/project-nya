@@ -442,17 +442,21 @@ const TABLE_OPERANDS: &[TableOperand] = &[
 
 /// A program's own operator over `M`, `*M` or `*mut M` beside the one that `M` inherits, for every pair of operands:
 /// one attached to `M` replaces the inherited one wherever it takes the operands, R-033, a free one leaves two that a
-/// use cannot choose between, R-192, and where the own one does not take them the inherited one does.
+/// use cannot choose between, beside the inherited one and beside an attached one in either order, R-192, and where the
+/// own ones do not take them the inherited one does.
 #[test]
 fn an_own_operator_over_a_distinct_number_or_its_pointers_stands_before_the_inherited_one() {
+    const OWNERS: &[&[&str]] = &[&["M."], &[""], &["", "M."], &["M.", ""]];
     let mut wrong = String::new();
-    for (owner, parameter) in ["M.", ""].into_iter().flat_map(|owner| ["M", "*M", "*mut M"].map(|own| (owner, own))) {
-        let mut source = format!(
-            "scope main;\n\nconst M := distinct s32;\n\n\
-             const {owner}(_ + _) := fn(left: {parameter}, right: {parameter}) -> u32 {{\n    return 9;\n}};\n\
-             const {owner}(_ == _) := fn(left: {parameter}, right: {parameter}) -> u32 {{\n    return 9;\n}};\n\
-             const {owner}(-_) := fn(operand: {parameter}) -> u32 {{\n    return 9;\n}};\n"
-        );
+    for (owners, parameter) in OWNERS.iter().flat_map(|owners| ["M", "*M", "*mut M"].map(|own| (owners, own))) {
+        let mut source = "scope main;\n\nconst M := distinct s32;\n\n".to_owned();
+        for owner in *owners {
+            source += &format!(
+                "const {owner}(_ + _) := fn(left: {parameter}, right: {parameter}) -> u32 {{\n    return 9;\n}};\n\
+                 const {owner}(_ == _) := fn(left: {parameter}, right: {parameter}) -> u32 {{\n    return 9;\n}};\n\
+                 const {owner}(-_) := fn(operand: {parameter}) -> u32 {{\n    return 9;\n}};\n"
+            );
+        }
         let mut uses: Vec<(String, bool)> = Vec::new();
         for left in TABLE_OPERANDS {
             let is_taken = |operand: &TableOperand| match parameter {
@@ -479,13 +483,11 @@ fn an_own_operator_over_a_distinct_number_or_its_pointers_stands_before_the_inhe
         for (index, (written, is_taken)) in uses.iter().enumerate() {
             let (body, callees) = body_named(&database, &format!("f{index}"));
             let codes: Vec<String> = body.diagnostics.iter().map(|error| error.code.to_string()).collect();
-            let (own, expected_codes): (usize, &[&str]) = match (owner, is_taken) {
-                ("M.", true) => (1, &[]),
-                ("", true) => (0, &["N0018"]),
-                _ => (0, &[]),
-            };
+            let is_free_among = owners.contains(&"");
+            let own = usize::from(*is_taken && !is_free_among);
+            let expected_codes: &[&str] = if *is_taken && is_free_among { &["N0018"] } else { &[] };
             if codes != expected_codes || callees.len() != own {
-                wrong += &format!("{owner}({parameter}) {written}: {codes:?} {callees:?}\n");
+                wrong += &format!("{owners:?}({parameter}) {written}: {codes:?} {callees:?}\n");
             }
         }
     }
@@ -493,6 +495,9 @@ fn an_own_operator_over_a_distinct_number_or_its_pointers_stands_before_the_inhe
     let free = "const M := distinct s32;\nconst (_ + _) := fn(a: *M, b: *M) -> M {\n    return M.(9);\n};\n";
     let error = error_of(&beside_struct(free, "a: *mut M, b: M", "let r := a + b;"));
     assert_eq!((error.code.as_str(), error.others.len()), ("N0018", 2), "both are named: {:?}", error.others);
+    let wrapped = "const M := distinct s32;\nconst M.(_ - _) := fn(a: M, b: ?M) -> M {\n    return a;\n};\n";
+    let (_, callees) = body_of(&beside_struct(wrapped, "m: M", "let r := m - m;"));
+    assert_eq!(callees.len(), 1, "an attached one that takes an operand by a conversion replaces the inherited one");
 }
 
 #[test]

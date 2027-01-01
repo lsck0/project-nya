@@ -563,21 +563,22 @@ impl BodyChecker<'_> {
         }
         let declared = fits.len();
         let mut add = |function: FitFunction| {
-            let over = self.pointee_or_self(function.parameters()[0]);
-            let passing = Passing::Exact;
-            for fit in &mut fits[..declared] {
-                let owner = fit.candidate.and_then(|index| checked.candidates[index].owner(self.db));
-                let own = fit.function.parameters().iter().map(|&own| self.pointee_or_self(own));
-                let is_same = own.clone().eq(function.parameters().iter().map(|&given| self.pointee_or_self(given)));
-                let is_attached = owner == Owner::of(self.db, over) && own.clone().any(|own| own == over);
-                if matches!(fit.passing, Passing::Unwritable(_)) || !is_same && !is_attached {
-                    continue;
-                }
-                if is_attached || over.distinct_base(self.db).is_none() {
-                    return;
-                }
-                fit.passing = passing;
+            let (read, passing) = (|&written: &Type| self.pointee_or_self(written), Passing::Exact);
+            let over = read(&function.parameters()[0]);
+            let (owner, is_inherited) = (Owner::of(self.db, over), over.distinct_base(self.db).is_some());
+            let is_taking = |fit: &Fit| !matches!(fit.passing, Passing::Unwritable(_));
+            let is_same = |fit: &Fit| {
+                is_taking(fit) && fit.function.parameters().iter().map(read).eq(function.parameters().iter().map(read))
+            };
+            let is_attached = |fit: &Fit| {
+                let is_owned = fit.candidate.and_then(|index| checked.candidates[index].owner(self.db)) == owner;
+                is_taking(fit) && is_owned && fit.function.parameters().iter().any(|own| read(own) == over)
+            };
+            // Decided over all of them before one is raised: beside an attached one no free one is.
+            if fits[..declared].iter().any(|fit| is_attached(fit) || !is_inherited && is_same(fit)) {
+                return;
             }
+            fits[..declared].iter_mut().filter(|fit| is_same(fit)).for_each(|free| free.passing = passing);
             fits.push(Fit { candidate: None, arguments: Vec::new(), function, passing, is_open: false });
         };
         if given.len() == 1 {
