@@ -1475,8 +1475,6 @@ Targets with 32-bit pointers:
   the link and QEMU's `virt`; its interfaces from `nya bind`; and a `ptr` lane in a shader built for it, `size_of` in
   `crates/backend/src/codegen_spirv/words.rs`. `crates/fuzz/src/generate_ir.rs` makes modules with pointers of 8 bytes
   alone. For `x86-linux` the IR also takes the alignment of 8 bytes, which `IrFunction::size_align` gives as their size.
-- `c_long` and `c_ulong` of `lib/language/core.nl` are 8 bytes on `riscv32-none`, where C's are 4, R-304, until the rows
-  of `feat/c-types` become a field of each `Target` in `crates/nya_native/src/target.rs`, with one for `riscv32-none`.
 - The fuzz targets that call `value_graph_read` and `data_loads_back` of `crates/fuzz/src/targets.rs` make and read
   pointers of 8 bytes alone.
 

@@ -4124,12 +4124,13 @@ pub const version_get := fn() -> Version {
       `c_int`, `c_long` and `c_longlong`, their unsigned twins to `c_ushort`, `c_uint`, `c_ulong` and `c_ulonglong`,
       `float` and `double` to `c_float` and `c_double`, and `long double` to `c_longdouble`. Their width, alignment and
       signedness are the target's, one row of one table for each target, which a test holds to clang: `c_long` is 32-bit
-      on Windows, `c_char` is unsigned on `aarch64` and `riscv64` Linux and Android, never a fixed `s64` or `u8`. Each
-      but `c_longdouble` is `pub distinct` over the nya number it is there, R-044, so it takes a literal and converts by
-      name. `long double` has 80 bits on `x86_64` but for Android, 64 on `aarch64` Windows and 128 elsewhere, formats
-      nya has no number for, R-030, so `c_longdouble` is a type of C's size and alignment that crosses to C and back by
-      value, R-303, lies in a `@c_layout` struct, a `@c_union` and an array, and is zero by `meta.zero`, R-117. It has
-      no operator, no literal and no conversion, each an error, on every target alike. An enum's names stay whole,
+      on Windows and where a pointer is, `c_char` is unsigned on `aarch64` and `riscv64` Linux and Android, never a
+      fixed `s64` or `u8`. Each but `c_longdouble` is `pub distinct` over the nya number it is there, R-044, so it takes
+      a literal and converts by name. `long double` has 80 bits on `x86_64` but for Android, 64 on `aarch64` Windows and
+      128 elsewhere, formats nya has no number for, R-030, so `c_longdouble` is a type of C's size and alignment that
+      crosses to C and back by value, R-303, lies in a `@c_layout` struct, a `@c_union` and an array, and is zero by
+      `meta.zero`, R-117. It has no operator, no literal and no conversion, each an error, on every target alike. An
+      enum's names stay whole,
       `.SDL_GPU_FILLMODE_FILL`, never cut by a common prefix, so C's documentation and a search find them; one that is a
       word of nya's or `from_value`, R-037, gets a trailing `_`, and one that is then taken gets another. A variadic
       function binds with `variadic = true`, R-057; one that takes a `va_list`, and a parameter or a field that points

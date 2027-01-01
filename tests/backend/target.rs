@@ -12,6 +12,7 @@ use std::path::Path;
 
 use frontend::database::Database;
 use frontend::interpret::Value;
+use frontend::lang::{CNumber, LongDouble, c_number};
 use frontend::layout::{LayoutKind, TypeLayout, type_layout};
 use fuzz::differential::{CLANG, process_run};
 use fuzz::generate_body::{database_for, declared, named};
@@ -286,9 +287,14 @@ fn c_source(program: &Program, database: &Database) -> String {
 }
 
 fn clang_check(target: &Target, source: &str) {
+    clang_check_in(target, "types", source);
+}
+
+/// Compiles `source` below `proof`, one directory for each test, since two may run at once.
+fn clang_check_in(target: &Target, proof: &str, source: &str) {
     let platform = Platform::real();
     let checkout = platform.environment.current_directory().expect("the working directory reads");
-    let directory = checkout.join(PROOF_DIRECTORY).join(target.name);
+    let directory = checkout.join(PROOF_DIRECTORY).join(proof).join(target.name);
     platform.files.write(&directory.join("types.c"), source.as_bytes()).expect("the proof is written");
     let clang = Path::new(CLANG);
     let mut words =
@@ -393,6 +399,45 @@ fn values_check(target: &Target, program: &Program, database: &Database) {
         assert_eq!(offsets, expected.pointers, "{}: the pointers of `V{index}`", target.name);
         assert!(pointers.iter().all(|pointer| pointer.bytes == target.pointer_bytes()), "{}", target.name);
     }
+}
+
+/// `nya bind` holds every other row to clang, and reads no header for this one yet.
+#[test]
+fn riscv32_has_the_c_numbers_of_clang() {
+    const NAMES: &[&str] = &[
+        "char",
+        "signed char",
+        "unsigned char",
+        "short",
+        "unsigned short",
+        "int",
+        "unsigned int",
+        "long",
+        "unsigned long",
+        "long long",
+        "unsigned long long",
+        "float",
+        "double",
+        "long double",
+    ];
+    let target = TARGETS.iter().find(|target| target.name == "riscv32-none").expect("a row");
+    let mut source = String::new();
+    for name in NAMES {
+        let (size, align, is_signed) = match c_number(target, name).expect("a number type of C's") {
+            CNumber::Scalar(scalar) => {
+                (u64::from(scalar.bytes()), scalar.bytes(), scalar.is_signed() || scalar.is_float())
+            }
+            CNumber::LongDouble(LongDouble { unit, count }) => (u64::from(unit.bytes()) * count, unit.bytes(), true),
+        };
+        for fact in [
+            format!("sizeof({name}) == {size}"),
+            format!("_Alignof({name}) == {align}"),
+            format!("(({name})-1 < 0) == {}", u8::from(is_signed)),
+        ] {
+            let _ = writeln!(source, "_Static_assert({fact}, \"{fact}\");");
+        }
+    }
+    clang_check_in(target, "numbers", &source);
 }
 
 #[test]
