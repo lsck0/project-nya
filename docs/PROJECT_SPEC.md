@@ -12257,3 +12257,17 @@ Requirement ids point to where the rule lives now.
   conversion is an error on every target, `aarch64-windows` with its 64 bits too, so that a program checks alike
   everywhere; C converts one, by a function that takes it and gives a `double`. Rejected: `f64` in its place, which has
   another size and passes in other registers; software arithmetic, which no requirement asks for.
+- 2027-01-01, `component.type_checker` raised from 27,220 to 27,380 lines, `component.overload_resolution` from 4,000 to
+  4,010, `component.bind` from 1,560 to 1,590 and `component.nya_native` from 6,645 to 6,665, and `component.linking`
+  lowered from 6,661 to 6,441, the total unchanged, decided by the agent as COMPILER_SPEC, Line budgets, allows. The
+  table of C's widths with what reads it and the errors of a `c_longdouble` bring the checker to 27,370 and the resolver
+  to 4,004, the types and the untyped macros `nya bind` to 1,589, `long double` in the C convention and the sign of a
+  macro of literals `nya_native` to 6,664. Rejected: a raise of the total.
+- 2027-01-01, `stage.check` `instructions` raised from 6,207,745 to 6,399,086, and of `scaling.salsa` `captures` from
+  24,435 to 24,450, `nested_counts` from 80,735 to 80,760, `shaders` from 19,560 to 19,680, `errors` from 16,470 to
+  16,475, `references` from 41,490 to 41,500 and `renames` from 41,480 to 41,490, decided by the agent, under the
+  designer's order for C's number types. The bench checks a program of a few lines, whose cost is the prelude's, and the
+  prelude has eleven more declarations. Each row stands at what it measures, and the row of the check stood at what it
+  measured before them, so the raise of 191,341 is their cost and no room. No one function holds it. The allocation rows
+  count the calls of 1,000 more items, and four other rows of `scaling.salsa` fell by 15 to 60, which fits salsa's
+  tables growing at other sizes. Rejected: the types in a file a program imports, which R-304 places in `language/core`.
