@@ -1,14 +1,12 @@
 //! Places and structs: a member of a value or an import, an index, and the place an expression names, which it reads,
 //! writes or points to, R-047, R-113, R-278. The item "structs and places" of P1a is this file's.
 
-use super::c_interop::long_double_help;
 use super::calls::Receiver;
 use super::candidates::WaitingCall;
 use super::generics::{Members, members_of, parameter_field};
 use super::integers::Operand;
 use super::names::{Binding, Found, type_constant_seen};
 use super::operator_uses::{OperandRead, OperatorWritten};
-use super::operators::operators_find;
 use super::uses::{Argument, CallSite, Fit, FitFunction, Scratch, Use, UseForm, row_count};
 use super::{Block, BodyChecker, Expression, FieldSignature, Place, SITE_NONE, Statement, Type, scope_path};
 use crate::database::{self as queries, name_text};
@@ -816,7 +814,11 @@ impl BodyChecker<'_> {
             if lost || found.mistaken {
                 return self.error_expression();
             }
-            let (Some((declaration, _)), 1) = (found.first, found.count) else { continue };
+            let (Some((declaration, _)), 1) = (found.first, found.count) else {
+                let named = OperatorWritten { name: &name, operator };
+                let Some(checked) = self.inherited_operator_call(named, &[checked], read) else { continue };
+                return checked;
+            };
             if read != written {
                 self.body.converted[checked as usize] = read;
             }
@@ -824,22 +826,10 @@ impl BodyChecker<'_> {
             self.seen_at(operator).uses(span, Target::Declaration(declaration));
             return self.operator_call(declaration, &[checked], span, self.view.start(operator));
         }
-        if let Some(base) = written.distinct_base(self.db)
-            && let Some(declaration) = operators_find(self.db, &name, base, base).0.only()
-        {
-            return self.inherited_operator_call(declaration, &[checked], operator);
-        }
         if !is_declared(self.db, symbol, Fixity::Prefix) {
             return self.undeclared_prefix_refuse(symbol, operator);
         }
-        if let Some(phase) = self.prefix_phase(symbol, written) {
-            return self.value_waits(phase);
-        }
-        let message = format!("no operator `{symbol}` takes `{}`", self.name(written));
-        let span = self.view.token_span(operator);
-        let error = Diagnostic::error(Code::OperatorUnknown, message).with_primary(span, "this operator");
-        self.body.diagnostics.push(long_double_help(self.db, error, &[written]));
-        self.error_expression()
+        self.operator_lacked(&name, &[written], operator)
     }
 
     /// The error of a prefix symbol that no scope declares, `!ready`, which another language's `!` often is, R-101.
@@ -914,7 +904,7 @@ impl BodyChecker<'_> {
     }
 
     /// The value the pointer `checked` points to.
-    fn pointee_of(&mut self, checked: u32, operator: NodeIndex) -> u32 {
+    pub(super) fn pointee_of(&mut self, checked: u32, operator: NodeIndex) -> u32 {
         let written = self.type_of(checked);
         match written.pointee(self.db) {
             Some((pointee, _)) => {

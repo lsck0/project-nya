@@ -72,7 +72,7 @@ fn an_operator_of_a_later_phase_reports_it_in_every_chain() {
 /// A prefix symbol that no scope declares is an error at the symbol, and `!` offers `not`, R-101.
 #[test]
 fn an_undeclared_prefix_operator_is_an_error() {
-    for (value, symbol, edits) in [("!ready", "!", 1), ("~ready", "~", 0), ("!ready and ready", "!", 1)] {
+    for (value, symbol, edits) in [("!ready", "!", 1), ("%ready", "%", 0), ("!ready and ready", "!", 1)] {
         let source =
             format!("scope main;\n\nconst main := fn() {{\n    let ready := false;\n    if {value} {{}}\n}};\n");
         let (_, code, diagnostics) = check_run(&platform_with_std(Seed(0)), source.as_bytes());

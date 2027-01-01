@@ -84,8 +84,8 @@ place and its test. Steps 1 to 4 are small changes and make the refactor safe; s
 8. **P1a and P1b closed**: the 16 golden cases, `first_light` against its C twin, and what of the core is missing. Then
    the messages: names of types, candidates and foreign spellings, no harmful edit, all cases of a `switch`, and a
    golden for each code.
-9. **P2**: parameter defaults, R-063; unused imports, R-124; `@implicit`, R-279; the small prelude, prefix `-`, `~`, `/`
-   and `%` with their named functions. Then P3: `+%`, `release` whole, `tail`, the
+9. **P2**: parameter defaults, R-063; unused imports, R-124; `@implicit`, R-279; the small prelude, and the functions of
+   `std/math` that divide signed integers. Then P3: `release` whole, `tail`, the
    interpreter over all of it.
 10. **P4**: the spike of ORC with `std/hot` first, then the caches, hot reload, and the server under its limits, see The
     language server.
@@ -240,17 +240,18 @@ R-212 (BODIES-5).
 
 Missing and in no list until now:
 
-- [ ] Prefix `-` over integers and `~`, R-116, P2; `+%`, `-%` and `*%`, R-032, P3; `(_ in _)` and `is` in the prelude,
-  R-269, so that the spec's own `(_ in _)` is N0024 today; `return tail`, R-390, P3; the walk, slice and `.bytes()` of a
-  `String`, P3 (LANGUAGE-1-4, LANGUAGE-1-8, LANGUAGE-2-8).
+- [ ] `(_ in _)` and `is` in the prelude, R-269, so that the spec's own `(_ in _)` is N0024 today; `return tail`,
+  R-390, P3; the walk, slice and `.bytes()` of a `String`, P3 (LANGUAGE-1-4, LANGUAGE-1-8, LANGUAGE-2-8).
+- [ ] `flags & ~1` is refused, since `~1` folds to -2, R-261, which no unsigned type holds, while `flags & ~(1 << n)`
+  and `flags & ~u32.(1)` check. The error says "`-2` is out of the range of `u32`" and names no way out.
 - [ ] `nya query data <file>` answers "no query" where a command of a later phase says so, R-337 (LANGUAGE-2-14).
 
 Found by writing `tests/syntax/exposition.nl`, LANGUAGE-1, section 7:
 
 - [ ] A range `a .. b` or `a ..= b` in a file that imports `std`, `std/sql`, `std/iter`, `std/gpu` or `std/text` is
   refused with "not supported yet: P5" at `lib/std/index/index.nl:14:20`, and works without the import.
-- [ ] The checker refuses overloads of `T.(_)`, `(_ in _)`, `+%` and prefix `~`; and a scope's own precedence groups,
-  R-269. Each is built or told as a form of its phase.
+- [ ] The checker refuses overloads of `T.(_)` and `(_ in _)`; and a scope's own precedence groups, R-269. Each is
+  built or told as a form of its phase.
 - [ ] Characters and strings, what waits for library code, since the work was on the compiler alone:
   - `Order`, `char.compare`, `String.compare` and `meta.same`, R-110:
     `r110_strings_compare_by_bytes_pointers_by_pointee_and_nan_unequal` and
@@ -536,9 +537,7 @@ Kinds that are missing, by worth:
 - [ ] The generator of programs draws none of `defer`, `distinct`, `enum`, `while`, `for`, `if let`, a vector, a tuple,
   a slice or an overload, all on `master`, so no differential run sees them. Overloads and `distinct` before the
   refactor touches the resolver (BODIES-8).
-- [ ] The operator tests of the back end leave out `u128` and `s128`, and no generator draws a `b1` array, which is why
-  BACKEND-1 was missed. 460 random programs and 4,994 checks of 128 bit operators found no difference of `debug` and
-  `release` (BACKEND-6, BACKEND-7).
+- [ ] No generator draws a `b1` array, which is why BACKEND-1 was missed (BACKEND-6, BACKEND-7).
 - [ ] The 40 programs of `programs`, 2,012 lines from sorts to a brainfuck interpreter, 39 run and right, as goldens
   now that `a[..]` and a bound `T` are judged: they would have caught A18, A24 and A92 (PROGRAMS).
 - [ ] A metamorphic test: a program and the same one with each waiting call bound to a typed local first give one
@@ -1308,8 +1307,12 @@ Types, calls and generics:
   address and the index go into locals, both calls read them, and a conversion stands after the read. The rows this adds
   count in `rows_extra`.
 - Shifts, R-116, P5: `1 << n` takes no type from a conversion, `u64.(1 << n)` is `N0042`; a call's parameter and a
-  range's other end give one. `math.shl_exact` and `math.shift_right_arithmetic` do not check yet; a count that shifts
-  bits out reports P3.
+  range's other end give one; a count that shifts bits out reports P3.
+- The functions of `std/math` beside the operators, R-116, do not check: `div_truncate`, `div_floor`, `div_euclid`, the
+  `rem_` ones, `bits`, `shl_exact` and `shift_right_arithmetic` stand in `lib/std/math/index.nl` over `T.zero`, `T.one`,
+  `T.divide`, `T.remainder`, `T.shift_right` and the shape `Signed`, none of them in `language/core`. The errors of a
+  signed `/`, `%`, `&` and `~` name them. `r116_math_names_every_rounding_and_its_edges` holds them, P2, and
+  `r116_division_by_zero_and_a_negated_minimum_trap` waits for `s32.minimum` alone.
 - `Result`, `!` and `?`, R-035, R-036, P5: `Result.(_!)` takes no `meta.caller()` and calls no `propagated`; `or` and
   `or_error`, R-034; an error union inferred as `Result(T, _)`, R-253; conversions through the parts of an array or
   struct, R-279; a `main` that returns a `Result`; the stopping path out of line; an
@@ -1801,7 +1804,7 @@ named here and on one named here that checks clean:
 `color.nl`, `console/builtin.nl`, `console/call.nl`, `console/command.nl`, `console/complete.nl`, `console/follow.nl`,
 `console/line.nl`, `console/shell.nl`, `console/variable.nl`, `container.nl`, `context.nl`,
 `control/index.nl`, `convert.nl`, `cpu.nl`, `crash.nl`, `crypto/aead.nl`, `crypto/big_numbers.nl`, `crypto/counter.nl`,
-`crypto/ecdsa.nl`, `crypto/encoding.nl`, `crypto/exchange.nl`, `crypto/hash.nl`, `crypto/minisign.nl`,
+`crypto/ecdsa.nl`, `crypto/exchange.nl`, `crypto/hash.nl`, `crypto/minisign.nl`,
 `crypto/secret.nl`, `crypto/totp.nl`, `db/backup.nl`, `db/blob.nl`, `db/connection.nl`, `db/database.nl`,
 `db/failure.nl`, `db/migrate.nl`, `db/record.nl`, `db/storage.nl`, `db/writer.nl`, `encoding.nl`, `environment.nl`,
 `error.nl`, `file.nl`, `flags.nl`, `geometry/height.nl`, `geometry/spatial/search.nl`, `geometry/tile.nl`, `gpu.nl`,

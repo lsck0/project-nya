@@ -663,26 +663,31 @@ impl<'checker> BodyChecker<'checker> {
         self.push(Expression::Read(place), target)
     }
 
-    /// A call of the operator that a distinct type inherits from its base, R-033: its operands stand as the base, and
-    /// a result of the base's type is one of the distinct type.
+    /// A call of the operator that the type `distinct` inherits from its base, R-033, `None` where the base has none: its
+    /// operands, or what they point to, stand as the base, and a result of the base's type is one of the distinct type.
     pub(super) fn inherited_operator_call(
         &mut self,
-        declaration: Declaration,
+        written: OperatorWritten<'_>,
         operands: &[u32],
-        operator: NodeIndex,
-    ) -> u32 {
-        let distinct = self.type_of(operands[0]);
-        let base = distinct.distinct_base(self.db);
+        distinct: Type,
+    ) -> Option<u32> {
+        let OperatorWritten { name, operator } = written;
+        let base = distinct.distinct_base(self.db)?;
+        let declaration = operators_find(self.db, name, base, base).0.only()?;
+        let mut read: Scratch<u32> = Scratch::new();
         for &operand in operands {
-            self.body.converted[operand as usize] = base.unwrap_or(distinct);
+            let is_value = self.type_of(operand) == distinct;
+            let value = if is_value { operand } else { self.pointee_of(operand, operator) };
+            self.body.converted[value as usize] = base;
+            read.push(value);
         }
-        self.seen_at(operator).uses(self.view.token_span(operator), Target::Declaration(declaration));
-        let result =
-            self.operator_call(declaration, operands, self.view.token_span(operator), self.view.start(operator));
-        if Some(self.type_of(result)) != base {
-            return result;
+        let span = self.view.token_span(operator);
+        self.seen_at(operator).uses(span, Target::Declaration(declaration));
+        let result = self.operator_call(declaration, &read, span, self.view.start(operator));
+        if self.type_of(result) != base {
+            return Some(result);
         }
-        self.same_bytes_push(result, distinct, self.view.start(operator))
+        Some(self.same_bytes_push(result, distinct, self.view.start(operator)))
     }
 
     /// An operator chain, R-269, by the tree the precedence stage folded it into. One that did not fold has its error
@@ -1116,17 +1121,21 @@ impl<'checker> BodyChecker<'checker> {
         {
             return checked;
         }
-        if found.count == 0
-            && left_type == right_type
-            && let Some(base) = left_type.distinct_base(self.db)
-            && let Some(declaration) = operators_find(self.db, symbol, base, base).0.only()
-        {
-            return self.inherited_operator_call(declaration, &[left, right], operator);
-        }
+        let is_pointed = [left_type, right_type].iter().any(|written| written.pointee(self.db).is_some());
         let reads = match found.count {
-            0 if !lost => self.operands_read(symbol, left_type, right_type),
+            0 if is_pointed && !lost => self.operands_read(symbol, left_type, right_type),
             _ => Vec::new(),
         };
+        if found.count == 0 && reads.is_empty() {
+            let is_shared = |&read: &Type| self.operand_stands(right_type).any(|right| right == read);
+            let shared: Scratch<Type> = self.operand_stands(left_type).filter(is_shared).collect();
+            for &distinct in &shared {
+                let written = OperatorWritten { name: symbol, operator };
+                if let Some(checked) = self.inherited_operator_call(written, &[left, right], distinct) {
+                    return checked;
+                }
+            }
+        }
         // The choice among several is R-282's.
         if reads.len() > 1 {
             return self.value_waits("P2");
@@ -1150,17 +1159,7 @@ impl<'checker> BodyChecker<'checker> {
             (None, _) if let Some(phase) = self.comparison_phase(symbol, left_type, right_type) => {
                 harness::not_supported(phase)
             }
-            (None, _) => {
-                let message =
-                    format!("no operator `{symbol}` takes `{}` and `{}`", self.name(left_type), self.name(right_type));
-                let mut error = Diagnostic::error(Code::OperatorUnknown, message).with_primary(span, "this operator");
-                if left_type.is_optional_pointer(self.db) || right_type.is_optional_pointer(self.db) {
-                    error = error.with_help("test a pointer that may be absent by pattern, `case .none`");
-                }
-                let error = long_double_help(self.db, error, &[left_type, right_type]);
-                self.body.diagnostics.push(error);
-                self.error_expression()
-            }
+            (None, _) => self.operator_lacked(symbol, &[left_type, right_type], operator),
             (Some(_), count) => {
                 let message = format!("{count} operators `{symbol}` take these operands");
                 self.error(Code::OverloadAmbiguous, message, span, "this operator");
@@ -1191,12 +1190,28 @@ impl<'checker> BodyChecker<'checker> {
         })
     }
 
-    /// The phase that brings a prefix operator R-116 gives a scalar, whose intrinsic `std/core` lacks: `~` of an unsigned
-    /// integer and `-` of a signed one. `None` for a mistake.
-    pub(super) fn prefix_phase(&self, symbol: &str, written: Type) -> Option<&'static str> {
-        let scalar = self.scalar_read(written).and_then(Type::as_scalar).filter(|scalar| scalar.is_integer())?;
-        let is_later = if scalar.is_signed() { symbol == "-" } else { symbol == "~" };
-        is_later.then_some("P2")
+    /// Reports an operator that values of its operands' types lack, with what to write where they are numbers or have
+    /// lanes of them, R-116, R-045. The `name` of a prefix operator is its symbol and `_`.
+    pub(super) fn operator_lacked(&mut self, name: &str, operands: &[Type], operator: NodeIndex) -> u32 {
+        let instead = |operand: &Type| {
+            let read = self.pointee_or_self(*operand);
+            let lanes = read.as_lanes(self.db);
+            let scalar = lanes.map(|lanes| lanes.lane).or(read.as_number(self.db));
+            let is_one = || operands.iter().all(|&operand| self.pointee_or_self(operand) == read);
+            let is_compared = lanes.is_some_and(|lanes| !lanes.is_matrix()) && is_one();
+            scalar.map_or("", |scalar| operator_instead(name, scalar, is_compared))
+        };
+        let agreed = instead(&operands[0]);
+        let agreed = if operands.iter().all(|operand| instead(operand) == agreed) { agreed } else { "" };
+        let names: Vec<String> = operands.iter().map(|&operand| format!("`{}`", self.name(operand))).collect();
+        let message = format!("no operator `{}` takes {}{agreed}", name.trim_end_matches('_'), names.join(" and "));
+        let span = self.view.token_span(operator);
+        let mut error = Diagnostic::error(Code::OperatorUnknown, message).with_primary(span, "this operator");
+        if operands.iter().any(|operand| operand.is_optional_pointer(self.db)) {
+            error = error.with_help("test a pointer that may be absent by pattern, `case .none`");
+        }
+        self.body.diagnostics.push(long_double_help(self.db, error, operands));
+        self.error_expression()
     }
 
     /// The phase that brings the language's own operator over some types that the operands of a use may have, `None`
@@ -1206,14 +1221,11 @@ impl<'checker> BodyChecker<'checker> {
             return None;
         }
         let symbol = checked.name.trim_matches('_');
-        match given.len() {
-            1 if checked.name.ends_with('_') => given[0].iter().find_map(|&operand| self.prefix_phase(symbol, operand)),
-            2 => {
-                let beside = |left| given[1].iter().find_map(|&right| self.comparison_phase(symbol, left, right));
-                given[0].iter().find_map(|&left| beside(left))
-            }
-            _ => None,
+        if given.len() != 2 {
+            return None;
         }
+        let beside = |left| given[1].iter().find_map(|&right| self.comparison_phase(symbol, left, right));
+        given[0].iter().find_map(|&left| beside(left))
     }
 
     /// What an operand of a pointer type may also stand as, R-283: its pointee, and `*T` for a `*mut T`.
@@ -1302,6 +1314,19 @@ impl<'checker> BodyChecker<'checker> {
                 }
             }
         }
+    }
+}
+
+/// What to write for an operator that a number, or a vector of it, is left without, a clause for the error. Two vectors
+/// of one type are `is_compared` by a call.
+fn operator_instead(name: &str, scalar: Scalar, is_compared: bool) -> &'static str {
+    match name {
+        "<" | "<=" | ">" | ">=" if is_compared => "; lanes are compared by a named call, `math.lanes_less(a, b)`",
+        "/" if scalar.is_signed() => "; name its rounding, `math.div_truncate`, `math.div_floor` or `math.div_euclid`",
+        "%" if scalar.is_signed() => "; name its rounding, `math.rem_truncate`, `math.rem_floor` or `math.rem_euclid`",
+        "&" | "|" | "^" | "~_" if scalar.is_signed() => "; a signed integer's bits are the unsigned `math.bits(x)`",
+        "-_" if scalar.is_integer() && !scalar.is_signed() => "; no unsigned integer is negative, and `0 -% x` wraps",
+        _ => "",
     }
 }
 

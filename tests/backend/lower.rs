@@ -37,6 +37,7 @@ mod defer;
 mod enums;
 mod indexing;
 mod matching;
+mod number_operators;
 mod operands;
 mod places;
 mod program;

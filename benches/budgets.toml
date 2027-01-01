@@ -1280,6 +1280,12 @@ rename_candidate_rate = 0.0
 "tests/checklist.rs::r003_salsa_macros_only_in_the_database_module" = "6d77e276afd57f5ed3da89617aae537e"
 
 [gate.P3.tests]
+"tests/backend/lower/number_operators.rs::r116_the_operators_wait_for_a_type_and_read_distinct_numbers_through_pointers" = "9952d98aa75f8af953982a8cfef7943f"
+"tests/backend/lower/number_operators.rs::r116_the_operators_take_literals_constants_distinct_types_and_pointers" = "4d1bed5bc594515ec0f46701d5cc534b"
+"tests/backend/lower/number_operators.rs::r116_the_operators_give_a_shader_what_the_host_works_out" = "08d7213507971db583a40111e5a0505c"
+"tests/backend/lower/number_operators.rs::r116_every_integer_operator_is_right_at_every_edge_in_every_way_to_run" = "19f7f9be0db48b0581e4057b0ba69aac"
+"tests/backend/lower/number_operators.rs::r116_a_negated_minimum_traps_at_its_operator_in_every_signed_type" = "c1a546e8b339164326d51e111d071a5a"
+"tests/backend/lower/number_operators.rs::r045_every_integer_operator_over_lanes_is_the_scalar_one_of_each_lane" = "3f5f44b0868396d62ee8574c49be0de4"
 "tests/backend/target.rs::r330_layouts_and_constants_are_clangs_on_pointers_of_4_and_of_8_bytes" = "fd2fd8300134bb2c5404a1a16779fb1b"
 "tests/frontend/check.rs::r033_distinct_of_a_struct_keeps_every_default" = "26e95f5eff6b7cde55b056af9a0a8f1d"
 "tests/frontend/resolve.rs::r185_float_types_attach_their_constants" = "c56089c1847aca6a583e175fcafa5aba"

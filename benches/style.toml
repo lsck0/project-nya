@@ -608,7 +608,7 @@
 "crates/frontend/src/check/types.rs" = 1
 "crates/frontend/src/check/union_conversions.rs" = 9
 "crates/frontend/src/check/values.rs" = 1
-"crates/frontend/src/check/vectors.rs" = 6
+"crates/frontend/src/check/vectors.rs" = 5
 "crates/frontend/src/completion.rs" = 10
 "crates/frontend/src/database.rs" = 3
 "crates/frontend/src/diagnostic.rs" = 3

@@ -97,17 +97,22 @@ pub const PRECEDENCE := meta.precedence_groups(
     },
 );
 
-// The integer operators, both operands of one type, R-116: `+ - *` and the comparisons on every integer scalar, and
-// `/ % & ^ |` on the unsigned ones; `==` and `!=` on `b8`, R-030. The shifts of the unsigned ones take a count of any
-// unsigned type and give the type of the value they shift.
+// The integer operators, both operands of one type, R-116: `+ - *`, their wrapping forms `+% -% *%`, R-032, and the
+// comparisons on every integer scalar, `/ % & ^ | ~` on the unsigned ones and prefix `-` on the signed ones; `==` and
+// `!=` on `b8`, R-030. The shifts of the unsigned ones take a count of any unsigned type and give the type of the value
+// they shift.
 @precedence(.add) @intrinsic("u8.add") pub const u8.(_ + _): fn(left: u8, right: u8) -> u8;
 @precedence(.add) @intrinsic("u8.subtract") pub const u8.(_ - _): fn(left: u8, right: u8) -> u8;
 @precedence(.multiply) @intrinsic("u8.multiply") pub const u8.(_ * _): fn(left: u8, right: u8) -> u8;
+@precedence(.add) @intrinsic("u8.add_wrap") pub const u8.(_ +% _): fn(left: u8, right: u8) -> u8;
+@precedence(.add) @intrinsic("u8.subtract_wrap") pub const u8.(_ -% _): fn(left: u8, right: u8) -> u8;
+@precedence(.multiply) @intrinsic("u8.multiply_wrap") pub const u8.(_ *% _): fn(left: u8, right: u8) -> u8;
 @precedence(.multiply) @intrinsic("u8.divide") pub const u8.(_ / _): fn(left: u8, right: u8) -> u8;
 @precedence(.multiply) @intrinsic("u8.remainder") pub const u8.(_ % _): fn(left: u8, right: u8) -> u8;
 @precedence(.bit_and) @intrinsic("u8.bit_and") pub const u8.(_ & _): fn(left: u8, right: u8) -> u8;
 @precedence(.bit_xor) @intrinsic("u8.bit_xor") pub const u8.(_ ^ _): fn(left: u8, right: u8) -> u8;
 @precedence(.bit_or) @intrinsic("u8.bit_or") pub const u8.(_ | _): fn(left: u8, right: u8) -> u8;
+@intrinsic("u8.bit_not") pub const u8.(~_): fn(value: u8) -> u8;
 @precedence(.shift) @intrinsic("u8.shift_left") pub const u8.(_ << _): fn(value: u8, count: $U) -> u8
 requires U: Unsigned;
 @precedence(.shift) @intrinsic("u8.shift_right") pub const u8.(_ >> _): fn(value: u8, count: $U) -> u8
@@ -122,11 +127,15 @@ requires U: Unsigned;
 @precedence(.add) @intrinsic("u16.add") pub const u16.(_ + _): fn(left: u16, right: u16) -> u16;
 @precedence(.add) @intrinsic("u16.subtract") pub const u16.(_ - _): fn(left: u16, right: u16) -> u16;
 @precedence(.multiply) @intrinsic("u16.multiply") pub const u16.(_ * _): fn(left: u16, right: u16) -> u16;
+@precedence(.add) @intrinsic("u16.add_wrap") pub const u16.(_ +% _): fn(left: u16, right: u16) -> u16;
+@precedence(.add) @intrinsic("u16.subtract_wrap") pub const u16.(_ -% _): fn(left: u16, right: u16) -> u16;
+@precedence(.multiply) @intrinsic("u16.multiply_wrap") pub const u16.(_ *% _): fn(left: u16, right: u16) -> u16;
 @precedence(.multiply) @intrinsic("u16.divide") pub const u16.(_ / _): fn(left: u16, right: u16) -> u16;
 @precedence(.multiply) @intrinsic("u16.remainder") pub const u16.(_ % _): fn(left: u16, right: u16) -> u16;
 @precedence(.bit_and) @intrinsic("u16.bit_and") pub const u16.(_ & _): fn(left: u16, right: u16) -> u16;
 @precedence(.bit_xor) @intrinsic("u16.bit_xor") pub const u16.(_ ^ _): fn(left: u16, right: u16) -> u16;
 @precedence(.bit_or) @intrinsic("u16.bit_or") pub const u16.(_ | _): fn(left: u16, right: u16) -> u16;
+@intrinsic("u16.bit_not") pub const u16.(~_): fn(value: u16) -> u16;
 @precedence(.shift) @intrinsic("u16.shift_left") pub const u16.(_ << _): fn(value: u16, count: $U) -> u16
 requires U: Unsigned;
 @precedence(.shift) @intrinsic("u16.shift_right") pub const u16.(_ >> _): fn(value: u16, count: $U) -> u16
@@ -141,11 +150,15 @@ requires U: Unsigned;
 @precedence(.add) @intrinsic("u32.add") pub const u32.(_ + _): fn(left: u32, right: u32) -> u32;
 @precedence(.add) @intrinsic("u32.subtract") pub const u32.(_ - _): fn(left: u32, right: u32) -> u32;
 @precedence(.multiply) @intrinsic("u32.multiply") pub const u32.(_ * _): fn(left: u32, right: u32) -> u32;
+@precedence(.add) @intrinsic("u32.add_wrap") pub const u32.(_ +% _): fn(left: u32, right: u32) -> u32;
+@precedence(.add) @intrinsic("u32.subtract_wrap") pub const u32.(_ -% _): fn(left: u32, right: u32) -> u32;
+@precedence(.multiply) @intrinsic("u32.multiply_wrap") pub const u32.(_ *% _): fn(left: u32, right: u32) -> u32;
 @precedence(.multiply) @intrinsic("u32.divide") pub const u32.(_ / _): fn(left: u32, right: u32) -> u32;
 @precedence(.multiply) @intrinsic("u32.remainder") pub const u32.(_ % _): fn(left: u32, right: u32) -> u32;
 @precedence(.bit_and) @intrinsic("u32.bit_and") pub const u32.(_ & _): fn(left: u32, right: u32) -> u32;
 @precedence(.bit_xor) @intrinsic("u32.bit_xor") pub const u32.(_ ^ _): fn(left: u32, right: u32) -> u32;
 @precedence(.bit_or) @intrinsic("u32.bit_or") pub const u32.(_ | _): fn(left: u32, right: u32) -> u32;
+@intrinsic("u32.bit_not") pub const u32.(~_): fn(value: u32) -> u32;
 @precedence(.shift) @intrinsic("u32.shift_left") pub const u32.(_ << _): fn(value: u32, count: $U) -> u32
 requires U: Unsigned;
 @precedence(.shift) @intrinsic("u32.shift_right") pub const u32.(_ >> _): fn(value: u32, count: $U) -> u32
@@ -160,11 +173,15 @@ requires U: Unsigned;
 @precedence(.add) @intrinsic("u64.add") pub const u64.(_ + _): fn(left: u64, right: u64) -> u64;
 @precedence(.add) @intrinsic("u64.subtract") pub const u64.(_ - _): fn(left: u64, right: u64) -> u64;
 @precedence(.multiply) @intrinsic("u64.multiply") pub const u64.(_ * _): fn(left: u64, right: u64) -> u64;
+@precedence(.add) @intrinsic("u64.add_wrap") pub const u64.(_ +% _): fn(left: u64, right: u64) -> u64;
+@precedence(.add) @intrinsic("u64.subtract_wrap") pub const u64.(_ -% _): fn(left: u64, right: u64) -> u64;
+@precedence(.multiply) @intrinsic("u64.multiply_wrap") pub const u64.(_ *% _): fn(left: u64, right: u64) -> u64;
 @precedence(.multiply) @intrinsic("u64.divide") pub const u64.(_ / _): fn(left: u64, right: u64) -> u64;
 @precedence(.multiply) @intrinsic("u64.remainder") pub const u64.(_ % _): fn(left: u64, right: u64) -> u64;
 @precedence(.bit_and) @intrinsic("u64.bit_and") pub const u64.(_ & _): fn(left: u64, right: u64) -> u64;
 @precedence(.bit_xor) @intrinsic("u64.bit_xor") pub const u64.(_ ^ _): fn(left: u64, right: u64) -> u64;
 @precedence(.bit_or) @intrinsic("u64.bit_or") pub const u64.(_ | _): fn(left: u64, right: u64) -> u64;
+@intrinsic("u64.bit_not") pub const u64.(~_): fn(value: u64) -> u64;
 @precedence(.shift) @intrinsic("u64.shift_left") pub const u64.(_ << _): fn(value: u64, count: $U) -> u64
 requires U: Unsigned;
 @precedence(.shift) @intrinsic("u64.shift_right") pub const u64.(_ >> _): fn(value: u64, count: $U) -> u64
@@ -179,11 +196,15 @@ requires U: Unsigned;
 @precedence(.add) @intrinsic("u128.add") pub const u128.(_ + _): fn(left: u128, right: u128) -> u128;
 @precedence(.add) @intrinsic("u128.subtract") pub const u128.(_ - _): fn(left: u128, right: u128) -> u128;
 @precedence(.multiply) @intrinsic("u128.multiply") pub const u128.(_ * _): fn(left: u128, right: u128) -> u128;
+@precedence(.add) @intrinsic("u128.add_wrap") pub const u128.(_ +% _): fn(left: u128, right: u128) -> u128;
+@precedence(.add) @intrinsic("u128.subtract_wrap") pub const u128.(_ -% _): fn(left: u128, right: u128) -> u128;
+@precedence(.multiply) @intrinsic("u128.multiply_wrap") pub const u128.(_ *% _): fn(left: u128, right: u128) -> u128;
 @precedence(.multiply) @intrinsic("u128.divide") pub const u128.(_ / _): fn(left: u128, right: u128) -> u128;
 @precedence(.multiply) @intrinsic("u128.remainder") pub const u128.(_ % _): fn(left: u128, right: u128) -> u128;
 @precedence(.bit_and) @intrinsic("u128.bit_and") pub const u128.(_ & _): fn(left: u128, right: u128) -> u128;
 @precedence(.bit_xor) @intrinsic("u128.bit_xor") pub const u128.(_ ^ _): fn(left: u128, right: u128) -> u128;
 @precedence(.bit_or) @intrinsic("u128.bit_or") pub const u128.(_ | _): fn(left: u128, right: u128) -> u128;
+@intrinsic("u128.bit_not") pub const u128.(~_): fn(value: u128) -> u128;
 @precedence(.shift) @intrinsic("u128.shift_left") pub const u128.(_ << _): fn(value: u128, count: $U) -> u128
 requires U: Unsigned;
 @precedence(.shift) @intrinsic("u128.shift_right") pub const u128.(_ >> _): fn(value: u128, count: $U) -> u128
@@ -201,6 +222,10 @@ requires U: Unsigned;
 @precedence(.add) @intrinsic("s8.add") pub const s8.(_ + _): fn(left: s8, right: s8) -> s8;
 @precedence(.add) @intrinsic("s8.subtract") pub const s8.(_ - _): fn(left: s8, right: s8) -> s8;
 @precedence(.multiply) @intrinsic("s8.multiply") pub const s8.(_ * _): fn(left: s8, right: s8) -> s8;
+@precedence(.add) @intrinsic("s8.add_wrap") pub const s8.(_ +% _): fn(left: s8, right: s8) -> s8;
+@precedence(.add) @intrinsic("s8.subtract_wrap") pub const s8.(_ -% _): fn(left: s8, right: s8) -> s8;
+@precedence(.multiply) @intrinsic("s8.multiply_wrap") pub const s8.(_ *% _): fn(left: s8, right: s8) -> s8;
+@intrinsic("s8.negate") pub const s8.(-_): fn(value: s8) -> s8;
 @precedence(.equal) @intrinsic("s8.equal") pub const s8.(_ == _): fn(left: s8, right: s8) -> b8;
 @precedence(.equal) @intrinsic("s8.not_equal") pub const s8.(_ != _): fn(left: s8, right: s8) -> b8;
 @precedence(.compare) @intrinsic("s8.compare_less") pub const s8.(_ < _): fn(left: s8, right: s8) -> b8;
@@ -211,6 +236,10 @@ requires U: Unsigned;
 @precedence(.add) @intrinsic("s16.add") pub const s16.(_ + _): fn(left: s16, right: s16) -> s16;
 @precedence(.add) @intrinsic("s16.subtract") pub const s16.(_ - _): fn(left: s16, right: s16) -> s16;
 @precedence(.multiply) @intrinsic("s16.multiply") pub const s16.(_ * _): fn(left: s16, right: s16) -> s16;
+@precedence(.add) @intrinsic("s16.add_wrap") pub const s16.(_ +% _): fn(left: s16, right: s16) -> s16;
+@precedence(.add) @intrinsic("s16.subtract_wrap") pub const s16.(_ -% _): fn(left: s16, right: s16) -> s16;
+@precedence(.multiply) @intrinsic("s16.multiply_wrap") pub const s16.(_ *% _): fn(left: s16, right: s16) -> s16;
+@intrinsic("s16.negate") pub const s16.(-_): fn(value: s16) -> s16;
 @precedence(.equal) @intrinsic("s16.equal") pub const s16.(_ == _): fn(left: s16, right: s16) -> b8;
 @precedence(.equal) @intrinsic("s16.not_equal") pub const s16.(_ != _): fn(left: s16, right: s16) -> b8;
 @precedence(.compare) @intrinsic("s16.compare_less") pub const s16.(_ < _): fn(left: s16, right: s16) -> b8;
@@ -221,6 +250,10 @@ requires U: Unsigned;
 @precedence(.add) @intrinsic("s32.add") pub const s32.(_ + _): fn(left: s32, right: s32) -> s32;
 @precedence(.add) @intrinsic("s32.subtract") pub const s32.(_ - _): fn(left: s32, right: s32) -> s32;
 @precedence(.multiply) @intrinsic("s32.multiply") pub const s32.(_ * _): fn(left: s32, right: s32) -> s32;
+@precedence(.add) @intrinsic("s32.add_wrap") pub const s32.(_ +% _): fn(left: s32, right: s32) -> s32;
+@precedence(.add) @intrinsic("s32.subtract_wrap") pub const s32.(_ -% _): fn(left: s32, right: s32) -> s32;
+@precedence(.multiply) @intrinsic("s32.multiply_wrap") pub const s32.(_ *% _): fn(left: s32, right: s32) -> s32;
+@intrinsic("s32.negate") pub const s32.(-_): fn(value: s32) -> s32;
 @precedence(.equal) @intrinsic("s32.equal") pub const s32.(_ == _): fn(left: s32, right: s32) -> b8;
 @precedence(.equal) @intrinsic("s32.not_equal") pub const s32.(_ != _): fn(left: s32, right: s32) -> b8;
 @precedence(.compare) @intrinsic("s32.compare_less") pub const s32.(_ < _): fn(left: s32, right: s32) -> b8;
@@ -231,6 +264,10 @@ requires U: Unsigned;
 @precedence(.add) @intrinsic("s64.add") pub const s64.(_ + _): fn(left: s64, right: s64) -> s64;
 @precedence(.add) @intrinsic("s64.subtract") pub const s64.(_ - _): fn(left: s64, right: s64) -> s64;
 @precedence(.multiply) @intrinsic("s64.multiply") pub const s64.(_ * _): fn(left: s64, right: s64) -> s64;
+@precedence(.add) @intrinsic("s64.add_wrap") pub const s64.(_ +% _): fn(left: s64, right: s64) -> s64;
+@precedence(.add) @intrinsic("s64.subtract_wrap") pub const s64.(_ -% _): fn(left: s64, right: s64) -> s64;
+@precedence(.multiply) @intrinsic("s64.multiply_wrap") pub const s64.(_ *% _): fn(left: s64, right: s64) -> s64;
+@intrinsic("s64.negate") pub const s64.(-_): fn(value: s64) -> s64;
 @precedence(.equal) @intrinsic("s64.equal") pub const s64.(_ == _): fn(left: s64, right: s64) -> b8;
 @precedence(.equal) @intrinsic("s64.not_equal") pub const s64.(_ != _): fn(left: s64, right: s64) -> b8;
 @precedence(.compare) @intrinsic("s64.compare_less") pub const s64.(_ < _): fn(left: s64, right: s64) -> b8;
@@ -241,6 +278,10 @@ requires U: Unsigned;
 @precedence(.add) @intrinsic("s128.add") pub const s128.(_ + _): fn(left: s128, right: s128) -> s128;
 @precedence(.add) @intrinsic("s128.subtract") pub const s128.(_ - _): fn(left: s128, right: s128) -> s128;
 @precedence(.multiply) @intrinsic("s128.multiply") pub const s128.(_ * _): fn(left: s128, right: s128) -> s128;
+@precedence(.add) @intrinsic("s128.add_wrap") pub const s128.(_ +% _): fn(left: s128, right: s128) -> s128;
+@precedence(.add) @intrinsic("s128.subtract_wrap") pub const s128.(_ -% _): fn(left: s128, right: s128) -> s128;
+@precedence(.multiply) @intrinsic("s128.multiply_wrap") pub const s128.(_ *% _): fn(left: s128, right: s128) -> s128;
+@intrinsic("s128.negate") pub const s128.(-_): fn(value: s128) -> s128;
 @precedence(.equal) @intrinsic("s128.equal") pub const s128.(_ == _): fn(left: s128, right: s128) -> b8;
 @precedence(.equal) @intrinsic("s128.not_equal") pub const s128.(_ != _): fn(left: s128, right: s128) -> b8;
 @precedence(.compare) @intrinsic("s128.compare_less") pub const s128.(_ < _): fn(left: s128, right: s128) -> b8;
@@ -994,7 +1035,7 @@ pub const type.(_[_][_][_][_]) := fn(T: type, a: u64, b: u64, c: u64, d: u64) ->
 pub const Addable := struct {};
 const Addable.(_ + _): fn(left: Self, right: Self) -> Self;
 
-/// The unsigned integer types, R-223, which count a shift, R-116. What it includes of `Integer`, `(~_)` and the shifts
+/// The unsigned integer types, R-223, which count a shift, R-116. What it includes of `Integer` and the shifts
 /// themselves join it with the phase that brings each.
 pub const Unsigned := struct {};
 const Unsigned.(_ / _): fn(left: Self, right: Self) -> Self;
@@ -1002,6 +1043,7 @@ const Unsigned.(_ % _): fn(left: Self, right: Self) -> Self;
 const Unsigned.(_ & _): fn(left: Self, right: Self) -> Self;
 const Unsigned.(_ | _): fn(left: Self, right: Self) -> Self;
 const Unsigned.(_ ^ _): fn(left: Self, right: Self) -> Self;
+const Unsigned.(~_): fn(value: Self) -> Self;
 
 /// The integer types, R-223, which index: `offset` is the value where a `u64` holds it, and otherwise, a negative one
 /// included, a number past any count.

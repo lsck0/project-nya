@@ -930,7 +930,6 @@ const operators_arithmetic := fn(first: u32, second: u32) {
     let remainder := first % second;
 };
 
-// not checked yet: P3
 const operators_wrapping := fn(first: u32, second: u32) {
     let sum := first +% second;
     let difference := first -% second;
@@ -963,12 +962,10 @@ const operators_boolean := fn(ready: b8, open: b8) {
     let neither := not ready;
 };
 
-// not checked yet: P2
 const operators_inverting := fn(bits: u32) -> u32 {
     return ~bits;
 };
 
-// not checked yet: P2
 const operators_prefix := fn(value: s32, bits: u32, pointer: *mut u32) -> s32 {
     let mut place := bits;
     let reading: *u32 = &place;
@@ -1086,7 +1083,6 @@ const Board := struct {
 const Price.(_ + _) := fn(left: Price, right: Price) -> Price {
     return .{ cents = left.cents + right.cents };
 };
-// not checked yet: P2
 const Price.(-_) := fn(price: Price) -> Price {
     return .{ cents = -price.cents };
 };

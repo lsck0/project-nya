@@ -102,6 +102,52 @@ fn a_shift_of_an_untyped_number_takes_the_type_of_its_place() {
     }
 }
 
+/// R-261, R-116: a prefix operator leaves its operand's type open as `|` does.
+#[test]
+fn a_prefix_operator_over_a_shift_of_an_untyped_number_takes_the_type_of_its_place() {
+    assert_clean(&[
+        "let kept := word & ~(1 << byte);",
+        "let kept := ~(1 << byte) & word;",
+        "let kept := word & ~((1 << byte) - 1);",
+        "let kept := reached & ~(1 << byte);",
+        "let kept := words & ~(1 << byte);",
+        "let kept: u8 = ~(1 << long);",
+        "let kept: u64 = ~(~(1 << byte));",
+        "total &= ~(1 << byte);",
+    ]);
+    assert_refused(&[
+        ("let mask := ~(1 << byte);", "nothing here gives this `<<` a type"),
+        // R-261: an operator over an untyped number folds first, so `~1` is -2.
+        ("let mask := word & ~1;", "`-2` is out of the range of `u32`"),
+        ("let mask := word & -(1 << byte);", "no operator `-` takes `u32`"),
+        ("let mask := signed +% ~(1 << byte);", "no operator `<<` takes `s32` and `u8`"),
+    ]);
+}
+
+/// R-116: an operator that a number is left without says what to write.
+#[test]
+fn an_operator_that_a_number_lacks_names_what_to_write() {
+    assert_refused(&[
+        ("let half := signed / signed;", "`math.div_truncate`, `math.div_floor` or `math.div_euclid`"),
+        ("let rest := signed % 2;", "`math.rem_truncate`, `math.rem_floor` or `math.rem_euclid`"),
+        ("let half := signs / signs;", "`math.div_truncate`"),
+        ("let bits := signed & signed;", "`math.bits(x)`"),
+        ("let bits := ~signed;", "`math.bits(x)`"),
+        ("let bits := ~signs;", "`math.bits(x)`"),
+        ("let less := -word;", "`0 -% x` wraps"),
+        ("let less := -words;", "`0 -% x` wraps"),
+        ("let rest := ratio % ratio;", "no operator `%` takes `f32` and `f32`"),
+        ("let bits := ~ratio;", "no operator `~` takes `f32`"),
+        ("let less := -reached;", "`0 -% x` wraps"),
+        ("let sum: f32 = 1 +% 2;", "no operator `+%` takes `f32` and `f32`"),
+        ("let sum := 1.5 +% 2.5;", "no operator `+%` takes `f64` and `f64`"),
+        ("let sum: u8 = 1 +% 300;", "`300` is out of the range of `u8`"),
+        ("let sum := ratio +% ratio;", "no operator `+%` takes `f32` and `f32`"),
+        ("let sum := word +% signed;", "no operator `+%` takes `u32` and `s32`"),
+        ("total +%= 1;", "`+%=`"),
+    ]);
+}
+
 #[test]
 fn a_vector_shifts_by_a_count_for_each_lane_or_one_for_all() {
     assert_clean(&[
@@ -128,6 +174,7 @@ fn a_struct_with_the_operators_of_an_unsigned_type_counts_no_shift() {
         .map(|symbol| {
             format!("const Mask.(_ {symbol} _) := fn(left: Mask, right: Mask) -> Mask {{\n    return left;\n}};\n\n")
         })
+        .chain(["const Mask.(~_) := fn(mask: Mask) -> Mask {\n    return mask;\n};\n\n".to_owned()])
         .collect();
     for (value, count, shift) in [
         ("u32", "Mask", "word << mask"),

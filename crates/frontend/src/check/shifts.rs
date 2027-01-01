@@ -34,8 +34,9 @@ pub(super) fn is_shift(symbol: &str) -> bool {
 impl BodyChecker<'_> {
     // ------------------------------------------------------------------------------------------------ without a type
 
-    /// An operator of the language over operands that are untyped and do not fold, `0.5 * (if c { 1.0 } else { 2.0 })`,
-    /// which is as untyped as they are, R-061, R-261, and a shift of one, `1 << n`, whose count may have a type, R-116.
+    /// An operator of the language that does not fold over operands that are untyped, `0.5 * (if c { 1.0 } else { 2.0 })`
+    /// or `1 +% 2`, which is as untyped as they are, R-061, R-261, and a shift of one, `1 << n`, whose count may have a
+    /// type, R-116.
     /// A comparison of two is a `b8`, so they take their default. A character beside such operands counts as its scalar
     /// value, R-100. `None` where an operand gives a type or is no number.
     pub(super) fn untyped_operator_open(
@@ -45,10 +46,9 @@ impl BodyChecker<'_> {
         written: OperatorWritten<'_>,
     ) -> Option<Operand> {
         let OperatorWritten { name: symbol, operator } = written;
-        let is_group = |read: &OperandRead| matches!(read.operand, Operand::Group { .. });
         let is_untyped = |read: &OperandRead| self.is_untyped_operand(read.operand);
         let is_counted = is_shift(symbol) && is_untyped(&operands[0]) && !is_untyped(&operands[1]);
-        let is_open = operands.iter().all(is_untyped) && operands.iter().any(is_group);
+        let is_open = operands.iter().all(is_untyped);
         if !CORE_SYMBOLS.contains(&symbol)
             || !(is_open || is_counted)
             || is_counted && self.is_shift_attached(symbol, operands[1].operand, operator)
@@ -290,7 +290,7 @@ impl BodyChecker<'_> {
     }
 
     /// The types an operand may stand as, its own first, a pointer also as what it points to, R-283.
-    fn operand_stands(&self, written: Type) -> impl Iterator<Item = Type> + use<> {
+    pub(super) fn operand_stands(&self, written: Type) -> impl Iterator<Item = Type> + use<> {
         [written].into_iter().chain(self.operand_reads(written))
     }
 

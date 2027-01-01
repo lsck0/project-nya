@@ -95,7 +95,7 @@ impl BodyChecker<'_> {
         let intrinsic = operation.as_ref().and_then(|_| self.lane_intrinsic(symbol, scalar));
         let (Some(operation), Some(intrinsic)) = (operation, intrinsic) else {
             if !super::prelude_broken(self.db) {
-                self.lanes_operator_error(symbol, [left.read, right.read], lane, operator);
+                return Some(self.operator_lacked(symbol, &[left.read, right.read], operator));
             }
             return Some(self.error_expression());
         };
@@ -164,13 +164,7 @@ impl BodyChecker<'_> {
         let name = format!("{symbol}_");
         let intrinsic = self.lane_intrinsic(&name, Type::scalar(lanes.lane)).filter(|_| !lanes.is_matrix());
         let Some(intrinsic) = intrinsic else {
-            // `~` and a signed integer's `-` are P2's on their scalars, R-116.
-            if !lanes.is_matrix() && !lanes.lane.is_float() && matches!(symbol, "~" | "-") {
-                return Some(self.value_waits("P2"));
-            }
-            let message = format!("no prefix operator `{symbol}` takes `{}`", self.name(read));
-            self.error(Code::OperatorUnknown, message, self.view.token_span(operator), "this operator");
-            return Some(self.error_expression());
+            return Some(self.operator_lacked(&name, &[read], operator));
         };
         self.body.converted[operand as usize] = read;
         Some(self.lanes_intrinsic(intrinsic, &[operand], read, self.view.start(operator)))
@@ -191,21 +185,6 @@ impl BodyChecker<'_> {
             Implementation::Intrinsic(intrinsic) => Some(intrinsic),
             _ => None,
         }
-    }
-
-    fn lanes_operator_error(&mut self, symbol: &str, types: [Type; 2], lane: Scalar, operator: NodeIndex) {
-        let [left, right] = types.map(|written| self.name(written));
-        let mut message = format!("no operator `{symbol}` takes `{left}` and `{right}`");
-        if matches!(symbol, "/" | "%") && lane.is_signed() {
-            let family = if symbol == "/" { "div" } else { "rem" };
-            message.push_str(&format!(
-                "; a signed division names its rounding, `math.{family}_truncate`, `math.{family}_floor` or \
-                 `math.{family}_euclid`"
-            ));
-        } else if ORDERINGS.contains(&symbol) && types[0] == types[1] {
-            message.push_str("; lanes are compared by a named call, `math.lanes_less(a, b)`");
-        }
-        self.error(Code::OperatorUnknown, message, self.view.token_span(operator), "this operator");
     }
 
     /// `.{ ... }` as a vector, its scalars and vectors laid out in order, or as a matrix, from its columns or from its

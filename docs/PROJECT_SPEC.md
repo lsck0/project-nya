@@ -424,6 +424,8 @@ tests/
   backend/lower/defer.rs    every way out of a block with a `defer`, natively, R-056
   backend/lower/enums.rs    generated enums beside their C twins, R-037
   backend/lower/indexing.rs  arrays, slices and ranges through language/core, and the `bounds` trap, R-277
+  backend/lower/number_operators.rs  each operator over integers at the edges of its types, as constants, in `debug`,
+                            `release` and a shader, against values worked out in Rust, R-116, R-045
   backend/lower/operands.rs  a template's eager operand beside the same code by hand, R-268
   backend/lower/scope_parameters.rs  one object for each set of arguments of a scope line, natively, R-229
   backend/lower/twins.rs    floats and vectors beside their C twins, R-042, R-045
@@ -11851,6 +11853,16 @@ Requirement ids point to where the rule lives now.
   a landing broke a test of a dump unseen on 2026-12-30, though the fast gate builds `nya` for the development build
   anyway. Rejected: the tests that spawn it in a target of their own, as `docs/TODO.md` proposed, since it renames
   listed tests, links the compiler once more, and those tests would still be left out of every landing.
+- 2026-12-31, prefix `-` of a signed integer, `~` and the wrapping operators, decided by the agent, under R-116, R-247
+  and the principle of one mechanism: `language/core` declares each per scalar over an intrinsic, as it declares `+`, so
+  a vector and a `distinct` type have them from their lane and their base. `<signed>.negate` is new and has no opcode of
+  its own: it lowers to `subtract` of the value from zero, whose overflow is that of the smallest value, and the
+  emitters stay as they are. A wrapping operator does not fold, R-261, so one over two untyped numbers waits for the
+  type of its place as `1 << n` does, `let sum: u8 = 200 +% 100` is 44, and is `s32` where none says one. An operator
+  that a `distinct` type inherits reads a pointer to it, R-283. The error for an operator that a number lacks says what
+  to write, `math.div_truncate` and its siblings for a signed `/`. Rejected: a body `0 - value` in the prelude, whose
+  trap would name the prelude's line in place of the operator; and an opcode `negate`, one more row for each emitter
+  with nothing that `subtract` lacks.
 - 2026-12-31, a listed test that passed once is held, decided by the agent, under the first honesty rule: its rows in
   `tests/requirements.toml` say `passed = true`, which the run that sees it pass writes, and it then fails a run
   whatever its phase. Before, the failure of a test of the current or a later phase was `ci: open` unless the parent

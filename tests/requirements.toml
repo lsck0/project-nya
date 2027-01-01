@@ -355,6 +355,7 @@ tests = [
 
 [R-045]
 tests = [
+    { test = "tests/backend/lower/number_operators.rs::r045_every_integer_operator_over_lanes_is_the_scalar_one_of_each_lane", phase = "P3" },
     { test = "tests/backend/lower.rs::r045_vector_arithmetic_runs_lane_by_lane_and_a_lane_traps_as_its_scalar", phase = "P3" },
     { test = "tests/backend/lower.rs::r045_fourth_lanes_store_zero_and_a_lane_past_the_last_traps", phase = "P3" },
     { test = "tests/backend/lower.rs::r045_matrices_multiply_column_major_and_trap_past_the_last_column", phase = "P3" },
@@ -831,12 +832,17 @@ tests = [
 
 [R-116]
 tests = [
+    { test = "tests/backend/lower/number_operators.rs::r116_every_integer_operator_is_right_at_every_edge_in_every_way_to_run", phase = "P3" },
+    { test = "tests/backend/lower/number_operators.rs::r116_the_operators_take_literals_constants_distinct_types_and_pointers", phase = "P3" },
+    { test = "tests/backend/lower/number_operators.rs::r116_the_operators_wait_for_a_type_and_read_distinct_numbers_through_pointers", phase = "P3" },
+    { test = "tests/backend/lower/number_operators.rs::r116_a_negated_minimum_traps_at_its_operator_in_every_signed_type", phase = "P3" },
+    { test = "tests/backend/lower/number_operators.rs::r116_the_operators_give_a_shader_what_the_host_works_out", phase = "P3" },
     { test = "tests/cli/commands.rs::r116_compound_assignment_evaluates_its_place_once_before_its_value", phase = "P2", passed = true },
     { test = "tests/cli/commands.rs::r116_division_by_zero_and_a_negated_minimum_trap", phase = "P2" },
     { test = "tests/cli/commands.rs::r116_float_division_and_negation_follow_ieee_754", phase = "P3" },
     { test = "tests/cli/commands.rs::r116_math_names_every_rounding_and_its_edges", phase = "P2" },
     { test = "tests/cli/commands.rs::r116_shifts_discard_and_trap_past_the_width", phase = "P5" },
-    { test = "tests/cli/commands.rs::r116_wrapping_operators_and_unsigned_division_compute_at_run_time", phase = "P2" },
+    { test = "tests/cli/commands.rs::r116_wrapping_operators_and_unsigned_division_compute_at_run_time", phase = "P2", passed = true },
     { test = "tests/frontend/check.rs::r116_float_operators_check_and_floats_take_no_remainder", phase = "P3", passed = true },
     { test = "tests/frontend/check.rs::r116_integer_operators_check_by_their_rules", phase = "P2" },
     { test = "tests/frontend/check.rs::r116_shift_takes_any_unsigned_amount_and_has_its_left_operand_type", phase = "P5", passed = true },
@@ -1396,7 +1402,7 @@ tests = [
 ]
 
 [R-249]
-tests = [{ test = "tests/frontend/check.rs::r249_bitwise_operators_attach_to_a_type_like_the_rest", phase = "P2" }]
+tests = [{ test = "tests/frontend/check.rs::r249_bitwise_operators_attach_to_a_type_like_the_rest", phase = "P2", passed = true }]
 
 [R-251]
 tests = [

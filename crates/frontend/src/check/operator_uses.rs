@@ -29,7 +29,7 @@ use crate::syntax::{NodeIndex, NodeKind};
 
 /// The symbols that `std/core` declares over the scalars, R-116.
 pub(super) const CORE_SYMBOLS: &[&str] =
-    &["+", "-", "*", "/", "%", "&", "|", "^", "~", "<<", ">>", "==", "!=", "<", "<=", ">", ">="];
+    &["+", "-", "*", "/", "%", "+%", "-%", "*%", "&", "|", "^", "~", "<<", ">>", "==", "!=", "<", "<=", ">", ">="];
 
 /// Those of them that compare two values.
 pub(super) const COMPARISONS: &[&str] = &["==", "!=", "<", "<=", ">", ">="];
@@ -315,7 +315,7 @@ impl BodyChecker<'_> {
         let [mut scalars, mut distincts] = [[None; 2]; 2];
         for (position, read) in operands.iter().enumerate() {
             let Operand::Checked(value) = read.operand else { continue };
-            let written = self.type_of(value);
+            let written = self.pointee_or_self(self.type_of(value));
             if let Some(scalar) = self.scalar_read(written) {
                 scalars[position] = Some(scalar);
                 continue;

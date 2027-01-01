@@ -23,8 +23,14 @@ const INTEGER_TYPES: &[(char, u32)] =
     &[('u', 8), ('u', 16), ('u', 32), ('u', 64), ('u', 128), ('s', 8), ('s', 16), ('s', 32), ('s', 64), ('s', 128)];
 
 /// The operators on every integer scalar and on the unsigned ones alone, R-116: symbol, opcode, precedence group.
-const OPERATORS_EVERY_INTEGER: &[(&str, &str, &str)] =
-    &[("+", "add", "add"), ("-", "subtract", "add"), ("*", "multiply", "multiply")];
+const OPERATORS_EVERY_INTEGER: &[(&str, &str, &str)] = &[
+    ("+", "add", "add"),
+    ("-", "subtract", "add"),
+    ("*", "multiply", "multiply"),
+    ("+%", "add_wrap", "add"),
+    ("-%", "subtract_wrap", "add"),
+    ("*%", "multiply_wrap", "multiply"),
+];
 const OPERATORS_UNSIGNED: &[(&str, &str, &str)] = &[
     ("/", "divide", "multiply"),
     ("%", "remainder", "multiply"),
@@ -214,6 +220,10 @@ fn std_core_declares_scalar_operators_and_widening_conversions_exactly() {
         for &operator in OPERATORS_EVERY_INTEGER.iter().chain(unsigned) {
             expected.push(operator_declaration(&name, operator, &name));
         }
+        let (prefix, operation) = if integer.0 == 'u' { ("~", "bit_not") } else { ("-", "negate") };
+        expected.push(format!(
+            "@ intrinsic ( \"{name}.{operation}\" ) pub const {name} . ( {prefix} _ ) : fn ( value : {name} ) -> {name}"
+        ));
         for &comparison in COMPARISONS {
             expected.push(operator_declaration(&name, comparison, "b8"));
         }

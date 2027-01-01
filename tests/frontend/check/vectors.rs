@@ -75,6 +75,11 @@ fn what_a_vector_refuses_is_one_error_that_says_why() {
         let message = diagnostics[0]["message"].as_str().unwrap_or_default();
         assert!(message.contains(what), "{statement}: {message}");
     }
+    // `math.lanes_less` takes two vectors of one type, so nothing else names it.
+    for statement in ["let less := v < v.xyz;", "let less := m < m;"] {
+        let (_, diagnostics) = statement_run(statement);
+        assert!(diagnostics[0]["message"].as_str().is_some_and(|message| !message.contains(';')), "{diagnostics:?}");
+    }
 }
 
 /// An operator over untyped operands folds exactly, R-261: none is computed in the default type where another is wanted
