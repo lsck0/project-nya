@@ -54,9 +54,9 @@ impl OperatorMatches {
         self.first = self.first.or(Some((declaration, result)));
     }
 
-    /// The operator found, where it is one.
-    pub(super) fn only(&self) -> Option<Declaration> {
-        self.first.filter(|_| self.count == 1).map(|(declaration, _)| declaration)
+    /// The operator found and what it gives, where it is one.
+    pub(super) fn only(&self) -> Option<(Declaration, Type)> {
+        self.first.filter(|_| self.count == 1)
     }
 }
 

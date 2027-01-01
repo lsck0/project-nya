@@ -427,6 +427,58 @@ const main := fn() {{
     }
 }
 
+/// Conditions over the parameters of `overloaded_run`, pointers to distinct numbers and one value.
+const OVERLOADED_CHECKS: &[&str] = &[
+    "-depth == Depth.(-7) and ~mask == Mask.(65534) and -length == Length.(-1.5)",
+    "depth * depth == Depth.(49) and depth +% depth == Depth.(14) and mask -% Mask.(2) == Mask.(65535)",
+    "depth + 1 == Depth.(8) and 1 + depth == Depth.(8) and depth *% 3 == Depth.(21)",
+    "depth + held == Depth.(14) and held - depth == Depth.(0) and length + length == Length.(3.0)",
+    "depth == depth and depth == held and held == depth and depth != Depth.(8) and depth < Depth.(8)",
+    "chosen == 5000000001",
+];
+
+/// The operators that a distinct number inherits are found through a pointer beside free overloads of their symbols,
+/// which make each choice one among several, R-192, and branches wait as the operators in them do.
+#[test]
+fn r116_the_operators_read_distinct_numbers_through_pointers_beside_overloads() {
+    let infix = ["+", "-", "*", "+%", "-%", "*%"].map(|symbol| {
+        format!("const (_ {symbol} _) := fn(scale: Depth, pair: Pair) -> Pair {{\n    return pair;\n}};\n")
+    });
+    let compared = ["==", "!=", "<"]
+        .map(|symbol| format!("const (_ {symbol} _) := fn(left: Pair, right: Pair) -> b8 {{\n    return true;\n}};\n"));
+    let prefix =
+        ["-", "~"].map(|symbol| format!("const ({symbol}_) := fn(pair: Pair) -> Pair {{\n    return pair;\n}};\n"));
+    let overloads = [infix.concat(), compared.concat(), prefix.concat()].concat();
+    let checks: String = OVERLOADED_CHECKS
+        .iter()
+        .map(|check| format!("    if not ({check}) {{\n        io.println(\"wrong: {check}\");\n    }}\n"))
+        .collect();
+    let source = format!(
+        "{UNTYPED_ITEMS}
+const Pair := struct {{
+    depth: Depth;
+}};
+
+{overloads}
+const overloaded_run := fn(depth: *Depth, mask: *Mask, length: *Length, held: Depth) {{
+    let chosen: u64 = if held == Depth.(7) {{ 1 +% 5000000000 }} else {{ 1 +% 2 }};
+{checks}}};
+
+const main := fn() {{
+    let depth := Depth.(7);
+    let mask := Mask.(1);
+    let length := Length.(1.5);
+    overloaded_run(&depth, &mask, &length, depth);
+    io.println(\"chosen\");
+}};
+"
+    );
+    for mode in ["debug", "release"] {
+        let run = mode_run(&format!("number_overloaded_{mode}"), &source, mode);
+        assert_eq!((run.code, run.stdout.as_str()), (0, "chosen\n"), "{mode}: {}", run.stderr);
+    }
+}
+
 /// The smallest value of each signed type has no negative one, R-116.
 #[test]
 fn r116_a_negated_minimum_traps_at_its_operator_in_every_signed_type() {

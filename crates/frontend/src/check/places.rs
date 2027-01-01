@@ -814,17 +814,16 @@ impl BodyChecker<'_> {
             if lost || found.mistaken {
                 return self.error_expression();
             }
-            let (Some((declaration, _)), 1) = (found.first, found.count) else {
-                let named = OperatorWritten { name: &name, operator };
-                let Some(checked) = self.inherited_operator_call(named, &[checked], read) else { continue };
-                return checked;
-            };
+            let (Some((declaration, _)), 1) = (found.first, found.count) else { continue };
             if read != written {
                 self.body.converted[checked as usize] = read;
             }
             let span = self.view.token_span(operator);
             self.seen_at(operator).uses(span, Target::Declaration(declaration));
             return self.operator_call(declaration, &[checked], span, self.view.start(operator));
+        }
+        if let Some(called) = self.inherited_operator_call(OperatorWritten { name: &name, operator }, &[checked]) {
+            return called;
         }
         if !is_declared(self.db, symbol, Fixity::Prefix) {
             return self.undeclared_prefix_refuse(symbol, operator);

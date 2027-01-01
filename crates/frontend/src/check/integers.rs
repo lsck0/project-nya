@@ -164,6 +164,14 @@ pub(super) enum Operand {
     Use(u32),
 }
 
+/// The operator of its base that a distinct type has, R-033, and what it gives over that type.
+pub(super) struct InheritedOperator {
+    declaration: Declaration,
+    distinct: Type,
+    base: Type,
+    pub(super) result: Type,
+}
+
 impl<'checker> BodyChecker<'checker> {
     /// Whether a value is an untyped number or character, R-261, R-100, or a string: a literal, a name of a constant
     /// declared without a type, or operators over those, which take their place's type.
@@ -663,17 +671,24 @@ impl<'checker> BodyChecker<'checker> {
         self.push(Expression::Read(place), target)
     }
 
-    /// A call of the operator that the type `distinct` inherits from its base, R-033, `None` where the base has none: its
-    /// operands, or what they point to, stand as the base, and a result of the base's type is one of the distinct type.
-    pub(super) fn inherited_operator_call(
-        &mut self,
-        written: OperatorWritten<'_>,
-        operands: &[u32],
-        distinct: Type,
-    ) -> Option<u32> {
+    /// The operator `name` that operands of these types, or what they point to, R-283, inherit from the base of the one
+    /// distinct type they stand as, R-033.
+    pub(super) fn inherited_operator_find(&self, name: &str, operands: &[Type]) -> Option<InheritedOperator> {
+        self.operand_stands(operands[0]).find_map(|distinct| {
+            let is_shared = |&operand: &Type| self.operand_stands(operand).any(|read| read == distinct);
+            let base = distinct.distinct_base(self.db).filter(|_| operands.iter().all(is_shared))?;
+            let (declaration, result) = operators_find(self.db, name, base, base).0.only()?;
+            let result = if result == base { distinct } else { result };
+            Some(InheritedOperator { declaration, distinct, base, result })
+        })
+    }
+
+    /// A call of the operator that the operands inherit, `None` where there is none: they stand as the base, and a
+    /// result of the base's type is one of the distinct type.
+    pub(super) fn inherited_operator_call(&mut self, written: OperatorWritten<'_>, operands: &[u32]) -> Option<u32> {
         let OperatorWritten { name, operator } = written;
-        let base = distinct.distinct_base(self.db)?;
-        let declaration = operators_find(self.db, name, base, base).0.only()?;
+        let types: Scratch<Type> = operands.iter().map(|&operand| self.type_of(operand)).collect();
+        let InheritedOperator { declaration, distinct, base, .. } = self.inherited_operator_find(name, &types)?;
         let mut read: Scratch<u32> = Scratch::new();
         for &operand in operands {
             let is_value = self.type_of(operand) == distinct;
@@ -1126,15 +1141,12 @@ impl<'checker> BodyChecker<'checker> {
             0 if is_pointed && !lost => self.operands_read(symbol, left_type, right_type),
             _ => Vec::new(),
         };
-        if found.count == 0 && reads.is_empty() {
-            let is_shared = |&read: &Type| self.operand_stands(right_type).any(|right| right == read);
-            let shared: Scratch<Type> = self.operand_stands(left_type).filter(is_shared).collect();
-            for &distinct in &shared {
-                let written = OperatorWritten { name: symbol, operator };
-                if let Some(checked) = self.inherited_operator_call(written, &[left, right], distinct) {
-                    return checked;
-                }
-            }
+        let written = OperatorWritten { name: symbol, operator };
+        if found.count == 0
+            && reads.is_empty()
+            && let Some(checked) = self.inherited_operator_call(written, &[left, right])
+        {
+            return checked;
         }
         // The choice among several is R-282's.
         if reads.len() > 1 {

@@ -15,7 +15,7 @@ use super::calls::{Candidate, Receiver, is_postfix_operator};
 use super::candidates::{AttachedKey, attached_beside_core, file_reaches_attachments};
 use super::integers::Operand;
 use super::open_values::OpenPart;
-use super::operators::{is_operator_name, operator_form, operator_name_key, operator_shown, operators_find};
+use super::operators::{is_operator_name, operator_form, operator_name_key, operator_shown};
 use super::shifts::is_shift;
 use super::uses::{
     Argument, CallSite, Fit, FitFunction, GivenTypes, Passing, Scratch, Use, UseForm, UseName, is_integer,
@@ -613,8 +613,10 @@ impl BodyChecker<'_> {
         if self.lanes_read(left).or(self.lanes_read(right)).is_some() {
             return self.lanes_result(symbol, [left, right]);
         }
-        if let Some(base) = left.distinct_base(self.db).filter(|_| left == right && !is_shift(symbol)) {
-            return self.inherited_result(symbol, left, base);
+        if !is_shift(symbol)
+            && let Some(inherited) = self.inherited_operator_find(symbol, &[left, right])
+        {
+            return Some(inherited.result);
         }
         let is_compared =
             COMPARISONS.contains(&symbol) && self.enum_of_value(left)?.written == self.enum_of_value(right)?.written;
@@ -625,13 +627,6 @@ impl BodyChecker<'_> {
         if self.lanes_read(written).is_some() {
             return self.lanes_prefix_result(name, written);
         }
-        self.inherited_result(name, written, written.distinct_base(self.db)?)
-    }
-
-    /// What the operator that a distinct type inherits from its base gives, R-033: the distinct type for the base.
-    fn inherited_result(&self, name: &str, distinct: Type, base: Type) -> Option<Type> {
-        let (found, _) = operators_find(self.db, name, base, base);
-        let (_, result) = found.first.filter(|_| found.count == 1)?;
-        Some(if result == base { distinct } else { result })
+        self.inherited_operator_find(name, &[written]).map(|inherited| inherited.result)
     }
 }
