@@ -1245,6 +1245,35 @@ const h := fn() -> s32 { return 1; };
 const h := fn() -> u8 { return 1; };
 const a := fn() -> s32 { g(h(), { return 3; }); return 5; };
 const main := fn() { a(); };
+# never_beside_a_false_clause: N0012
+const P := struct { x: s32; y: s32; };
+const add := fn(x: $T, y: s32) -> T requires T: Addable { return x; };
+const f := fn() -> s32 { let p := P.{ x = 1, y = 2 }; let x := add(p, { return 3; }); return 5; };
+const main := fn() { f(); };
+# never_beside_a_false_type: N0012
+const add := fn(x: $T, y: s32) -> T requires T == u8 { return x; };
+const f := fn(x: s32) -> s32 { let y := add(x, { return 3; }); return 5; };
+const main := fn() { f(1); };
+# never_beside_false: N0012
+const add := fn(x: $T, y: s32) -> T requires false { return x; };
+const f := fn(x: s32) -> s32 { let y := add(x, { return 3; }); return 5; };
+const main := fn() { f(1); };
+# never_of_a_type_beside_a_false_clause: N0012
+const pair := fn(x: $T, y: $U) -> T requires T == u8 and U == s32 { return x; };
+const f := fn(x: s32) -> s32 { let y := pair(x, { return 3; }); return 5; };
+const main := fn() { f(1); };
+# never_of_a_type_that_a_clause_asks_for: ok
+const pair := fn(x: $T, y: $U) -> T requires T == s32 and U == s32 { return x; };
+const f := fn(x: s32) -> s32 { let y: s32 = pair(x, { return 3; }); return 5; };
+const main := fn() { f(1); };
+# never_beside_candidates_that_all_miss: N0012
+const add := fn(x: $T, y: s32) -> T requires T == b8 { return x; };
+const add := fn(x: u8, y: s32) -> u8 { return x; };
+const f := fn() -> s32 { let y := add(300, { return 3; }); return 5; };
+const main := fn() { f(); };
+# never_given_as_a_type: N0012
+const size := fn(T: type) -> s32 requires T == u8 { return 1; };
+const main := fn() { let x := size(noreturn); };
 "#;
 
 /// One program of the table.

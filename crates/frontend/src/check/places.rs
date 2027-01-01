@@ -365,7 +365,14 @@ impl BodyChecker<'_> {
             }
             let function = FitFunction::Prefix { operand: [view.function.result()], result };
             let passing = view.passing;
-            fits.push(Fit { candidate: None, arguments: Vec::new(), function, passing, is_open: false });
+            fits.push(Fit {
+                candidate: None,
+                arguments: Vec::new(),
+                function,
+                passing,
+                is_open: false,
+                is_unsettled: false,
+            });
         }
         let first = fits.first()?.function.result();
         fits.iter().any(|fit| fit.function.result() != first).then_some(fits)

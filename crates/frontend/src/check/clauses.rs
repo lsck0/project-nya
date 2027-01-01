@@ -123,7 +123,8 @@ pub(super) fn open_requirement_missed(
         if head.requirements.is_empty() {
             return None;
         }
-        let given: Vec<Type> = given.types(db).map(|given| given.substitute(db, arguments)).collect();
+        let known = |given: Type| if given.holds_error(db) { Type::ERROR } else { given };
+        let given: Vec<Type> = given.types(db).map(|given| known(given.substitute(db, arguments))).collect();
         requirement_missed(db, [files[0], declaration.file(db)], &head.requirements, &given)
     })
 }
@@ -662,10 +663,24 @@ pub(super) fn entry_span(db: Db<'_>, holder: Declaration, requirement: &Requirem
     Some(Span { file: declaration_file_id(holder), end, ..view.span(*entry.first()?) })
 }
 
-/// Why an evaluated entry does not hold for the arguments; `None` for one that does, for arguments in error or not
-/// known yet, and for an entry whose error stands elsewhere, where it is written or at a declaration it names, R-380.
+/// Whether an evaluated entry names one of the compile time parameters whose argument is in error.
+fn entry_names_error(db: Db<'_>, constant: Declaration, arguments: &[Type]) -> bool {
+    let holder = constant.owner(db).expect("an entry has the declaration its clause stands on");
+    let parameters = &queries::declaration_signature(db, holder).parameters;
+    let in_error = parameters.iter().zip(arguments).filter(|(_, argument)| argument.is_error());
+    let names: Vec<&str> = in_error.map(|(parameter, _)| name_text(db, parameter.name)).collect();
+    let Some(syntax) = queries::declaration_syntax(db, holder) else { return true };
+    let view = View::new(&syntax);
+    let entries = clause_node(&view).map(|clause| clause_entries(&view, clause)).unwrap_or_default();
+    entries.get(constant.ordinal(db) as usize).is_none_or(|entry| entry_names_any(&view, entry, &names))
+}
+
+/// Why an evaluated entry does not hold for the arguments; `None` for one that does, for one that names an argument in
+/// error or not known yet, and for an entry whose error stands elsewhere, where it is written or at a declaration it names, R-380.
 pub(super) fn entry_failure(db: Db<'_>, constant: Declaration, arguments: &[Type]) -> Option<String> {
-    if arguments.iter().any(|argument| argument.is_error() || argument.is_generic(db)) {
+    if arguments.iter().any(|argument| argument.is_generic(db))
+        || arguments.iter().any(|argument| argument.is_error()) && entry_names_error(db, constant, arguments)
+    {
         return None;
     }
     let instance = Instance::new(db, constant, arguments.to_vec());

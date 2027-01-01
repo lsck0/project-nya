@@ -307,12 +307,12 @@ paths = ["crates/frontend/src/loader.rs", "crates/frontend/src/project.rs", "cra
          "crates/frontend/src/checkout.rs", "crates/frontend/src/summary.rs", "crates/frontend/src/interface.rs",
          "crates/frontend/src/laws.rs"]
 [component.type_checker]        # Line budgets: type checker
-lines = 28280
+lines = 28320
 paths = ["crates/frontend/src/check.rs", "crates/frontend/src/check_ahead.rs", "crates/frontend/src/check_lowered.rs",
          "crates/frontend/src/lang.rs", "crates/frontend/src/layout.rs", "crates/frontend/src/exact.rs",
          "crates/frontend/src/check/**"]
 [component.overload_resolution] # Line budgets: overload resolution
-lines = 4100
+lines = 4130
 paths = ["crates/frontend/src/check/uses.rs", "crates/frontend/src/check/operator_uses.rs",
          "crates/frontend/src/check/candidates.rs", "crates/frontend/src/check/open_values.rs"]
 [component.expansion]           # Line budgets: expansion
@@ -342,7 +342,7 @@ paths = ["crates/backend/src/codegen_llvm.rs", "crates/backend/src/codegen_llvm/
 lines = 5000
 paths = ["crates/backend/src/codegen_spirv.rs", "crates/backend/src/codegen_spirv/**"]
 [component.linking]             # Line budgets: linking, targets, C import, packaging, runners
-lines = 4787
+lines = 4717
 paths = ["crates/backend/src/link.rs", "crates/backend/src/package.rs", "crates/backend/src/asm.rs",
          "crates/backend/src/c_import.rs", "crates/cli/src/runner.rs"]
 [component.bind]                # Line budgets: nya bind

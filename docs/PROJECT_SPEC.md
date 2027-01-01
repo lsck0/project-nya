@@ -12492,14 +12492,19 @@ Requirement ids point to where the rule lives now.
 - 2026-12-31, an operand, an index or an argument of `noreturn` decides nothing, decided by the agent, under R-060,
   R-061 and R-282. The values beside it and the place choose as they would beside a value of any type, and where they
   leave several, `1 + { return 3; }`, nothing is chosen and the whole is `noreturn`, since no overload is ever called.
-  The same holds where a clause asks for the type, `a[exit(1)]`, and for an operator that nothing beside it takes,
-  `Color.red == { return 3; }`, since the value may be of a type that brings one. What was `N0018`, `N0012` or `N0015`
-  there is accepted. A call stays in error where no overload takes the other arguments or their count, or gives what the
-  place wants, and where a call that runs before the value fits several ways by itself. A `$T` is bound by `noreturn`
-  only where nothing else binds it, so `pair({ return 3; }, 1)` is an `s32`. Rejected: the first overload that fits,
-  whose type is a guess that what follows would be judged by; the whole as `noreturn` wherever one value in it is, which
-  would drop the type and the mistakes that the others tell; and one type for the overloads that agree in their result,
-  a rule more for a value that never is.
-- 2026-12-31, `component.overload_resolution` raised from 4,000 to 4,080 lines and `component.linking` lowered from
-  6,522 to 6,442, the total unchanged, decided by the agent as COMPILER_SPEC, Line budgets, allows. Evaluating a tree of
-  uses up to the argument that never returns, `uses_end`, takes 67 lines. Rejected: a raise of the total.
+  The same holds where a clause asks for a type that only the value of `noreturn` would say, `a[exit(1)]`, and for an
+  operator that nothing beside it takes, `Color.red == { return 3; }`, since the value may be of a type that brings one.
+  What was `N0018`, `N0012` or `N0015` there is accepted. A clause over any other type is judged as it is beside a value
+  of any type, so `add(p, { return 3; })` stays in error where `T: Addable` is false of `p`. Beside a vector or a matrix
+  the whole is `noreturn` whatever its place wants, so a place of a type that no operator over it gives is no error. A
+  call stays in error where no overload takes the other arguments or their count, or gives what the place wants, and
+  where a call beside the value, before or behind it, fits several ways by itself. A `$T` is bound by `noreturn` only
+  where nothing else binds it, so `pair({ return 3; }, 1)` is an `s32`. Rejected: the first overload that fits, whose
+  type is a guess that what follows would be judged by; the whole as `noreturn` wherever one value in it is, which would
+  drop the type and the mistakes that the others tell; and one type for the overloads that agree in their result, a rule
+  more for a value that never is.
+- 2026-12-31, `component.overload_resolution` raised from 4,000 to 4,110 lines, `component.type_checker` from 26,890 to
+  26,930 and `component.linking` lowered from 6,522 to 6,372, the total unchanged, decided by the agent as
+  COMPILER_SPEC, Line budgets, allows. Evaluating a tree of uses up to the argument that never returns, `uses_end`, and
+  the types that only such an argument binds take 105 lines of the first; which entries of a clause name such a type,
+  and the arguments of a call whose callee never returns, 42 of the second. Rejected: a raise of the total.

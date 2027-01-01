@@ -581,7 +581,14 @@ impl BodyChecker<'_> {
                 return;
             }
             fits[..declared].iter_mut().filter(|fit| is_same(fit)).for_each(|free| free.passing = passing);
-            fits.push(Fit { candidate: None, arguments: Vec::new(), function, passing, is_open: false });
+            fits.push(Fit {
+                candidate: None,
+                arguments: Vec::new(),
+                function,
+                passing,
+                is_open: false,
+                is_unsettled: false,
+            });
         };
         if given.len() == 1 {
             for &written in &given[0] {

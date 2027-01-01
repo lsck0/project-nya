@@ -721,12 +721,39 @@ impl BodyChecker<'_> {
             passing = passing.max(untyped_passing);
         }
         let files = [self.scope.file, candidate.declaration.file(self.db)];
-        let missed = requirement_missed(self.db, files, &candidate.signature.requirements, &arguments)
-            .or_else(|| open_requirement_missed(self.db, files, declared, &arguments));
+        let missed_over = |arguments: &[Type]| {
+            requirement_missed(self.db, files, &candidate.signature.requirements, arguments)
+                .or_else(|| open_requirement_missed(self.db, files, declared, arguments))
+        };
+        let mut missed = missed_over(&arguments);
+        let has_missed = missed.is_some();
+        if has_missed && let Some(told) = self.arguments_told(checked, &candidate.signature, &arguments) {
+            missed = missed_over(&told);
+        }
         match missed {
             Some(missed) => Err(Misfit::Requirement(missed)),
-            None => Ok(Fit { candidate: Some(index), arguments, function, passing, is_open }),
+            None => Ok(Fit { candidate: Some(index), arguments, function, passing, is_open, is_unsettled: has_missed }),
         }
+    }
+
+    /// The compile time arguments with the error in the place of each that only an argument of `noreturn` binds, since a
+    /// clause over it may hold for another type, R-061. `None` where there is none such.
+    fn arguments_told(&self, checked: &Use, signature: &Signature, arguments: &[Type]) -> Option<Scratch<Type>> {
+        let written = &signature.function()?.parameters;
+        let is_untold = |index: usize| {
+            let parameter = Type::parameter(self.db, row_count(index));
+            let mut naming =
+                written.iter().zip(&checked.arguments).filter(|(written, _)| written.names(self.db, parameter));
+            let is_written = signature.type_arguments.iter().any(|argument| argument.parameter as usize == index);
+            !is_written && naming.clone().next().is_some() && naming.all(|(_, &argument)| self.is_ending(argument))
+        };
+        let mut told: Scratch<Type> = arguments.iter().copied().collect();
+        for (index, argument) in told.iter_mut().enumerate().filter(|(_, argument)| argument.is_never(self.db)) {
+            if is_untold(index) {
+                *argument = Type::ERROR;
+            }
+        }
+        told.contains(&Type::ERROR).then_some(told)
     }
 
     /// How an argument without a type of its own takes its parameter's: as it is, or in an `@implicit` variant, R-120.

@@ -500,13 +500,15 @@ pub(super) enum Passing {
 
 /// A candidate that takes a use's arguments: its own compile time arguments, and its function over them; no `candidate`
 /// for an operator that the language itself has over the operands, `language_fits_add`. It `is_open` where its result
-/// names a parameter that no argument of a known type, but a literal's default, binds.
+/// names a parameter that no argument of a known type, but a literal's default, binds, and `is_unsettled` where its
+/// clause holds only if an argument that never returns is of another type than `noreturn`, so no call of it is built.
 pub(super) struct Fit {
     pub(super) candidate: Option<usize>,
     pub(super) arguments: Vec<Type>,
     pub(super) function: FitFunction,
     pub(super) passing: Passing,
     pub(super) is_open: bool,
+    pub(super) is_unsettled: bool,
 }
 
 /// The function of a fit: the candidate's own where it has no compile time arguments, else its instance's; or the
@@ -661,20 +663,18 @@ impl BodyChecker<'_> {
             if expected.is_none() && misfits.iter().any(|missed| self.is_told_by_place(&checked, missed)) {
                 return self.open_use_push(checked);
             }
-            // An argument that never returns may be of a type that a clause asks for, or that has the operator.
-            if (checked.form.is_operator()
-                || misfits.iter().any(|missed| matches!(missed.misfit, Misfit::Requirement(_))))
-                && checked.arguments.iter().any(|&argument| self.is_ending(argument))
-            {
-                self.uses.push(checked);
-                let ended = self.uses_end(row_count(self.uses.len()) - 1);
-                return Operand::Checked(ended.expect("an argument never returns"));
+            // An operand that never returns may be of a type that has the operator.
+            if checked.form.is_operator() && checked.arguments.iter().any(|&argument| self.is_ending(argument)) {
+                return self.use_end(checked);
             }
             self.none_fits_report(&checked, &given, &misfits);
             return Operand::Checked(self.error_expression());
         };
         if let Passing::Unwritable(position) = closest.passing {
             return Operand::Checked(self.unwritable_report(&checked, &given, position as usize));
+        }
+        if checked.fits.iter().any(|fit| fit.is_unsettled) {
+            return self.use_end(checked);
         }
         if expected.is_none() && checked.fits.iter().any(|fit| fit.is_open) {
             return self.open_use_push(checked);
@@ -791,6 +791,9 @@ impl BodyChecker<'_> {
         if expected.is_some() {
             let checked = &self.uses[root as usize];
             self.uses[root as usize].fits = self.fits_wanted(checked, &self.arguments_given(checked), expected);
+        }
+        if self.uses[root as usize].fits.iter().any(|fit| fit.is_unsettled) {
+            return self.uses_end(root);
         }
         if !self.uses[root as usize].fits.is_empty() {
             return None;
@@ -1121,6 +1124,13 @@ impl BodyChecker<'_> {
                 ended.unwrap_or_else(|| self.undecided_report(root, expected, &mistake))
             }
         }
+    }
+
+    /// The value of a use of which an argument never returns, without a choice.
+    fn use_end(&mut self, checked: Use) -> Operand {
+        self.uses.push(checked);
+        let ended = self.uses_end(row_count(self.uses.len()) - 1);
+        Operand::Checked(ended.expect("an argument never returns"))
     }
 
     /// The value of a tree of uses in which an argument never returns, R-060, and which so needs no choice: what stands
