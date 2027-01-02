@@ -182,13 +182,15 @@ impl BodyChecker<'_> {
     /// The whole expression around `switch_row`, the `switch` over the index that `string_case_scrutinee` gives.
     pub(super) fn string_switch_close(&mut self, switch: &StringSwitch, switch_row: u32) -> u32 {
         let written = self.type_of(switch_row);
-        self.rows_unwritten(|checker| {
+        let outer = self.rows_unwritten(|checker| {
             let statement = row_count(checker.body.statements.len());
             checker.body.statements.push(Statement::Let { local: switch.local, value: switch.scrutinee });
             let block = row_count(checker.body.blocks.len());
             checker.body.blocks.push(Block { statements: [statement, statement + 1], value: Some(switch_row) });
             checker.push(Expression::Block { block, target: None }, written)
-        })
+        });
+        self.branches_hold(switch_row, outer);
+        outer
     }
 
     /// The call that finds the index of the case a text is, over the table of the cases read.

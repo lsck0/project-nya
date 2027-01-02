@@ -54,11 +54,14 @@ pub(super) enum OpenGroup {
     Branches(OpenBranches),
 }
 
-/// Branches whose `values` meet in the row `joined`, those of an `and` or an `or` where it `is_logic`. `found` is the
-/// type of the first typed one, which waits only as the value of another branch, for a `.name` beside it, R-120.
+/// Branches whose `values` meet in the row `joined`, those of an `and` or an `or` where it `is_logic`. `held` is the
+/// `switch` over a string that the block `joined` holds as its value, and `joined` itself for any other, and both rows
+/// have one type. `found` is the type of the first typed one, which waits only as the value of another branch, for a
+/// `.name` beside it, R-120.
 #[derive(Clone, Copy)]
 pub(super) struct OpenBranches {
     pub(super) joined: u32,
+    pub(super) held: u32,
     pub(super) values: [u32; 2],
     pub(super) found: Option<BranchFound>,
     pub(super) is_logic: bool,
@@ -88,6 +91,15 @@ impl BodyChecker<'_> {
     /// Keeps branches that wait as one.
     pub(super) fn branches_push(&mut self, branches: OpenBranches) {
         self.open_values.groups.started().push(OpenGroup::Branches(branches));
+    }
+
+    /// Makes the block `outer` the row in which the branches that wait in the row `held` meet, `held` being its value.
+    pub(super) fn branches_hold(&mut self, held: u32, outer: u32) {
+        if let Some(OpenGroup::Branches(branches)) = self.open_values.groups.last_mut()
+            && branches.joined == held
+        {
+            branches.joined = outer;
+        }
     }
 
     /// Keeps the parts of a tuple or the operands of an operator, and gives the range they stand in.
@@ -510,12 +522,14 @@ impl BodyChecker<'_> {
                     let written = wanted.and_then(|wanted| self.group_type(part, group, wanted));
                     self.operator_build(group, written.or(default).or(wanted))
                 }
-                OpenGroup::Branches(OpenBranches { joined, values, .. }) => {
+                OpenGroup::Branches(OpenBranches { joined, held, values, .. }) => {
                     let of_branches = wanted.or_else(|| self.open_default(part));
                     // In error only where each value is, whose own error says why.
                     let filled = self.branches_fill(values, of_branches, None).unwrap_or(Type::ERROR);
-                    self.body.types[joined as usize] = filled;
-                    self.body.converted[joined as usize] = filled;
+                    for row in [held, joined] {
+                        self.body.types[row as usize] = filled;
+                        self.body.converted[row as usize] = filled;
+                    }
                     joined
                 }
             },

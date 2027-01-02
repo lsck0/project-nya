@@ -192,6 +192,64 @@ fn a_string_switch_of_many_cases_finds_each() {
     assert_eq!(truths_run("string_switch_many_cases", &functions, &truths), Vec::<String>::new());
 }
 
+/// R-061, R-111: a `switch` over a string whose arms wait for a type gives the value that one over an integer gives, in
+/// a built program and while it compiles.
+#[test]
+fn a_string_switch_of_literals_gives_what_one_over_an_integer_gives() {
+    // What a function returns with `{}` for the `switch`, its type, and the values of the two arms and the results.
+    let forms = [
+        ("{}", "s32", ["2", "3"], ["2", "3"]),
+        ("{}", "f64", ["2.5", "1"], ["2.5", "1.0"]),
+        ("{}", "b8", ["true", "false"], ["true", "false"]),
+        ("{}", "char", ["'q'", "'r'"], ["'q'", "'r'"]),
+        ("{}", "String", ["\"q\"", "\"other\""], ["\"q\"", "\"other\""]),
+        ("1 + {}", "s32", ["2", "3"], ["3", "4"]),
+        ("byte + {}", "u8", ["2", "3"], ["7", "8"]),
+        ("cells[{}]", "u8", ["2", "3"], ["30", "40"]),
+        ("same({})", "s32", ["2", "3"], ["2", "3"]),
+        ("both(byte, {})", "u8", ["2", "3"], ["2", "3"]),
+        ("chosen({})", "u8", ["2", "3"], ["12", "13"]),
+        ("({}, 'q').0", "s32", ["2", "3"], ["2", "3"]),
+        ("if byte == 5 { {} } else { 9 }", "s32", ["2", "3"], ["2", "3"]),
+        ("{}", "s32", ["2", "{ return 9; }"], ["2", "9"]),
+        ("summed(0 ..= {})", "s32", ["2", "3"], ["3", "6"]),
+    ];
+    let mut functions = "const same := fn(value: $T) -> T { return value; };
+const both := fn(left: $T, right: T) -> T { return right; };
+const chosen := fn(value: u8) -> u8 { return value + 10; };
+const chosen := fn(value: String) -> u8 { return 0; };
+const summed := fn(range: RangeInclusive(s32)) -> s32 {
+    let mut sum: s32 = 0;
+    for value in range { sum += value; }
+    return sum;
+};
+"
+    .to_owned();
+    let mut truths = Vec::new();
+    for (index, (form, result, [first, other], expected)) in forms.into_iter().enumerate() {
+        for (kind, parameter, case, given) in
+            [("string", "String", "\"x\"", ["\"x\"", "\"xy\""]), ("integer", "u64", "1", ["1", "2"])]
+        {
+            let switch = format!("switch key {{ case {case}: {first}; case _: {other}; }}");
+            let name = format!("{kind}_{index}");
+            functions.push_str(&format!(
+                "const {name} := fn(key: {parameter}, byte: u8, cells: u8[4]) -> {result} {{\n    \
+                 let held := {};\n    return held;\n}};\n",
+                form.replace("{}", &switch)
+            ));
+            for (at, (key, value)) in given.into_iter().zip(expected).enumerate() {
+                let call = format!("{name}({key}, 5, .{{ 10, 20, 30, 40 }})");
+                functions.push_str(&format!("const EVALUATED_{kind}_{index}_{at}: {result} = {call};\n"));
+                truths.push(format!("{call} == {value}"));
+                truths.push(format!("EVALUATED_{kind}_{index}_{at} == {value}"));
+            }
+        }
+    }
+    functions.push_str("const HELD := switch \"x\" { case \"x\": 2; case _: 0; };\n\n");
+    truths.push("HELD == 2".to_owned());
+    assert_eq!(truths_run("string_switches_of_literals", &functions, &truths), Vec::<String>::new());
+}
+
 /// R-106: a `\\` that ends its line joins it with the next, whose indentation goes with it.
 #[test]
 fn a_backslash_at_the_end_of_a_line_joins_it_with_the_next() {
