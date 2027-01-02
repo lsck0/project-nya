@@ -841,6 +841,7 @@ tests = [
 [R-116]
 tests = [
     { test = "tests/backend/lower/number_operators.rs::r116_every_integer_operator_is_right_at_every_edge_in_every_way_to_run", phase = "P3", passed = true },
+    { test = "tests/backend/lower/number_operators.rs::r116_a_negated_float_flips_its_sign_alone", phase = "P3", passed = true },
     { test = "tests/backend/lower/number_operators.rs::r116_the_operators_take_literals_constants_distinct_types_and_pointers", phase = "P3", passed = true },
     { test = "tests/backend/lower/number_operators.rs::r116_the_operators_wait_for_a_type_and_read_distinct_numbers_through_pointers", phase = "P3", passed = true },
     { test = "tests/backend/lower/number_operators.rs::r116_the_operators_read_distinct_numbers_through_pointers_beside_overloads", phase = "P3", passed = true },

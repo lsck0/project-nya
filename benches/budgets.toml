@@ -1314,6 +1314,7 @@ rename_candidate_rate = 0.0
 "tests/backend/lower.rs::r390_tail_cycle_and_self_call_run_on_a_64_kib_stack_in_debug_and_release" = "78087cd9d9aa36ef9972deac4e1b762b"
 "tests/backend/lower/control_forms.rs::r326_a_form_runs_in_its_turn_among_the_operands_beside_it" = "cf9cd94e139c795702ac458772119c9a"
 "tests/backend/lower/number_operators.rs::r045_every_integer_operator_over_lanes_is_the_scalar_one_of_each_lane" = "3f5f44b0868396d62ee8574c49be0de4"
+"tests/backend/lower/number_operators.rs::r116_a_negated_float_flips_its_sign_alone" = "5a1fd9af046d24c680de165acb3164b2"
 "tests/backend/lower/number_operators.rs::r116_a_negated_minimum_traps_at_its_operator_in_every_signed_type" = "c1a546e8b339164326d51e111d071a5a"
 "tests/backend/lower/number_operators.rs::r116_an_own_operator_over_pointers_replaces_the_inherited_one" = "f7f8e51ad19bf05b289d488a6220a73f"
 "tests/backend/lower/number_operators.rs::r116_every_integer_operator_is_right_at_every_edge_in_every_way_to_run" = "19f7f9be0db48b0581e4057b0ba69aac"

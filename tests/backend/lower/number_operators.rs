@@ -251,6 +251,66 @@ fn r045_every_integer_operator_over_lanes_is_the_scalar_one_of_each_lane() {
     checks_run("lane_operators", Scalar::INTEGERS, lane_checks);
 }
 
+const FLOATS: &str = "scope main;
+
+const io := scope \"std/io\";
+
+const negated := fn(value: FLOAT) -> FLOAT {
+    return -value;
+};
+
+const is_negative_zero := fn(value: FLOAT) -> b8 {
+    return value == 0.0 and 1.0 / value < 0.0;
+};
+
+const wrong := fn(zero: FLOAT, one: FLOAT) -> u32 {
+    let infinity := one / zero;
+    let nan := zero / zero;
+    if not is_negative_zero(negated(zero)) {
+        return 1;
+    }
+    if is_negative_zero(0.0 - zero) or is_negative_zero(negated(-zero)) {
+        return 2;
+    }
+    if negated(infinity) != 0.0 - infinity or negated(negated(infinity)) != infinity {
+        return 3;
+    }
+    if negated(nan) == negated(nan) {
+        return 4;
+    }
+    if negated(one) != -1.0 or -(one + 1) != -2.0 {
+        return 5;
+    }
+    let lanes := -FLOATx4.{ zero, one, infinity, -one };
+    if not is_negative_zero(lanes.x) or lanes.y != -1.0 or lanes.z != -infinity or lanes.w != 1.0 {
+        return 6;
+    }
+    return 0;
+};
+
+const WHILE_COMPILING := wrong(0.0, 1.0);
+
+const main := fn() {
+    if WHILE_COMPILING == 0 {
+        io.println(\"while compiling\");
+    }
+    if wrong(0.0, 1.0) == 0 {
+        io.println(\"at run time\");
+    }
+};
+";
+
+#[test]
+fn r116_a_negated_float_flips_its_sign_alone() {
+    for float in ["f32", "f64"] {
+        for mode in ["debug", "release"] {
+            let run = mode_run(&format!("negated_{float}_{mode}"), &FLOATS.replace("FLOAT", float), mode);
+            let printed = (run.code, run.stdout.as_str());
+            assert_eq!(printed, (0, "while compiling\nat run time\n"), "{float} in {mode}: {}", run.stderr);
+        }
+    }
+}
+
 const NAMED: &str = "scope main;
 
 const io := scope \"std/io\";
