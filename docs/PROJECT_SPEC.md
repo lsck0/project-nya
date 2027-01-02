@@ -1700,7 +1700,7 @@ instructions = 0
 [scaling]                       # R-378: calls to the allocator, held by tests/scaling/, written by cargo xtask scaling
 calls_fixed_max = 12000         # what no item adds, a bound and no ratchet
 calls_per_worker_max = 16       # what a worker beside the first may add for an owner, whatever the items
-check_calls_per_worker_max = 18 # the same for the checker, whose scratch has more lists
+check_calls_per_worker_max = 21 # the same for the checker, whose scratch has more lists
 salsa_calls_per_handle_max = 28 # the same for salsa, for each handle a worker holds on the database
 [scaling.check]                 # by who makes them, for 1,000 more items of each axis; a missing number is 0
 functions = 834590
@@ -12782,3 +12782,17 @@ Requirement ids point to where the rule lives now.
   makes a call more. The two rise with the commit that follows an alias of `type`, whose queries look up one more name.
   `shaders` of `scaling.check` falls from 253,000 to 247,000, since a list of variants is copied only where one of them
   fits. Rejected: no search for the alias, which R-210 asks for.
+- 2027-01-02, two axes of `tests/scaling/` hold the correct programs refused, `range_variables` and `distinct_numbers`,
+  decided by the agent, under R-378, each with its rows in `scaling.salsa`, `scaling.harness`, `scaling.load`,
+  `scaling.syntax`, `scaling.names`, `scaling.fold`, `scaling.expand`, `scaling.check`, `scaling.constants`,
+  `scaling.layout`, `scaling.lower`, `scaling.codegen`, `scaling.link` and `scaling.assertion`. An item of the first is
+  a function with two nested loops over untyped ranges, the outer one typed through the inner, and takes 1,165 calls in
+  the checker, where its body is checked three times over. One of the second is a distinct integer that shifts, indexes
+  and ends a range, and takes 1,884, of which the range and its walk, instances over a type of its own, take 1,054, as
+  an item of `instances` takes 869. `check_calls_per_worker_max` is raised from 18 to 21, since the checker's scratch
+  has two lists more, of the ranges and their variables: 457 calls the most that 23 workers beside the first added,
+  where `check_calls_per_worker_max` at 18 allows 414. `distinct_numbers` is held to `salsa_calls_per_deep_handle_max`,
+  64: its 21 handles made up to 891 calls, no more over 200 items than over 100, where 28 allows 588. The names of the
+  parameters of a generic declaration are sorted once to find one that is taken again, where each was compared with all
+  before it, 0.18 s for 4,000 parameters and now 0.02. Rejected: the axes kept to one worker, which leaves the two
+  bounds unseen.

@@ -23,7 +23,8 @@ mod board_program;
 /// A program that grows by one kind of item, or a session that grows by one kind of request. `kind` is the key of its
 /// rows, `[scaling.<owner>] <kind> = <calls>`. The smaller program holds `count` items and the larger twice as many,
 /// and `RunSize::threads` reaches the run only `on_workers`. The queries of a `is_deep` program nest as deep as a row of
-/// its items is long.
+/// its items is long, or its first item asks for so many declarations of the prelude that the handles of all workers
+/// ask for them at once.
 pub struct Axis {
     pub kind: &'static str,
     pub count: u32,
@@ -54,6 +55,8 @@ pub const AXES: &[Axis] = &[
     Axis { kind: "captures", count: 200, on_workers: true, is_deep: false, run: captures_build },
     Axis { kind: "context_fields", count: 100, on_workers: true, is_deep: false, run: context_fields_build },
     Axis { kind: "tags", count: 100, on_workers: true, is_deep: false, run: tags_build },
+    Axis { kind: "range_variables", count: 200, on_workers: true, is_deep: false, run: range_variables_build },
+    Axis { kind: "distinct_numbers", count: 100, on_workers: true, is_deep: true, run: distinct_numbers_build },
     Axis { kind: "signature_constants", count: 200, on_workers: true, is_deep: false, run: signature_constants_build },
     Axis { kind: "nested_counts", count: 200, on_workers: false, is_deep: true, run: nested_counts_build },
     Axis { kind: "held_generics", count: 200, on_workers: true, is_deep: false, run: held_generics_build },
@@ -191,6 +194,59 @@ fn tags_build(size: RunSize) -> Prepared {
         ));
     }
     main.push_str(&main_text(size, |index| format!("Tagged_{index}.{{}}.value")));
+    build_prepare(size, vec![("main.nl".to_owned(), main)])
+}
+
+/// Per item a function whose loops take the type of their variable from its first use, one from the loop inside it.
+fn range_variables_build(size: RunSize) -> Prepared {
+    let mut main = "scope main;\n".to_owned();
+    main.push_str(&main_text(size, |index| format!("total_{index}(2)")));
+    for index in 0..size.items {
+        main.push_str(&format!(
+            "
+const total_{index} := fn(count: u32) -> u32 {{
+    let mut total: u32 = count;
+    for outer in 0..3 {{
+        for inner in 0..3 {{
+            let held := inner;
+            total = total ^ inner;
+            if outer == held {{
+                total = total * 2;
+            }}
+        }}
+    }}
+    return total;
+}};
+"
+        ));
+    }
+    build_prepare(size, vec![("main.nl".to_owned(), main)])
+}
+
+/// Per item a distinct integer that shifts, indexes and ends a range, and a constant that is a pattern.
+fn distinct_numbers_build(size: RunSize) -> Prepared {
+    let mut main = "scope main;\n".to_owned();
+    main.push_str(&main_text(size, |index| format!("total_{index}(2)")));
+    for index in 0..size.items {
+        main.push_str(&format!(
+            "
+const Count{index} := distinct u32;
+const LIMIT_{index}: u32 = {index};
+
+const total_{index} := fn(count: Count{index}) -> u32 {{
+    let values: u32[4] = .{{ 1, 2, 3, 4 }};
+    let mut total: u32 = values[count] + u32.(count << 1);
+    for step in 0..count {{
+        total = total ^ u32.(step);
+    }}
+    return switch total {{
+        case LIMIT_{index}: 0;
+        case other: other;
+    }};
+}};
+"
+        ));
+    }
     build_prepare(size, vec![("main.nl".to_owned(), main)])
 }
 

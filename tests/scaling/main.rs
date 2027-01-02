@@ -266,6 +266,16 @@ fn calls_of_tags_stay_in_their_rows() {
 }
 
 #[test]
+fn calls_of_range_variables_stay_in_their_rows() {
+    axis_hold("range_variables");
+}
+
+#[test]
+fn calls_of_distinct_numbers_stay_in_their_rows() {
+    axis_hold("distinct_numbers");
+}
+
+#[test]
 fn calls_of_signature_constants_stay_in_their_rows() {
     axis_hold("signature_constants");
 }
