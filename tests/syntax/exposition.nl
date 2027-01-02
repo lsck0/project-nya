@@ -1471,7 +1471,6 @@ const branches_joined := fn(size: u32, ready: b8) -> u32 {
 };
 
 // The variable of a range of untyped integers takes the type of its first use: R-261.
-// not checked yet: P1a
 const range_typed := fn() -> u32 {
     let mut sum: u32 = 0;
     for index in 0 .. 4 {
@@ -1481,7 +1480,6 @@ const range_typed := fn() -> u32 {
 };
 
 // A last arm that is a bare name, over an integer: R-046.
-// not checked yet: P1a
 const arm_name_last := fn(value: u32) -> u32 {
     return switch value {
         case 0: 1;

@@ -15,6 +15,7 @@ use super::c_interop::long_double_help;
 use super::calls::{CallArguments, Candidate, Receiver, ReceiverTaken};
 use super::clauses::{Missed, open_requirement_missed, requirement_missed};
 use super::generics::{Members, function_substitute, is_parameter_around, members_of, pattern_name};
+use super::input::is_index_operator;
 use super::integers::Operand;
 use super::names::{OwnMembers, path_names, path_texts, path_walk, type_members};
 use super::open_values::OpenPart;
@@ -684,7 +685,8 @@ impl BodyChecker<'_> {
     }
 
     /// The type an argument binds where nothing else did: a literal its default, R-261, a shift's count the type of the
-    /// integer it shifts, R-116, and one that never returns its own.
+    /// integer it shifts, R-116, an index that reads the variable of an untyped range `u64`, and one that never returns
+    /// its own.
     fn argument_told(&self, ask: &FitAsk<'_>, position: usize, bound: &[Option<Type>]) -> Option<Type> {
         let FitAsk { checked, given, .. } = *ask;
         let function = ask.signature().function()?;
@@ -694,6 +696,10 @@ impl BodyChecker<'_> {
             if let Some(shifted) = shifted.filter(|shifted| shifted.as_scalar().is_some_and(Scalar::is_integer)) {
                 return Some(shifted);
             }
+        }
+        let is_index = position > 0 && is_index_operator(self.db, checked.candidates[ask.index].declaration);
+        if is_index && self.reads_range_variable(checked.arguments[position]) {
+            return Some(Type::scalar(Scalar::U64));
         }
         never
     }
@@ -947,6 +953,13 @@ impl BodyChecker<'_> {
             }
         }
         self.body.diagnostics.push(error);
+        if let [left, right] = checked.arguments[..]
+            && checked.form == UseForm::Operator
+            && let ([left_type], [right_type]) = (&given[0], &given[1])
+        {
+            self.range_argument_help(left, *right_type);
+            self.range_argument_help(right, *left_type);
+        }
     }
 
     /// The error of a call whose one function does not take its arguments, at the first that it does not.

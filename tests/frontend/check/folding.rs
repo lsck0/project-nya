@@ -302,6 +302,7 @@ const UNTYPED_RANGE_SOURCE: &str = r#"scope main;
 
 const walk := fn() {
     for index in 0..4 {
+        let wide: u32 = index;
         let narrow: u8 = index;
     }
 };
@@ -311,16 +312,17 @@ const UNTYPED_RANGE_FIXED_SOURCE: &str = r#"scope main;
 
 const walk := fn() {
     for index in u8.(0)..4 {
+        let wide: u32 = index;
         let narrow: u8 = index;
     }
 };
 "#;
 
 #[test]
-fn r261_range_of_untyped_literals_walks_s32_and_the_help_types_it() {
+fn r261_range_of_untyped_literals_takes_its_first_use_and_the_help_types_it() {
     let platform = platform_with_std(Seed(0));
     let (_, code, diagnostics) = check_run(&platform, UNTYPED_RANGE_SOURCE.as_bytes());
-    assert_eq!((code, diagnostics.len()), (1, 1), "an s32 loop variable used as u8 is one error: {diagnostics:?}");
+    assert_eq!((code, diagnostics.len()), (1, 1), "a loop variable first used as a u32 is no u8: {diagnostics:?}");
     assert_eq!(diagnostics[0]["severity"].as_str(), Some("error"));
     assert_eq!(
         certain_edits_applied(UNTYPED_RANGE_SOURCE, &diagnostics[0]),

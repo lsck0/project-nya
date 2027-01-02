@@ -41630,8 +41630,8 @@ const GRID: u8[3][4] = .{
 const main := fn() {
     let mut most: u32 = 0;
     let mut floors: u32 = 0;
-    for row in 0..3 {
-        for column in 0..4 {
+    for row in s32.(0)..3 {
+        for column in s32.(0)..4 {
             if GRID[row][column] == 35 {
                 continue column;
             }

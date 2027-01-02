@@ -712,11 +712,15 @@ pub(crate) fn index_input_build(db: Db<'_>, operator: Instance) -> Option<Functi
 /// `is_index_trapping`'s body: whether a function is `(_[_])` or `(_[_] = _)` of a type of `std`, R-278, and reaches a
 /// trap. The lowering puts its body in the place of a call from outside `std`, so that the trap names the call, R-121.
 pub(crate) fn index_reaches_trap(db: Db<'_>, instance: Instance) -> bool {
-    let is_index = match &queries::declaration_signature(db, instance.declaration(db)).kind {
+    is_index_operator(db, instance.declaration(db)) && trap_is_reached(db, instance, &mut Vec::new())
+}
+
+/// Whether a declaration is an attached `(_[_])` or `(_[_] = _)`, R-278.
+pub(super) fn is_index_operator(db: Db<'_>, declaration: Declaration) -> bool {
+    match &queries::declaration_signature(db, declaration).kind {
         SignatureKind::Attached(attached) => matches!(name_text(db, attached.name), "_[_]" | "_[_]=_"),
         _ => false,
-    };
-    is_index && trap_is_reached(db, instance, &mut Vec::new())
+    }
 }
 
 /// Whether a function called in a body that stands in the place of its call stands so too: one of `std` that reaches a

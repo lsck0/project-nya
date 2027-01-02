@@ -204,6 +204,7 @@ crates/
     check/captures.rs       the capture list of a block: the locals it sees and which it writes, R-066
     check/contexts.rs       the fields that tagged structs add to `context`, R-200, and the errors of their tags
     check/patterns.rs       `switch`: patterns and guards, and its errors
+    check/range_variables.rs  the type of a `for`'s variable over untyped integers, by its first use, R-261
     check/coverage.rs       which value no arm of a `switch` takes and which arms no value reaches, R-046
     check/union_conversions.rs  a value wrapped into the union its place wants, a union widened into another
     check/early_return.rs   the early return of `!` and `?`, and the success a function's end returns
@@ -454,6 +455,7 @@ tests/
   frontend/check/strings.rs  strings and characters: literals, comparison, slices, walks and `switch`, R-106 to R-112
   frontend/check/constants.rs  constants whose value a body gives, R-070
   frontend/check/indexing.rs  arrays, slices and ranges, and the errors of each
+  frontend/check/range_variables.rs  the variable of a `for` over untyped integers, by its first use, R-261
   frontend/check/scope_parameters.rs  the imports that set a scope line's parameters, and the tools, R-229, R-238
   frontend/check/candidates.rs  the functions a use may mean, found once, of one scope or two, R-186, R-222
   frontend/check/attachments.rs  the functions attached to a type: where they are found and refused, R-222
@@ -12733,6 +12735,20 @@ Requirement ids point to where the rule lives now.
   a closed enum, so a `case _` behind it is N0036: the program of
   `a_body_constant_s_type_signature_and_value_see_the_locals_of_the_block` lost its one. Rejected: N0030 there, which
   tells a reader to rename what R-212 has them write.
+- 2027-01-02, how the variable of a `for` over untyped integers finds its type, decided by the agent, under R-261. Its
+  first use stands behind the range, so the body is checked with an `s32`, and again with the types found where a
+  variable became another one: one check more for a body that has such a use, none for any other. A use whose place
+  wants no type leaves the variable open: an operand beside a literal, the argument of a `$T`, `let k := i`. Operators
+  pass on what their place wants, `values[i + 1]` makes it a `u64`. The help that types the range is `certain` where the
+  first type takes every value of the one it writes, `u8.(0)` behind a use as a `u32`, and `suggested` where the edit
+  would leave the first use in error, `s32` and `u32`, since R-141 has `nya fix` apply what is certain. The listed test
+  `tests/frontend/check/folding.rs::r261_range_of_untyped_literals_walks_s32_and_the_help_types_it` wanted an error for
+  a range whose one use is a `u8`, against the requirement, and is now
+  `r261_range_of_untyped_literals_takes_its_first_use_and_the_help_types_it`, over a use as a `u32` and a later one as a
+  `u8`, hashed again. The golden case `s12_use_grid_neighbours` indexes with `row` before it adds `dy` from `-1..=1` to
+  it, so `row` is the `u64` that R-261 names for an index and `-1` out of its range: its two outer ranges are typed,
+  `s32.(0)..3`, and its hash in `tests/golden/passing.txt` is new. Rejected: the types looked for in the syntax before
+  the check, a second resolver.
 - 2027-01-02, `component.type_checker` raised from 28,300 to 28,760 lines, `component.overload_resolution` from 4,130 to
   4,212, `component.queries` from 4,320 to 4,335 and `component.linking` lowered from 4,737 to 4,180, the total
   unchanged, decided by the agent as COMPILER_SPEC, Line budgets, allows. The type checker grows by 466 lines to 28,755,

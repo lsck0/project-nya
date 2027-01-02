@@ -233,7 +233,7 @@ impl BodyChecker<'_> {
 
     /// The declaration the body around a literal has for it, found by where the literal starts.
     fn literal_declaration(&self, literal: NodeIndex) -> Option<Declaration> {
-        let constants = self.constants.as_ref().filter(|_| self.view.mark(literal) == 0)?;
+        let constants = self.constants.filter(|_| self.view.mark(literal) == 0)?;
         let start = self.view.start(literal);
         let checked = &constants.summary.names;
         let is_literal = |entry: &DeclarationEntry| entry.start == start && checked.text_of(entry.name) == LITERAL_NAME;

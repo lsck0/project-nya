@@ -2823,6 +2823,26 @@ impl Expanded {
         self.expansions.get((id as usize).checked_sub(1)?)
     }
 
+    /// Whether the expansion of this mark is a `for` that binds a name, its variable.
+    pub(crate) fn binds_variable(&self, mark: u32) -> bool {
+        self.expansion(mark).is_some_and(|used| used.variable[0] != used.variable[1])
+    }
+
+    /// Whether a `for` binds a name.
+    pub(crate) fn has_variables(&self) -> bool {
+        !self.variables.is_empty()
+    }
+
+    /// Whether the node is the variable of the `for` of this mark, by text and mark.
+    pub(crate) fn is_variable(&self, mark: u32, name: NodeIndex) -> bool {
+        self.expansion(mark).is_some_and(|used| {
+            let [start, end] = used.variable;
+            let text = self.variables.get(start as usize..end as usize);
+            used.variable_mark == self.mark(name)
+                && text.is_some_and(|text| !text.is_empty() && text == node_text(&self.syntax, name))
+        })
+    }
+
     /// Whether a use of `and`, `or` or `not` wrote the node's first token.
     pub fn is_logic(&self, node: NodeIndex) -> bool {
         self.expansion(self.mark(node)).is_some_and(|used| used.is_logic)
@@ -4093,16 +4113,7 @@ impl Expanded {
 
     /// Whether the loop answers to the label: its own, or its `for`'s variable, R-230.
     fn loop_named(&self, node: NodeIndex, label: NodeIndex) -> bool {
-        let text = node_text(&self.syntax, label);
-        self.labelled(node, label)
-            || self.expansion(self.mark(node)).is_some_and(|expanded| {
-                let [start, end] = expanded.variable;
-                expanded.variable_mark == self.mark(label)
-                    && self
-                        .variables
-                        .get(start as usize..end as usize)
-                        .is_some_and(|name| !name.is_empty() && name == text)
-            })
+        self.labelled(node, label) || self.is_variable(self.mark(node), label)
     }
 
     /// Whether the node's label is this one, by text and mark.

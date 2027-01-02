@@ -25,6 +25,7 @@ use std::sync::Arc;
 use harness::meter::{self, owner_enter};
 
 use self::names::{Binding, Scope};
+use self::range_variables::{RangeVariables, range_types_settle};
 use crate::database::{
     self as queries, BodySummary, Declaration, DeclarationKind, DeclarationSyntax, DeclarationTable, Instance, Program,
     SourceFile, SyntaxFault, TAG_NAME_START, declaration_name,
@@ -72,6 +73,7 @@ mod operator_uses;
 mod operators;
 mod patterns;
 mod places;
+mod range_variables;
 mod scope_parameters;
 mod scopes;
 mod shaders;
@@ -1207,7 +1209,7 @@ struct BodyChecker<'checker> {
     /// Where the names of the block being checked are looked up past its locals.
     scope: Scope,
     /// The body's constants and function literals, when it declares any.
-    constants: Option<BodyConstants>,
+    constants: Option<&'checker BodyConstants>,
     /// The declaration in core forms, so no form of a template and no lazy operator reaches the checker.
     view: View<'checker>,
     /// The view's operator chains as trees, R-269.
@@ -1245,6 +1247,8 @@ struct BodyChecker<'checker> {
     /// The values of operators over untyped operands alone, R-261, each with the tree it folded.
     untyped: Vec<folding::FoldedOperator>,
     open_values: open_values::OpenValues,
+    ranges: RangeVariables,
+    integer_default: Type,
     uses: Vec<uses::Use>,
     calls_mistaken: BTreeSet<u32>,
     /// Whether a statement or an expression of `noreturn` ended the path being checked, R-060: nothing after it runs.
@@ -1619,6 +1623,9 @@ struct CheckedFunction<'checked> {
     signature: &'checked FunctionSignature,
 }
 
+/// A body as its checker leaves it, with the types that the uses of the variables in it give their ranges, R-261.
+type BodyRead = (CheckedBody, RangeVariables);
+
 /// Checks the body of the copy `syntax` in core forms; `constants` gives those the copy's body declares.
 fn body_copy_read<'read>(
     db: Db<'read>,
@@ -1628,7 +1635,7 @@ fn body_copy_read<'read>(
     constants: impl FnOnce() -> Option<Arc<BodySummary>>,
     seen: Seen<'read>,
 ) -> CheckedBody {
-    let CheckedFunction { instance, parameters, type_arguments, signature: function } = checked;
+    let CheckedFunction { instance, signature: function, .. } = checked;
     let declaration = instance.declaration(db);
     let expanded = expand::copy_expanded_build(db, declaration.file(db), syntax, expansion);
     if expanded.is_cut {
@@ -1647,10 +1654,26 @@ fn body_copy_read<'read>(
     // Its diagnostics are the copy's, which `Database::file_fold_diagnostics` gives, or a template's.
     let folded = precedence::copy_chains_fold(db, &expanded.syntax);
     let scope = Scope::around(db, declaration);
-    let mut checker = BodyChecker::new(db, instance, scope, view, &folded, function.result, seen);
-    checker.sees_context = true;
-    checker.constants = constants;
-    checker.body.diagnostics.clone_from(&expanded.diagnostics);
+    let body = range_types_settle(expanded.has_variables(), seen, |ranges, seen| {
+        let mut checker = BodyChecker::new(db, instance, scope, view, &folded, function.result, seen);
+        checker.ranges = ranges;
+        checker.sees_context = true;
+        checker.constants = constants.as_ref();
+        checker.body.diagnostics.clone_from(&expanded.diagnostics);
+        function_body_check(checker, checked, literal, syntax)
+    });
+    sizes_checked(db, instance, Some(function.result), body)
+}
+
+/// Checks the body of the function `literal` with its parameters as its first locals.
+fn function_body_check(
+    mut checker: BodyChecker<'_>,
+    checked: CheckedFunction<'_>,
+    literal: NodeIndex,
+    syntax: &DeclarationSyntax,
+) -> BodyRead {
+    let CheckedFunction { instance, parameters, type_arguments, signature: function } = checked;
+    let db = checker.db;
     checker.parameters = parameters.to_vec();
     checker.arguments.clone_from(instance.arguments(db));
     let mut parameter_nodes = checker.view.slot(literal, 1).map(|list| checker.view.children(list)).unwrap_or_default();
@@ -1675,12 +1698,13 @@ fn body_copy_read<'read>(
             checker.name_bind(name, Binding::Local(local));
         }
     }
+    let block = checker.view.slot(literal, 5).expect("the caller read the function's block");
     checker.function_block_check(block, syntax);
-    if cfg!(debug_assertions) && checker.body.is_clean() {
+    if cfg!(debug_assertions) && checker.body.is_clean() && !checker.ranges.is_outdated() {
         let _owner = owner_enter(meter::Owner::Assertion);
         checker.rows_complete_assert(block);
     }
-    sizes_checked(db, instance, Some(function.result), checker.body)
+    (checker.body, checker.ranges)
 }
 
 /// `body_check`'s body: `body_build` with why an entry that the body asked for has no answer.
@@ -1727,18 +1751,23 @@ pub(crate) fn constant_body_build(db: Db<'_>, declaration: Declaration, seen: Se
         });
     let folded = precedence::copy_chains_fold(db, &expanded.syntax);
     let holder = Instance::of(db, declaration);
-    let mut checker = BodyChecker::new(db, holder, Scope::of(db, declaration), view, &folded, Type::ERROR, seen);
-    checker.in_constant = true;
-    checker.constants =
+    let constants =
         BodyConstants::within(view, value, declaration, &syntax, || Some(queries::body_summary(db, declaration)));
-    checker.body.diagnostics.clone_from(&expanded.diagnostics);
-    let value = match tag {
-        Some(value) => checker.tag_value_check(value),
-        None => checker.expression_check(value, declared),
-    };
-    let statements = [checker.body.statements.len() as u32; 2];
-    checker.body.blocks.push(Block { statements, value: Some(value) });
-    sizes_checked(db, holder, declared, checker.body)
+    let body = range_types_settle(expanded.has_variables(), seen, |ranges, seen| {
+        let mut checker = BodyChecker::new(db, holder, Scope::of(db, declaration), view, &folded, Type::ERROR, seen);
+        checker.in_constant = true;
+        checker.ranges = ranges;
+        checker.constants = constants.as_ref();
+        checker.body.diagnostics.clone_from(&expanded.diagnostics);
+        let value = match tag {
+            Some(value) => checker.tag_value_check(value),
+            None => checker.expression_check(value, declared),
+        };
+        let statements = [checker.body.statements.len() as u32; 2];
+        checker.body.blocks.push(Block { statements, value: Some(value) });
+        (checker.body, checker.ranges)
+    });
+    sizes_checked(db, holder, declared, body)
 }
 
 /// The type past the largest size or nested too deep that the arguments of a generic function's instance are, make of its
@@ -1951,6 +1980,8 @@ impl<'checker> BodyChecker<'checker> {
             coverage: coverage::Coverage::default(),
             untyped: Vec::new(),
             open_values: open_values::OpenValues::new(),
+            ranges: RangeVariables::new(),
+            integer_default: Type::scalar(Scalar::S32),
             uses: Vec::new(),
             calls_mistaken: BTreeSet::new(),
             path_ended: false,
@@ -2248,6 +2279,7 @@ impl BodyChecker<'_> {
             message.push_str("; only a string literal passes as `*u8`");
         }
         self.error(Code::TypeMismatch, message, span, "of another type");
+        self.range_type_help(checked, expected);
     }
 
     /// A value that is no literal, each node by the method of its item's file; `expected` is what its place wants,

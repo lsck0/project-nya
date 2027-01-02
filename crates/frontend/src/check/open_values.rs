@@ -52,6 +52,7 @@ pub(super) enum OpenGroup {
     Tuple { parts: [u32; 2] },
     Operator { operator: NodeIndex, operands: [u32; 2], default: Option<Type> },
     Branches(OpenBranches),
+    RangeVariable { node: NodeIndex, local: u32 },
 }
 
 /// Branches whose `values` meet in the row `joined`, those of an `and` or an `or` where it `is_logic`. `held` is the
@@ -127,6 +128,9 @@ impl BodyChecker<'_> {
         if let Some(node) = inner {
             if self.view.kind(node) == NodeKind::Tuple {
                 return self.tuple_read(node);
+            }
+            if let Some(read) = self.range_variable_open(node) {
+                return read;
             }
             if self.is_control(node) {
                 return self.control_read(node, Wanted::Value(None));
@@ -247,6 +251,7 @@ impl BodyChecker<'_> {
     /// that has a type.
     pub(super) fn group_parts(&self, group: u32) -> Scratch<OpenPart> {
         match self.open_values.groups[group as usize] {
+            OpenGroup::RangeVariable { .. } => Scratch::new(),
             OpenGroup::Tuple { parts } => self.parts(parts).iter().copied().collect(),
             OpenGroup::Branches(OpenBranches { values, .. }) => {
                 self.branches(values).iter().map(|value| value.part).collect()
@@ -292,6 +297,11 @@ impl BodyChecker<'_> {
                 return results.iter().filter_map(passes).filter(is_taken).min();
             }
             Argument::Group(group) => match self.open_values.groups[group as usize] {
+                OpenGroup::RangeVariable { local, .. } => {
+                    if self.range_variable_takes(local, wanted) {
+                        return Some(Passing::Exact);
+                    }
+                }
                 OpenGroup::Operator { .. } if !self.is_built_as(group, wanted) => {}
                 // A shift of an untyped number is of an unsigned type, R-116, as a single candidate's error says.
                 OpenGroup::Operator { default: None, .. } if has_choice && !self.is_shift_count(wanted) => {}
@@ -335,6 +345,7 @@ impl BodyChecker<'_> {
                 written.is_error()
                     || number.is_some_and(|scalar| scalar.is_integer() || !self.divides_whole(Argument::Group(group)))
             }
+            OpenGroup::RangeVariable { local, .. } => self.range_variable_takes(local, written),
             OpenGroup::Branches(_) => true,
         }
     }
@@ -353,6 +364,7 @@ impl BodyChecker<'_> {
                 _ => self.use_default(waiting),
             },
             Argument::Group(group) => match self.open_values.groups[group as usize] {
+                OpenGroup::RangeVariable { local, .. } => Some(self.body.locals[local as usize].local_type),
                 OpenGroup::Branches(OpenBranches { is_logic: true, .. }) => Some(Type::scalar(Scalar::B8)),
                 OpenGroup::Branches(OpenBranches { values, found, .. }) => {
                     let found = found.map(|found| found.written);
@@ -441,7 +453,7 @@ impl BodyChecker<'_> {
                             .iter()
                             .all(|value| self.parts_bind(value.part.argument, pattern, bound))
                 }
-                OpenGroup::Operator { .. } => true,
+                OpenGroup::Operator { .. } | OpenGroup::RangeVariable { .. } => true,
                 OpenGroup::Tuple { .. } => {
                     let Some((parts, patterns)) = self.parts_of_pattern(argument, pattern) else { return true };
                     parts.iter().zip(&patterns).all(|(part, &pattern)| self.parts_bind(part.argument, pattern, bound))
@@ -509,6 +521,14 @@ impl BodyChecker<'_> {
 
     /// The rows of an open value whose place wants the type `wanted`, which the caller converts it into.
     pub(super) fn open_value_build(&mut self, part: OpenPart, wanted: Option<Type>) -> u32 {
+        let around = self.ranges.is_default;
+        self.ranges.is_default |= wanted.is_none();
+        let value = self.open_value_rows(part, wanted);
+        self.ranges.is_default = around;
+        value
+    }
+
+    fn open_value_rows(&mut self, part: OpenPart, wanted: Option<Type>) -> u32 {
         match part.argument {
             Argument::Value(value) => value,
             Argument::Untyped => self.fold_check(part.node, wanted),
@@ -517,6 +537,10 @@ impl BodyChecker<'_> {
                 OpenGroup::Tuple { parts } => {
                     let written = wanted.and_then(|wanted| self.group_type(part, group, wanted));
                     self.tuple_build(parts, written)
+                }
+                OpenGroup::RangeVariable { node, local } => {
+                    let written = wanted.and_then(|wanted| self.group_type(part, group, wanted));
+                    self.range_variable_build(node, local, written)
                 }
                 OpenGroup::Operator { default, .. } => {
                     let written = wanted.and_then(|wanted| self.group_type(part, group, wanted));

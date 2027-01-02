@@ -228,10 +228,10 @@ impl<'checker> BodyChecker<'checker> {
             }
         }
         if self.integer_written(at).is_some() {
-            return Some(Type::scalar(Scalar::S32));
+            return Some(self.integer_default);
         }
         match self.untyped_value(at).ok()? {
-            FoldValue::Number(number) if number.form == Form::Integer => Some(Type::scalar(Scalar::S32)),
+            FoldValue::Number(number) if number.form == Form::Integer => Some(self.integer_default),
             FoldValue::Number(_) => Some(Type::scalar(Scalar::F64)),
             FoldValue::Character(_) => self.character_type(),
             FoldValue::Boolean(_) => Some(Type::scalar(Scalar::B8)),
@@ -264,6 +264,9 @@ impl<'checker> BodyChecker<'checker> {
 
     /// `is_untyped` of an operand as folded: an operator's result is, over untyped operands alone.
     pub(super) fn is_fold_untyped(&self, value: FoldRef) -> bool {
+        if let Folded::Syntax(node) = value.get() {
+            return self.is_untyped(node);
+        }
         let mut waiting = vec![value];
         while let Some(value) = waiting.pop() {
             match value.get() {
@@ -1179,7 +1182,12 @@ impl<'checker> BodyChecker<'checker> {
             (None, _) if let Some(phase) = self.comparison_phase(symbol, left_type, right_type) => {
                 harness::not_supported(phase)
             }
-            (None, _) => self.operator_lacked(symbol, &[left_type, right_type], operator),
+            (None, _) => {
+                let refused = self.operator_lacked(symbol, &[left_type, right_type], operator);
+                self.range_type_help(left, right_type);
+                self.range_type_help(right, left_type);
+                refused
+            }
             (Some(_), count) => {
                 let message = format!("{count} operators `{symbol}` take these operands");
                 self.error(Code::OverloadAmbiguous, message, span, "this operator");
@@ -1326,7 +1334,8 @@ impl<'checker> BodyChecker<'checker> {
                     Operand::Literal(node) => self.literal_check(node, into),
                     Operand::Group { node, group } => {
                         let part = OpenPart::group(node, group);
-                        let is_of_numbers = self.is_open_number(part, self.open_default(part));
+                        let is_of_numbers = self.is_open_number(part, self.open_default(part))
+                            && !self.reads_range_variable(part.argument);
                         let taken = read.filter(|&read| self.open_passes(part, read, false).is_some());
                         self.open_value(part, if is_of_numbers { into } else { taken })
                     }

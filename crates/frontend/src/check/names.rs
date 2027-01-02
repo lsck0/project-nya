@@ -10,6 +10,7 @@ use harness::intern::NameId;
 use super::candidates::{AttachedKey, attached_in, attachment_unreached};
 use super::clauses::is_declared_as;
 use super::generics::{self, CompileTimeKind, CompileTimeParameter, Members, ParameterMeaning, members_of};
+use super::open_values::OpenPart;
 use super::operators::is_alike;
 use super::patterns::variant_find;
 use super::scope_parameters::{
@@ -281,7 +282,6 @@ pub(crate) enum Found {
     Scalar(Scalar),
     /// A built-in vector or matrix, R-045.
     Lanes(Lanes),
-    /// `type`, the type of a type, R-210.
     TypeOfTypes,
     /// A declaration of an imported file that is not `pub`, R-022.
     Private(Declaration),
@@ -1479,7 +1479,7 @@ impl<'checker> BodyChecker<'checker> {
     /// returns the scope around it. A constant bound twice in the block or shadowing a name around it is R-210's error.
     pub(super) fn scope_enter(&mut self, block: NodeIndex) -> Scope {
         let around = self.scope;
-        let Some(constants) = self.constants.as_ref().filter(|_| self.view.mark(block) == 0) else { return around };
+        let Some(constants) = self.constants.filter(|_| self.view.mark(block) == 0) else { return around };
         let Ok(index) = constants.block_starts.binary_search(&self.view.start(block)) else { return around };
         let (owner, index) = (constants.function, index as u32);
         self.scope.block = Some((owner, index));
@@ -1634,7 +1634,7 @@ impl<'checker> BodyChecker<'checker> {
                 self.untyped_tuple_error(target);
             }
         }
-        self.expression_check(value, declared)
+        self.walk_check(target, value, declared)
     }
 
     /// The error of a `let mut` from an untyped value that states no type, R-210, its help naming the first type a
@@ -1691,7 +1691,7 @@ impl<'checker> BodyChecker<'checker> {
     /// type, and its value is known only at run time, R-210. The constant's own check finds nothing there and leaves
     /// saying so to this one, which knows where the local is bound.
     pub(super) fn constant_locals_check(&mut self, statement: NodeIndex) {
-        let Some(BodyConstants { summary, .. }) = &self.constants else { return };
+        let Some(BodyConstants { summary, .. }) = self.constants else { return };
         let start_of = |used: &LocalUse| summary.names.entries[used.entries[0] as usize].start;
         let start = self.view.start(statement);
         let first = summary.local_uses.partition_point(|used| start_of(used) < start);
@@ -1828,7 +1828,8 @@ impl<'checker> BodyChecker<'checker> {
         place
     }
 
-    fn local_place(&mut self, local: u32) -> u32 {
+    pub(super) fn local_place(&mut self, local: u32) -> u32 {
+        self.range_variable_read(local);
         self.place_push(Place::Local(local), self.body.locals[local as usize].local_type)
     }
 
@@ -1963,6 +1964,11 @@ impl<'checker> BodyChecker<'checker> {
             }
             if let Binding::Operand(operand) = binding {
                 return self.operand_read(operand);
+            }
+            if expected.is_some()
+                && let Some(argument) = self.range_variable_open(node)
+            {
+                return self.open_value_build(OpenPart { node: node.into(), argument }, expected);
             }
             let place = self.binding_place(binding);
             return self.place_value(place);

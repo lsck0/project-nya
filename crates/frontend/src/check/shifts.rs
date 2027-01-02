@@ -87,7 +87,10 @@ impl BodyChecker<'_> {
         let operands = self.parts_push(&parts);
         let group = self.group_push(OpenGroup::Operator { operator, operands, default });
         if COMPARISONS.contains(&symbol) {
-            return Some(Operand::Checked(self.operator_build(group, default)));
+            let around = std::mem::replace(&mut self.ranges.is_default, true);
+            let compared = self.operator_build(group, default);
+            self.ranges.is_default = around;
+            return Some(Operand::Checked(compared));
         }
         Some(Operand::Group { node: root, group })
     }

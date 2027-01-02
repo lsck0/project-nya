@@ -43,6 +43,7 @@ mod options;
 mod patterns;
 mod places;
 mod reflection;
+mod range_variables;
 mod results;
 mod scope_parameters;
 mod scopes;

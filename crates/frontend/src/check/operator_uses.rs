@@ -285,6 +285,9 @@ impl BodyChecker<'_> {
     /// An operand with a type of its own, checked, or a use that waits; one that takes its type from the choice is left.
     pub(super) fn operand_reach(&mut self, operand: Operand) -> Operand {
         let Operand::Node(node) = operand else { return self.operand_close(operand) };
+        if let Some(Argument::Group(group)) = self.range_variable_open(self.unwrapped(node)) {
+            return Operand::Group { node: node.into(), group };
+        }
         if !self.is_branching(node) {
             let reached = if self.takes_its_type(node) { operand } else { self.waiting_check(node, None) };
             return self.operand_close(reached);

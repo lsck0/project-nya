@@ -26,6 +26,7 @@ use super::folding::Part;
 use super::integers::Operand;
 use super::open_values::{BranchValue, OpenGroup, OpenPart};
 use super::operators::{Attached, operator_key, operator_shown};
+use super::range_variables::{RangeType, RangeVariable};
 use super::union_conversions::wrap_plans_find;
 use super::{
     BodyChecker, Db, FunctionSignature, ImportedFile, Owner, Place, Signature, SignatureKind, Type,
@@ -203,6 +204,8 @@ pooled! {
     OpenPart => open_parts,
     OpenGroup => open_groups,
     BranchValue => branch_values,
+    RangeType => range_types,
+    RangeVariable => range_variables,
     NodeIndex => members,
     Part => folded_parts,
 }
@@ -1415,7 +1418,11 @@ impl BodyChecker<'_> {
                 }
                 Argument::Asked(_) | Argument::Group(_) => {
                     let wanted = if is_place { self.pointee_or_self(parameter) } else { parameter };
+                    let is_default = wanted == Type::scalar(Scalar::S32)
+                        && is_default_bound(self.db, checked, &candidate.signature, position);
+                    let around = std::mem::replace(&mut self.ranges.is_default, is_default);
                     let value = self.open_value_build(OpenPart { node, argument }, Some(wanted));
+                    self.ranges.is_default = around;
                     if is_place {
                         passed.push(self.use_place_value(value, node, parameter));
                         continue;
@@ -1639,6 +1646,21 @@ impl BodyChecker<'_> {
         };
         error.with_secondary(declared, label)
     }
+}
+
+/// Whether the parameter at `position` names one whose type only the defaults of untyped arguments say, so that the
+/// place wants none, R-261.
+fn is_default_bound(db: Db<'_>, checked: &Use, signature: &Signature, position: usize) -> bool {
+    let Some(function) = signature.function() else { return false };
+    let is_told = |parameter: Type, index: usize| {
+        let is_typed = !matches!(checked.arguments.get(index), None | Some(Argument::Untyped | Argument::Group(_)));
+        is_typed && function.parameters[index].names(db, parameter)
+    };
+    let mut named = (0..row_count(signature.parameters.len())).map(|index| Type::parameter(db, index));
+    let named = named.find(|&parameter| function.parameters[position].names(db, parameter));
+    named.is_some_and(|parameter| {
+        signature.type_arguments.is_empty() && !(0..function.parameters.len()).any(|index| is_told(parameter, index))
+    })
 }
 
 pub(super) fn is_integer(written: Type) -> bool {

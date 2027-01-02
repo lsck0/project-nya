@@ -164,9 +164,7 @@ The designer's answers stand in the specs, PROJECT_SPEC, Decisions. What each as
 
 - [ ] With step 1: a statement without effect, `a + 1;`, refused, R-064, after a count over `lib/` and the goldens of
   what it hits. The pattern that takes every value, R-212, stands first under Bugs.
-- [ ] With step 2: the variable of an untyped range, R-261, `for i in 0 .. 4 { g(i); }` over `g := fn(x: u8)`, is N0009
-  today; a batch function that travels with its element, R-222; a bare name as the last arm, R-046, which covers a
-  closed enum already and is N0035 over a number.
+- [ ] With step 2: a batch function that travels with its element, R-222.
 - [ ] With step 4, the syntax: members named by reserved words, R-122, of which a field `type` checks and a variant `if`
   is N0003; a string literal in a hole, R-281; a label on a declared form, R-230; statements, arms and blank lines in
   `nya format`, R-004, which rewrites `lib/` once.
@@ -469,8 +467,7 @@ start, and one constructor of a diagnostic that demands a help comes first: 199 
 - [ ] `@c_import const f := fn() -> void;` reads "a function with a body": the mistake is `:=` for `:`
   (COMPILER-SPEC-9).
 - [ ] A file with a byte order mark gives two false errors, A45, and one in UTF-16 one for each two bytes (MESSAGES-14).
-- [ ] The promised help of R-261 at `0 .. 4` into a `u32` is missing (LANGUAGE-1-9); a named argument is a bare parse
-  error, R-063 (LANGUAGE-1-12).
+- [ ] A named argument is a bare parse error, R-063 (LANGUAGE-1-12).
 - [ ] Small ones: "takes 1 arguments" in six places; every wrong `mut` speaks of parameters; a wrong field of a mark
   is marked at the `@`; two equal functions are told in a sentence that names neither; invisible characters are shown as
   nothing; `--format json` and `--help` get no hint; `short` drops each help; 200 KB of junk give 23 MB of errors
