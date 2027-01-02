@@ -68,16 +68,16 @@ tests = [
 
 [R-005]
 tests = [
-    { test = "tests/lsp/language_server.rs::r005_diagnostics_published_on_open_equal_check", phase = "P2", hash = "b4b777e8960179fcbf9aaca94106f4a9" },
-    { test = "tests/lsp/language_server.rs::r005_diagnostics_published_on_change", phase = "P2", hash = "dce8249ae2cf12e63799419be0933ff5" },
-    { test = "tests/lsp/language_server.rs::r005_formatting_edits_give_nya_formats_text", phase = "P2", hash = "27a9ccac2e11d2ce6873df16160c5ed5" },
-    { test = "tests/lsp/language_server.rs::r005_document_symbols_name_each_declaration", phase = "P2", hash = "15dbe591b56f9318471c8f2126b0620a" },
-    { test = "tests/lsp/language_server.rs::r005_hover_shows_the_checked_type", phase = "P2", hash = "51b8387e88c48b6699691905da512870" },
-    { test = "tests/lsp/language_server.rs::r005_completion_after_a_dot_offers_the_fields", phase = "P2", hash = "7a84924b09419fd57b6cc4ba08b63a2f" },
-    { test = "tests/lsp/language_server.rs::r005_definition_and_references_find_the_declaration_and_every_use", phase = "P2", hash = "07dbd05cd1263dc66e5cd28121542a83" },
-    { test = "tests/lsp/language_server.rs::r005_rename_rewrites_the_declaration_and_every_use", phase = "P2", hash = "a5edbb9a189d7e221c4eedec38671e77" },
-    { test = "tests/lsp/language_server.rs::r005_semantic_tokens_mark_user_operators", phase = "P2", hash = "ad602847d7c5c1c9f2a30907368481e7" },
-    { test = "tests/lsp/language_server.rs::r005_nya_lsp_serves_the_protocol_over_stdio", phase = "P2", hash = "8a365eb1ed6fdc2ce2441e503d8e876e" },
+    { test = "tests/lsp/language_server.rs::r005_diagnostics_published_on_open_equal_check", phase = "P2", hash = "b4b777e8960179fcbf9aaca94106f4a9", passed = true },
+    { test = "tests/lsp/language_server.rs::r005_diagnostics_published_on_change", phase = "P2", hash = "dce8249ae2cf12e63799419be0933ff5", passed = true },
+    { test = "tests/lsp/language_server.rs::r005_formatting_edits_give_nya_formats_text", phase = "P2", hash = "27a9ccac2e11d2ce6873df16160c5ed5", passed = true },
+    { test = "tests/lsp/language_server.rs::r005_document_symbols_name_each_declaration", phase = "P2", hash = "15dbe591b56f9318471c8f2126b0620a", passed = true },
+    { test = "tests/lsp/language_server.rs::r005_hover_shows_the_checked_type", phase = "P2", hash = "51b8387e88c48b6699691905da512870", passed = true },
+    { test = "tests/lsp/language_server.rs::r005_completion_after_a_dot_offers_the_fields", phase = "P2", hash = "7a84924b09419fd57b6cc4ba08b63a2f", passed = true },
+    { test = "tests/lsp/language_server.rs::r005_definition_and_references_find_the_declaration_and_every_use", phase = "P2", hash = "07dbd05cd1263dc66e5cd28121542a83", passed = true },
+    { test = "tests/lsp/language_server.rs::r005_rename_rewrites_the_declaration_and_every_use", phase = "P2", hash = "a5edbb9a189d7e221c4eedec38671e77", passed = true },
+    { test = "tests/lsp/language_server.rs::r005_semantic_tokens_mark_user_operators", phase = "P2", hash = "ad602847d7c5c1c9f2a30907368481e7", passed = true },
+    { test = "tests/lsp/language_server.rs::r005_nya_lsp_serves_the_protocol_over_stdio", phase = "P2", hash = "8a365eb1ed6fdc2ce2441e503d8e876e", passed = true },
 ]
 
 [R-006]
@@ -138,10 +138,10 @@ tests = [
 
 [R-015]
 tests = [
-    { test = "tests/determinism.rs::r015_files_parse_and_functions_generate_code_in_parallel", phase = "P1a", hash = "221d4954eae5f810d182d56777c77103" },
-    { test = "tests/determinism.rs::r015_parallel_build_byte_identical_across_threads_and_schedules", phase = "P1a", hash = "82c3130175ce40060818be296072dd54" },
-    { test = "tests/determinism.rs::r015_body_checks_run_in_parallel_with_one_output_at_each_thread_count", phase = "P0", hash = "9b67c1bf66c6759709faf643da2bc748" },
-    { test = "tests/simulation/main.rs::r015_body_checks_give_one_output_under_100_schedule_seeds", phase = "P0", hash = "3841f4f081b05d10d849d2e7bdf7386d" },
+    { test = "tests/determinism.rs::r015_files_parse_and_functions_generate_code_in_parallel", phase = "P1a", hash = "221d4954eae5f810d182d56777c77103", passed = true },
+    { test = "tests/determinism.rs::r015_parallel_build_byte_identical_across_threads_and_schedules", phase = "P1a", hash = "82c3130175ce40060818be296072dd54", passed = true },
+    { test = "tests/determinism.rs::r015_body_checks_run_in_parallel_with_one_output_at_each_thread_count", phase = "P0", hash = "9b67c1bf66c6759709faf643da2bc748", passed = true },
+    { test = "tests/simulation/main.rs::r015_body_checks_give_one_output_under_100_schedule_seeds", phase = "P0", hash = "3841f4f081b05d10d849d2e7bdf7386d", passed = true },
     { test = "tests/simulation/main.rs::r015_only_the_link_waits_on_the_whole_program", phase = "P4", hash = "d4297a0b1580872d7c408000c0352575" },
     { test = "tests/frontend/schedule.rs::r015_scheduler_gives_one_output_and_asks_one_set_over_100_schedule_seeds_at_1_and_8_threads", phase = "P4", hash = "20096aa99c4f2eb6e01166a90fc3f7e6" },
     { test = "tests/harness/jobs.rs::r015_shuttle_explores_the_pool_and_replays_a_failing_schedule_from_its_seed", phase = "P4", hash = "049283c7a592a470bc671628a8f40f41" },
@@ -333,7 +333,7 @@ tests = [
     { test = "tests/fuzz/executors.rs::r042_vector_lanes_trap_wrap_and_give_canonical_nans_on_both_executors", phase = "P3", hash = "b459d90a0c1f80890e39f564322190fa" },
     { test = "tests/fuzz/executors.rs::r042_executors_agree_on_10k_generated_programs", phase = "P3", hash = "c6bd9caf341381361c3a39084dbf1687" },
     { test = "tests/fuzz/executors.rs::r042_fma_is_fused_and_subnormals_kept_on_both_executors", phase = "P3", hash = "6959aa1acbe7c80fe9f9f0dcbd683650" },
-    { test = "tests/fuzz/executors.rs::r042_interpreter_writes_every_new_nan_as_the_canonical_quiet_nan", phase = "P3", hash = "eea01617bc58beaa33e064b4f7106ceb" },
+    { test = "tests/fuzz/executors.rs::r042_interpreter_writes_every_new_nan_as_the_canonical_quiet_nan", phase = "P3", hash = "eea01617bc58beaa33e064b4f7106ceb", passed = true },
     { test = "tests/fuzz/targets.rs::r042_interpret_target_holds_on_seeded_inputs", phase = "P3", hash = "b7773969b3eef1c15c9007d190ed5129" },
 ]
 
@@ -380,11 +380,11 @@ tests = [
     { test = "tests/frontend/check/coverage.rs::r046_an_arm_unreachable_in_a_copy_checked_per_instance_never_errors", phase = "P6", hash = "5100e6800e9da239ad0b31453abad929" },
     { test = "tests/frontend/check/coverage.rs::r046_coverage_leaves_out_built_noreturn_payloads_and_judges_reachability_at_the_definition", phase = "P6", hash = "beed190bba1e6620f06dd4305d43c2b1" },
     { test = "tests/frontend/check/coverage.rs::r046_coverage_verdict_equals_a_brute_force_enumeration_over_generated_switches", phase = "P6", hash = "5cfdd1256a169486ef649904c2575933" },
-    { test = "tests/fuzz/oracle.rs::r046_enumerator_answers_hand_written_switches", phase = "P6", hash = "c9dd2194946fc44d700241d96ad345e1" },
+    { test = "tests/fuzz/oracle.rs::r046_enumerator_answers_hand_written_switches", phase = "P6", hash = "c9dd2194946fc44d700241d96ad345e1", passed = true },
     { test = "tests/fuzz/oracle.rs::r046_checker_agrees_with_enumerator_on_hand_written_switches", phase = "P6", hash = "71a8b5722c89fa1fa50e38ed6617452e" },
     { test = "tests/fuzz/oracle.rs::r046_exhaustiveness_differential_over_concrete_switches", phase = "P6", hash = "f9c9dd4532208f7336858f4ecdd786cd" },
     { test = "tests/fuzz/oracle.rs::r046_exhaustiveness_differential_over_generic_switches", phase = "P6", hash = "bf1dcadf873cd32ed869b16d79800ce1" },
-    { test = "tests/fuzz/oracle.rs::r046_generated_switches_reach_every_form", phase = "P6", hash = "5c411f621af0e43c23b0fc6d9a21c9cf" },
+    { test = "tests/fuzz/oracle.rs::r046_generated_switches_reach_every_form", phase = "P6", hash = "5c411f621af0e43c23b0fc6d9a21c9cf", passed = true },
     { test = "tests/frontend/syntax.rs::r046_an_arm_is_a_pattern_a_colon_one_body_and_a_semicolon", phase = "P1a", hash = "0e52a803cea095f0847bc396885d4aea", passed = true },
     { test = "tests/frontend/syntax.rs::r046_a_missing_colon_or_semicolon_is_one_error_with_a_certain_fix", phase = "P1a", hash = "045f891079f7d9293aa8cd4c562319ad", passed = true },
     { test = "tests/frontend/format.rs::r046_format_writes_an_arm_in_one_form", phase = "P1a", hash = "3041112d4498f86028690b29b0384597", passed = true },
@@ -777,9 +777,9 @@ tests = [
 
 [R-106]
 tests = [
-    { test = "tests/determinism.rs::r106_hello_build_byte_identical_across_thread_counts", phase = "P0", hash = "905cb65d823633301dfc2eebd5242b9b" },
-    { test = "tests/determinism.rs::r106_hello_run_prints_hello_at_each_thread_count", phase = "P0", hash = "c69440b8686c8e69b61cdaf95273a1f8" },
-    { test = "tests/determinism.rs::r106_literal_has_a_zero_byte_after_its_count", phase = "P0", hash = "e9830e9a70493cba714c000ecba95d86" },
+    { test = "tests/determinism.rs::r106_hello_build_byte_identical_across_thread_counts", phase = "P0", hash = "905cb65d823633301dfc2eebd5242b9b", passed = true },
+    { test = "tests/determinism.rs::r106_hello_run_prints_hello_at_each_thread_count", phase = "P0", hash = "c69440b8686c8e69b61cdaf95273a1f8", passed = true },
+    { test = "tests/determinism.rs::r106_literal_has_a_zero_byte_after_its_count", phase = "P0", hash = "e9830e9a70493cba714c000ecba95d86", passed = true },
     { test = "tests/frontend/check/strings.rs::r106_string_literal_is_utf8_with_escapes_and_alone_takes_a_pointer", phase = "P0", hash = "8649c8112f3676377e3910fef5266f63", passed = true },
     { test = "tests/cli/commands.rs::r106_string_bytes_start_passes_to_c_and_escapes_give_their_bytes", phase = "P3", hash = "90aedcb2785bb54a39119063c8121ea1", passed = true },
 ]
@@ -911,12 +911,12 @@ tests = [
     { test = "tests/frontend/syntax.rs::r122_a_padded_constant_in_a_pattern_is_the_constant", phase = "P1a", hash = "6af48a20619ff5f7a034aaf1759d1601", passed = true },
     { test = "tests/frontend/check/uses.rs::r122_the_number_that_a_shift_names_is_shown_without_padding", phase = "P1a", hash = "81cff02fdf0c32c1b02a9a3bf6e7bb0d", passed = true },
     { test = "tests/frontend/expand.rs::r122_a_padded_operand_of_an_expansion_is_dumped_joined", phase = "P1a", hash = "4a9de9f91b7c6ae52a39e1e558569c4a", passed = true },
-    { test = "tests/lsp/rename.rs::r122_a_rename_finds_both_spellings_of_a_padded_name", phase = "P1a", hash = "4b80c0484c01dbeb20166e48b3374d44" },
-    { test = "tests/lsp/rename.rs::r122_a_padded_name_is_marked_as_no_operator", phase = "P1a", hash = "350c15ca1fc70ddda04260aed0fe8a6b" },
-    { test = "tests/lsp/answers.rs::r122_hover_shows_a_padded_name_without_its_padding", phase = "P1a", hash = "1140f0a00ca086aea3713e2b69fb9fab" },
-    { test = "tests/lsp/completion.rs::r122_a_padded_name_is_offered_joined_and_completed_as_a_whole", phase = "P1a", hash = "404ced26e20690b1a942aec7c64d7c16" },
-    { test = "tests/lsp/completion.rs::r122_a_name_whose_padding_is_being_written_takes_no_line_and_no_word_behind_it", phase = "P1a", hash = "8ef9a043329fd2a5cfcc4704a9db7cd9" },
-    { test = "tests/lsp/rename.rs::r122_every_byte_of_a_padded_name_is_the_name", phase = "P1a", hash = "4346b3a7a84c385886b7d03ec7c85e10" },
+    { test = "tests/lsp/rename.rs::r122_a_rename_finds_both_spellings_of_a_padded_name", phase = "P1a", hash = "4b80c0484c01dbeb20166e48b3374d44", passed = true },
+    { test = "tests/lsp/rename.rs::r122_a_padded_name_is_marked_as_no_operator", phase = "P1a", hash = "350c15ca1fc70ddda04260aed0fe8a6b", passed = true },
+    { test = "tests/lsp/answers.rs::r122_hover_shows_a_padded_name_without_its_padding", phase = "P1a", hash = "1140f0a00ca086aea3713e2b69fb9fab", passed = true },
+    { test = "tests/lsp/completion.rs::r122_a_padded_name_is_offered_joined_and_completed_as_a_whole", phase = "P1a", hash = "404ced26e20690b1a942aec7c64d7c16", passed = true },
+    { test = "tests/lsp/completion.rs::r122_a_name_whose_padding_is_being_written_takes_no_line_and_no_word_behind_it", phase = "P1a", hash = "8ef9a043329fd2a5cfcc4704a9db7cd9", passed = true },
+    { test = "tests/lsp/rename.rs::r122_every_byte_of_a_padded_name_is_the_name", phase = "P1a", hash = "4346b3a7a84c385886b7d03ec7c85e10", passed = true },
     { test = "tests/backend/lower.rs::r122_padded_names_link_and_lower_as_the_joined_ones", phase = "P1a", hash = "8e07e853240538ff41d27e5d491fbb8c", passed = true },
     { test = "tests/properties.rs::r122_a_program_with_padded_names_means_what_the_joined_one_does", phase = "P1a", hash = "c138a84447a13dffe1295f6e79e56073", passed = true },
     { test = "tests/frontend/syntax.rs::r122_reserved_words_are_no_names_and_limit_words_are", phase = "P1a", hash = "7d7c60ead44936dbe9aa3c750876f70e", passed = true },
@@ -1056,7 +1056,7 @@ tests = [
     { test = "tests/frontend/resolve.rs::r186_conversions_count_for_nothing_in_the_return_type_choice", phase = "P6", hash = "353f8494830369bf6fb45e2e5e8ab77c" },
     { test = "tests/frontend/resolve.rs::r186_return_type_overloads_carry_their_return_type_in_the_stable_symbol", phase = "P6", hash = "03462fead2af0520073213e90603c1c7", passed = true },
     { test = "tests/frontend/resolve.rs::r186_expected_type_picks_the_candidate_and_so_the_untyped_literals_type", phase = "P6", hash = "1e29f50179ef7f3bcbe50a73b30a32d8" },
-    { test = "tests/fuzz/targets.rs::r186_overload_target_reports_a_flipped_return_type_choice", phase = "P6", hash = "2e6dca66e90d67e5b89e6877339ea1d0" },
+    { test = "tests/fuzz/targets.rs::r186_overload_target_reports_a_flipped_return_type_choice", phase = "P6", hash = "2e6dca66e90d67e5b89e6877339ea1d0", passed = true },
     { test = "tests/fuzz/oracle.rs::r186_resolver_answers_return_type_hand_cases", phase = "P6", hash = "f393de270e5a06685d79aa22c2782ac2" },
 ]
 
@@ -1458,7 +1458,7 @@ tests = [
     { test = "tests/frontend/expand.rs::r255_spliced_name_binds_in_the_caller", phase = "P5", hash = "fc10c0f03d5d99f924e82ac2d2d3ca7e" },
     { test = "tests/lsp/language_server.rs::r255_completion_inside_a_code_operand_expands_once_speculatively", phase = "P5", hash = "49da8830505ab21aed9417f5ddc489b8" },
     { test = "tests/lsp/language_server.rs::r255_completion_inside_a_code_operand_is_cancelled_with_its_request", phase = "P5", hash = "265eb418030ff58d2fd7e21a5e847530" },
-    { test = "tests/lsp/language_server.rs::r255_completion_inside_a_macro_operand_offers_the_operand_fields", phase = "P5", hash = "639bac8593ea0a82e9a846119a7ee3bc" },
+    { test = "tests/lsp/language_server.rs::r255_completion_inside_a_macro_operand_offers_the_operand_fields", phase = "P5", hash = "639bac8593ea0a82e9a846119a7ee3bc", passed = true },
 ]
 
 [R-256]
@@ -1537,7 +1537,7 @@ tests = [
     { test = "tests/frontend/check/folding.rs::r261_untyped_float_takes_the_type_its_place_or_only_overload_gives", phase = "P3", hash = "209e06e186056339020d89c488fbd6d3" },
     { test = "tests/frontend/check/folding.rs::r261_untyped_literal_defaults_to_s32_and_f64_where_nothing_decides", phase = "P3", hash = "def7a0ef62cf0d3b81f9d5e354afe404" },
     { test = "tests/frontend/check/folding.rs::r261_range_of_untyped_literals_walks_s32_and_the_help_types_it", phase = "P2", hash = "eb91a5fc7e5a846a982d5d9c9f5e538c" },
-    { test = "tests/determinism.rs::r261_untyped_float_fold_keeps_the_sign_of_zero", phase = "P3", hash = "8d0307c67d210848f4069924a8eb83c4" },
+    { test = "tests/determinism.rs::r261_untyped_float_fold_keeps_the_sign_of_zero", phase = "P3", hash = "8d0307c67d210848f4069924a8eb83c4", passed = true },
 ]
 
 [R-262]
@@ -1592,9 +1592,9 @@ tests = [
     { test = "tests/frontend/precedence.rs::r269_comparisons_and_equalities_do_not_chain", phase = "P1b", hash = "6f1dde20292514c4e7d1ae4e0bcb9756", passed = true },
     { test = "tests/frontend/precedence.rs::r269_unrelated_groups_are_an_error_whose_fix_adds_parentheses", phase = "P1b", hash = "65be067139c20e5c5c321c588bf72149", passed = true },
     { test = "tests/frontend/precedence.rs::r269_grouped_prefix_right_of_a_tighter_infix_is_an_error_offering_parentheses", phase = "P1b", hash = "10b493457f42d68fc912d95f2522f15c", passed = true },
-    { test = "tests/fuzz/targets.rs::r269_fold_target_equals_precedence_climbing_for_10k_seeds", phase = "P1b", hash = "59ff58b4c166e4ba6d03d8fda937e102" },
-    { test = "tests/fuzz/targets.rs::r269_fold_target_finds_a_planted_associativity_flip", phase = "P1b", hash = "d3bfb42acd1b0c9fd02b6b03aea8968c" },
-    { test = "tests/fuzz/targets.rs::r269_fold_target_finds_a_planted_dropped_group_edge", phase = "P1b", hash = "8167d6fa9baecaa2a535653f36b555a5" },
+    { test = "tests/fuzz/targets.rs::r269_fold_target_equals_precedence_climbing_for_10k_seeds", phase = "P1b", hash = "59ff58b4c166e4ba6d03d8fda937e102", passed = true },
+    { test = "tests/fuzz/targets.rs::r269_fold_target_finds_a_planted_associativity_flip", phase = "P1b", hash = "d3bfb42acd1b0c9fd02b6b03aea8968c", passed = true },
+    { test = "tests/fuzz/targets.rs::r269_fold_target_finds_a_planted_dropped_group_edge", phase = "P1b", hash = "8167d6fa9baecaa2a535653f36b555a5", passed = true },
 ]
 
 [R-270]
@@ -1817,7 +1817,7 @@ tests = [
 tests = [
     { test = "tests/properties.rs::r289_relabelled_value_graphs_encode_equally", phase = "P5", hash = "3324a72aa9fd0acf9c0f2a187b999c9c" },
     { test = "tests/properties.rs::r289_memo_keys_tell_negative_zero_from_zero", phase = "P3", hash = "b2808417bbcfeef88cb8124dbecd1876" },
-    { test = "tests/fuzz/targets.rs::r289_canonical_encoding_target_holds_on_seeded_inputs", phase = "P3", hash = "df62291d064381a8830e071a24283b0e" },
+    { test = "tests/fuzz/targets.rs::r289_canonical_encoding_target_holds_on_seeded_inputs", phase = "P3", hash = "df62291d064381a8830e071a24283b0e", passed = true },
 ]
 
 [R-290]
@@ -1826,7 +1826,7 @@ tests = [
     { test = "tests/frontend/constant.rs::r290_pointers_into_different_allocations_neither_compare_nor_become_integers", phase = "P3", hash = "3a521f57e936cf15d2883ebd27ad37fd" },
     { test = "tests/frontend/constant.rs::r290_pointer_into_freed_allocation_is_error", phase = "P5", hash = "7bc9b9be91728d384fdfd691f76ca772" },
     { test = "tests/frontend/constant.rs::r290_constant_padding_is_written_as_zero", phase = "P3", hash = "ed466f1d4c952a952175db4ab542da57", passed = true },
-    { test = "tests/fuzz/targets.rs::r290_constant_serializer_round_trips_byte_equal_across_thread_counts", phase = "P3", hash = "db876893308132547b395fb245d0099c" },
+    { test = "tests/fuzz/targets.rs::r290_constant_serializer_round_trips_byte_equal_across_thread_counts", phase = "P3", hash = "db876893308132547b395fb245d0099c", passed = true },
     { test = "tests/frontend/constant.rs::r290_type_handle_read_at_run_time_is_error_naming_field", phase = "P5", hash = "b9c940448dd9830853609d2b3b032027" },
     { test = "tests/frontend/constant.rs::r290_each_interning_error_is_one_error_naming_what_it_found", phase = "P5", hash = "065ad7fb26fec6391af5a19262e8a578" },
 ]
@@ -2038,10 +2038,10 @@ tests = [
     { test = "tests/fuzz/model.rs::r346_planted_signed_less_as_unsigned_compare_found_within_5_s", phase = "P1a", hash = "1e541be16cea91a131e79bf06b2f3912" },
     { test = "tests/fuzz/model.rs::r346_planted_unsigned_subtraction_signed_overflow_check_found_within_5_s", phase = "P1a", hash = "86a2d8ca0658935a34307487da21768c" },
     { test = "tests/fuzz/model.rs::r346_model_and_generator_read_no_checker", phase = "P1a", hash = "3848b0ec3bbf6c01a401c9cac76b1957" },
-    { test = "tests/fuzz/targets.rs::r346_overload_brute_force_and_two_pass_agree_for_100k_seeds", phase = "P2", hash = "469db5ebf64139c216292ad58bb83504" },
-    { test = "tests/fuzz/targets.rs::r346_overload_target_reaches_a_solution_and_an_error", phase = "P2", hash = "edccbe4fcf33536ff76d526112ae810f" },
-    { test = "tests/fuzz/targets.rs::r346_overload_target_holds_on_edge_inputs", phase = "P2", hash = "7e7879b24e5d259667cdfcbe0dbdd377" },
-    { test = "tests/fuzz/targets.rs::r346_brute_force_and_two_pass_resolvers_agree_for_100k_seeds", phase = "P2", hash = "eef454fc7b458b9523b9d1347df09345" },
+    { test = "tests/fuzz/targets.rs::r346_overload_brute_force_and_two_pass_agree_for_100k_seeds", phase = "P2", hash = "469db5ebf64139c216292ad58bb83504", passed = true },
+    { test = "tests/fuzz/targets.rs::r346_overload_target_reaches_a_solution_and_an_error", phase = "P2", hash = "edccbe4fcf33536ff76d526112ae810f", passed = true },
+    { test = "tests/fuzz/targets.rs::r346_overload_target_holds_on_edge_inputs", phase = "P2", hash = "7e7879b24e5d259667cdfcbe0dbdd377", passed = true },
+    { test = "tests/fuzz/targets.rs::r346_brute_force_and_two_pass_resolvers_agree_for_100k_seeds", phase = "P2", hash = "eef454fc7b458b9523b9d1347df09345", passed = true },
     { test = "tests/checklist.rs::r346_ci_full_fails_a_surviving_mutant_share_over_its_budget", phase = "P2", hash = "2570e7ff33691dbc6d64f252dfbeb381" },
 ]
 
@@ -2072,7 +2072,7 @@ tests = [{ test = "tests/backend/codegen_llvm.rs::r350_yield_is_an_opaque_call_l
 
 [R-351]
 tests = [
-    { test = "tests/lsp/language_server.rs::r351_query_answers_equal_the_language_servers", phase = "P2", hash = "c491592ab7bbb900ae3a2e61cf531531" },
+    { test = "tests/lsp/language_server.rs::r351_query_answers_equal_the_language_servers", phase = "P2", hash = "c491592ab7bbb900ae3a2e61cf531531", passed = true },
     { test = "tests/lsp/language_server.rs::r351_query_attaches_to_a_running_servers_owner_only_database", phase = "P2", hash = "63ac0f64252fb83a108d1d364c7360fb" },
     { test = "tests/lsp/language_server.rs::r351_query_attaches_in_seeded_simulated_sessions", phase = "P2", hash = "a03f77f4da111ee963c3eee4fbb4c626" },
     { test = "tests/cli/queries.rs::r351_query_without_a_server_runs_cold_and_says_so", phase = "P2", hash = "ff6fb346ca12d7252d915fe2f715b4a7", passed = true },
@@ -2125,10 +2125,10 @@ tests = [
     { test = "tests/checklist.rs::r378_checklist_passes_over_every_crate", phase = "P0", hash = "533f9017f0a2c0057f3d09a48a84300b", passed = true },
     { test = "tests/checklist.rs::r378_bench_check_fails_planted_regression", phase = "P0", hash = "cf7bb6df66ee5a22ee7717106dadd0c2", passed = true },
     { test = "tests/checklist.rs::r378_budgets_name_reference_machine_and_tools", phase = "P0", hash = "19526eb99b17940c47c2c4a8fdcde7cb", passed = true },
-    { test = "tests/determinism.rs::r378_trace_sequence_equal_for_one_seed", phase = "P0", hash = "ad7f73b95c468f6f9de62f4ec86848f2" },
-    { test = "tests/determinism.rs::r378_trace_sequence_equal_for_1000_seeds", phase = "P0", hash = "682b2e1d85886ebe2e1767b3a013d1bd" },
-    { test = "tests/determinism.rs::r378_job_graph_one_result_under_100_schedules", phase = "P0", hash = "2d7f18bc39ec84e9d1ee31fe6af249f3" },
-    { test = "tests/fuzz/fuzz.rs::r378_mutator_million_inputs_never_panic", phase = "P0", hash = "6a5266742194cfd91982d20748f2dff3" },
+    { test = "tests/determinism.rs::r378_trace_sequence_equal_for_one_seed", phase = "P0", hash = "ad7f73b95c468f6f9de62f4ec86848f2", passed = true },
+    { test = "tests/determinism.rs::r378_trace_sequence_equal_for_1000_seeds", phase = "P0", hash = "682b2e1d85886ebe2e1767b3a013d1bd", passed = true },
+    { test = "tests/determinism.rs::r378_job_graph_one_result_under_100_schedules", phase = "P0", hash = "2d7f18bc39ec84e9d1ee31fe6af249f3", passed = true },
+    { test = "tests/fuzz/fuzz.rs::r378_mutator_million_inputs_never_panic", phase = "P0", hash = "6a5266742194cfd91982d20748f2dff3", passed = "all but wall time" },
     { test = "tests/scaling/main.rs::r378_calls_do_not_grow_in_the_harness", phase = "P0", hash = "11a3ec6144fc7209c56db9463721d92f" },
     { test = "tests/scaling/main.rs::r378_calls_do_not_grow_in_load", phase = "P0", hash = "a20d008fceb237d92c3b4843b16b17fa" },
     { test = "tests/scaling/main.rs::r378_calls_do_not_grow_in_syntax", phase = "P0", hash = "c790ce9ec065229fee8c197bf19c074d" },
@@ -2139,7 +2139,7 @@ tests = [
     { test = "tests/scaling/main.rs::r378_calls_do_not_grow_in_lower", phase = "P0", hash = "b36d85f7a05347b187b7c76df4af77be" },
     { test = "tests/scaling/main.rs::r378_calls_do_not_grow_in_codegen", phase = "P0", hash = "fc8856b57be8f909bc63e78fdc6a91ea" },
     { test = "tests/scaling/main.rs::r378_calls_do_not_grow_in_the_driver_and_the_server", phase = "P0", hash = "14c29e6c08dd2a4ff96bd8d1164f6f34" },
-    { test = "tests/determinism.rs::r378_build_is_byte_equal_with_llvm_arena_on_off_protected_and_without_teardown", phase = "P0", hash = "5db5f4530399b86ee1446423ac0921ad" },
+    { test = "tests/determinism.rs::r378_build_is_byte_equal_with_llvm_arena_on_off_protected_and_without_teardown", phase = "P0", hash = "5db5f4530399b86ee1446423ac0921ad", passed = true },
     { test = "tests/backend/llvm_arena.rs::a_binary_that_does_not_name_the_arena_does_not_have_it", phase = "P0", hash = "65c9b90d36c696d9c63f7d97d087b30a", passed = true },
 ]
 
@@ -2151,7 +2151,7 @@ tests = [
     { test = "tests/frontend/check.rs::r380_break_in_an_error_body_is_one_diagnostic", phase = "P2", hash = "925fb5d657ae0b0d889bc9651cbdd80b", passed = true },
     { test = "tests/frontend/check.rs::r380_missing_import_names_are_one_diagnostic", phase = "P2", hash = "0b334146f312c7367d9a16ed3ab1d417", passed = true },
     { test = "tests/frontend/check.rs::r380_missing_path_imported_twice_is_reported_once", phase = "P2", hash = "8083a4ab5c2412d7b65ddab947e034ac", passed = true },
-    { test = "tests/simulation/eio.rs::r380_failed_reads_are_one_diagnostic_per_path_with_the_os_error", phase = "P2", hash = "408c2a97dfe9d293cdf8b0ac8ca9958b" },
+    { test = "tests/simulation/eio.rs::r380_failed_reads_are_one_diagnostic_per_path_with_the_os_error", phase = "P2", hash = "408c2a97dfe9d293cdf8b0ac8ca9958b", passed = true },
 ]
 
 [R-381]
@@ -2189,34 +2189,34 @@ tests = [
 
 [R-402]
 tests = [
-    { test = "tests/editors.rs::r402_filetype_nya_for_nl_ni_nc_over_neovims_mapping", phase = "P4", hash = "fbf00d3b85d5599b624bef21b9a658b8" },
-    { test = "tests/editors.rs::r402_format_on_save_is_the_servers_formatting", phase = "P4", hash = "fd1f9c84da8b468560729104cea2ceb3" },
+    { test = "tests/editors.rs::r402_filetype_nya_for_nl_ni_nc_over_neovims_mapping", phase = "P4", hash = "fbf00d3b85d5599b624bef21b9a658b8", passed = true },
+    { test = "tests/editors.rs::r402_format_on_save_is_the_servers_formatting", phase = "P4", hash = "fd1f9c84da8b468560729104cea2ceb3", passed = true },
     { test = "tests/editors.rs::r402_headless_every_example_and_std_file_parses_and_diagnostics_equal_check", phase = "P4", hash = "728723805a7789098c16de9cebb47b1e" },
     { test = "tests/editors.rs::r402_injections_reach_holes_asm_and_literals_only_where_installed", phase = "P4", hash = "7069e14bad13d4f720ddbd4fab6af901" },
-    { test = "tests/editors.rs::r402_inlay_hints_are_on_and_switched_off_by_the_one_setting", phase = "P4", hash = "b6ed4c7402902b6acea33f380af874ca" },
-    { test = "tests/editors.rs::r402_lsp_started_through_vim_lsp_config_with_semantic_tokens", phase = "P4", hash = "29c3b4d65cd717b13ddd764fecd3bc89" },
-    { test = "tests/editors.rs::r402_neovim_0_13_is_the_tools_pin_and_on_path", phase = "P4", hash = "feab42f6d06216f6c42e387221dc16bc" },
-    { test = "tests/editors.rs::r402_nya_build_fills_quickfix_from_diagnostic_events", phase = "P4", hash = "c43d390c14f06f9b97ec23bde1d17f70" },
-    { test = "tests/editors.rs::r402_nya_check_fills_quickfix_from_diagnostic_events", phase = "P4", hash = "b459198a431f8b35464a0d5a0222553e" },
-    { test = "tests/editors.rs::r402_nya_parser_builds_and_registers_the_repository_grammar", phase = "P4", hash = "7836a9855583d93fc18e8ce3672329d8" },
-    { test = "tests/editors.rs::r402_nya_parser_offered_when_the_library_is_missing_or_older_than_the_grammar", phase = "P4", hash = "666c83473b5771aa4aa3824b78ab9c0c" },
-    { test = "tests/editors.rs::r402_nya_run_fills_quickfix_from_diagnostic_events", phase = "P4", hash = "4c489db7fc17b7d64c6fb6a1ddd36606" },
-    { test = "tests/editors.rs::r402_nya_test_fills_quickfix_from_diagnostic_events", phase = "P4", hash = "45f859342200786dcb184f11586354a8" },
+    { test = "tests/editors.rs::r402_inlay_hints_are_on_and_switched_off_by_the_one_setting", phase = "P4", hash = "b6ed4c7402902b6acea33f380af874ca", passed = true },
+    { test = "tests/editors.rs::r402_lsp_started_through_vim_lsp_config_with_semantic_tokens", phase = "P4", hash = "29c3b4d65cd717b13ddd764fecd3bc89", passed = true },
+    { test = "tests/editors.rs::r402_neovim_0_13_is_the_tools_pin_and_on_path", phase = "P4", hash = "feab42f6d06216f6c42e387221dc16bc", passed = true },
+    { test = "tests/editors.rs::r402_nya_build_fills_quickfix_from_diagnostic_events", phase = "P4", hash = "c43d390c14f06f9b97ec23bde1d17f70", passed = true },
+    { test = "tests/editors.rs::r402_nya_check_fills_quickfix_from_diagnostic_events", phase = "P4", hash = "b459198a431f8b35464a0d5a0222553e", passed = true },
+    { test = "tests/editors.rs::r402_nya_parser_builds_and_registers_the_repository_grammar", phase = "P4", hash = "7836a9855583d93fc18e8ce3672329d8", passed = true },
+    { test = "tests/editors.rs::r402_nya_parser_offered_when_the_library_is_missing_or_older_than_the_grammar", phase = "P4", hash = "666c83473b5771aa4aa3824b78ab9c0c", passed = true },
+    { test = "tests/editors.rs::r402_nya_run_fills_quickfix_from_diagnostic_events", phase = "P4", hash = "4c489db7fc17b7d64c6fb6a1ddd36606", passed = true },
+    { test = "tests/editors.rs::r402_nya_test_fills_quickfix_from_diagnostic_events", phase = "P4", hash = "45f859342200786dcb184f11586354a8", passed = true },
     { test = "tests/editors.rs::r402_nya_watch_replaces_quickfix_at_each_watch_event", phase = "P4", hash = "daf2cfdd5cf1dd479de9120e2caa7759" },
-    { test = "tests/editors.rs::r402_queries_one_copy_in_the_plugin_and_used_by_core", phase = "P4", hash = "182604feb29e8ea5f6fb39dd85537ff1" },
-    { test = "tests/editors.rs::r402_text_object_af_is_a_function_in_visual_and_operator_pending_mode", phase = "P4", hash = "4e0ab96cd51f0e7e112682a40e783fdb" },
+    { test = "tests/editors.rs::r402_queries_one_copy_in_the_plugin_and_used_by_core", phase = "P4", hash = "182604feb29e8ea5f6fb39dd85537ff1", passed = true },
+    { test = "tests/editors.rs::r402_text_object_af_is_a_function_in_visual_and_operator_pending_mode", phase = "P4", hash = "4e0ab96cd51f0e7e112682a40e783fdb", passed = true },
     { test = "tests/editors.rs::r402_text_object_if_is_a_body_in_visual_and_operator_pending_mode", phase = "P4", hash = "fe2e503c39f4ad4c837ac42c7f04b366" },
 ]
 
 [R-403]
 tests = [
-    { test = "tests/shipped/main.rs::r403_every_program_of_a_shipped_library_builds_and_prints_what_it_expects", phase = "P8", hash = "b98f21dc0c862bc603ce42fc76248570" },
+    { test = "tests/shipped/main.rs::r403_every_program_of_a_shipped_library_builds_and_prints_what_it_expects", phase = "P8", hash = "b98f21dc0c862bc603ce42fc76248570", passed = true },
     { test = "tests/shipped/main.rs::r403_hello_raylib_holds_its_font_and_ends_with_an_error_without_a_display", phase = "P8", hash = "836505e0485b1a88e50c65f9c54edda9" },
 ]
 
 [R-404]
 tests = [
-    { test = "tests/shipped/main.rs::r404_the_notices_of_what_a_program_links_stand_beside_it", phase = "P8", hash = "dce5a278345ed3e4a56f4610b9f5f8d4" },
+    { test = "tests/shipped/main.rs::r404_the_notices_of_what_a_program_links_stand_beside_it", phase = "P8", hash = "dce5a278345ed3e4a56f4610b9f5f8d4", passed = true },
 ]
 
 [R-406]
@@ -2227,46 +2227,46 @@ tests = [
 
 [R-437]
 tests = [
-    { test = "tests/lsp/hints.rs::r437_a_hint_leads_to_the_declaration_of_its_type", phase = "P2", hash = "f49fc2527bc8f802b8c3b81493b3d888" },
-    { test = "tests/lsp/hints.rs::r437_a_let_shows_its_type_after_its_name", phase = "P2", hash = "aa4bb170735dd647fe3612c1318b20c9" },
-    { test = "tests/lsp/hints.rs::r437_a_literal_of_a_named_type_has_no_hint", phase = "P2", hash = "b0ea69875c4b8116d92b07116e24dfd0" },
-    { test = "tests/lsp/hints.rs::r437_a_type_the_file_cannot_name_has_no_edit", phase = "P2", hash = "f5acf9d779437b2fd607e7e54c72e042" },
-    { test = "tests/lsp/hints.rs::r437_an_argument_that_says_its_parameter_has_no_hint", phase = "P2", hash = "ee68b86901a1b628bcc61807f4b332a2" },
+    { test = "tests/lsp/hints.rs::r437_a_hint_leads_to_the_declaration_of_its_type", phase = "P2", hash = "f49fc2527bc8f802b8c3b81493b3d888", passed = true },
+    { test = "tests/lsp/hints.rs::r437_a_let_shows_its_type_after_its_name", phase = "P2", hash = "aa4bb170735dd647fe3612c1318b20c9", passed = true },
+    { test = "tests/lsp/hints.rs::r437_a_literal_of_a_named_type_has_no_hint", phase = "P2", hash = "b0ea69875c4b8116d92b07116e24dfd0", passed = true },
+    { test = "tests/lsp/hints.rs::r437_a_type_the_file_cannot_name_has_no_edit", phase = "P2", hash = "f5acf9d779437b2fd607e7e54c72e042", passed = true },
+    { test = "tests/lsp/hints.rs::r437_an_argument_that_says_its_parameter_has_no_hint", phase = "P2", hash = "ee68b86901a1b628bcc61807f4b332a2", passed = true },
     { test = "tests/lsp/hints.rs::r437_an_argument_written_with_its_name_has_no_hint", phase = "P2", hash = "f17f04175a5d5eba0d74b3fc49673225" },
-    { test = "tests/lsp/hints.rs::r437_an_edit_brings_the_import_its_type_needs", phase = "P2", hash = "70574d81729a219b46e925996bfb499d" },
-    { test = "tests/lsp/hints.rs::r437_arguments_show_the_names_of_their_parameters", phase = "P2", hash = "4f2c61bc40fb82b654f22fef49d2f716" },
-    { test = "tests/lsp/hints.rs::r437_each_kind_is_switched_off_by_itself", phase = "P2", hash = "5de9b016e766da6fc068c71828053624" },
-    { test = "tests/lsp/hints.rs::r437_no_hint_where_the_text_names_the_type", phase = "P2", hash = "46b0b3049a32086e2e10b711e90ba04c" },
-    { test = "tests/lsp/hints.rs::r437_only_the_asked_range_is_answered", phase = "P2", hash = "d4277c39d2b1861e9a5f3c4953c0733b" },
-    { test = "tests/lsp/hints.rs::r437_patterns_and_loops_show_the_types_of_their_names", phase = "P2", hash = "9c0c7c837fde507235d186244d978618" },
-    { test = "tests/lsp/hints.rs::r437_the_edits_write_the_types", phase = "P2", hash = "e00b1397615f5b44ec8099187a32b97d" },
-    { test = "tests/lsp/hints.rs::r437_what_waits_for_a_later_phase_has_no_hint", phase = "P2", hash = "07a196fedecf8d5eca6bbb2d9bb176f7" },
+    { test = "tests/lsp/hints.rs::r437_an_edit_brings_the_import_its_type_needs", phase = "P2", hash = "70574d81729a219b46e925996bfb499d", passed = true },
+    { test = "tests/lsp/hints.rs::r437_arguments_show_the_names_of_their_parameters", phase = "P2", hash = "4f2c61bc40fb82b654f22fef49d2f716", passed = true },
+    { test = "tests/lsp/hints.rs::r437_each_kind_is_switched_off_by_itself", phase = "P2", hash = "5de9b016e766da6fc068c71828053624", passed = true },
+    { test = "tests/lsp/hints.rs::r437_no_hint_where_the_text_names_the_type", phase = "P2", hash = "46b0b3049a32086e2e10b711e90ba04c", passed = true },
+    { test = "tests/lsp/hints.rs::r437_only_the_asked_range_is_answered", phase = "P2", hash = "d4277c39d2b1861e9a5f3c4953c0733b", passed = true },
+    { test = "tests/lsp/hints.rs::r437_patterns_and_loops_show_the_types_of_their_names", phase = "P2", hash = "9c0c7c837fde507235d186244d978618", passed = true },
+    { test = "tests/lsp/hints.rs::r437_the_edits_write_the_types", phase = "P2", hash = "e00b1397615f5b44ec8099187a32b97d", passed = true },
+    { test = "tests/lsp/hints.rs::r437_what_waits_for_a_later_phase_has_no_hint", phase = "P2", hash = "07a196fedecf8d5eca6bbb2d9bb176f7", passed = true },
 ]
 
 [R-438]
 tests = [
-    { test = "tests/lsp/completion.rs::r438_a_taken_name_takes_its_directorys_before_it", phase = "P2", hash = "2972f231b5db1a3921e2c151f9c3948a" },
-    { test = "tests/lsp/completion.rs::r438_a_name_behind_a_later_phase_is_not_called_unknown", phase = "P2", hash = "69e555ff3bfb982b9af411424a439bdf" },
-    { test = "tests/lsp/completion.rs::r438_an_accepted_name_adds_its_import_in_its_place", phase = "P2", hash = "31e161a188611bc197789f45951abea1" },
-    { test = "tests/lsp/completion.rs::r438_an_imported_scopes_names_are_written_through_its_import", phase = "P2", hash = "569abc7e4a1c36b215f2a4f5e3999878" },
-    { test = "tests/lsp/completion.rs::r438_an_unknown_name_offers_each_scope_that_has_it", phase = "P2", hash = "49cb181b6b0625667debfe83ae9f5c72" },
-    { test = "tests/lsp/completion.rs::r438_every_scope_with_the_name_is_offered_and_no_private_name", phase = "P2", hash = "41c29196de4266c3dd570b4fb291e932" },
-    { test = "tests/lsp/completion.rs::r438_stds_scopes_are_offered_with_their_import", phase = "P2", hash = "ab2ca6231e395cfaf8de56732341f261" },
-    { test = "tests/lsp/completion.rs::r438_the_first_import_stands_under_the_scope_line", phase = "P2", hash = "dc0b4fb9c0a704c4c6b6e6007e8096ff" },
-    { test = "tests/lsp/completion.rs::r438_the_preludes_names_need_no_import", phase = "P2", hash = "13ffaf8017c8db99a8dfb0689507461d" },
+    { test = "tests/lsp/completion.rs::r438_a_taken_name_takes_its_directorys_before_it", phase = "P2", hash = "2972f231b5db1a3921e2c151f9c3948a", passed = true },
+    { test = "tests/lsp/completion.rs::r438_a_name_behind_a_later_phase_is_not_called_unknown", phase = "P2", hash = "69e555ff3bfb982b9af411424a439bdf", passed = true },
+    { test = "tests/lsp/completion.rs::r438_an_accepted_name_adds_its_import_in_its_place", phase = "P2", hash = "31e161a188611bc197789f45951abea1", passed = true },
+    { test = "tests/lsp/completion.rs::r438_an_imported_scopes_names_are_written_through_its_import", phase = "P2", hash = "569abc7e4a1c36b215f2a4f5e3999878", passed = true },
+    { test = "tests/lsp/completion.rs::r438_an_unknown_name_offers_each_scope_that_has_it", phase = "P2", hash = "49cb181b6b0625667debfe83ae9f5c72", passed = true },
+    { test = "tests/lsp/completion.rs::r438_every_scope_with_the_name_is_offered_and_no_private_name", phase = "P2", hash = "41c29196de4266c3dd570b4fb291e932", passed = true },
+    { test = "tests/lsp/completion.rs::r438_stds_scopes_are_offered_with_their_import", phase = "P2", hash = "ab2ca6231e395cfaf8de56732341f261", passed = true },
+    { test = "tests/lsp/completion.rs::r438_the_first_import_stands_under_the_scope_line", phase = "P2", hash = "dc0b4fb9c0a704c4c6b6e6007e8096ff", passed = true },
+    { test = "tests/lsp/completion.rs::r438_the_preludes_names_need_no_import", phase = "P2", hash = "13ffaf8017c8db99a8dfb0689507461d", passed = true },
 ]
 
 [R-439]
 tests = [
-    { test = "tests/lsp/answers.rs::r439_hover_shows_a_declaration_with_its_text_and_place", phase = "P2", hash = "55554ebb61c68685eb46dc92a479aa24" },
-    { test = "tests/lsp/answers.rs::r439_hover_shows_a_types_size_and_a_fields_text", phase = "P2", hash = "e2712c29304dbcefd6e767fad387d003" },
-    { test = "tests/lsp/answers.rs::r439_signature_help_marks_the_parameter_being_written", phase = "P2", hash = "46a18f1460f717be13768d354b599242" },
-    { test = "tests/lsp/answers.rs::r439_what_waits_for_a_later_phase_is_left_out", phase = "P2", hash = "2a2dfea3f1306ea7b7657640794abe24" },
-    { test = "tests/lsp/completion.rs::r439_a_later_name_is_not_in_scope", phase = "P2", hash = "deb6aaa73d506ee64a06ab4eaba86fd3" },
-    { test = "tests/lsp/completion.rs::r439_a_scopes_public_names_stand_after_its_dot", phase = "P2", hash = "00c13190f7ccfba607945b025ce0c8b0" },
-    { test = "tests/lsp/completion.rs::r439_an_imports_path_offers_directories_and_files", phase = "P2", hash = "5f251763de3391e23b9ca7e946666d0e" },
-    { test = "tests/lsp/completion.rs::r439_the_names_in_scope_come_with_the_wanted_type_first", phase = "P2", hash = "c47133bda0bb674b2433c456aac0f92f" },
-    { test = "tests/lsp/completion.rs::r439_the_preludes_forms_are_offered", phase = "P2", hash = "93838c5ed413ee4e63a582a34c44474f" },
+    { test = "tests/lsp/answers.rs::r439_hover_shows_a_declaration_with_its_text_and_place", phase = "P2", hash = "55554ebb61c68685eb46dc92a479aa24", passed = true },
+    { test = "tests/lsp/answers.rs::r439_hover_shows_a_types_size_and_a_fields_text", phase = "P2", hash = "e2712c29304dbcefd6e767fad387d003", passed = true },
+    { test = "tests/lsp/answers.rs::r439_signature_help_marks_the_parameter_being_written", phase = "P2", hash = "46a18f1460f717be13768d354b599242", passed = true },
+    { test = "tests/lsp/answers.rs::r439_what_waits_for_a_later_phase_is_left_out", phase = "P2", hash = "2a2dfea3f1306ea7b7657640794abe24", passed = true },
+    { test = "tests/lsp/completion.rs::r439_a_later_name_is_not_in_scope", phase = "P2", hash = "deb6aaa73d506ee64a06ab4eaba86fd3", passed = true },
+    { test = "tests/lsp/completion.rs::r439_a_scopes_public_names_stand_after_its_dot", phase = "P2", hash = "00c13190f7ccfba607945b025ce0c8b0", passed = true },
+    { test = "tests/lsp/completion.rs::r439_an_imports_path_offers_directories_and_files", phase = "P2", hash = "5f251763de3391e23b9ca7e946666d0e", passed = true },
+    { test = "tests/lsp/completion.rs::r439_the_names_in_scope_come_with_the_wanted_type_first", phase = "P2", hash = "c47133bda0bb674b2433c456aac0f92f", passed = true },
+    { test = "tests/lsp/completion.rs::r439_the_preludes_forms_are_offered", phase = "P2", hash = "93838c5ed413ee4e63a582a34c44474f", passed = true },
     { test = "tests/lsp/completion.rs::r439_variants_arguments_and_fields_stand_where_they_go", phase = "P2", hash = "792e800a53af8ed4cd9ae53a814b44f5" },
 ]
 
@@ -2277,23 +2277,23 @@ tests = [
     { test = "tests/frontend/project.rs::r442_a_file_is_among_the_files_of_its_own_project_alone", phase = "P2", hash = "1cf433e11f52e3ebf5aee2dc68e56bc4", passed = true },
     { test = "tests/frontend/project.rs::r442_a_folder_of_the_toolchain_is_a_project_by_its_place", phase = "P2", hash = "585921523e2d0258fa2c4281a552f434", passed = true },
     { test = "tests/frontend/project.rs::r442_a_repository_alone_makes_no_project", phase = "P2", hash = "5db3e4e0bd7e0a0cb8c9cf807340dc95", passed = true },
-    { test = "tests/lsp/projects.rs::r442_a_build_nl_alone_makes_a_project", phase = "P2", hash = "8b9048b0fc88fa280ccd90102385e766" },
-    { test = "tests/lsp/projects.rs::r442_a_build_nl_that_comes_makes_the_project_of_an_open_file", phase = "P2", hash = "da0ae5fce4938c7eeaae08eb2d352d99" },
-    { test = "tests/lsp/projects.rs::r442_a_build_nl_that_comes_takes_its_files_out_of_what_was_offered", phase = "P2", hash = "d10845a5b2a34124ec58ae811923692d" },
-    { test = "tests/lsp/projects.rs::r442_a_directory_that_does_not_list_is_left_out_of_what_is_offered", phase = "P2", hash = "591e29d7a76a14debc2d1212ec936f72" },
-    { test = "tests/lsp/projects.rs::r442_a_file_behind_a_link_is_of_the_project_the_link_leads_into", phase = "P2", hash = "dd84c402255dbd4306c53f589174b58a" },
-    { test = "tests/lsp/projects.rs::r442_a_file_deep_in_a_project_resolves_and_is_offered_its_projects_files", phase = "P2", hash = "1488805d3b72e1402cd4d4f5b0faab9d" },
-    { test = "tests/lsp/projects.rs::r442_a_file_in_vendor_finds_the_uses_beside_it", phase = "P2", hash = "915ba591eeea7739a7c7293e975df2de" },
-    { test = "tests/lsp/projects.rs::r442_a_file_of_the_toolchain_is_answered_over_its_own_folder", phase = "P2", hash = "dd88da1b954650fd563a7cd1a1a96f7e" },
-    { test = "tests/lsp/projects.rs::r442_a_file_outside_any_project_is_a_program_of_its_own", phase = "P2", hash = "ca670d63ba74cbda10297eed8b6678c0" },
-    { test = "tests/lsp/projects.rs::r442_a_file_outside_any_project_is_offered_the_toolchain_alone", phase = "P2", hash = "a50bff2a15a197ee16a9dc7516102dfb" },
-    { test = "tests/lsp/projects.rs::r442_a_project_in_a_project_is_its_own", phase = "P2", hash = "585aed0184e40fc12cee410e1be3cecd" },
-    { test = "tests/lsp/projects.rs::r442_a_walk_enters_no_link_and_no_other_project", phase = "P2", hash = "81533ac157c1846ddfb5b6a5b648dced" },
-    { test = "tests/lsp/projects.rs::r442_an_imported_file_of_another_project_is_checked_in_its_own", phase = "P2", hash = "4a4d687ce00a3787e3b3e79f9fe97150" },
-    { test = "tests/lsp/projects.rs::r442_an_open_loose_file_is_checked_over_itself_beside_its_importer", phase = "P2", hash = "fdcce7cdbdad9a7476cc3c6b07db17af" },
-    { test = "tests/lsp/projects.rs::r442_an_unknown_name_outside_any_project_is_not_looked_for_in_the_projects_below", phase = "P2", hash = "81a72daa21bf014e3c4c1c7daec704e9" },
-    { test = "tests/lsp/projects.rs::r442_the_command_line_takes_the_same_project", phase = "P2", hash = "34ba809f60ce6c98dfe533351b9773b5" },
-    { test = "tests/lsp/projects.rs::r442_references_do_not_depend_on_what_is_open", phase = "P2", hash = "0b6c5373f9f511a1ff83f8a6ac5f2ca5" },
+    { test = "tests/lsp/projects.rs::r442_a_build_nl_alone_makes_a_project", phase = "P2", hash = "8b9048b0fc88fa280ccd90102385e766", passed = true },
+    { test = "tests/lsp/projects.rs::r442_a_build_nl_that_comes_makes_the_project_of_an_open_file", phase = "P2", hash = "da0ae5fce4938c7eeaae08eb2d352d99", passed = true },
+    { test = "tests/lsp/projects.rs::r442_a_build_nl_that_comes_takes_its_files_out_of_what_was_offered", phase = "P2", hash = "d10845a5b2a34124ec58ae811923692d", passed = true },
+    { test = "tests/lsp/projects.rs::r442_a_directory_that_does_not_list_is_left_out_of_what_is_offered", phase = "P2", hash = "591e29d7a76a14debc2d1212ec936f72", passed = true },
+    { test = "tests/lsp/projects.rs::r442_a_file_behind_a_link_is_of_the_project_the_link_leads_into", phase = "P2", hash = "dd84c402255dbd4306c53f589174b58a", passed = true },
+    { test = "tests/lsp/projects.rs::r442_a_file_deep_in_a_project_resolves_and_is_offered_its_projects_files", phase = "P2", hash = "1488805d3b72e1402cd4d4f5b0faab9d", passed = true },
+    { test = "tests/lsp/projects.rs::r442_a_file_in_vendor_finds_the_uses_beside_it", phase = "P2", hash = "915ba591eeea7739a7c7293e975df2de", passed = true },
+    { test = "tests/lsp/projects.rs::r442_a_file_of_the_toolchain_is_answered_over_its_own_folder", phase = "P2", hash = "dd88da1b954650fd563a7cd1a1a96f7e", passed = true },
+    { test = "tests/lsp/projects.rs::r442_a_file_outside_any_project_is_a_program_of_its_own", phase = "P2", hash = "ca670d63ba74cbda10297eed8b6678c0", passed = true },
+    { test = "tests/lsp/projects.rs::r442_a_file_outside_any_project_is_offered_the_toolchain_alone", phase = "P2", hash = "a50bff2a15a197ee16a9dc7516102dfb", passed = true },
+    { test = "tests/lsp/projects.rs::r442_a_project_in_a_project_is_its_own", phase = "P2", hash = "585aed0184e40fc12cee410e1be3cecd", passed = true },
+    { test = "tests/lsp/projects.rs::r442_a_walk_enters_no_link_and_no_other_project", phase = "P2", hash = "81533ac157c1846ddfb5b6a5b648dced", passed = true },
+    { test = "tests/lsp/projects.rs::r442_an_imported_file_of_another_project_is_checked_in_its_own", phase = "P2", hash = "4a4d687ce00a3787e3b3e79f9fe97150", passed = true },
+    { test = "tests/lsp/projects.rs::r442_an_open_loose_file_is_checked_over_itself_beside_its_importer", phase = "P2", hash = "fdcce7cdbdad9a7476cc3c6b07db17af", passed = true },
+    { test = "tests/lsp/projects.rs::r442_an_unknown_name_outside_any_project_is_not_looked_for_in_the_projects_below", phase = "P2", hash = "81a72daa21bf014e3c4c1c7daec704e9", passed = true },
+    { test = "tests/lsp/projects.rs::r442_the_command_line_takes_the_same_project", phase = "P2", hash = "34ba809f60ce6c98dfe533351b9773b5", passed = true },
+    { test = "tests/lsp/projects.rs::r442_references_do_not_depend_on_what_is_open", phase = "P2", hash = "0b6c5373f9f511a1ff83f8a6ac5f2ca5", passed = true },
 ]
 
 [R-440]

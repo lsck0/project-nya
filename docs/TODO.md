@@ -7,7 +7,7 @@ designer_days: 0
 ## Now
 
 Phase P0, timebox 28 days. Weeks 1 to 4 of the first four weeks are on `master`, and parts of P1a, P1b, P2, P3, P5, P6,
-P7, P8 and P10 landed ahead of their phases. Ten branches are open since 2027-01-02, see Open branches.
+P7, P8 and P10 landed ahead of their phases. Nine branches are open since 2027-01-02, see Open branches.
 
 On 2027-01-02 the whole language was swept, each requirement of LANGUAGE_SPEC by small programs, with every entry of
 this file and every file of `lib/`. What came of it stands under Where the language stands and in the entries below; the
@@ -16,6 +16,8 @@ reports with their programs are in `.git/findings-2027-01-02/`, and those of the
 
 The designer's orders in force, in their own words:
 
+- "keep going, land the open branches but dont start new work after this", of 2027-01-02, 05:25: the open branches land,
+  and nothing new starts until the designer says so. Then the benchmarks, "once all open work has landed".
 - "start impl work. 10 at once", of 2027-01-02, which lifts "dont start any new work" of 2027-01-01 and "dont start that
   work yet" of the same day. What a question at the end of this file asks still waits for its answer.
 - "prioritize exactly those gaps.", of 2027-01-02: what keeps `examples/hello_engine` from compiling, `context`, the
@@ -180,7 +182,8 @@ The designer's answers stand in the specs, PROJECT_SPEC, Decisions. What each as
 
 ### Open branches
 
-Ten, from 39b222485, by the designer, 2027-01-02, five for what `hello_engine` waits for and five for bugs and tools:
+Nine of the ten from 39b222485, by the designer, 2027-01-02, five of them for what `hello_engine` waits for, the others
+for bugs:
 
 - `feat/context`: `context` and the allocators it carries, R-200.
 - `feat/parameter-defaults`: parameter defaults, `meta.caller()` and `Location`, R-063.
@@ -189,7 +192,6 @@ Ten, from 39b222485, by the designer, 2027-01-02, five for what `hello_engine` w
 - `feat/reflection`: `Any`, `Declaration`, `type_info`, `tagged` and `address` of `std/meta`, R-072.
 - `fix/crashes`, `fix/wrong-results` and `fix/refused`: the first three groups under Bugs.
 - `fix/messages`: LANGUAGE-1 to 8 of the reviews of 2027-01-02.
-- `refactor/gate-hashes`: TOOLING-1, which lands first, since every branch writes into both files.
 
 A branch stands in a worktree under `.claude/worktrees/`, on this machine alone until it lands; its entry goes
 when it does.
@@ -227,6 +229,10 @@ order of work.
 
 Crashes, before any other work:
 
+- [ ] `cargo xtask ci full` is red on `master`: the fuzz target `expand` panics over each file that opens with a scope
+  with parameters, "a declaration of the core reads as a expression_statement: scope main;", four inputs of
+  `lib/std/`, 2027-01-02. Whether the expansion or the target's comparison is wrong is not looked at yet. The inputs
+  are in `.git/findings-2027-01-02/fuzz/`, and `cargo xtask fuzz expand <input>` replays one.
 - [ ] A build under a limit of address space ends in exit 4 where a lower and a higher limit pass: `ulimit -v 1700000;
   nya build main.nl` of three lines did so in 5 of 6 runs on 2027-01-02, "no memory for 136 bytes beside the 1740800000
   bytes held", and 1,600,000, 1,650,000, 1,750,000 and 1,800,000 passed in all 24. It is likely mimalloc's reservation
@@ -2347,7 +2353,8 @@ For the designer. Each has a recommendation, and work that does not depend on on
 
 ## Last stop
 
-2027-01-02. The ten branches of 2026-12-31 and the fix of a crash that the sweep found, a `switch` over a `String` whose
-arms are all literals, are on `master`, each with its `cargo xtask ci fast`. No branch is open. The last `cargo xtask ci
-full` that passed is that of `1e31186cc`, 2026-12-30; the one over this state and the benchmarks follow, by the
-designer, 2027-01-02: "once all open work has landed, do a full ci and benchmarks".
+2027-01-02. `refactor/gate-hashes`, the first of the ten branches of that day, is on `master` with its `cargo xtask ci
+fast`; nine are open. `cargo xtask ci full` over 39b222485 took 6,673 s beside ten agents and failed in six fuzz runs
+and in no test: four in `expand`, see Bugs, and two at the limit of 10 s under load, `query`, which takes 7.3 s alone,
+and `language_server`. Clauses of wall time, mutants and `nya-sim` were skipped. The last one that passed is that of
+`1e31186cc`, 2026-12-30. The benchmarks follow the last branch.
