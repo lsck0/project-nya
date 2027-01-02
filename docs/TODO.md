@@ -733,6 +733,18 @@ so instruction counts are the evidence and times are upper bounds. A million gen
 A corpus with functions of ten lines, 85,339 in a million, where the usual one has 15,151 of 66, takes 5.3 s and 1.4 GB
 for a debug build at 8 threads. So "near a million lines a second" holds for the corpus and not for such code.
 
+The next optimisations, without TPDE, in the order of what they bring, by the designer, 2027-01-02: "just write it into
+todo for now", so each starts on the designer's word. Each has its entry with the numbers below or in the refactor:
+
+1. The quadratic cases of the checker: one index for each file, by name, holder and member, ends four of them.
+2. `build release` at many threads: a bound on what the module of `main` copies, for which a patch exists.
+3. What each program pays for the prelude, `stage.check`, 14% more with the features of 2027-01-02. With the refactor.
+4. Workers by the amount of work and by cores, since more than 8 threads are slower.
+5. Each function lowered once in a build, with the refactor; and no clock read for a trace nobody asked for.
+
+The four programs over 1.5 times C in `release`, the next entry, are the speed of what nya builds and a topic of their
+own.
+
 - [ ] Programs whose `release` build runs over the ceiling of 1.5 times C, R-014, measured at 3f53af152: `sum` 2.03,
   `scan` 1.78, `fibonacci` 1.77 and `collatz` 1.52.
 
