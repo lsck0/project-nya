@@ -1900,24 +1900,27 @@ impl SignatureReader<'_> {
             let name = if is_marked { self.view.slot(written, 0)? } else { written };
             Some(name).filter(|&name| self.view.token_text(name) != "_")
         };
+        let mut names = Vec::with_capacity(parameters.len());
+        names.extend((0..parameters.len()).filter_map(name_at));
+        names.sort_unstable_by_key(|&name| (self.view.token_text(name), name));
         let scope = Scope::around(self.db, declaration);
-        for position in 0..parameters.len() {
-            let Some(name) = name_at(position) else { continue };
+        let reported_end = self.diagnostics.len();
+        for (index, &name) in names.iter().enumerate() {
             let (text, span) = (self.view.token_text(name), self.view.token_span(name));
-            // A second `$step` has its error where it is declared.
-            let is_reported = |error: &Diagnostic| {
-                error.code == Code::NameTaken && error.primary().is_some_and(|label| label.span == span)
-            };
-            if self.diagnostics.iter().any(is_reported) {
-                continue;
-            }
-            let earlier = (0..position).rev().filter_map(name_at).find(|&name| self.view.token_text(name) == text);
-            let error = match earlier {
+            let earlier = index.checked_sub(1).map(|before| names[before]);
+            let error = match earlier.filter(|&earlier| self.view.token_text(earlier) == text) {
                 Some(earlier) => Some(name_bound_twice(text, span, self.view.token_span(earlier))),
                 None => parameter_name_error(self.db, declaration, &self.view, &self.parameters, text, span)
                     .or_else(|| scopes::local_shadow_error(self.db, scope, text, span)),
             };
-            self.diagnostics.extend(error);
+            let Some(error) = error else { continue };
+            // A second `$step` has its error where it is declared.
+            let is_reported = |reported: &Diagnostic| {
+                reported.code == Code::NameTaken && reported.primary().is_some_and(|label| label.span == span)
+            };
+            if !self.diagnostics[..reported_end].iter().any(is_reported) {
+                self.diagnostics.push(error);
+            }
         }
     }
 
