@@ -1665,7 +1665,10 @@ const NAMES_ROOT: &[u8] = b"scope scopes;\n\nconst ring := scope \"ring\";\n\
     return switch shade { case .dark: { true }; case .light: { false }; };\n};\n\n\
     const Square := struct { side: u32; };\n\n\
     const square_area := fn(side: u32) -> u32 {\n    \
-    let square := Square.{ side = side };\n    return area(square.side);\n};\n";
+    let square := Square.{ side = side };\n    return area(square.side);\n};\n\n\
+    const level := fn() -> u32 {\n    return context.level;\n};\n";
+/// `std/context` with one field, since the declared fields of the checkout's own read most of `std/`.
+const NAMES_CONTEXT: &[u8] = b"scope context;\n\n@lang(.context) pub const Context := struct { level: u32; };\n";
 const NAMES_SHAPES: &[u8] = b"scope shapes;\n\npub const area := fn(side: u32) -> u32 {\n    return side * side;\n};\n";
 /// The constants of the cycle, more than `frontend::check::NEEDS_MAX`, so the one search for it is measured.
 const NAMES_RING: u64 = 300;
@@ -1677,7 +1680,7 @@ const NAMES_LAYER: u64 = 25;
 
 /// Checks what names cost apart from `std/`'s declarations: a file beside a directory's scope, a pattern's aliases, a
 /// body's constant, a union's variants, an operator attached to a type, a value of a struct, which may be no shape,
-/// R-223, and a file whose constants form one cycle, R-198, its one error. A cycle in `std/` is left to
+/// R-223, a field that `std.Context` declares, R-200, and a file whose constants form one cycle, R-198, its one error. A cycle in `std/` is left to
 /// `tests/frontend/outline.rs`: a mistake there has the whole program read a second time, `Database::names_read`, which
 /// would hide what names cost.
 pub fn names() {
@@ -1689,6 +1692,7 @@ pub fn names() {
         ("/project/scopes.nl", NAMES_ROOT),
         ("/project/ring.nl", ring.as_bytes()),
         ("/project/parts/shapes.nl", NAMES_SHAPES),
+        ("/toolchain/std/context.nl", NAMES_CONTEXT),
     ];
     names_check(&files, 1);
 }
