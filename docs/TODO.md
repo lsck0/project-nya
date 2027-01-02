@@ -720,21 +720,21 @@ Kinds that are missing, by worth:
 
 ### Speed and memory of the compiler
 
-Measured on 2026-12-31, the rows of release builds, allocator calls and single items on 2026-12-26, all under load, so
+Measured on 2026-12-31, the rows of release builds and single items on 2026-12-26, all under load, so
 instruction counts are the evidence and times are upper bounds. A million generated lines in 1,525 files, the median:
 
 | what                                 | measured                                              | asked for, R-014, R-378 |
 | :----------------------------------- | :---------------------------------------------------- | :---------------------- |
-| `check`, 1 thread                    | 2.16 s, 479,000 lines/s, 717 MB, 23,701 instructions a line | 1,000,000 lines/s       |
+| `check`, 1 thread                    | 2.16 s, 463,000 lines/s, 717 MB, 23,701 instructions a line | 1,000,000 lines/s       |
 | `check`, 8 and 16 threads            | 0.60 s, 0.54 s; 0.80, 0.85 GB                         | faster with each core   |
 | `build` in `debug`, 1, 8, 16 threads | 3.22 s, 0.89 s, 0.76 s; 0.90 GB at 8                  | under 1 s at 8; 2 times `clang -O0`; within it, 0.55 times its instructions |
 | `build release` of 73,000 lines, 32  | 1.5 to 1.7 s against 0.74 s of `clang -O2`            | 1.5 times               |
-| allocator calls per 1,000 lines      | `check` 10,106, `build` 38,133                        | none per item           |
+| allocator calls per 1,000 lines      | `check` 10,947, `build` 38,064                        | none per item           |
 | one constant, one function of 3 lines | 62,797 and 142,699 instructions                       | about a third           |
 | `nya version`                        | 11 to 12 ms, three quarters the dynamic linker over LLVM | 2 ms to a first error  |
 
 A corpus with functions of ten lines, 85,339 in a million, where the usual one has 15,151 of 66, takes 2.19 s and 1.34
-GB for a debug build at 8 threads, 0.47 million lines a second. So the minimum holds for the corpus and not for such
+GB for a debug build at 8 threads, 0.46 million lines a second. So the minimum holds for the corpus and not for such
 code.
 
 The next optimisations, without TPDE, in an order that is the agent's. None is started, by the designer,
