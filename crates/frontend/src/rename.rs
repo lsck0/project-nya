@@ -68,6 +68,11 @@ fn renamable_find(database: &Database, file: SourceFile, offset: u32) -> Result<
     if let Target::Declaration(declaration) = target {
         own_name_check(database, declaration, &name)?;
     }
+    if let Target::Field { owner, index } = target
+        && check::tagged_field_declaration(database, owner, index as usize).is_some()
+    {
+        return Err(format!("`{name}` is the field of a context that a struct's tag names, in a text or by its type"));
+    }
     let path = database.path(declared.file);
     if !path.starts_with(&database.layout().project) {
         return Err(format!("`{name}` is declared outside the project, in `{}`", path.display()));

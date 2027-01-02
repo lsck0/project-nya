@@ -673,3 +673,27 @@ const flipped := fn(side: Side) -> Side {
     assert_eq!(refused, value_reason("left", "main.nl:6:21"));
     assert_eq!(refusal(&loaded, &in_main("fn(side", "side"), "left"), written_reason("left", "main.nl:6:21"));
 }
+
+#[test]
+fn a_field_of_the_context_keeps_the_name_that_a_tag_gives_it_and_its_struct_takes_another() {
+    let context = "scope context;
+
+pub const Field := struct { name: String; };
+
+@lang(.context)
+pub const Context := struct { };
+";
+    let main = "scope main;
+
+#context.Field.{ name = \"counters\" }
+const Counters := struct { frames: u64 = 5; };
+
+const frames_get := fn() -> u64 { return context.counters.frames; };
+";
+    let loaded = program(&[(MAIN, main), ("/toolchain/std/context.nl", context)]);
+    let named = in_main("context.counters", "counters");
+    let reason = "`counters` is the field of a context that a struct's tag names, in a text or by its type";
+    assert_eq!(refusal(&loaded, &named, "totals"), reason);
+    let replaced = rename(&loaded, &in_main("const Counters", "Counters"), "Totals").expect("it is not refused");
+    assert_eq!(replaced.expect("a name stands").len(), 1, "the struct's name alone");
+}
