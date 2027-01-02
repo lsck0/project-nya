@@ -1700,7 +1700,7 @@ instructions = 0
 [scaling]                       # R-378: calls to the allocator, held by tests/scaling/, written by cargo xtask scaling
 calls_fixed_max = 12000         # what no item adds, a bound and no ratchet
 calls_per_worker_max = 16       # what a worker beside the first may add for an owner, whatever the items
-check_calls_per_worker_max = 21 # the same for the checker, whose scratch has more lists
+check_calls_per_worker_max = 18 # the same for the checker, whose scratch has more lists
 salsa_calls_per_handle_max = 28 # the same for salsa, for each handle a worker holds on the database
 [scaling.check]                 # by who makes them, for 1,000 more items of each axis; a missing number is 0
 functions = 834590
@@ -12795,7 +12795,7 @@ Requirement ids point to where the rule lives now.
   4,222, `component.queries` from 4,430 to 4,445 and `component.linking` lowered from 3,857 to 2,870, the total
   unchanged, decided by the agent as COMPILER_SPEC, Line budgets, allows. The type checker grows by 874 lines to 29,928,
   of which the variable of an untyped range takes 660, a distinct number 130 and the parameter that takes a name again
-  at a generic declaration 80. Overload resolution grows by 83 to 4,216, the open value that such a variable is, and the
+  at a generic declaration 80. Overload resolution grows by 86 to 4,219, the open value that such a variable is, and the
   queries by 21 to 4,444. Rejected: a raise of the total.
 - 2027-01-02, `scaling.salsa` set to what it measures after the correct programs refused, decided by the agent, under
   R-378: `instances` raised from 87,755 to 87,760 and `described_types` from 89,750 to 89,760, and `captures`, `errors`
@@ -12810,19 +12810,18 @@ Requirement ids point to where the rule lives now.
   `scaling.assertion`. An item of the first is a function with two nested loops over untyped ranges, the outer one typed
   through the inner, and takes 752 calls in the checker. Those of `range_rows` and `range_levels` stand in one function,
   on one worker: blocks in a row, each of whose loops takes its type from the block before, and loops in each other,
-  each variable typed behind the loops inside it. They take 267 and 253 calls each, where a body checked again for each
+  each variable typed behind the loops inside it. They take 247 and 233 calls each, where a body checked again for each
   of them took 75,355 and, over plain levels, 20,578. An item of `distinct_numbers` is a distinct integer that shifts,
   indexes and ends a range, and takes 1,543, most of them for the range and its walk, which are instances over a type of
-  its own, as an item of `instances` takes 645. `check_calls_per_worker_max` is raised from 18 to 21 for
-  `range_variables`: an operator over an open variable waits as a call does and keeps its lists until the body ends, so
-  that a body of this axis holds more of a kind at once than the 4, `RESERVE_SHARE`, that a worker draws from the
-  reserve, and the checker makes the others. 23 workers beside the first made some 126 such lists in a run and 467 calls
-  the most in 30 runs, where `check_calls_per_worker_max` at 18 allows 414; with the ranges typed the same bodies stay
-  under 345. `distinct_numbers` is held to `salsa_calls_per_deep_handle_max`, 64: its 21 handles ask at once for the
-  declarations of the prelude that the first item names and made up to 953 calls, no more over twice the items, where 28
-  allows 588 and 64 allows 1,344. The names of the parameters of a generic declaration are sorted once to find one that
-  is taken again, where each was compared with all before it, 0.18 s for 4,000 parameters and now 0.02. Rejected: the
-  axes kept to one worker, which leaves the two bounds unseen.
+  its own, as an item of `instances` takes 645. `check_calls_per_worker_max` stays at 18: 24 workers added up to 469
+  calls to the checker over `range_variables`, where it allows 414, since a use that was built drew a new list of the
+  pool for each of its five and held them until the body ended, and an operator over an open variable is such a use.
+  What is taken out of a use now leaves no list behind, and they add up to 335. Rejected: the bound raised to 21, and a
+  larger reserve, which every check would pay for. `distinct_numbers` is held to `salsa_calls_per_deep_handle_max`, 64:
+  its 21 handles ask at once for the declarations of the prelude that the first item names and made up to 953 calls, no
+  more over twice the items, where 28 allows 588 and 64 allows 1,344. The names of the parameters of a generic
+  declaration are sorted once to find one that is taken again, where each was compared with all before it, 0.18 s for
+  4,000 parameters and now 0.02. Rejected: the axes kept to one worker, which leaves the two bounds unseen.
 - 2027-01-02, a `*u32` passed to an overload over `?u32` and one over `?*u32` is N0018, decided by the agent, under
   R-186 and R-283: the first reads the pointer and wraps, the second wraps it, one conversion each, and R-186 has no
   tier between them. An overload over `*u32` itself takes it without one and is chosen. Rejected: the reading one first,

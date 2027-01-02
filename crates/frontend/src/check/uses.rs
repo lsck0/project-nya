@@ -232,6 +232,11 @@ where
         Self { items: Vec::new() }
     }
 
+    /// The list itself; what stays behind is `unused`, where `mem::take` would draw a vector for it.
+    fn taken(&mut self) -> Self {
+        std::mem::replace(self, Self::unused())
+    }
+
     /// The vector to add to, on loan from now on where it was `unused`.
     pub(super) fn started(&mut self) -> &mut Vec<Item> {
         if self.items.capacity() == 0 {
@@ -1378,7 +1383,7 @@ impl BodyChecker<'_> {
     fn uses_build(&mut self, tree: &[u32], chosen: &[u32]) -> u32 {
         let mut built: Scratch<u32> = Scratch::new();
         for (&index, &fit) in tree.iter().zip(chosen) {
-            let fits = std::mem::take(&mut self.uses[index as usize].fits);
+            let fits = self.uses[index as usize].fits.taken();
             let mut checked = Use { fits, ..self.uses[index as usize].taken() };
             let row = self.use_build(&mut checked, fit as usize, TreeBuilt { tree, rows: &built });
             built.push(row);
@@ -1741,14 +1746,14 @@ impl Use {
         Self {
             form: self.form,
             name: std::mem::take(&mut self.name),
-            candidates: std::mem::take(&mut self.candidates),
-            types: std::mem::take(&mut self.types),
-            nodes: std::mem::take(&mut self.nodes),
-            arguments: std::mem::take(&mut self.arguments),
+            candidates: self.candidates.taken(),
+            types: self.types.taken(),
+            nodes: self.nodes.taken(),
+            arguments: self.arguments.taken(),
             site: self.site,
             writing: self.writing,
             node: self.node,
-            fits: Scratch::new(),
+            fits: Scratch::unused(),
             is_open: self.is_open,
             answers: None,
         }
@@ -1772,7 +1777,7 @@ impl<'uses> FitChooser<'uses> {
         for position in (0..self.tree.len()).rev() {
             let index = self.tree[position];
             let checked = &self.uses[index as usize];
-            let taken = std::mem::take(&mut left[position]);
+            let taken = left[position].taken();
             for (place, &argument) in checked.arguments.iter().enumerate() {
                 let Argument::Use(below) = argument else { continue };
                 left[self.position(below)] = match taken.as_slice() {
@@ -1880,7 +1885,7 @@ impl<'uses> FitChooser<'uses> {
         for position in 0..self.tree.len() {
             let index = self.tree[position];
             let checked = &self.uses[index as usize];
-            let mut fits = std::mem::take(&mut self.allowed[position]);
+            let mut fits = self.allowed[position].taken();
             fits.retain(|&fit| {
                 checked.arguments.iter().enumerate().all(|(place, &argument)| {
                     let Argument::Use(below) = argument else { return true };

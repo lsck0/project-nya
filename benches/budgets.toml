@@ -548,7 +548,7 @@ tests = ["tests/fuzz/generate.rs"]
 [scaling]
 calls_fixed_max = 12000
 calls_per_worker_max = 16
-check_calls_per_worker_max = 21
+check_calls_per_worker_max = 18
 salsa_calls_per_handle_max = 28
 salsa_calls_per_deep_handle_max = 64
 
@@ -709,8 +709,8 @@ instances = 645250
 held_types = 37330
 captures = 93230
 range_variables = 752230
-range_rows = 266550
-range_levels = 253134
+range_rows = 246550
+range_levels = 233134
 distinct_numbers = 1543340
 context_fields = 115250
 tags = 120500
