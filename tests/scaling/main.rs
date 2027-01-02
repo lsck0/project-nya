@@ -271,6 +271,16 @@ fn calls_of_range_variables_stay_in_their_rows() {
 }
 
 #[test]
+fn calls_of_range_rows_stay_in_their_rows() {
+    axis_hold("range_rows");
+}
+
+#[test]
+fn calls_of_range_levels_stay_in_their_rows() {
+    axis_hold("range_levels");
+}
+
+#[test]
 fn calls_of_distinct_numbers_stay_in_their_rows() {
     axis_hold("distinct_numbers");
 }

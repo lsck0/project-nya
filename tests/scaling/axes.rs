@@ -56,6 +56,8 @@ pub const AXES: &[Axis] = &[
     Axis { kind: "context_fields", count: 100, on_workers: true, is_deep: false, run: context_fields_build },
     Axis { kind: "tags", count: 100, on_workers: true, is_deep: false, run: tags_build },
     Axis { kind: "range_variables", count: 200, on_workers: true, is_deep: false, run: range_variables_build },
+    Axis { kind: "range_rows", count: 200, on_workers: false, is_deep: false, run: range_rows_build },
+    Axis { kind: "range_levels", count: 60, on_workers: false, is_deep: false, run: range_levels_build },
     Axis { kind: "distinct_numbers", count: 100, on_workers: true, is_deep: true, run: distinct_numbers_build },
     Axis { kind: "signature_constants", count: 200, on_workers: true, is_deep: false, run: signature_constants_build },
     Axis { kind: "nested_counts", count: 200, on_workers: false, is_deep: true, run: nested_counts_build },
@@ -220,6 +222,50 @@ const total_{index} := fn(count: u32) -> u32 {{
 "
         ));
     }
+    build_prepare(size, vec![("main.nl".to_owned(), main)])
+}
+
+/// Per item, in one function, a block whose loop compares its variable with what the block before gave and gives on what
+/// it read before the first use, which is checked again by itself and never with the items before it.
+fn range_rows_build(size: RunSize) -> Prepared {
+    let mut main = "scope main;\nconst same := fn(value: $T) -> T { return value; };\n".to_owned();
+    main.push_str(&main_text(RunSize { items: 1, ..size }, |_| "total(2)".to_owned()));
+    main.push_str("\nconst total := fn(count: u32) -> u32 {\n    let found_0: u32 = count;\n");
+    for index in 1..=size.items {
+        let before = index - 1;
+        main.push_str(&format!(
+            "    let found_{index} := block:search {{
+        for step in 1..4 {{
+            let held := same(step);
+            if step == found_{before} {{
+                break search held;
+            }}
+        }}
+        found_{before}
+    }};
+"
+        ));
+    }
+    main.push_str(&format!("    return found_{};\n}};\n", size.items));
+    build_prepare(size, vec![("main.nl".to_owned(), main)])
+}
+
+/// Per item a loop inside the one before, whose variable takes its type behind the loops inside it and from what the loop
+/// around it gave on, whose own variable is as late.
+fn range_levels_build(size: RunSize) -> Prepared {
+    let mut main = "scope main;\nconst same := fn(value: $T) -> T { return value; };\n".to_owned();
+    main.push_str(&main_text(RunSize { items: 1, ..size }, |_| "levels(2)".to_owned()));
+    main.push_str("\nconst levels := fn(count: u32) -> u32 {\n    let mut total: u32 = count;\n");
+    for index in 0..size.items {
+        main.push_str(&format!("    for step_{index} in 0..1 {{\n        let held_{index} := same(step_{index});\n"));
+    }
+    for index in (0..size.items).rev() {
+        let around = if index == 0 { "total".to_owned() } else { format!("held_{}", index - 1) };
+        main.push_str(&format!(
+            "        if step_{index} == {around} {{\n            total = total * 2;\n        }}\n    }}\n"
+        ));
+    }
+    main.push_str("    return total;\n};\n");
     build_prepare(size, vec![("main.nl".to_owned(), main)])
 }
 
