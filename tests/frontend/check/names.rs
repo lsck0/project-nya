@@ -284,6 +284,50 @@ fn a_name_on_a_path_needs_no_layout() {
     assert_eq!((code.as_str(), places.len()), ("N0041", 2), "{places:?}");
 }
 
+/// What needs itself through an alias of `type`, a pattern, the value of an enum or the end of a range is the one error
+/// of a cycle, R-198.
+#[test]
+fn a_cycle_through_a_type_a_pattern_or_a_range_is_one_error() {
+    let platform = platform_with_std(Seed(0));
+    let cycles = [
+        ("const T := T;\nconst Held := struct(X: T) { value: X; };\n", "const T", "`T` needs `T`"),
+        ("const C: u32 = switch C { case C: 1; case _: 2; };\n", "const C", "`C` needs `C`"),
+        (
+            "const C: b8 = pick(true);\nconst pick := fn(value: b8) -> b8 {\n    return switch value { case C: true; \
+             case other: other; };\n};\n",
+            "const C",
+            "`C` needs `pick`, `pick` needs `C`",
+        ),
+        ("const E := enum u8 { a = C; };\nconst C: E = E.a;\n", "const C", "`C` needs `E`, `E` needs `C`"),
+        ("const C: char = C;\nconst E := enum u8 { a = C; };\n", "const C", "`C` needs `C`"),
+        (
+            "const C: u32 = {\n    let mut total: u32 = 0;\n    for i in 0..4 { total += i + C; }\n    total\n};\n",
+            "for i",
+            "`C` needs `C`",
+        ),
+        (
+            "const C: u32 = {\n    let mut total: u32 = 0;\n    for i in 0..C { total += i; }\n    total\n};\n",
+            "for i",
+            "`C` needs `C`",
+        ),
+        (
+            "const Count := distinct u32;\nconst LIMIT: Count = {\n    let count: Count = LIMIT;\n    count << 1\n};\n",
+            "let count",
+            "`LIMIT` needs `LIMIT`",
+        ),
+    ];
+    for (declarations, marker, steps) in cycles {
+        let message = one_error_at(&platform, &format!("scope main;\n\n{declarations}"), marker);
+        let expected = format!("needs itself to be computed: {steps}");
+        assert!(message.ends_with(&expected), "{declarations}{message}");
+    }
+    let calls_itself = "scope main;\n\nconst Count := distinct u32;\n\
+        const Count.twice := fn(count: Count) -> Count { return count.twice() << count; };\n\
+        const walk := fn(count: Count) -> Count {\n    for step in count..walk(count) { walk(step); }\n    \
+        return count.twice();\n};\n";
+    no_diagnostic(&platform, calls_itself, "a function that calls itself at run time");
+}
+
 #[test]
 fn a_mutable_local_s_help_names_a_type_its_value_fits() {
     let text = "scope main;\nconst S := \"x\";\nconst f := fn() { let mut b := \"x\"; let mut c := S; };\n";

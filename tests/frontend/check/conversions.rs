@@ -529,14 +529,14 @@ const main := fn() {
     let run = program_run("distinct_integers", source);
     let expected = "indexed\nshifted\nkept\nranged\noffset\nwide\n";
     assert_eq!((run.code, run.stdout.as_str()), (0, expected), "{}", run.stderr);
-    for (body, code) in [
-        ("let a := signed >> raw;", "N0015"),
-        ("let a := raw >> signed;", "N0015"),
-        ("let a: K = raw << count;", "N0009"),
-        ("let a: u32 = count << 1;", "N0009"),
-        ("let a := 0 .. count; let b: Range(u32) = a;", "N0009"),
-        ("for i in 0 .. count { let a: u32 = i; }", "N0009"),
-        ("for i in raw .. count { }", "N0009"),
+    for (body, code, part) in [
+        ("let a := signed >> raw;", "N0015", "no operator `>>` takes `S` and `u32`"),
+        ("let a := raw >> signed;", "N0015", "no operator `>>` takes `u32` and `S`; a count is of any unsigned type"),
+        ("let a: K = raw << count;", "N0009", "expected `K`, found `u32`"),
+        ("let a: u32 = count << 1;", "N0009", "expected `u32`, found `K`"),
+        ("let a := 0 .. count; let b: Range(u32) = a;", "N0009", "expected `Range(u32)`, found `Range(K)`"),
+        ("for i in 0 .. count { let a: u32 = i; }", "N0009", "expected `u32`, found `K`"),
+        ("for i in raw .. count { }", "N0009", "expected `u32`, found `K`: `start` says what `T` is"),
     ] {
         let source = format!(
             "scope main;\n\nconst K := distinct u32;\nconst S := distinct s32;\n\
@@ -544,6 +544,8 @@ const main := fn() {
         );
         let (_, found) = check_text(&source);
         assert_eq!(codes_and_lines(&found), [(code.to_owned(), 5)], "{body}: {found:?}");
+        let message = found[0]["message"].as_str().unwrap_or_default();
+        assert!(message.starts_with(part), "{body}: {message}");
     }
 }
 
@@ -592,15 +594,17 @@ fn a_distinct_number_inherits_the_functions_of_its_base() {
     );
     let run = program_run("distinct_functions", &source);
     assert_eq!((run.code, run.stdout.as_str()), (0, "inherited\n"), "{}", run.stderr);
-    for (body, code) in [
-        ("let x: u32 = k.twice();", "N0009"),
-        ("let x := k.more(raw);", "N0009"),
-        ("let x := l.more(l);", "N0012"),
-        ("let x := k.nothing();", "N0008"),
+    for (body, code, part) in [
+        ("let x: u32 = k.twice();", "N0009", "expected `u32`, found `K`"),
+        ("let x := k.more(raw);", "N0009", "expected `K`, found `u32`"),
+        ("let x := l.more(l);", "N0012", "this function takes 0 arguments, given 1"),
+        ("let x := k.nothing();", "N0008", "nothing named `nothing` is attached to `K`"),
     ] {
         let source = format!("scope main;\n{ATTACHED}const f := fn(k: K, l: L, raw: u32) {{ {body} }};\n");
         let (_, found) = check_text(&source);
         assert_eq!(codes_and_lines(&found), [(code.to_owned(), 10)], "{body}: {found:?}");
+        let message = found[0]["message"].as_str().unwrap_or_default();
+        assert!(message.starts_with(part), "{body}: {message}");
     }
     let source = format!("scope main;\n{ATTACHED}const f := fn(k: K) {{ let x := k.maybe(); }};\n");
     let (code, error) = check_error_text(&platform_with_std(Seed(0)), source.as_bytes());
