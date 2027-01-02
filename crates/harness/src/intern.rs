@@ -281,6 +281,10 @@ struct ThreadCounts {
     types: u64,
 }
 
+/// The names a thread's cache has room for from its first, as many as a table of 256 slots takes before it grows: a worker
+/// reads about that many in a small program, and would else make its table anew six times on the way there.
+const THREAD_NAMES: usize = 224;
+
 /// A thread's names of one interner, kept across files and jobs, so a name it has seen takes no lock; it is emptied
 /// when the thread interns into another interner, which keeps its capacity for that one. Its table's bytes are counted
 /// in the memory of the interner it serves.
@@ -323,6 +327,7 @@ impl ThreadCache {
                 served.fetch_sub(bytes_before, Ordering::Relaxed);
             }
             cache_bytes.fetch_add(bytes_before, Ordering::Relaxed);
+            self.table.reserve(THREAD_NAMES, |entry| entry.hash);
         }
         self.table.insert_unique(entry.hash, entry, |entry| entry.hash);
         let bytes_after = self.table.allocation_size() as u64;
