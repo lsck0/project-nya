@@ -65,6 +65,7 @@ const RULES: &[Rule] = &[
     Rule { name: VAGUE_NAMES, instead: "say what happens to what" },
 ];
 
+/// With `self`, as clippy counts them for `too-many-arguments-threshold`.
 const PARAMETERS_MAX: usize = 8;
 /// The targets of an `as` that can drop bits of a wider number.
 const NARROW_TYPES: &[&str] = &["u8", "i8", "u16", "i16", "u32", "i32", "f16", "f32"];
@@ -253,8 +254,7 @@ impl<'ast> Visit<'ast> for PlaceFinder {
         // A trait's own declaration answers for the name and the parameters its implementations repeat.
         if !self.implements_trait {
             self.function_name_check(&signature.ident);
-            let parameters = signature.inputs.iter().filter(|input| matches!(input, syn::FnArg::Typed(_)));
-            if parameters.count() > PARAMETERS_MAX {
+            if signature.inputs.len() > PARAMETERS_MAX {
                 self.place_add(PARAMETERS_OVER_EIGHT, signature.ident.span().start());
             }
         }
@@ -608,10 +608,7 @@ mod tests {
             (NARROWING_CASTS, "fn hold() { assert_eq!(wide as i32, 1); }"),
             (NON_ASCII, "// caf\u{e9}\nfn hold() {}"),
             (NON_ASCII, "const NAME: &str = \"caf\u{e9}\";"),
-            (
-                PARAMETERS_OVER_EIGHT,
-                "impl List { fn hold(&self, a: T, b: T, c: T, d: T, e: T, f: T, g: T, h: T, i: T) {} }",
-            ),
+            (PARAMETERS_OVER_EIGHT, "impl List { fn hold(&self, a: T, b: T, c: T, d: T, e: T, f: T, g: T, h: T) {} }"),
             (POINTER_SIZES, "const POINTER_BYTES: u32 = 8;"),
             (POINTER_SIZES, "const FUNCTION_POINTER_ALIGN: u32 = 8;"),
             (POINTER_SIZES, "fn hold() { match class { Class::Pointer => 64, Class::U8 => 8 } }"),
@@ -644,7 +641,7 @@ mod tests {
             ("crates/cli/src/a.rs", "fn hold() { match class { Class::Pointer => 0, Class::U64 => 8 } }"),
             ("crates/cli/src/a.rs", "#[cfg(test)]\nmod tests {\n    const POINTER_BYTES: u32 = 8;\n}"),
             (TARGETS_PATH, "const POINTER_BYTES_MAX: usize = 8;"),
-            ("crates/cli/src/a.rs", "impl List { fn hold(&self, a: T, b: T, c: T, d: T, e: T, f: T, g: T, h: T) {} }"),
+            ("crates/cli/src/a.rs", "impl List { fn hold(&self, a: T, b: T, c: T, d: T, e: T, f: T, g: T) {} }"),
             (
                 "crates/cli/src/a.rs",
                 "impl Reader for List { fn first(a: T, b: T, c: T, d: T, e: T, f: T, g: T, h: T, i: T) {} }",
@@ -701,6 +698,18 @@ mod tests {
         let total = "ci: FAIL style benches/style.toml allows narrowing_casts 5 times, over 4 before";
         assert_eq!(raises(&added, false), [total]);
         assert!(table_raises_find(&StyleTable::new(), &before, &|_| false).lines.is_empty());
+    }
+
+    /// A rule that is renamed or removed leaves its rows in the parent's table.
+    #[test]
+    fn a_rule_that_only_the_parents_table_holds_is_no_failure() {
+        let Ok(before) = table_parse("[no_such_rule]\n\"a.rs\" = 2\n[non_ascii]\n\"a.rs\" = 1\n") else {
+            panic!("the parent's table parses")
+        };
+        let kept = table(&[(NON_ASCII, "a.rs", 1)]);
+        assert!(table_raises_find(&before, &kept, &|_| false).lines.is_empty());
+        let raised = table(&[(NON_ASCII, "a.rs", 2)]);
+        assert_eq!(table_raises_find(&before, &raised, &|_| false).lines.len(), 2, "the other rules still hold");
     }
 
     #[test]

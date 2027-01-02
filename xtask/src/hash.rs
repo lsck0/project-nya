@@ -3,7 +3,8 @@
 //! Without a flag `hash_run` prints the hash of each listed test, and with `--write` it writes them. Under `--check`:
 //!
 //! 1. `frozen_check` compares the hash in each row of `tests/requirements.toml` with the test of the working tree.
-//! 2. `frozen_change_check` compares the rows, and the golden cases that pass, with those of the parent.
+//! 2. `misplaced_hashes_find` fails a list of hashes in `benches/budgets.toml`, where nothing reads them.
+//! 3. `frozen_change_check` compares the rows, and the golden cases that pass, with those of the parent.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
@@ -13,8 +14,8 @@ use syn::spanned::Spanned;
 
 use crate::change::{Change, NOTHING_LINE};
 use crate::{
-    Failures, ListedTest, REQUIREMENTS_PATH, arguments_end, file_read, listed_tests_parse, passes,
-    requirements_listed_tests, stdout_write, traceability,
+    BUDGETS_PATH, Failures, ListedTest, REQUIREMENTS_PATH, arguments_end, file_read, listed_tests_parse, passes,
+    requirements_listed_tests, stdout_write, toml_parse, traceability,
 };
 
 const FROZEN_PATHS: &[&str] = &[REQUIREMENTS_PATH, passes::GOLDEN_PASSING_PATH];
@@ -46,6 +47,7 @@ fn hashes_print(tests: &[ListedTest]) -> Result<(), Failures> {
 fn hash_check(tests: Vec<ListedTest>, change: &Change) -> Result<(), Failures> {
     let mut sources = TestSources::default();
     let mut failures = frozen_check(&tests, |test| sources.hash(test));
+    failures.lines.extend(misplaced_hashes_find(&toml_parse(BUDGETS_PATH, &file_read(BUDGETS_PATH)?)?).lines);
     let judged = change.check(Path::new("."), FROZEN_PATHS, |before, after, decides| {
         frozen_change_check(&FrozenGate::parse(before)?, &FrozenGate::parse(after)?, decides).into_result()
     });
@@ -94,6 +96,19 @@ where
                 failures.push("frozen", &test.id, "changed: a gate test changes only with a dated decision");
             }
             Some(_) => {}
+        }
+    }
+    failures
+}
+
+/// Fails each `[gate.<phase>.tests]` of a `budgets.toml`: the hashes stood there once, and a merge can bring them back.
+fn misplaced_hashes_find(budgets: &toml::Table) -> Failures {
+    let mut failures = Failures::default();
+    let gates = budgets.get("gate").and_then(toml::Value::as_table);
+    for (phase, gate) in gates.into_iter().flatten() {
+        if gate.get("tests").is_some() {
+            let message = format!("holds [gate.{phase}.tests]: a hash stands in its test's row of {REQUIREMENTS_PATH}");
+            failures.push("frozen", BUDGETS_PATH, message);
         }
     }
     failures
@@ -363,6 +378,16 @@ mod tests {
             assert_eq!(checked(first, second), [split], "{first} {second}");
         }
         assert_eq!(checked(other, other), [changed]);
+    }
+
+    #[test]
+    fn misplaced_hashes_find_fails_each_list_of_hashes_in_the_budgets() {
+        let found = |text: &str| misplaced_hashes_find(&text.parse().expect("the budgets parse")).lines;
+        assert!(found("[gate.P0]\ncpu_hours = 2\n").is_empty());
+        assert!(found("").is_empty());
+        let line = "ci: FAIL frozen benches/budgets.toml holds [gate.P5.tests]: a hash stands in its test's row of \
+                    tests/requirements.toml";
+        assert_eq!(found("[gate.P0]\ncpu_hours = 2\n[gate.P5.tests]\n\"tests/a.rs::one\" = \"1\"\n"), [line]);
     }
 
     /// A row that loses its hash loses what froze its test, so the parent's holds it.

@@ -143,7 +143,8 @@ xtask/                      every project command, cargo xtask <command>, outsid
   src/hook.rs               the spelling and the secrets of a change, for the gate and for git's pre-commit hook
   src/layout.rs             the tracked files against the trees of this section, both ways
   src/lines.rs              the line counter against the budgets of Line budgets, R-378's sources globs
-  src/passes.rs             the listed tests a run saw pass, marked in tests/requirements.toml, and those still open
+  src/passes.rs             the rows of tests/requirements.toml, written: the mark of a test a run saw pass and the
+                            hash of cargo xtask hash; and the tests still open
   src/parent.rs             red on the parent: the parent's worktree under target/, vacuous tests and regressions
   src/scaling.rs            the rows of `[scaling]` in benches/budgets.toml that fell, written back, R-378
   src/queue.rs              the slots of cargo xtask ci: how many runs of a user work at once on a machine
@@ -1725,7 +1726,8 @@ tests = [
 ```
 
 `hash` is the xxh3-128 of the test's tokens, which `cargo xtask hash --write` writes into every row of the test. A test
-with no hash, or not the same one in all of its rows, fails `cargo xtask hash --check`.
+with no hash, or not the same one in all of its rows, fails `cargo xtask hash --check`, and so does a
+`[gate.<phase>.tests]` in `benches/budgets.toml`, where the hashes stood before.
 
 A test entry may hold `slow_while_open = true`, for an open test that runs for minutes before it fails. While its phase
 has not passed, `cargo xtask ci fast` runs it in a process of its own, kills that process and its children after 60 s
@@ -12573,6 +12575,6 @@ Requirement ids point to where the rule lives now.
   one place. A function takes at most eight parameters, where `cargo xtask style` counted more than three: the skill
   `l-style`, which the check follows, says eight since today. No function has more, so the rule `parameters_over_eight`
   has no row, and the 624 places under `parameters_over_three` leave `benches/style.toml`. Clippy's own limit, 7 by
-  default, is 8 too. A rule that only the parent's table names is no error, so that a rule can go. How many branches may
-  be open stands in `AGENTS.md` alone, ten by the designer, 2026-12-31, where Development still had the 5 of 2026-12-26.
-  Rejected: the old name with the new limit.
+  default, is 8 too, and both count `self`. A rule that only the parent's table names is no error, so that a rule can
+  go. How many branches may be open stands in `AGENTS.md` alone, ten by the designer, 2026-12-31, where Development
+  still had the 5 of 2026-12-26. Rejected: the old name with the new limit.
