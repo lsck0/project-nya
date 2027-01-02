@@ -110,7 +110,7 @@ struct Allocation {
     relocations: Vec<Relocation>,
     /// Which of its slot's allocations this is, or, once it ended, the next will be; 0 when there is none left.
     id: u32,
-    /// The function whose address this is, or `FUNCTION_NONE`.
+    /// The function whose address this is, or the constant a value refers to, or `FUNCTION_NONE`.
     function: u32,
 }
 
@@ -589,27 +589,33 @@ impl Arena {
         }
     }
 
-    /// Writes a value into the arena, each of its objects an allocation, `shared` by the whole program or the running
-    /// call's, and points to the first; `function` gives the address of each function among them in turn.
-    pub(super) fn value_write(
-        &mut self,
-        value: &Value,
-        shared: bool,
-        mut function: impl FnMut() -> Register,
-    ) -> Result<Register, Cause> {
+    /// Writes a value's objects without their pointers, each an allocation, `shared` by the whole program or the running
+    /// call's: one register for each, null for what another function or constant is.
+    pub(super) fn objects_write(&mut self, value: &Value, shared: bool) -> Result<Vec<Register>, Cause> {
         let mut placed = Vec::with_capacity(value.objects.len());
         for object in &value.objects {
             placed.push(match object.function {
-                Some(_) => function(),
+                Some(_) => Register::NULL,
                 None => self.object_write(object, shared)?,
             });
         }
-        for (object, &register) in value.objects.iter().zip(&placed) {
+        Ok(placed)
+    }
+
+    /// Writes the pointers of a value whose objects stand at `placed`.
+    pub(super) fn pointers_write(&mut self, value: &Value, placed: &[Register]) -> Result<(), Cause> {
+        for (object, &register) in value.objects.iter().zip(placed) {
             for pointer in &object.pointers {
                 self.store_pointer(register, pointer.offset, placed[pointer.object as usize].step(pointer.target))?;
             }
         }
-        Ok(placed[0])
+        Ok(())
+    }
+
+    /// Has a pointer into a constant's storage read back as one to that constant, by its index in the interpreter's
+    /// table, and never as a copy of it.
+    pub(super) fn constant_name(&mut self, storage: Register, constant: u32) {
+        self.allocations[storage.handle().slot()].function = constant;
     }
 
     /// Writes an object without its pointers.
@@ -812,7 +818,7 @@ pub struct Object {
     pub initialized: Vec<u64>,
     /// Sorted by offset.
     pub pointers: Vec<Pointer>,
-    /// The function this is the address of, its other fields empty.
+    /// The function this is the address of, or the constant that describes a type, R-225, its other fields empty.
     pub function: Option<Instance>,
 }
 
@@ -931,6 +937,11 @@ impl Value {
 
     pub fn objects(&self) -> &[Object] {
         &self.objects
+    }
+
+    /// Whether any part of it is a pointer.
+    pub(super) fn refers(&self) -> bool {
+        self.objects.len() > 1 || !self.objects[0].pointers.is_empty()
     }
 
     /// The value's own bytes, an unwritten one and a pointer's zero.
@@ -1364,7 +1375,9 @@ mod tests {
         assert_eq!(value.bytes()[16..18], [1, 2]);
         assert!(!value.objects()[1].is_written(1, 2), "padding stays unwritten");
         let mut arena = arena();
-        let written = arena.value_write(&value, false, || panic!("no function")).expect("within the budget");
+        let placed = arena.objects_write(&value, false).expect("within the budget");
+        arena.pointers_write(&value, &placed).expect("inside");
+        let written = placed[0];
         let parts = [(Class::Aggregate(value.bytes().len() as u64), written)];
         assert_eq!(arena.value_read(&parts, 1 << 10, false, no_function), Ok(Some(value)));
         let parts = [(Class::Aggregate(18), written)];

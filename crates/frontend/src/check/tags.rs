@@ -7,12 +7,14 @@
 //! 3. `database::constant_value` evaluates it, as it does every constant.
 //! 4. `tag_find_call_check` turns `meta.tag_find(T, Tag)` into a read of the first tag of that type.
 
+use harness::intern::NameId;
+
 use super::generics::{Members, members_of};
 use super::test_functions::test_misuse;
-use super::{BodyChecker, Db, Expression, Type, declaration_kind};
-use crate::database::{self as queries, Declaration, DeclarationKind, TAG_NAME_START};
+use super::{BodyChecker, Db, Expression, Type, View, declaration_kind, marks_before};
+use crate::database::{self as queries, Declaration, DeclarationKind, TAG_NAME_START, name_intern, name_text};
 use crate::diagnostic::{Code, Diagnostic};
-use crate::syntax::NodeIndex;
+use crate::syntax::{NodeIndex, NodeKind, SyntaxTree};
 
 impl BodyChecker<'_> {
     /// A tag's value, any struct value, R-073: an expression of one, a struct's bare name for the literal that leaves
@@ -136,4 +138,68 @@ pub(crate) fn declaration_tags(db: Db<'_>, declaration: Declaration) -> impl Ite
     let names = queries::body_declarations(db, declaration).names.clone();
     let own = names.named(TAG_NAME_START.encode_utf8(&mut [0; 4]));
     own.map(move |position| names.ordered(position).declaration)
+}
+
+// ------------------------------------------------------------------------------- what stands before a type's members
+
+/// A mark before a type's declaration or, with its name, before a member, R-072: `gpu.uniform` whatever name the module
+/// imports `std/gpu` under, a mark of the language its name alone.
+pub(crate) struct NamedMark {
+    pub(crate) member: Option<NameId>,
+    pub(crate) name: String,
+}
+
+/// A tag before a type's declaration or, with its name, before a member, and the type of its value.
+pub(crate) struct NamedTag {
+    pub(crate) member: Option<NameId>,
+    pub(crate) declaration: Declaration,
+    pub(crate) written: Type,
+}
+
+const _: () = assert!(size_of::<NamedTag>() == 16);
+
+/// The marks of a type's declaration in source order, its own before those of its members.
+pub(crate) fn named_marks(db: Db<'_>, declaration: Declaration) -> Vec<NamedMark> {
+    let Some(syntax) = queries::declaration_syntax(db, declaration) else { return Vec::new() };
+    let view = View::new(&syntax);
+    let value = view.declaration().and_then(|declared| view.slot(declared, 2));
+    let members =
+        value.filter(|&value| matches!(view.kind(value), NodeKind::Struct | NodeKind::Union | NodeKind::Enum));
+    let members = members.and_then(|value| view.slot(value, 2)).map_or_else(Vec::new, |list| view.children(list));
+    let mut found = Vec::new();
+    let mut marks_add = |member: Option<NameId>, item: NodeIndex| {
+        for mark in marks_before(&view, item) {
+            // Only `std/gpu` declares marks, whatever name it is imported under.
+            let name = match mark.name.rsplit_once('.') {
+                Some((_, name)) => format!("gpu.{name}"),
+                None => mark.name.to_owned(),
+            };
+            found.push(NamedMark { member, name });
+        }
+    };
+    marks_add(None, SyntaxTree::ROOT);
+    for member in members.into_iter().filter(|&member| view.kind(member) == NodeKind::Annotated) {
+        let name = view.slot(member, 1).and_then(|item| view.slot(item, 0));
+        if let Some(name) = name {
+            marks_add(Some(name_intern(db, view.token_text(name))), member);
+        }
+    }
+    found
+}
+
+/// The tags of a type's declaration, its own before those of `members`, in their order. One in error has no value, and
+/// its own error is the report.
+pub(crate) fn named_tags(db: Db<'_>, declaration: Declaration, members: &[NameId]) -> Vec<NamedTag> {
+    let names = queries::body_declarations(db, declaration).names.clone();
+    let mut found = Vec::new();
+    for member in std::iter::once(None).chain(members.iter().copied().map(Some)) {
+        let name = format!("{TAG_NAME_START}{}", member.map_or("", |member| name_text(db, member)));
+        for position in names.named(&name) {
+            let declaration = names.ordered(position).declaration;
+            if let Some(written) = queries::declaration_signature(db, declaration).constant() {
+                found.push(NamedTag { member, declaration, written });
+            }
+        }
+    }
+    found
 }

@@ -19,6 +19,7 @@ pub mod lang;
 pub mod laws;
 pub mod layout;
 pub mod loader;
+mod meta;
 pub mod outline;
 pub mod precedence;
 pub mod project;

@@ -141,6 +141,11 @@ fn failure_report(database: &Database, evaluated: Instance, failure: &Failure) -
                 label: format!("reaches `{function}`"),
             }
         }
+        Cause::Address => Report {
+            primary: Primary::Evaluation,
+            message: format!("`address` cannot run at compile time, called by {callers}"),
+            label: "reaches `address`".to_owned(),
+        },
         Cause::Dangling(None) => Report {
             primary: Primary::Evaluation,
             message: format!("the value of {callers} points into storage that ended"),

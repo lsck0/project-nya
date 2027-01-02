@@ -125,6 +125,7 @@ pub enum Opcode {
     Return,
     /// Traps with the kind `a`, its place in `TrapKind::ALL`.
     Trap,
+    Address,
 }
 
 /// One instruction, `scalar` the type it works on.
@@ -1306,6 +1307,10 @@ impl Compiler<'_> {
             }
             Expression::Boolean(value) => self.constant_write(u128::from(value), shape, destination),
             Expression::Text { start, end } => self.text(start, end, shape, destination),
+            Expression::Recast(pointer) if self.converted(pointer) == Shape::Pointer => {
+                self.drop_value(pointer);
+                self.emit_plain(Opcode::Address, 0, 0, 0);
+            }
             // The interpreter calls no C, so nothing C wrote reaches it.
             Expression::Recast(value) | Expression::FromC(value) => self.evaluate(value, destination),
             Expression::EnumValues { backing, values } => self.enum_values(backing, values, shape, destination),

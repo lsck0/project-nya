@@ -8,7 +8,10 @@ use super::integers::Operand;
 use super::names::{Binding, Found, type_constant_seen};
 use super::operator_uses::{OperandRead, OperatorWritten};
 use super::uses::{Argument, CallSite, Fit, FitFunction, Scratch, Use, UseForm, row_count};
-use super::{Block, BodyChecker, Expression, FieldSignature, Place, SITE_NONE, Statement, Type, scope_path};
+use super::{
+    Block, BodyChecker, Expression, FieldSignature, Place, SITE_NONE, Statement, Type, is_meta, meta_type_find,
+    scope_path,
+};
 use crate::database::{self as queries, name_text};
 use crate::diagnostic::{Applicability, Code, Diagnostic, FileId, Span};
 use crate::exact::FoldValue;
@@ -134,6 +137,11 @@ impl BodyChecker<'_> {
         }
         let start = self.expression_count();
         let object = self.place_check(object, writing);
+        if writing && self.is_any_sealed(self.member_base(object)) {
+            let message = "a `meta.Any` is read and never written, and `meta.any(&value)` builds one".to_owned();
+            self.error(Code::PlaceInvalid, message, self.view.span(node), "a field of it");
+            return self.error_place();
+        }
         self.member_reached(node, object, start)
     }
 
@@ -230,6 +238,14 @@ impl BodyChecker<'_> {
 
     pub(super) fn layout_hidden_text(&self, written: Type) -> String {
         format!("`{}` is `@opaque`, so no other scope sees its fields", self.name(written))
+    }
+
+    /// Whether a type is `meta.Any` and the body stands outside `std/meta`, whose `any` alone builds one, R-225: what
+    /// its pointer points to is of the type it names, which no other scope could promise.
+    pub(super) fn is_any_sealed(&self, written: Type) -> bool {
+        let Some(declaration) = written.as_named(self.db) else { return false };
+        let file = declaration.file(self.db);
+        file != self.scope.file && is_meta(self.db, file) && meta_type_find(self.db, "Any") == Some(declaration)
     }
 
     /// The field that a member names of the struct a place holds or points to, `None` when it has none.

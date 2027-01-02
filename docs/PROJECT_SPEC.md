@@ -254,7 +254,7 @@ crates/
     interpret/memory.rs     the arena: allocations, registers and frames, and values in canonical form, R-289
     interpret/interning.rs  the walk that interns a constant's value, R-290
     interpret/report.rs     the diagnostics of a failed evaluation and of constants that need themselves
-    meta.rs                 [P5] reflection, constructed types and the meta primitives, R-160, R-243
+    meta.rs                 reflection: the constants that describe types, R-225; constructed types, P5, R-243
     build_loop.rs           [P5] build.nl and its message loop, R-260
     diagnostic.rs           diagnostics and the own renderer over a per-file line index, R-140
     database.rs             salsa inputs and queries
@@ -448,6 +448,7 @@ tests/
   frontend/check/induced.rs  the members `std` induces over a type's parts, R-237, R-226
   frontend/check/loops.rs  `for` over ranges, slices and walks, and loops without a limit, R-059, R-067, R-194
   frontend/check/options.rs  `Option`, `or` and the postfix `?`, R-034
+  frontend/check/reflection.rs  what `std/meta` tells of a program: addresses, types and tagged declarations, R-225
   frontend/check/results.rs  `Result`, the postfix `!`, error unions and a program's own of both, R-035, R-036, R-253
   frontend/check/strings.rs  strings and characters: literals, comparison, slices, walks and `switch`, R-106 to R-112
   frontend/check/constants.rs  constants whose value a body gives, R-070
@@ -12578,3 +12579,18 @@ Requirement ids point to where the rule lives now.
   default, is 8 too, and both count `self`. A rule that only the parent's table names is no error, so that a rule can
   go. How many branches may be open stands in `AGENTS.md` alone, ten by the designer, 2026-12-31, where Development
   still had the 5 of 2026-12-26. Rejected: the old name with the new limit.
+- 2027-01-02, `meta.address(pointer)` takes any pointer, `*mut` among them, and gives its bits as a `u64` at run time,
+  decided by the agent, under R-077 and R-327, which name it without a row. In a constant it is one error at the
+  constant, `N0048`, as for a C function, since no address is known there. Rejected: a stop in the checker, which cannot
+  tell a function that only run time reaches.
+- 2027-01-02, what `meta.type_info` gives is declared in `std/meta` as structs whose fields the compiler writes, and
+  `meta.Any` is one of them, no handle, decided by the agent, under R-225, by which both are read at run time, and
+  R-401. The pointers in it are `*TypeInfo`, and `element` is a `?*meta.TypeInfo` where R-225 writes `?meta.TypeInfo`,
+  since a struct cannot hold itself. A description is a constant of its own for each type, referred to and never copied.
+  An enum's values stand in `variants`, without a type. A `Mark` has its `name` alone until P5 evaluates the arguments
+  of any mark. `meta.cast` compares stable symbols, which say what a type is in every build. Rejected: descriptions
+  inside each other, which a `*Node` in a `Node` never ends; and one table of every type, which each new type would
+  write anew.
+- 2027-01-02, a literal of `meta.Any` and a write to its fields are errors outside `std/meta`, and reading them is not,
+  decided by the agent, under R-225: "built only by `meta.any(&value)`". `@opaque`, R-133, would bar the walk of its
+  `type_info` too, which R-225 allows. Rejected: that mark, and a handle, which no program could hold at run time.

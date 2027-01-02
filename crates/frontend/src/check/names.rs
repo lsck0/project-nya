@@ -234,7 +234,7 @@ impl Named {
         self.first_entry().declaration
     }
 
-    fn kind(&self) -> DeclarationKind {
+    pub(super) fn kind(&self) -> DeclarationKind {
         self.first_entry().kind
     }
 }

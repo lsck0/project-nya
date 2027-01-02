@@ -236,7 +236,7 @@
 "crates/frontend/src/format.rs" = 1
 "crates/frontend/src/interpret.rs" = 1
 "crates/frontend/src/interpret/bytecode.rs" = 1
-"crates/frontend/src/interpret/memory.rs" = 3
+"crates/frontend/src/interpret/memory.rs" = 2
 "crates/frontend/src/layout.rs" = 1
 "crates/frontend/src/loader.rs" = 1
 "crates/frontend/src/outline.rs" = 1

@@ -66,15 +66,23 @@ impl Lowerer<'_, '_> {
             Place::Value(value) => self.expression(value)?,
             Place::Constant(integer) => self.constant_address(place, integer),
             Place::Named(_) if is_empty(self.input.places[place as usize]) => Value::NONE,
-            Place::Named(callee) => {
-                let data = self.input.constant(callee);
-                let symbol = *self.constant_symbols.entry(callee).or_insert_with(|| self.table.add_constant(data));
-                self.builder.address(symbol)
-            }
+            Place::Named(callee) => self.named_address(callee),
         };
         self.places[place as usize] = Some(address);
         self.places_computed.push(place);
         Some(address)
+    }
+
+    /// The address of a constant's own bytes in its data.
+    fn named_address(&mut self, callee: u32) -> Value {
+        let data = self.input.constant(callee);
+        let symbol = *self.constant_symbols.entry(callee).or_insert_with(|| self.table.add_constant(data));
+        let block = self.builder.address(symbol);
+        if data.start == 0 {
+            return block;
+        }
+        let start = self.builder.integer(Class::U64, u128::from(data.start));
+        self.builder.element(Type::class(Class::U8), block, start)
     }
 
     /// Whether what `place_address` gives of a place is its value: that of an expression, or of a local nothing writes.

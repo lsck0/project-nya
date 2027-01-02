@@ -29,8 +29,8 @@ use super::types::count_type;
 use super::union_conversions::implicit_variants;
 use super::{
     C_LIBRARY, Db, Mark, Type, TypeKey, View, binding_spans, declaration_kind, declaration_name_span,
-    declaration_table, file_is_std, is_import_argument, mark_read, marks, path_scope, prelude, prelude_broken,
-    scope_path, type_name,
+    declaration_table, file_is_std, is_import_argument, is_type_info, mark_read, marks, path_scope, prelude,
+    prelude_broken, scope_path, type_name,
 };
 use crate::database::{
     self as queries, Declaration, DeclarationKind, DeclarationSyntax, Instance, ScopeTarget, SourceFile, SyntaxFault,
@@ -39,6 +39,7 @@ use crate::database::{
 use crate::diagnostic::{Applicability, Code, Diagnostic, Span};
 use crate::exact::{FoldValue, Number};
 use crate::lang::{self, Integer, Intrinsic, IntrinsicProblem, Operation, Primitive, Scalar};
+use crate::meta::ReflectedTypes;
 use crate::precedence::{self, FoldedChains};
 use crate::query::{Seen, Target};
 use crate::syntax::{Fixity, NodeIndex, NodeKind, SyntaxTree};
@@ -2245,8 +2246,8 @@ pub(crate) fn c_symbol_written(db: Db<'_>, declaration: Declaration) -> Option<S
 
 /// `declaration_signature`'s body.
 pub(crate) fn signature_build(db: Db<'_>, declaration: Declaration) -> Signature {
-    // Its copy is the import's, whose signature asks for the argument's value.
-    if is_import_argument(db, declaration) {
+    // Its copy is the import's, whose signature asks for the argument's value, or that of `meta.TypeInfo`.
+    if is_import_argument(db, declaration) || is_type_info(db, declaration) {
         return Signature { kind: SignatureKind::Skipped, ..Signature::error() };
     }
     signature_read(db, declaration, Seen::NOTHING)
@@ -2327,6 +2328,13 @@ pub(super) fn signature_copy_read<'read>(
     let attached = name_node.and_then(|name| attached_name(&reader.view, name));
     if let Some(primitive) = marks.primitive {
         let is_count = primitive == Primitive::Count;
+        if primitive == Primitive::TypeInfo && ReflectedTypes::find(db).is_none() {
+            let message =
+                "`std/meta` declares `meta.TypeInfo`, or a struct in it, with other fields than the compiler writes";
+            let span = reader.view.declaration().and_then(|declared| reader.view.slot(declared, 0));
+            let span = reader.view.token_span(span.unwrap_or(SyntaxTree::ROOT));
+            reader.error(Code::MarkInvalid, message.to_owned(), span, "its row's types differ");
+        }
         let kind = if is_count { SignatureKind::Type(count_type(db)) } else { SignatureKind::Primitive(primitive) };
         return Signature { kind, diagnostics: reader.diagnostics, ..Signature::error() };
     }

@@ -20,6 +20,8 @@ pub const storage_bit_set: fn(storage: *mut storage(b1, $count), index: u64, val
 @intrinsic("meta.storage_literal") pub const storage_literal: fn(T: type, literal: Literal) -> Code;
 /// The pointer `index` whole values on from `pointer`, unchecked, R-247, R-277.
 @intrinsic("meta.element") pub const element: fn(pointer: $P, index: u64) -> P;
+/// The address of what `pointer` points to, which exists at run time alone: an error in a constant, R-327.
+@intrinsic("meta.address") pub const address: fn(pointer: *$T) -> u64;
 /// An aligned pointer that nothing reads through, R-277.
 @intrinsic("meta.dangling") pub const dangling: fn(P: type) -> P;
 /// The zero of `T`, all its bytes zero, an error for a type without one, R-117.
@@ -52,3 +54,64 @@ pub const storage_bit_set: fn(storage: *mut storage(b1, $count), index: u64, val
 @intrinsic("meta.Count") pub const Count: type;
 /// `value` as a count, which traps with kind `overflow` where the target's count does not hold it, R-012.
 @intrinsic("meta.count_of") pub const count_of: fn(value: u64) -> Count;
+
+// What describes a type at run time, R-225. The compiler writes the values, so their fields stand as
+// COMPILER_SPEC, Intrinsics, has them.
+
+/// A type: its stable symbol, R-025, its size and alignment in bytes, and what stands in it and before it.
+pub const TypeInfo := struct {
+    name: String;
+    size: u64;
+    alignment: u64;
+    marks: Slice(*Mark);
+    tags: Slice(*Any);
+    /// Of a struct, a tuple or a C union.
+    fields: Slice(*FieldInfo);
+    /// Of a union, or the values of an enum.
+    variants: Slice(*VariantInfo);
+    /// What an array, a slice, a vector or a pointer holds or points to.
+    element: ?*TypeInfo;
+};
+
+/// A field and how many bytes from its struct's start it lies.
+pub const FieldInfo := struct {
+    name: String;
+    type_info: *TypeInfo;
+    offset: u64;
+    marks: Slice(*Mark);
+    tags: Slice(*Any);
+};
+
+/// A variant and the type it carries, if it carries any.
+pub const VariantInfo := struct {
+    name: String;
+    type_info: ?*TypeInfo;
+    marks: Slice(*Mark);
+    tags: Slice(*Any);
+};
+
+/// A mark without its `@`, `gpu.uniform` for one that a scope declares, R-072.
+pub const Mark := struct {
+    name: String;
+};
+
+/// The constant that describes `T`, one for each type.
+@intrinsic("meta.type_info") pub const type_info: fn(T: type) -> *TypeInfo;
+
+/// A pointer to a value of the type that `type_info` describes: only `any` builds one.
+pub const Any := struct {
+    pointer: *u8;
+    type_info: *TypeInfo;
+};
+
+/// The pointer `pointer` as a `P`, whatever it points to.
+@intrinsic("meta.pointer_cast") const pointer_cast: fn(P: type, pointer: *$T) -> P;
+
+pub const any := fn(value: *$T) -> Any {
+    return .{ pointer = pointer_cast(*u8, value), type_info = type_info(T) };
+};
+
+/// The value as a `T`, `.none` where it is of another type.
+pub const cast := fn(T: type, value: Any) -> ?*T {
+    return if value.type_info.name == type_info(T).name { .some(pointer_cast(*T, value.pointer)) } else { .none };
+};

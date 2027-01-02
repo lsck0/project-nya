@@ -33,7 +33,7 @@ use crate::database::{
 };
 use crate::diagnostic::{Code, Diagnostic, FileId, Span};
 use crate::expand;
-use crate::interpret::{Cause, Value, circle_give_up, is_wanting, value_foresee};
+use crate::interpret::{Cause, Code as FunctionCode, Value, circle_give_up, is_wanting, value_foresee};
 use crate::precedence;
 use crate::query::{Seen, Target};
 use crate::syntax::{NodeIndex, NodeKind, SyntaxTree};
@@ -1500,6 +1500,12 @@ fn arguments_format(db: Db<'_>, file: SourceFile, value_format: fn(Db<'_>, Type,
 pub(super) fn given_body(value: &Value) -> CheckedBody {
     let callees = value.objects().iter().filter_map(|object| object.function).collect();
     CheckedBody { callees, ..CheckedBody::default() }
+}
+
+/// The body of the constant that describes a type, R-225.
+pub(super) fn described_body(db: Db<'_>, instance: Instance) -> CheckedBody {
+    let FunctionCode::Constant(given) = queries::function_bytecode(db, instance) else { return CheckedBody::default() };
+    given.outcome.as_ref().map_or_else(|_| CheckedBody::default(), given_body)
 }
 
 /// Two types that are to be alike.

@@ -93,8 +93,7 @@ What a program misses most, largest first, each with its phase:
    R-211, R-064, R-219, R-218, R-253, P6.
 7. Value parameters `$n: u64` of functions, functions that give a `type`, array lengths that are computed, `requires` on
    functions, fields and variables, `unroll for`, R-082, R-071, R-240, R-275, P3 and P5.
-8. Macros that run code, and reflection: `meta.fields`, `type_info`, `Any`, `debug.print`, R-255, R-251, R-072, R-225,
-   P5.
+8. Macros that run code, and reflection: `meta.fields`, `debug.print`, R-255, R-251, R-072, P5.
 9. Other targets linked and run, `@c_export` and a function given to C, assembly, R-011 to R-013, R-058, R-241, P8.
 10. Hot reload, the caches and `nya watch`, R-016 to R-019, P4.
 11. Threads, atomics, locks and the trap of a stack overflow, R-235, R-250, R-297, R-316, P9.
@@ -117,7 +116,7 @@ whose picture and text lie outside their own project, N0007:
 - [ ] `context` and the allocators it carries, R-200, 149 errors; `Location`, 37, and the other types of `std/meta`.
 - [ ] The shapes `Float`, 30, `Vector`, 15, `Numeric`, `Signed`, `Equatable` and `Hashable`, R-258.
 - [ ] The rest: `maximum`, `minimum`, `zero` and `infinity` of the numbers, R-185; `assert`, `unreachable`, R-216; `_
-  =`, R-064; `Any`, `Declaration`, `type_info`, `tagged` and `address` of `std/meta`; and mistakes of `engine/` itself,
+  =`, R-064; `Declaration` and `tagged` of `std/meta`; and mistakes of `engine/` itself,
   such as the names of `sdl` without their scope.
 
 1. **Crashes, wrong results, red tests.** Bugs, its first three groups, each its own commit with its failing test first.
@@ -1322,13 +1321,13 @@ From the sweep of 2027-01-02, four lists over the whole language:
   `nya check` at `d92f83f32`, and Error messages has the one table from form to phase that ends them. By what the user
   reads:
   - N0008, "no type", "no shape" or "no value named": `_` in `Result(T, _)` and `Result(_, E)`, R-253, R-374, and as the
-    name of a dropped value, `_ = f();`, R-064; `Self` in a default of a shape, R-223; `OneOf`, R-120; `Any`, R-225;
+    name of a dropped value, `_ = f();`, R-064; `Self` in a default of a shape, R-223; `OneOf`, R-120;
     `Hashable`, `Equatable`, `Ordered`, `Float` and the other shapes the prelude lacks, R-258; `context`, R-200; `todo`,
     `unreachable` and `unimplemented`, R-216; `#bench`, `#invariant` and `#traps`, R-167, R-135, R-207; a precedence
     group of a scope's own, R-269.
   - N0008 at a member: `u32.maximum`, `s32.minimum` and `f32.epsilon`, R-185; `f64.from_bits`, `u16.parse`, R-234;
     `Option(u64).some(6)` and `const DOT := Shape.point;`, R-118; `.or(3)` on an `Option`, R-034; `meta.in_shader`,
-    `meta.fields`, `meta.type_info`, `meta.same`, `meta.module`, `meta.tagged` and `meta.field_pointer`.
+    `meta.fields`, `meta.same`, `meta.module`, `meta.tagged` and `meta.field_pointer`.
   - N0003, a syntax error: `assert a == 1;` and `todo "text";`; `limit depth 10` behind `struct(T: type)`, while behind
     a function it says P5, R-311; an enum's value or a member named by a reserved word, `enum { if; }`, R-122; `..other`
     in a struct literal, R-280; a label on a form that a program declares, R-230.

@@ -24,7 +24,7 @@ use harness::target::POINTER_BYTES_MAX;
 use xxhash_rust::xxh3::xxh3_64_with_seed;
 
 use crate::codegen_spirv::{BLOCK_NONE, Region, RegionKind};
-use crate::ir::opcode::TrapKind;
+use crate::ir::opcode::{Opcode, TrapKind};
 use crate::ir::{
     Class, CleanupScope, DataRelocation, Field, FunctionBuilder, IrFunction, Module, SymbolIndex, SymbolKind, Symbols,
     Type, Value,
@@ -640,7 +640,7 @@ impl Lowerer<'_, '_> {
             Expression::Integer(bits) | Expression::Float(bits) => Some(self.number(shape, bits)),
             Expression::Boolean(value) => Some(self.builder.integer(Class::B8, u128::from(value))),
             Expression::Text { start, end } => Some(self.text(shape, start, end)),
-            Expression::Recast(value) => self.expression(value),
+            Expression::Recast(value) => self.recast(shape, value),
             Expression::FromC(value) => self.value_from_c(shape, value, site),
             Expression::EnumValues { backing, values } => Some(self.enum_values(shape, backing, values)),
             Expression::Bytes { start, end } => Some(self.bytes_address(start, end)),
@@ -677,6 +677,15 @@ impl Lowerer<'_, '_> {
             return None;
         }
         value
+    }
+
+    /// A value as another type of the same bits: an enum's integer, R-037, or a pointer's address, R-327.
+    fn recast(&mut self, shape: Shape, value: u32) -> Option<Value> {
+        let lowered = self.expression(value)?;
+        if self.wanted_shape(value) != Shape::Pointer {
+            return Some(lowered);
+        }
+        Some(self.builder.unary(Opcode::Bitcast, self.ir_type(shape), lowered))
     }
 
     /// `meta.trap`, whose message is a string's bytes, R-121.

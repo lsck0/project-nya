@@ -3923,7 +3923,7 @@ const value_describe := fn(value: meta.Any) {
 - [ ] **R-225** `meta.type_info(T)` is a constant describing `T` at run time: name, size, alignment, fields with their
       offsets, marks and tags, its own marks and tags, variants, and element types. Its members are those words as full
       names: `name`, `size`, `alignment`, `marks`, `tags`, `fields`, each with `name`, `type_info`, `offset`, `marks`
-      and `tags`, `variants`, each with `name`, `type_info`, `marks` and `tags`, and `element`, a `?meta.TypeInfo`, the
+      and `tags`, `variants`, each with `name`, `type_info`, `marks` and `tags`, and `element`, a `?*meta.TypeInfo`, the
       element type of an array, slice, vector or pointer. Its `name` is the type's stable symbol, R-025: `main.Entity`
       for `Entity` declared in `scope main`, `u64` for a scalar, and an instance with its arguments,
       `overview.Stack(u32, 8)`. `meta.Any` is a pointer and its `type_info`, built only by `meta.any(&value)` and read

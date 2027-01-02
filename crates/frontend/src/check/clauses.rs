@@ -748,7 +748,7 @@ fn failure_text(db: Db<'_>, failure: &Failure) -> Option<String> {
         Cause::Trap(kind) => format!("it traps with `{}`", kind.name()),
         Cause::Exceeded(_) => "it passes what one evaluation may take".to_owned(),
         // Only run time gives its value, so it is checked there, R-240.
-        Cause::Unreachable(_) => harness::not_supported("P5"),
+        Cause::Unreachable(_) | Cause::Address => harness::not_supported("P5"),
         Cause::NeedsItself => "it needs itself".to_owned(),
         Cause::Awaits(phase) => harness::not_supported(phase),
         Cause::Dangling(_) | Cause::Writable(_) | Cause::Unevaluated(_) => {

@@ -1164,6 +1164,9 @@ pub enum Primitive {
     StorageLiteral,
     /// `meta.element(pointer, index)`, R-247.
     Element,
+    Address,
+    TypeInfo,
+    PointerCast,
     /// `meta.dangling(P)`, an aligned pointer that is never read, R-277.
     Dangling,
     /// `meta.zero(T)`, R-117.
@@ -1209,6 +1212,9 @@ const PRIMITIVES: &[(&str, Primitive)] = &[
     ("storage_bit_set", Primitive::StorageBitSet),
     ("storage_literal", Primitive::StorageLiteral),
     ("element", Primitive::Element),
+    ("address", Primitive::Address),
+    ("type_info", Primitive::TypeInfo),
+    ("pointer_cast", Primitive::PointerCast),
     ("dangling", Primitive::Dangling),
     ("zero", Primitive::Zero),
     ("default", Primitive::Default),

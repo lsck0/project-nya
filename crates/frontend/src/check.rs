@@ -32,10 +32,11 @@ use crate::database::{
 use crate::diagnostic::{Code, Diagnostic, FileId, Span};
 use crate::expand::{self, Expanded, Expansion};
 use crate::instances::HeldBy;
-use crate::interpret::{EntryRefusal, refusal_take};
+use crate::interpret::{EntryRefusal, Value, refusal_take};
 use crate::lang::{self, Intrinsic, Scalar, TrapKind};
 use crate::layout::{self, LayoutKind};
 use crate::loader::Layout;
+use crate::meta;
 use crate::outline::OutlineEntry;
 use crate::precedence::{self, FoldRef, FoldedChains};
 use crate::query::{LocalInScope, Seen};
@@ -149,6 +150,7 @@ pub use signatures::{
     SignatureKind, TypeArgument, VariantSignature,
 };
 pub(crate) use signatures::{c_symbol_written, import_literal_error, signature_build};
+pub(crate) use tags::{NamedMark, NamedTag, named_marks, named_tags};
 pub(crate) use test_functions::test_functions_find;
 pub use test_functions::{TestFunction, TestResult};
 pub(crate) use types::{NameWriting, levels_shown, type_text};
@@ -216,6 +218,13 @@ pub(crate) fn prelude_find(db: Db<'_>) -> Option<SourceFile> {
 /// Whether the file is `std/meta.nl`, whose names type a template's operands, R-268.
 pub(crate) fn is_meta(db: Db<'_>, file: SourceFile) -> bool {
     *file.path(db) == layout(db).library.std_file(META_FILE)
+}
+
+/// The type `std/meta` declares as `name`, whose values the compiler writes or reads.
+pub(crate) fn meta_type_find(db: Db<'_>, name: &str) -> Option<Declaration> {
+    let meta = file_at(db, &layout(db).library.std_file(META_FILE))?;
+    let Found::Declarations(named) = names::name_declared(db, Scope::whole(db, meta), name) else { return None };
+    (named.kind() == DeclarationKind::Type).then(|| named.first())
 }
 
 /// Whether a file did not read or parse whole: no function of it is lowered and no chain of it folded, whose text a
@@ -692,10 +701,15 @@ const _: () = assert!(size_of::<Mark<'_>>() == 56);
 
 /// The marks before the copy's declaration, in source order; a tag is a declaration of its own, `body_summary`'s.
 fn marks<'syntax>(view: &View<'syntax>) -> Vec<Mark<'syntax>> {
-    if view.kind(SyntaxTree::ROOT) != NodeKind::Annotated {
+    marks_before(view, SyntaxTree::ROOT)
+}
+
+/// The marks before a declaration or a member, in source order.
+fn marks_before<'syntax>(view: &View<'syntax>, item: NodeIndex) -> Vec<Mark<'syntax>> {
+    if view.kind(item) != NodeKind::Annotated {
         return Vec::new();
     }
-    let Some(annotations) = view.slot(SyntaxTree::ROOT, 0) else { return Vec::new() };
+    let Some(annotations) = view.slot(item, 0) else { return Vec::new() };
     let mut found = Vec::new();
     for node in view.children(annotations) {
         if view.kind(node) == NodeKind::Tag {
@@ -729,8 +743,8 @@ pub const SITE_NONE: u32 = u32::MAX;
 /// trap site. An expression is the operand of one row, so the rows are a tree; its operands come before it. Lists are
 /// ranges of `CheckedBody::arguments`. `Bytes` is the `*u8` to the bytes of a file or a shader, R-105, R-093, which lie
 /// in `CheckedBody::text` and need not be text. `Recast` is an enum value's integer or an integer's enum value, the
-/// same bits as another type, R-037, and `FromC` a value that C wrote, each `b8` it holds checked to be 0 or 1, else a
-/// trap of the kind `tag`, R-329.
+/// same bits as another type, R-037, or a pointer's `meta.address`, R-327, and `FromC` a value that C wrote, each `b8` it
+/// holds checked to be 0 or 1, else a trap of the kind `tag`, R-329.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Expression {
     /// What a diagnostic reported; a body holding one is not lowered.
@@ -1293,6 +1307,7 @@ enum HeldConstant {
     /// Of an entry of a `requires`.
     Entry,
     ScopeArgument,
+    TypeInfo,
 }
 
 /// Which held constant a declaration is, by its name; `None` for a declaration that a node stands for.
@@ -1302,6 +1317,7 @@ fn held_constant_find(db: Db<'_>, declaration: Declaration) -> Option<HeldConsta
         slices::LIST_CONSTANT_NAME => Some(HeldConstant::List),
         clauses::ENTRY_NAME => Some(HeldConstant::Entry),
         scope_parameters::ARGUMENT_NAME => Some(HeldConstant::ScopeArgument),
+        meta::TYPE_INFO_NAME => Some(HeldConstant::TypeInfo),
         _ => None,
     }
 }
@@ -1312,6 +1328,22 @@ pub(crate) fn is_held_constant(db: Db<'_>, declaration: Declaration) -> bool {
 
 pub(crate) fn is_clause_entry(db: Db<'_>, declaration: Declaration) -> bool {
     matches!(held_constant_find(db, declaration), Some(HeldConstant::Entry))
+}
+
+/// Whether a declaration is the constant that describes a type, R-225. A value refers to one and never holds it, since
+/// the descriptions of types that point to each other are a circle.
+pub(crate) fn is_type_info(db: Db<'_>, declaration: Declaration) -> bool {
+    matches!(held_constant_find(db, declaration), Some(HeldConstant::TypeInfo))
+}
+
+/// The value of a constant that no body gives, `Err` where its type has none: what an import gives a parameter of a
+/// scope line, R-229, or the description of a type, R-225. `None` for any other declaration.
+pub(crate) fn given_value(db: Db<'_>, instance: Instance) -> Option<Result<Value, ()>> {
+    let declaration = instance.declaration(db);
+    if is_type_info(db, declaration) {
+        return Some(meta::type_info_value(db, instance.arguments(db)[0]).ok_or(()));
+    }
+    argument_given(db, declaration).map(|given| Ok(given.clone()))
 }
 
 /// Whether a declaration is what an import gives a parameter of a scope line.
@@ -1337,6 +1369,7 @@ pub(crate) fn constant_type(db: Db<'_>, constant: Instance) -> Option<Type> {
         Some(HeldConstant::List) => Some(queries::body_check(db, constant).result()),
         Some(HeldConstant::Entry) => Some(Type::scalar(Scalar::B8)),
         Some(HeldConstant::ScopeArgument) => scope_parameters::argument_type_of(db, declaration),
+        Some(HeldConstant::TypeInfo) => Some(Type::named(db, declaration.owner(db)?)),
         None => queries::declaration_signature(db, declaration).constant(),
     }
 }
@@ -1366,6 +1399,7 @@ pub(crate) fn body_build(db: Db<'_>, instance: Instance) -> CheckedBody {
         Some(HeldConstant::List) => return slices::list_constant_body(db, instance),
         Some(HeldConstant::Entry) => return clauses::entry_body(db, instance, Seen::NOTHING),
         Some(HeldConstant::ScopeArgument) => return scope_parameters::argument_body(db, instance, Seen::NOTHING),
+        Some(HeldConstant::TypeInfo) => return scope_parameters::described_body(db, instance),
         None => {}
     }
     let signature = queries::declaration_signature(db, declaration);

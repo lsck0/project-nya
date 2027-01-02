@@ -14,7 +14,7 @@
 
 use std::borrow::Cow;
 use std::cell::Cell;
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::convert::Infallible;
 use std::panic::{AssertUnwindSafe, catch_unwind, resume_unwind};
 use std::path::{Path, PathBuf};
@@ -34,7 +34,7 @@ use crate::check::{
     LanguageItems, MacroNames, Needs, Operators, ProgramScopes, ScopeHead, ScopePaths, ScopeTable, ShaderInput,
     Signature, SignatureKind, SingleBroken, StatedConstant, TestFunction, Type, TypeKey, TypeParameters,
 };
-use crate::constant::ConstantData;
+use crate::constant::{ConstantData, ConstantPart};
 use crate::constant_order::{self, ConstantFailures};
 use crate::diagnostic::{Code, Diagnostic, FileId, LineIndex, Position, Span};
 use crate::expand::{
@@ -2200,9 +2200,12 @@ fn function_bytecode_build(db: &dyn salsa::Database, instance: Instance) -> inte
     if instances::arguments_nest_past(db, instance.arguments(db)) {
         return interpret::Code::Broken;
     }
-    if let Some(given) = check::argument_given(db, instance.declaration(db)) {
-        let evaluation = Evaluation { outcome: Ok(given.clone()), steps: 0, bytes: 0 };
-        return interpret::Code::Constant(Arc::new(evaluation));
+    match check::given_value(db, instance) {
+        Some(Ok(given)) => {
+            return interpret::Code::Constant(Arc::new(Evaluation { outcome: Ok(given), steps: 0, bytes: 0 }));
+        }
+        Some(Err(())) => return interpret::Code::Broken,
+        None => {}
     }
     let signature = declaration_signature(db, instance.declaration(db));
     match signature.function().map(|function| &function.implementation) {
@@ -2267,11 +2270,36 @@ fn constant_data_or_phase(db: &dyn salsa::Database, instance: Instance) -> Kept<
         let written = check::constant_type(db, instance)?;
         let evaluation = constant_value(db, instance);
         let value = evaluation.outcome.as_ref().ok()?;
-        let align = layout::type_layout(db, written).align;
-        let data = ConstantData::new(value, align, |function| check::instance_symbol(db, function));
+        let symbol = |function| check::instance_symbol(db, function);
+        let data = if constants_referred(db, value).next().is_none() {
+            ConstantData::new(value, layout::type_layout(db, written).align, symbol)
+        } else {
+            ConstantData::of_parts(constant_parts(db, instance)?, symbol)
+        };
         harness::counter!("interpret.constant_bytes", data.bytes.len() as u64);
         Some(Arc::new(data))
     })
+}
+
+/// The constants that a value points at, each by its instance, R-225.
+fn constants_referred(db: &dyn salsa::Database, value: &interpret::Value) -> impl Iterator<Item = Instance> {
+    let named = value.objects().iter().filter_map(|object| object.function);
+    named.filter(|&named| check::is_constant(db, named.declaration(db)))
+}
+
+/// A constant and those that its value refers to, each once and it the first; `None` where one has no value.
+fn constant_parts(db: &dyn salsa::Database, constant: Instance) -> Option<Vec<ConstantPart>> {
+    let mut parts: Vec<ConstantPart> = Vec::new();
+    let mut met = BTreeSet::from([instance_index(constant)]);
+    let mut open = VecDeque::from([constant]);
+    while let Some(constant) = open.pop_front() {
+        let evaluation = constant_value(db, constant);
+        let referred = constants_referred(db, evaluation.outcome.as_ref().ok()?);
+        open.extend(referred.filter(|&referred| met.insert(instance_index(referred))));
+        let align = layout::type_layout(db, check::constant_type(db, constant)?).align;
+        parts.push(ConstantPart { constant, symbol: check::instance_symbol(db, constant), align, evaluation });
+    }
+    Some(parts)
 }
 
 /// Whether a function is an index operator of `std` that reaches a trap, whose body the lowering puts in the place of a

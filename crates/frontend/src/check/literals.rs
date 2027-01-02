@@ -365,6 +365,11 @@ impl BodyChecker<'_> {
                 self.error(Code::FieldUnknown, message, self.view.span(node), "built here");
                 None
             }
+            Members::Fields(_) if self.is_any_sealed(written) => {
+                let message = "only `meta.any(&value)` builds a `meta.Any`".to_owned();
+                self.error(Code::KindWrong, message, self.view.span(node), "built here");
+                None
+            }
             Members::Fields(fields) => Some(fields),
             Members::Error => None,
             Members::Variants(_) | Members::Overlaid(_) | Members::Values(_) | Members::None => {
@@ -718,7 +723,7 @@ impl BodyChecker<'_> {
             | Primitive::Trap
             | Primitive::TagFind
             | Primitive::CUnionRead => 2,
-            Primitive::StorageBit => 2,
+            Primitive::StorageBit | Primitive::PointerCast => 2,
             Primitive::StorageBitSet => 3,
             Primitive::Require => {
                 let message = "`meta.require` is an entry of a `requires` clause, and stands nowhere else";
@@ -726,6 +731,8 @@ impl BodyChecker<'_> {
                 return self.error_expression();
             }
             Primitive::StorageStart
+            | Primitive::Address
+            | Primitive::TypeInfo
             | Primitive::Dangling
             | Primitive::Zero
             | Primitive::Default
@@ -819,6 +826,9 @@ impl BodyChecker<'_> {
                 let Some(void) = self.void() else { return self.error_expression() };
                 self.push_at(Expression::BitSet { arguments: [start, start + 3] }, void, site)
             }
+            (Primitive::Address, [pointer]) => self.address_check(node, *pointer),
+            (Primitive::TypeInfo, [written]) => self.type_info_check(node, *written),
+            (Primitive::PointerCast, [written, pointer]) => self.pointer_cast_check(*written, *pointer),
             (Primitive::Dangling, [written]) => {
                 let node = *written;
                 let written = self.type_read(node);
@@ -844,6 +854,19 @@ impl BodyChecker<'_> {
             (Primitive::Trap, [kind, message]) => self.trap_check(*kind, *message, node),
             _ => panic!("a primitive's arguments are counted above"),
         }
+    }
+
+    /// `meta.address(pointer)`, R-327: the integer of a pointer's bits, which only run time has.
+    fn address_check(&mut self, node: NodeIndex, argument: NodeIndex) -> u32 {
+        let pointer = self.expression_check(argument, None);
+        let written = self.type_of(pointer);
+        if written.is_never(self.db) {
+            return pointer;
+        }
+        if !written.is_pointer(self.db) {
+            return self.pointer_wanted(written, argument);
+        }
+        self.push_at(Expression::Recast(pointer), Type::scalar(Scalar::U64), self.view.start(node))
     }
 
     /// `meta.count_of(value)`: the value itself where a count is a `u64`, else converted, which traps with `overflow`.

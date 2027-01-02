@@ -2,14 +2,16 @@
 //! its bytes, `meta.bytes`, R-331.
 
 use std::borrow::Cow;
+use std::sync::Arc;
 
 use super::generics::{Members, members_of};
 use super::types::count_type;
-use super::{BodyChecker, Db, Expression, Type, TypeKey, type_name};
+use super::{BodyChecker, Db, Expression, Type, TypeKey, constant_type, type_name};
 use crate::database as queries;
 use crate::diagnostic::Code;
 use crate::lang::{Lanes, Scalar};
-use crate::layout::{LayoutKind, type_layout};
+use crate::layout::{LayoutKind, TypeLayout, type_layout};
+use crate::meta::type_info_constant;
 use crate::syntax::NodeIndex;
 
 /// Why a type is refused.
@@ -310,16 +312,49 @@ impl BodyChecker<'_> {
         if written.is_error() {
             return self.value_unknown(Type::scalar(Scalar::U64));
         }
+        let Some(layout) = self.layout_find(written) else { return self.error_expression() };
+        let answer = if is_size { layout.size } else { u64::from(layout.align) };
+        self.literal_push(u128::from(answer), Type::scalar(Scalar::U64))
+    }
+
+    /// The layout of a type a call names, `None` for one without a size, which is an error elsewhere.
+    fn layout_find(&mut self, written: Type) -> Option<Arc<TypeLayout>> {
         let layout = type_layout(self.db, written);
-        if layout.kind == LayoutKind::Cyclic {
-            return self.error_expression();
-        }
         if layout.kind == LayoutKind::TooLarge {
             // A row of the type is what the body's one error of its size finds.
             self.push(Expression::Error, written);
+        }
+        (!matches!(layout.kind, LayoutKind::Cyclic | LayoutKind::TooLarge)).then_some(layout)
+    }
+
+    /// `meta.type_info(T)`, R-225: the address of the constant that describes `T`.
+    pub(super) fn type_info_check(&mut self, node: NodeIndex, argument: NodeIndex) -> u32 {
+        let described = self.type_read(argument);
+        if described.is_error() || self.layout_find(described).is_none() {
             return self.error_expression();
         }
-        let answer = if is_size { layout.size } else { u64::from(layout.align) };
-        self.literal_push(u128::from(answer), Type::scalar(Scalar::U64))
+        // The declaration of `meta.type_info` has the error where either is missing.
+        let Some(constant) = type_info_constant(self.db, described) else { return self.error_expression() };
+        let Some(written) = constant_type(self.db, constant) else { return self.error_expression() };
+        let (callee, site) = (self.callee_index(constant), self.view.start(node));
+        let place = self.named_place(callee, written, site);
+        self.push_at(Expression::Address(place), written.pointer_to(self.db, false), site)
+    }
+
+    /// `meta.pointer_cast(P, pointer)`: the same address as the pointer type `P`.
+    pub(super) fn pointer_cast_check(&mut self, wanted: NodeIndex, argument: NodeIndex) -> u32 {
+        let (wanted_node, wanted) = (wanted, self.type_read(wanted));
+        let pointer = self.expression_check(argument, None);
+        let written = self.type_of(pointer);
+        if written.is_never(self.db) {
+            return pointer;
+        }
+        for (found, node) in [(wanted, wanted_node), (written, argument)] {
+            if !found.is_pointer(self.db) {
+                return self.pointer_wanted(found, node);
+            }
+        }
+        let index = self.literal_push(0, Type::scalar(Scalar::U64));
+        self.push(Expression::Element { pointer, index }, wanted)
     }
 }
