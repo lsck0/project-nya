@@ -17,8 +17,8 @@ use super::integers::{
     LiteralError, LiteralValue, literal_parse, literal_value, number_kind_refused, number_literal, string_problem_error,
 };
 use super::names::{
-    Bound, Found, PathName, Scope, Walk, attached_type, attachment_unseen, local_named, local_type_error, path_names,
-    path_seen, path_texts, path_walk, target_walk,
+    Bound, Found, PathName, Scope, Walk, attached_type, attachment_unseen, local_named, local_type_error,
+    names_type_of_types, path_names, path_seen, path_texts, path_walk, target_walk,
 };
 use super::niches::{NicheBits, NicheMark};
 use super::operators::operator_name_error;
@@ -975,6 +975,7 @@ impl SignatureReader<'_> {
                 self.seen.typed(|| whole, written);
                 written
             }
+            Found::TypeOfTypes => harness::not_supported("P3"),
             Found::Scope(_) | Found::Mark(_) => {
                 self.error(Code::KindWrong, format!("`{name}` is no type"), span, "a type goes here");
                 Type::ERROR
@@ -1890,7 +1891,7 @@ impl SignatureReader<'_> {
         let (Some(name), Some(kind)) = (self.view.slot(parameter, 0), self.view.slot(parameter, 1)) else {
             return false;
         };
-        if !self.view.names_type_of_types(kind) {
+        if !names_type_of_types(self.db, self.scope, &self.view, kind) {
             return false;
         }
         if self.view.slot(parameter, 2).is_some() {
@@ -2953,7 +2954,7 @@ impl SignatureReader<'_> {
             self.error(Code::BodyMissing, message.to_owned(), self.view.span(name), "no value");
             return SignatureKind::Error;
         }
-        if self.view.names_type_of_types(written) {
+        if names_type_of_types(self.db, self.scope, &self.view, written) {
             return SignatureKind::RequiredType;
         }
         self.parameters.push(CompileTimeParameter { name: name_intern(self.db, "Self"), kind: CompileTimeKind::Type });

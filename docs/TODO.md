@@ -281,7 +281,6 @@ Correct programs refused:
   over 44 operator expressions in 32 places it accepted 75 wrong ones, `let x: f32 = 1 *% { return 3; };` among them,
   since nothing looks the operator up beside `noreturn`, and refused 18 that check. It wants one rule for how an
   operator is looked up there. The attempt and its comparison are in `.git/findings-2027-01-02/noreturn-operands/`.
-- [ ] An alias of `type` is not followed as the type of a parameter: `const Kind := type; struct(T: Kind)`.
 - [ ] A run time parameter of a generic function that takes a name again, `fn(T: type, T: s32)`, is found only once the
   function has an instance, R-210, `check/names.rs`.
 - [ ] An operator attached to a generic type, `const V.(_ + _) := fn(a: V($T), b: V(T)) -> V(T)` over `V := struct(T:

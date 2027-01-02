@@ -8,8 +8,8 @@ use harness::sim::{FileSystem, Platform, RealFileSystem, Seed, SimulatedConsole}
 
 use super::super::check::{
     SOURCE_PATH, check_error_text, check_one_error, check_run, check_text, checked, codes_and_lines,
-    diagnostic_location, diagnostic_text, errors_at, line_containing, platform_with_std, primary_line, program_run,
-    severity_lines, source_line_of,
+    diagnostic_location, diagnostic_text, errors_at, line_containing, one_error_at, platform_with_std, primary_line,
+    program_run, severity_lines, source_line_of,
 };
 use super::super::meta::facts_hold;
 use super::depth::errors_marked;
@@ -25,6 +25,39 @@ fn a_type_held_by_value_over_ever_larger_arguments_is_endless() {
     let (_, code, diagnostics) = check_run(&platform, source.as_bytes());
     let codes: Vec<String> = codes_and_lines(&diagnostics).into_iter().map(|(code, _)| code).collect();
     assert_eq!((code, codes), (1, vec!["N0050".to_owned()]), "{diagnostics:?}");
+}
+
+/// An alias means what it names, R-210, so a parameter of a type `type` has by another name is a compile time one.
+#[test]
+fn an_alias_of_type_declares_a_compile_time_parameter() {
+    let source = "scope main;
+
+const io := scope \"std/io\";
+const Kind := type;
+const Again := Kind;
+const Box := struct(T: Kind) { value: T; };
+const Pair := union(T: (Again), U: type) { left: T; right: U; };
+const Shape := struct {};
+const Shape.Item: Kind;
+const Row := struct { value: u32; };
+const Row.Item := u32;
+const same := fn(T: Kind, value: T) -> T requires T: Integer { return value; };
+const shaped := fn(row: $T) -> T requires T: Shape { return row; };
+
+const main := fn() {
+    let box := Box(u32).{ value = 3 };
+    let pair: Pair(u32, b8) = .left(4);
+    let left: u32 = switch pair { case .left(value): value; case .right(_): 0; };
+    let row := shaped(Row.{ value = 1 });
+    if same(u32, box.value) + row.value + left == 8 { io.println(\"eight\"); }
+};
+";
+    let run = program_run("alias_of_type", source);
+    assert_eq!((run.code, run.stdout.as_str()), (0, "eight\n"), "{}", run.stderr);
+    let platform = platform_with_std(Seed(0));
+    let as_value = "scope main;\n\nconst Kind := type;\nconst main := fn() {\n    let kind := Kind;\n};\n";
+    let message = one_error_at(&platform, as_value, "let kind");
+    assert!(message.contains("`Kind` is a type, used as a value"), "{message}");
 }
 
 /// An error in a generic body is one, at the body, however many instances the program reaches.

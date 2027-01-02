@@ -14,7 +14,7 @@
 use std::sync::Arc;
 
 use super::generics::{CompileTimeKind, CompileTimeParameter};
-use super::names::{Found, PathName, Scope, attachment_unseen, path_names, path_texts, path_walk};
+use super::names::{Found, PathName, Scope, attachment_unseen, names_type_of_types, path_names, path_texts, path_walk};
 use super::shapes::Membership;
 use super::{
     Block, BodyChecker, CheckedBody, Db, Expression, FunctionSignature, Signature, SignatureKind, Type, TypeKey, View,
@@ -177,7 +177,7 @@ pub(super) fn requirements_read(
     diagnostics: &mut Vec<Diagnostic>,
 ) -> Vec<Requirement> {
     let scope = Scope::of(db, declaration);
-    let run_time = run_time_names(view);
+    let run_time = run_time_names(db, scope, view);
     let mut requirements = Vec::new();
     for (ordinal, entry) in clause_entries(view, requires).iter().enumerate() {
         let text = entry_text(db, view, entry);
@@ -254,13 +254,15 @@ fn entry_text(db: Db<'_>, view: &View<'_>, entry: &[NodeIndex]) -> NameId {
 
 /// The names a clause may read whose values run time gives, R-240: a function's inputs and its named result, a struct's
 /// fields and `Self`.
-fn run_time_names<'syntax>(view: &View<'syntax>) -> Vec<&'syntax str> {
+fn run_time_names<'syntax>(db: Db<'_>, scope: Scope, view: &View<'syntax>) -> Vec<&'syntax str> {
     let Some(holder) = clause_holder(view) else { return Vec::new() };
     let named = |list: Option<NodeIndex>| {
         let items = list.map(|list| view.children(list)).unwrap_or_default();
         let items = items.into_iter().filter_map(|item| view.unmarked(item));
         // A `T: type` is known at compile time.
-        let at_run_time = items.filter(|&item| view.slot(item, 1).is_none_or(|kind| !view.names_type_of_types(kind)));
+        let is_type =
+            move |&item: &NodeIndex| view.slot(item, 1).is_some_and(|kind| names_type_of_types(db, scope, view, kind));
+        let at_run_time = items.filter(move |item| !is_type(item));
         let names = at_run_time.filter_map(|item| view.slot(item, 0));
         names.filter(|&name| view.kind(name) == NodeKind::Identifier).map(|name| view.token_text(name))
     };

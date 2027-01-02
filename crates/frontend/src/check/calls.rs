@@ -293,7 +293,7 @@ impl BodyChecker<'_> {
                 }
                 Callees::Functions(functions)
             }
-            Found::Scalar(_) | Found::Lanes(_) => {
+            Found::Scalar(_) | Found::Lanes(_) | Found::TypeOfTypes => {
                 let message = format!("`{name}` is a type; a conversion is written `{name}.(value)`");
                 self.error(Code::KindWrong, message, span, "called here");
                 Callees::NoFunction
@@ -940,7 +940,7 @@ impl BodyChecker<'_> {
                     return parameter.kind == CompileTimeKind::Type;
                 }
                 match name_find(self.db, self.scope_at(node), self.view.token_text(node)) {
-                    Found::Scalar(_) | Found::Lanes(_) => true,
+                    Found::Scalar(_) | Found::Lanes(_) | Found::TypeOfTypes => true,
                     Found::Declarations(named) => is_type_declaration(self.db, named.first()),
                     Found::Scope(_) | Found::Mark(_) | Found::Private(_) | Found::Unset(_) | Found::Nothing { .. } => {
                         false

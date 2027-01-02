@@ -6,7 +6,7 @@
 use super::clauses::{Asks, Requirement, TypeRule, requirements_read};
 use super::enums::EnumSignature;
 use super::function_values::has_adapter_argument;
-use super::names::{Found, PathName, Scope, name_declared, path_names, path_texts, path_walk};
+use super::names::{Found, PathName, Scope, name_declared, names_type_of_types, path_names, path_texts, path_walk};
 use super::operators::{operator_name_key, type_operators};
 use super::scopes::local_shadow_error;
 use super::signatures::SignatureReader;
@@ -91,7 +91,7 @@ pub(crate) fn type_parameters_build(db: Db<'_>, declaration: Declaration) -> Typ
         while view.kind(written) == NodeKind::Paren {
             written = view.slot(written, 0).unwrap_or_else(|| harness::not_supported("P5"));
         }
-        let kind = if view.names_type_of_types(written) {
+        let kind = if names_type_of_types(db, scope, &view, written) {
             CompileTimeKind::Type
         } else if path_names(&view, written).is_some_and(|names| is_count_type(db, scope, &names)) {
             CompileTimeKind::Value

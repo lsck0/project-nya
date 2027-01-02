@@ -31,7 +31,7 @@ use crate::diagnostic::{Code, Diagnostic, FileId, Span};
 use crate::exact::{FoldValue, Form};
 use crate::expand::Expansion;
 use crate::interpret::{body_asks, body_asks_set};
-use crate::lang::{self, Lanes, Scalar};
+use crate::lang::{self, Lanes, Scalar, TYPE_OF_TYPES};
 use crate::query::{Seen, Target};
 use crate::syntax::{NodeIndex, NodeKind, TokenIndex, TokenKind};
 
@@ -144,12 +144,40 @@ fn declares_parameter(db: Db<'_>, function: Declaration, name: &str) -> bool {
     names.binary_search_by(|&parameter| name_text(db, parameter).cmp(name)).is_ok()
 }
 
+/// Whether a node is the type of a type, `type` or an alias of it, in parentheses or not, as `scope` sees it, R-210.
+pub(super) fn names_type_of_types(db: Db<'_>, scope: Scope, view: &View<'_>, node: NodeIndex) -> bool {
+    let mut written = node;
+    while view.kind(written) == NodeKind::Paren {
+        let Some(inside) = view.slot(written, 0) else { return false };
+        written = inside;
+    }
+    if !matches!(view.kind(written), NodeKind::Identifier | NodeKind::Member) {
+        return false;
+    }
+    // Most names of types are the language's own, which need no search.
+    let text = view.token_text(written);
+    if view.kind(written) == NodeKind::Identifier && lang::is_type_name(text) {
+        return text == TYPE_OF_TYPES;
+    }
+    if view.kind(written) == NodeKind::Identifier {
+        // A type that the file declares hides no alias, R-210, and the search of the prelude is spared.
+        let is_own_type =
+            Named::find(db, scope.file, text, false).is_some_and(|own| own.kind() != DeclarationKind::Alias);
+        return !is_own_type && name_find(db, scope, text) == Found::TypeOfTypes;
+    }
+    let Some(names) = path_names(view, written) else { return false };
+    let walk = texts_walk(db, scope, names.iter().map(|name| name.text));
+    walk.found == Found::TypeOfTypes && walk.steps.len() == names.len()
+}
+
 /// `compile_time_names`' body.
 pub(crate) fn compile_time_names_build(db: Db<'_>, function: Declaration) -> Arc<[NameId]> {
     let Some(syntax) = queries::signature_syntax(db, function) else { return Arc::default() };
     let view = View::new(&syntax);
+    let scope = Scope::of(db, function);
     let nodes = (0..scopes::row_number(syntax.tree.kinds.len())).map(NodeIndex);
-    let is_type = |node: NodeIndex| view.slot(node, 1).is_some_and(|written| view.names_type_of_types(written));
+    let is_type =
+        |node: NodeIndex| view.slot(node, 1).is_some_and(|written| names_type_of_types(db, scope, &view, written));
     let declared = nodes.filter(|&node| {
         let kind = view.kind(node);
         kind == NodeKind::CompileTime || kind == NodeKind::Parameter && is_type(node)
@@ -253,6 +281,8 @@ pub(crate) enum Found {
     Scalar(Scalar),
     /// A built-in vector or matrix, R-045.
     Lanes(Lanes),
+    /// `type`, the type of a type, R-210.
+    TypeOfTypes,
     /// A declaration of an imported file that is not `pub`, R-022.
     Private(Declaration),
     Unset(SourceFile),
@@ -369,7 +399,9 @@ pub(super) fn name_declared(db: Db<'_>, scope: Scope, name: &str) -> Found {
         }
         let core = core.filter(|&core| core != file);
         let public = core.and_then(|core| Named::find(db, core, name, true)).map(Found::Declarations);
-        public.or_else(|| Lanes::from_name(name).map(Found::Lanes))
+        public
+            .or_else(|| Lanes::from_name(name).map(Found::Lanes))
+            .or_else(|| (name == TYPE_OF_TYPES).then_some(Found::TypeOfTypes))
     };
     match of_blocks.or_else(|| Named::find(db, file, name, false)) {
         Some(_) if outer().is_some() => Found::Nothing { silent: true },
@@ -1968,7 +2000,7 @@ impl<'checker> BodyChecker<'checker> {
         let span = self.member_name(node).1;
         let named = match found {
             Found::Declarations(named) => named,
-            Found::Scalar(_) | Found::Lanes(_) => {
+            Found::Scalar(_) | Found::Lanes(_) | Found::TypeOfTypes => {
                 let message = format!("`{name}` is a type, used as a value");
                 self.error(Code::KindWrong, message, span, "a value goes here");
                 return self.error_expression();
