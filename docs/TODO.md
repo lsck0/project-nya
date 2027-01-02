@@ -338,8 +338,6 @@ Found by writing `tests/syntax/exposition.nl`, LANGUAGE-1, section 7:
   - `String.view`, `String.copy` and the functions of `std/text`, R-107: `r107_text_views_at_run_time`.
   - `text.join` and the arena it writes into, R-112:
     `r112_strings_have_no_concatenation_operator_and_join_into_an_arena`.
-- [ ] A `char` constant as the value an enum states, `const C: char = 'a'; const E := enum u8 { a = C; };`, is told as
-  "not supported yet: P3", where a type error would be truer.
 - [ ] A character beside a branch is refused in five forms whose folded form is taken, R-100: `'\u{E9}' + (if c { 1 }
   else { 2 })` into `u8`; `'a' + (if c { 1.0 } else { 2.0 })` into `f64`; `'a' + (if c { 'b' } else { 'c' })`;
   `'a' + (if c { 'b' } else { 3 })`, while `'a' + (if c { 3 } else { 'b' })` is taken; and a branch of characters beside

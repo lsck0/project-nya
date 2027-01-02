@@ -4,8 +4,8 @@
 use harness::sim::Seed;
 
 use super::super::check::{
-    algebraic_checks_clean, algebraic_one_error, algebraic_reports, check_run, codes_and_lines, edits_apply,
-    platform_with_std,
+    algebraic_checks_clean, algebraic_one_error, algebraic_reports, check_run, check_text, codes_and_lines,
+    edits_apply, platform_with_std,
 };
 
 const DIRECTION: &str = "const Direction := enum u8 { north; east = 4; south; };\n";
@@ -575,4 +575,20 @@ const Offset := enum s8 {
 };
 ";
     algebraic_checks_clean(signed, "a negative value over a signed backing type");
+}
+
+/// A name that is no integer where an enum states a value is a mistake, whatever the constant holds; an untyped
+/// character is its scalar value, R-100.
+#[test]
+fn a_name_of_no_integer_as_the_value_of_an_enum_is_one_error() {
+    const CONSTANTS: &str = "scope main;\n\nconst C: char = 'a';\nconst D := 'a';\nconst T := \"a\";\n\
+                             const F: f32 = 1.5;\nconst LESS := 1.0 < 2.0;\n";
+    for name in ["C", "T", "F", "LESS"] {
+        let source = format!("{CONSTANTS}const E := enum u8 {{ a = {name}; }};\n");
+        let (_, found) = check_text(&source);
+        assert_eq!(codes_and_lines(&found), [("N0009".to_owned(), 8)], "{name}: {found:?}");
+        assert_eq!(found[0]["message"], "an enum's value is an integer", "{name}");
+    }
+    let source = format!("{CONSTANTS}const E := enum u8 {{ a = D; }};\n");
+    assert!(check_text(&source).1.is_empty(), "an untyped character");
 }

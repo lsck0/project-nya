@@ -21,9 +21,9 @@ use super::clauses::is_declared_as;
 use super::folding::NotFolded;
 use super::generics::{Members, instance_function, members_of, type_operator};
 use super::integers::{literal_parse, number_literal};
-use super::names::{Found, type_constant_seen};
+use super::names::{Found, path_names, path_texts, path_walk, type_constant_seen};
 use super::patterns::variant_find;
-use super::signatures::SignatureReader;
+use super::signatures::{SignatureReader, states_no_number};
 use super::types::type_name;
 use super::{Arm, Block, BodyChecker, Db, Expression, Pattern, Place, SignatureKind, Statement, Type, View};
 use crate::database::{self as queries, Declaration, Instance, declaration_name, name_intern, name_text};
@@ -287,6 +287,7 @@ impl SignatureReader<'_> {
             Err(NotFolded::HasType) if matches!(self.view.kind(value), NodeKind::Boolean | NodeKind::String) => {
                 self.non_integer_refuse(value, what);
             }
+            Err(NotFolded::HasType) if self.names_no_integer(value) => self.non_integer_refuse(value, what),
             // Any other expression waits for the interpreter's evaluation inside a type.
             Err(NotFolded::HasType) => harness::not_supported("P3"),
         }
@@ -313,6 +314,22 @@ impl SignatureReader<'_> {
             self.error(Code::TypeMismatch, message, self.view.span(value), "no such integer");
         }
         integer
+    }
+
+    /// Whether a path names a constant whose type is no integer.
+    fn names_no_integer(&self, path: NodeIndex) -> bool {
+        let Some(names) = path_names(&self.view, path) else { return false };
+        let Some(named) = path_walk(self.db, self.scope, &path_texts(&names)).found.declaration() else {
+            return false;
+        };
+        if states_no_number(self.db, named) {
+            return false;
+        }
+        let signature = queries::declaration_signature(self.db, named);
+        if let SignatureKind::Constant(own) = signature.kind {
+            return !own.as_number(self.db).is_some_and(Scalar::is_integer);
+        }
+        matches!(signature.kind, SignatureKind::Boolean(_) | SignatureKind::Float { .. } | SignatureKind::Text { .. })
     }
 
     fn non_integer_refuse(&mut self, value: NodeIndex, what: &str) {
