@@ -41,6 +41,8 @@ pub(super) fn is_postfix_operator(name: &str) -> bool {
 /// What a callee names: functions to choose among, a function no declaration tells of, or, once reported, what is none.
 pub(super) enum Callees {
     Functions(Vec<Declaration>),
+    /// The functions that a distinct type has of its base, with the signatures it has them with, R-033.
+    Inherited(Scratch<Candidate>),
     /// `object.name`, a call of what is attached to the object's type, R-185.
     Method(Receiver),
     /// The same call on an object that waits itself, a use of `BodyChecker::uses`.
@@ -212,6 +214,10 @@ impl BodyChecker<'_> {
                         if attached.is_empty() && self.is_meta_function_later(callee, name) {
                             return Callees::Later("P5");
                         }
+                        let inherited = self.type_inherited(object, name);
+                        if attached.is_empty() && !inherited.is_empty() {
+                            return Callees::Inherited(inherited);
+                        }
                         if attached.is_empty() {
                             let message = format!("nothing named `{name}` is attached to `{}`", self.view.text(object));
                             self.error(Code::NameUnknown, message, span, "not found");
@@ -330,29 +336,45 @@ impl BodyChecker<'_> {
     /// The functions attached to the type a node names, `Range.walk` or `u8.offset`; none for any other node, a local
     /// that has the name of a type of the prelude among them, R-210.
     pub(super) fn type_functions(&self, object: NodeIndex, name: &str) -> Vec<Declaration> {
-        if self.view.kind(object) == NodeKind::Identifier && self.local_find(object).is_some() {
-            return Vec::new();
-        }
-        if let Some(argument) = self.type_argument_find(object) {
-            let owner = Owner::of(self.db, argument);
-            let candidates = owner.map(|owner| self.attached_candidates(owner, name)).unwrap_or_default();
-            return candidates.into_iter().map(|candidate| candidate.declaration).collect();
-        }
-        let text = self.view.token_text(object);
-        if self.view.kind(object) != NodeKind::Identifier || self.parameter_find(object).is_some() {
-            return Vec::new();
-        }
-        let found = name_find(self.db, self.scope_at(object), text);
-        let owner = if let Found::Scalar(scalar) = found {
-            Owner::Scalar(scalar)
-        } else if let Found::Declarations(named) = &found
-            && declaration_kind(self.db, named.first()) == Some(DeclarationKind::Type)
-        {
-            Owner::Declared(named.first())
-        } else {
-            return Vec::new();
+        let owner = self
+            .type_argument_named(object)
+            .map_or_else(|| self.type_declared_named(object), |argument| Owner::of(self.db, argument));
+        let candidates = owner.map(|owner| self.attached_candidates(owner, name)).unwrap_or_default();
+        candidates.into_iter().map(|candidate| candidate.declaration).collect()
+    }
+
+    /// The functions that the distinct type a node names has of its base under a name, R-033.
+    pub(super) fn type_inherited(&self, object: NodeIndex, name: &str) -> Scratch<Candidate> {
+        let declared = || match self.type_declared_named(object)? {
+            Owner::Declared(declared) => Some(Type::named(self.db, declared)),
+            _ => None,
         };
-        self.attached_candidates(owner, name).into_iter().map(|candidate| candidate.declaration).collect()
+        let named = self.type_argument_named(object).or_else(declared);
+        let distinct = named.filter(|named| named.distinct_base(self.db).is_some());
+        distinct.map(|distinct| self.type_candidates(distinct, name)).unwrap_or_default()
+    }
+
+    /// The type argument a node names where no local has its name.
+    fn type_argument_named(&self, object: NodeIndex) -> Option<Type> {
+        let is_local = self.view.kind(object) == NodeKind::Identifier && self.local_find(object).is_some();
+        if is_local { None } else { self.type_argument_find(object) }
+    }
+
+    /// The type of the prelude or of a declaration that a node names, by what is attached to it.
+    fn type_declared_named(&self, object: NodeIndex) -> Option<Owner> {
+        let is_other = self.view.kind(object) != NodeKind::Identifier
+            || self.local_find(object).is_some()
+            || self.parameter_find(object).is_some();
+        if is_other {
+            return None;
+        }
+        match name_find(self.db, self.scope_at(object), self.view.token_text(object)) {
+            Found::Scalar(scalar) => Some(Owner::Scalar(scalar)),
+            Found::Declarations(named) if declaration_kind(self.db, named.first()) == Some(DeclarationKind::Type) => {
+                Some(Owner::Declared(named.first()))
+            }
+            _ => None,
+        }
     }
 
     /// `node` as the first argument of an attached function, `writing` when its place is to be written, as it is where
@@ -596,8 +618,13 @@ impl BodyChecker<'_> {
             let Some(operand) = self.view.slot(callee, 0) else { return };
             callee = operand;
         }
-        if let Callees::Functions(functions) = self.callees_find(callee) {
-            self.seen_at(callee).uses(self.callee_span(callee), Target::Declaration(functions[0]));
+        let meant = match self.callees_find(callee) {
+            Callees::Functions(functions) => functions.first().copied(),
+            Callees::Inherited(candidates) => candidates.first().map(|candidate| candidate.declaration),
+            _ => None,
+        };
+        if let Some(meant) = meant {
+            self.seen_at(callee).uses(self.callee_span(callee), Target::Declaration(meant));
         }
         // The function may return `noreturn`, R-380.
         self.path_ended = true;
@@ -641,8 +668,9 @@ impl BodyChecker<'_> {
         if let Some(name) = self.free_operator_named(callee) {
             return self.named_operator_call(OperatorWritten { name: &name, operator: callee }, &operands, expected);
         }
-        let functions = match self.callees_find(callee) {
-            Callees::Functions(functions) => functions,
+        let candidates = match self.callees_find(callee) {
+            Callees::Functions(functions) => self.candidates_of(functions.into_iter()),
+            Callees::Inherited(candidates) => candidates,
             Callees::Method(receiver) => {
                 let (name, span) = self.member_name(callee);
                 let site = CallSite { named: receiver.node, span, trap: span.start };
@@ -666,7 +694,6 @@ impl BodyChecker<'_> {
             Callees::Later(phase) => return Operand::Checked(self.value_waits(phase)),
             Callees::NoFunction => return Operand::Checked(self.arguments_alone(arguments, false)),
         };
-        let candidates = self.candidates_of(functions.into_iter());
         let site = CallSite { named: callee, span: self.callee_span(callee), trap: self.view.start(node) };
         if let [Candidate { declaration, signature }, ..] = candidates.as_slice()
             && let SignatureKind::Primitive(primitive) = signature.kind

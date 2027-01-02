@@ -577,7 +577,7 @@ fn a_distinct_type_meets_a_shape_by_what_it_inherits() {
 }
 
 /// A distinct number has the functions attached to its base with itself in the place of it, R-033, and its own before
-/// those.
+/// those: as a method, through the name of its type, and through a `$T` whose shape asks for them, R-223.
 #[test]
 fn a_distinct_number_inherits_the_functions_of_its_base() {
     const ATTACHED: &str = "const u32.twice := fn(v: u32) -> u32 { return v * 2; };\n\
@@ -585,12 +585,16 @@ fn a_distinct_number_inherits_the_functions_of_its_base() {
                             const u32.read := fn(v: *u32) -> u64 { return v.offset(); };\n\
                             const u32.listed := fn(v: u32, list: Slice(*u32)) -> u64 { return list.count; };\n\
                             const u32.maybe := fn(v: u32) -> ?u32 { return v; };\n\
+                            const u32.seven := fn() -> u32 { return 7; };\n\
+                            const Made := struct {}; const Made.twice: fn(v: Self) -> Self; \
+                            const Made.seven: fn() -> Self;\n\
+                            const made := fn(v: $T) -> T requires T: Made { return T.twice(v) + T.seven(); };\n\
                             const K := distinct u32;\nconst L := distinct u32;\n\
                             const L.more := fn(v: L) -> b8 { return true; };\n";
     let source = format!(
         "scope main;\nconst io := scope \"std/io\";\n{ATTACHED}const main := fn() {{\n    let k: K = 4;\n    let l: L = 1;\n    \
-         let twice: K = k.twice();\n    let more: K = k.more(twice);\n    let list: u32[2] = .{{ 1, 2 }};\n    \
-         if more == 12 and k.read() == 4 and k.listed(list[..]) == 2 and l.more() {{ io.println(\"inherited\"); }}\n}};\n"
+         let twice: K = k.twice();\n    let named: K = K.more(K.twice(k), K.seven());\n    let shaped: K = made(k);\n    let more: K = k.more(twice);\n    let list: u32[2] = .{{ 1, 2 }};\n    \
+         if more == 12 and named == 15 and shaped == 15 and k.read() == 4 and k.listed(list[..]) == 2 and l.more() {{ io.println(\"inherited\"); }}\n}};\n"
     );
     let run = program_run("distinct_functions", &source);
     assert_eq!((run.code, run.stdout.as_str()), (0, "inherited\n"), "{}", run.stderr);
@@ -598,11 +602,15 @@ fn a_distinct_number_inherits_the_functions_of_its_base() {
         ("let x: u32 = k.twice();", "N0009", "expected `u32`, found `K`"),
         ("let x := k.more(raw);", "N0009", "expected `K`, found `u32`"),
         ("let x := l.more(l);", "N0012", "this function takes 0 arguments, given 1"),
+        ("let x: u32 = K.twice(k);", "N0009", "expected `u32`, found `K`"),
+        ("let x := K.twice(raw);", "N0009", "expected `K`, found `u32`"),
+        ("let x := L.more(l, l);", "N0012", "this function takes 1 arguments, given 2"),
+        ("let x := K.nothing();", "N0008", "nothing named `nothing` is attached to `K`"),
         ("let x := k.nothing();", "N0008", "nothing named `nothing` is attached to `K`"),
     ] {
         let source = format!("scope main;\n{ATTACHED}const f := fn(k: K, l: L, raw: u32) {{ {body} }};\n");
         let (_, found) = check_text(&source);
-        assert_eq!(codes_and_lines(&found), [(code.to_owned(), 10)], "{body}: {found:?}");
+        assert_eq!(codes_and_lines(&found), [(code.to_owned(), 13)], "{body}: {found:?}");
         let message = found[0]["message"].as_str().unwrap_or_default();
         assert!(message.starts_with(part), "{body}: {message}");
     }
