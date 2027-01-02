@@ -2106,5 +2106,7 @@ For the designer. Each has a recommendation, and work that does not depend on on
 
 ## Last stop
 
-2026-12-31, at work. `cargo xtask ci full` passed on `1e31186cc`, 60 minutes beside other work, without its wall-time
-clauses, `nya-sim` and the mutants. `cargo xtask ci fast` passed on `0161fe315`.
+2027-01-02. The ten branches of 2026-12-31 and the fix of a crash that the sweep found, a `switch` over a `String` whose
+arms are all literals, are on `master`, each with its `cargo xtask ci fast`. No branch is open. The last `cargo xtask ci
+full` that passed is that of `1e31186cc`, 2026-12-30; the one over this state and the benchmarks follow, by the
+designer, 2027-01-02: "once all open work has landed, do a full ci and benchmarks".
