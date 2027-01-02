@@ -7,7 +7,7 @@ use harness::sim::{Platform, Seed, SimulatedConsole};
 
 use super::super::check::{
     SOURCE_PATH, algebraic_checks_clean, algebraic_one_error, algebraic_reports, check_events, check_run,
-    codes_and_lines, platform_with_std,
+    codes_and_lines, platform_with_std, program_run,
 };
 use super::places::structs_nested;
 
@@ -41,6 +41,62 @@ pub(super) fn checks(source: &str) {
 pub(super) fn refuses(source: &str, code: &str, part: &str) {
     let found = found(source);
     assert!(matches!(&found[..], [(given, message)] if given == code && message.contains(part)), "{source}: {found:?}");
+}
+
+/// A pointer is read where a union that carries what it points to is wanted, R-283, unless a variant carries the pointer.
+#[test]
+fn a_pointer_is_read_into_the_implicit_variant_that_carries_its_value() {
+    for source in [
+        "const f := fn(x: *u32) -> ?u32 { return x; };",
+        "const f := fn(x: *mut u8) -> Result(?u32, Failure) { return x; };",
+        "const f := fn(x: *?u8) -> ?u32 { return x; };",
+        "const f := fn(x: *u32) -> ?*u32 { return x; };",
+        "const Either := union { @implicit at: *u32; @implicit value: u32; };
+         const f := fn(x: *u32) -> Either { return x; };",
+    ] {
+        checks(source);
+    }
+    refuses(
+        "const Either := union { @implicit at: ?*u32; @implicit value: ?u32; };
+         const f := fn(x: *u32) -> Either { return x; };",
+        "N0018",
+        "becomes `.at`, a `Option(*u32)`, or `.value`, a `Option(u32)`,",
+    );
+    refuses("const f := fn(x: *?u8) -> ??u32 { return x; };", "N0018", "two ways");
+    refuses("const f := fn(x: *u64) -> ?u32 { return x; };", "N0009", "expected `Option(u32)`, found `*u64`");
+    refuses("const f := fn(x: **u32) -> ?u32 { return x; };", "N0009", "expected `Option(u32)`, found `**u32`");
+    refuses("const f := fn(x: **mut u32) -> *u32 { return x; };", "N0009", "expected `*u32`, found `**mut u32`");
+    let source = "scope main;
+const io := scope \"std/io\";
+const E := enum { bad; };
+const some := fn(v: ?u32) -> u32 { return switch v { case .some(x): x; case .none: 0; }; };
+const some8 := fn(p: *u8) -> ?u32 { return p; };
+const res := fn(p: *mut u32) -> Result(u32, E) { return p; };
+const deep := fn(p: *u32) -> Result(?u32, E) { return p; };
+const uni := fn(p: *?u8) -> ?u32 { return p; };
+const ptr := fn(p: *u32) -> *u32 { return p; };
+const same := fn(a: $T, b: ?T) -> ?T { return b; };
+const main := fn() {
+    let v: u32 = 7;
+    let b: u8 = 9;
+    let mut m: u32 = 11;
+    let o: ?u8 = 13;
+    if some(&v) == 7 { io.println(\"argument\"); }
+    if some(some8(&b)) == 9 { io.println(\"widened\"); }
+    switch res(&mut m) { case .value(11): io.println(\"result\"); case _: {}; }
+    switch deep(&v) { case .value(.some(7)): io.println(\"deep\"); case _: {}; }
+    if some(uni(&o)) == 13 { io.println(\"rebuilt\"); }
+    if some(ptr(&v)) == 7 { io.println(\"call\"); }
+    if some(same(v, &v)) == 7 { io.println(\"bound\"); }
+    let mut l: ?u32 = .none;
+    l = &v;
+    m = 3;
+    if some(l) == 7 { io.println(\"assigned\"); }
+};
+";
+    let run = program_run("pointer_read_into_union", source);
+    let expected = "argument\nwidened\nresult\ndeep\nrebuilt\ncall\nbound\nassigned\n";
+    assert_eq!((run.code, run.stdout.as_str()), (0, expected), "{}", run.stderr);
 }
 
 #[test]

@@ -284,8 +284,6 @@ Correct programs refused:
 - [ ] An operator attached to a generic type, `const V.(_ + _) := fn(a: V($T), b: V(T)) -> V(T)` over `V := struct(T:
   type)`, is refused at its declaration with N0012, "`V` takes 1 arguments, given none", A92; the index operators take
   the right path (PROGRAMS-4).
-- [ ] `*u32` is refused where a `?u32` or a `Result(u32, E)` is wanted, R-283, R-120: `const f := fn(p: *u32) -> ?u32 {
-  return p; };` is N0009. The value behind the pointer is to be read and wrapped.
 - [ ] A `b8` constant as a pattern, and a String constant inside a tuple pattern, are read as new names, R-212: with
   `const GT: b8 = true;`, `switch true { case GT: ...; case _: ...; }` is a false N0030, and so is `case (A, 1):` with
   `const A := "a";`. Each is to match by value (A87).

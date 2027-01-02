@@ -55,6 +55,12 @@ pub(super) fn implicit_variants(db: Db<'_>, union_type: Type) -> Vec<ImplicitVar
     implicit
 }
 
+/// Whether a type is a union or an instance of one.
+pub(super) fn is_union(db: Db<'_>, written: Type) -> bool {
+    let Some((declaration, _)) = written.as_declared(db) else { return false };
+    matches!(queries::declaration_signature(db, declaration).kind, SignatureKind::Union(_))
+}
+
 fn implicit_payload(db: Db<'_>, union_type: Type, variant_index: u32) -> Type {
     let implicit = implicit_variants(db, union_type);
     implicit.iter().find(|variant| variant.index == variant_index).expect("the variant is implicit").payload
@@ -381,6 +387,15 @@ impl UnionConversions {
         self.converts_within(db, from, to, INSTANCE_DEPTH_MAX)
     }
 
+    /// Whether a value of type `from` stands where `to` is wanted, itself or as what its pointer points to, R-283.
+    pub fn converts_or_reads(&self, db: Db<'_>, from: Type, to: Type) -> bool {
+        // A pointer behind a pointer is not read and narrowed at once.
+        let reads = |pointee: Type| {
+            pointee.widens_to(to) || is_union(db, to) && !pointee.narrows_to(db, to) && self.converts(db, pointee, to)
+        };
+        self.converts(db, from, to) || from.pointee(db).is_some_and(|(pointee, _)| reads(pointee))
+    }
+
     fn converts_within(&self, db: Db<'_>, from: Type, to: Type, depth: usize) -> bool {
         if from == to {
             return true;
@@ -484,28 +499,36 @@ pub(super) struct BoundPayload {
 
 impl BodyChecker<'_> {
     /// Turns a typed value into the union its place wants; `true` also when it reported why it could not, and `false`
-    /// when no conversion exists, which the caller reports.
+    /// when no conversion exists, which the caller reports. A pointer stands for itself and for the value it points to,
+    /// R-283, which a union takes only where no variant carries the pointer.
     pub(super) fn union_convert(&mut self, value: u32, span: Span, wanted: Type) -> bool {
         let value_type = self.type_of(value);
+        let read_type = self.pointee_or_self(value_type);
         let implicit = implicit_variants(self.db, wanted);
         // The type that holds itself has its error, R-198.
         if !implicit.is_empty() && is_cyclic(self.db, wanted) {
             return true;
         }
-        let mut exact_variants = implicit.clone();
-        exact_variants.retain(|variant| variant.payload == value_type);
-        if !exact_variants.is_empty() {
-            return self.value_wrap_in_variant(value, span, wanted, &exact_variants);
+        for exact_type in [value_type, read_type] {
+            if implicit.iter().any(|variant| variant.payload == exact_type) {
+                let mut exact_variants = implicit;
+                exact_variants.retain(|variant| variant.payload == exact_type);
+                return self.value_wrap_in_variant(value, span, wanted, &exact_variants);
+            }
         }
         let mut converting_variants = implicit;
-        converting_variants.retain(|variant| self.conversions.converts(self.db, value_type, variant.payload));
-        let Some(mapping) = self.conversions.variant_mapping(self.db, value_type, wanted, INSTANCE_DEPTH_MAX) else {
+        converting_variants.retain(|variant| self.conversions.converts_or_reads(self.db, value_type, variant.payload));
+        let Some(mapping) = self.conversions.variant_mapping(self.db, read_type, wanted, INSTANCE_DEPTH_MAX) else {
             return self.value_wrap_in_variant(value, span, wanted, &converting_variants);
         };
-        match converting_variants.first() {
-            Some(variant) => self.rebuild_or_wrap_report(value_type, variant.index, wanted, span),
-            None => self.union_rebuild(value, span, wanted, &mapping),
+        if let Some(variant) = converting_variants.first() {
+            self.rebuild_or_wrap_report(read_type, variant.index, wanted, span);
+            return true;
         }
+        if read_type != value_type {
+            self.pointee_replace(value, read_type);
+        }
+        self.union_rebuild(value, span, wanted, &mapping);
         true
     }
 

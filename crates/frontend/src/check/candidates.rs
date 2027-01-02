@@ -21,6 +21,7 @@ use super::open_values::OpenPart;
 use super::operators::{
     Attached, attached_key, is_operator_name, operator_key, operator_shown, owner_named, struct_fields_named,
 };
+use super::union_conversions::is_union;
 use super::uses::{
     Argument, CallSite, Fit, FitFunction, GivenTypes, Passing, Scratch, Use, UseForm, UseName, WidenAsk, is_integer,
     row_count,
@@ -257,7 +258,8 @@ impl BodyChecker<'_> {
             if given.reads_as(self.db, parameter) {
                 return Some(Passing::Exact);
             }
-            let converts = given.passes_as(self.db, parameter) || self.conversions.converts(self.db, given, parameter);
+            let converts =
+                given.passes_as(self.db, parameter) || self.conversions.converts_or_reads(self.db, given, parameter);
             return converts.then_some(Passing::Converted);
         }
         // `T.Item` binds nothing, so it is a type like any other once `T` is known.
@@ -274,6 +276,12 @@ impl BodyChecker<'_> {
         }
         // A `$T` is bound by equality, R-051, so into a type that names one a value converts only as a payload.
         let mut bindings = self.implicit_bindings(parameter, given, bound);
+        if let Some((pointee, _)) = given.pointee(self.db)
+            && bindings.is_empty()
+            && is_union(self.db, parameter)
+        {
+            bindings = self.implicit_bindings(parameter, pointee, bound);
+        }
         if bindings.len() != 1 {
             return None;
         }
