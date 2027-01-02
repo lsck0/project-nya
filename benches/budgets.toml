@@ -308,12 +308,12 @@ paths = ["crates/frontend/src/loader.rs", "crates/frontend/src/project.rs", "cra
          "crates/frontend/src/checkout.rs", "crates/frontend/src/summary.rs", "crates/frontend/src/interface.rs",
          "crates/frontend/src/laws.rs"]
 [component.type_checker]        # Line budgets: type checker
-lines = 29060
+lines = 29520
 paths = ["crates/frontend/src/check.rs", "crates/frontend/src/check_ahead.rs", "crates/frontend/src/check_lowered.rs",
          "crates/frontend/src/lang.rs", "crates/frontend/src/layout.rs", "crates/frontend/src/exact.rs",
          "crates/frontend/src/check/**"]
 [component.overload_resolution] # Line budgets: overload resolution
-lines = 4140
+lines = 4222
 paths = ["crates/frontend/src/check/uses.rs", "crates/frontend/src/check/operator_uses.rs",
          "crates/frontend/src/check/candidates.rs", "crates/frontend/src/check/open_values.rs"]
 [component.expansion]           # Line budgets: expansion
@@ -325,7 +325,7 @@ paths = ["crates/frontend/src/interpret.rs", "crates/frontend/src/interpret/**",
          "crates/frontend/src/constant_order.rs", "crates/frontend/src/instances.rs", "crates/frontend/src/instances/**",
          "crates/frontend/src/meta.rs", "crates/frontend/src/build_loop.rs"]
 [component.queries]             # Line budgets: incremental queries, scheduler, on-disk cache
-lines = 4430
+lines = 4445
 paths = ["crates/frontend/src/database.rs", "crates/frontend/src/query.rs", "crates/frontend/src/schedule.rs",
          "crates/frontend/src/cache.rs"]
 [component.diagnostics]         # Line budgets: diagnostics
@@ -343,7 +343,7 @@ paths = ["crates/backend/src/codegen_llvm.rs", "crates/backend/src/codegen_llvm/
 lines = 5000
 paths = ["crates/backend/src/codegen_spirv.rs", "crates/backend/src/codegen_spirv/**"]
 [component.linking]             # Line budgets: linking, targets, C import, packaging, runners
-lines = 3857
+lines = 3300
 paths = ["crates/backend/src/link.rs", "crates/backend/src/package.rs", "crates/backend/src/asm.rs",
          "crates/backend/src/c_import.rs", "crates/cli/src/runner.rs"]
 [component.bind]                # Line budgets: nya bind

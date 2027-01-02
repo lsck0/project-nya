@@ -5,8 +5,9 @@ use harness::sim::Seed;
 use crate::lines::line_of;
 
 use super::super::check::{
-    algebraic_reports, assert_names, assert_program_checks, check_error_text, check_run, check_source, codes_and_lines,
-    line_containing, one_error_within, platform_with_std, primary_line, program_one_error_at, variant, with_meta,
+    algebraic_reports, assert_names, assert_program_checks, check_error_text, check_run, check_source, check_text,
+    codes_and_lines, line_containing, one_error_within, platform_with_std, primary_line, program_one_error_at,
+    program_run, variant, with_meta,
 };
 use super::control::{body_checks, body_error};
 
@@ -514,6 +515,59 @@ fn edits_applied(source: &str, diagnostic: &serde_json::Value) -> String {
         fixed.replace_range(start..end, &text);
     }
     fixed
+}
+
+/// A name of a constant is matched by value wherever it stands, R-212, whether its declaration holds the value or the
+/// interpreter gives it, and never shadows the constant.
+#[test]
+fn a_constant_of_a_truth_an_integer_or_a_text_is_matched_by_value() {
+    let source = "scope main;
+const io := scope \"std/io\";
+const GT: b8 = true;
+const LT := false;
+const FOLD: b8 = 1 < 2;
+const yes := fn() -> b8 { return true; };
+const CALL: b8 = yes();
+const CALLED := yes();
+const three := fn() -> u32 { return 3; };
+const N: u32 = three();
+const M := three();
+const ONE: b1 = true;
+const f := fn(x: b8) -> u32 { return switch x { case GT: 1; case LT: 2; }; };
+const g := fn(x: b8) -> u32 { return switch x { case CALL: 1; case _: 2; }; };
+const h := fn(x: b8) -> u32 { return switch x { case CALLED: 1; case false: 2; }; };
+const i := fn(x: u32) -> u32 { return switch x { case N: 1; case _: 2; }; };
+const j := fn(x: (b8, u32)) -> u32 { return switch x { case (GT, M): 1; case (LT, _): 2; case _: 3; }; };
+const k := fn(x: b1) -> u32 { return switch x { case ONE: 1; case _: 2; }; };
+const l := fn(x: *b8) -> u32 { return switch x { case FOLD: 1; case _: 2; }; };
+const o := fn(x: ?b8) -> u32 { return switch x { case .some(GT): 1; case _: 2; }; };
+const main := fn() { if f(true) + f(false) + g(true) + h(false) + i(3) + j((true, 3)) + j((false, 9)) + o(true) == 11 { io.println(\"eleven\"); } };
+";
+    let run = program_run("constants_as_patterns", source);
+    assert_eq!((run.code, run.stdout.as_str()), (0, "eleven\n"), "{}", run.stderr);
+    for (scrutinee, arms, code, part) in [
+        ("b8", "case ON: {}; case true: {}; case false: {};", "N0036", "take every value it matches"),
+        ("b8", "case ON: {};", "N0035", "takes `false`"),
+        ("b8", "case NARROW: {}; case _: {};", "N0009", "expected `b8`, found `b1`"),
+        ("b8", "case TEXT: {}; case _: {};", "N0009", "expected `b8`, found `String`"),
+        ("u32", "case ON: {}; case _: {};", "N0009", "expected `u32`, found `b8`"),
+        ("u32", "case BYTE: {}; case _: {};", "N0009", "expected `u32`, found `u8`"),
+    ] {
+        let source = format!(
+            "scope main;\n\nconst ON: b8 = true;\nconst NARROW: b1 = true;\nconst TEXT := \"a\";\n\
+             const nine := fn() -> u8 {{ return 9; }};\nconst BYTE := nine();\n\
+             const f := fn(value: {scrutinee}) {{ switch value {{ {arms} }} }};\n"
+        );
+        let (_, found) = check_text(&source);
+        let message = found[0]["message"].as_str().unwrap_or_default();
+        assert_eq!((found.len(), found[0]["code"].as_str()), (1, Some(code)), "{scrutinee}, {arms}: {found:?}");
+        assert!(message.contains(part), "{scrutinee}, {arms}: {message}");
+    }
+    // A text inside another pattern waits for P6, as its literal does.
+    let source = "scope main;\n\nconst A := \"a\";\nconst f := fn(value: (String, u32)) {\n    \
+                  switch value { case (A, 1): {}; case _: {}; }\n};\n";
+    let found = check_error_text(&platform_with_std(Seed(0)), source.as_bytes());
+    assert_eq!(found, (2, "nya check: not supported yet: P6\n".to_owned()));
 }
 
 const CONSTANT_PATTERNS: &str = r#"scope main;

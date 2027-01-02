@@ -391,8 +391,9 @@ pub(super) fn enum_name_taken(db: Db<'_>, owner: Declaration, name: &str) -> Opt
     variant_find(db, owner, name).map(|_| format!("`{}` names a value `{name}`", declaration_name(db, owner)))
 }
 
-/// The bits of a constant of an enum's type; `None` for one without a value, which its own declaration reports.
-pub(super) fn enum_constant_bits(db: Db<'_>, constant: Declaration) -> Option<u128> {
+/// The bits of a constant of an enum's, an integer or a boolean type; `None` for one without a value, which its own
+/// declaration reports.
+pub(super) fn constant_bits(db: Db<'_>, constant: Declaration) -> Option<u128> {
     let evaluation = queries::constant_count_value(db, Instance::of(db, constant));
     evaluation.outcome.as_ref().ok().map(Value::scalar_bits)
 }

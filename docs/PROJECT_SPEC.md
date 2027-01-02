@@ -12726,3 +12726,14 @@ Requirement ids point to where the rule lives now.
   `language/core`, which every program reads: with the prelude of before, the same compiler takes 9,734,498.
   `stage.load` grows by 61,191 in the same change, where each file's text is searched for the word `context`, and the
   editor loads its program too. Rejected: the row as it was, which this change fails.
+- 2027-01-02, the name of a constant is a pattern by value wherever its literal is one, decided by the agent, under
+  R-046 and R-212: a `b8`, an integer, an enum and a character, whether the declaration holds the value or the
+  interpreter gives it, and a String at the top of a `case`. A String constant inside another pattern waits for P6 as
+  its literal does, where it was a name that shadows. Rejected: N0030 there, which tells a reader to rename what R-212
+  has them write.
+- 2027-01-02, `component.type_checker` raised from 28,300 to 28,760 lines, `component.overload_resolution` from 4,130 to
+  4,212, `component.queries` from 4,320 to 4,335 and `component.linking` lowered from 4,737 to 4,180, the total
+  unchanged, decided by the agent as COMPILER_SPEC, Line budgets, allows. The type checker grows by 466 lines to 28,755,
+  of which the variable of an untyped range takes 300, a distinct number 90 and the parameter that takes a name again at
+  a generic declaration 80. Overload resolution grows by 71 to 4,200, the open value that such a variable is, and the
+  queries by 21 to 4,329. Rejected: a raise of the total.

@@ -284,9 +284,6 @@ Correct programs refused:
 - [ ] An operator attached to a generic type, `const V.(_ + _) := fn(a: V($T), b: V(T)) -> V(T)` over `V := struct(T:
   type)`, is refused at its declaration with N0012, "`V` takes 1 arguments, given none", A92; the index operators take
   the right path (PROGRAMS-4).
-- [ ] A `b8` constant as a pattern, and a String constant inside a tuple pattern, are read as new names, R-212: with
-  `const GT: b8 = true;`, `switch true { case GT: ...; case _: ...; }` is a false N0030, and so is `case (A, 1):` with
-  `const A := "a";`. Each is to match by value (A87).
 - [ ] Branches take what the call in them alone does not, PROJECT_SPEC, Decisions, 2026-12-31: `id({ l.at() })` over a
   reading and a writing `at` is a value where `id(l.at())` is N0018, `let z: f64 = 2 - ({ mk(3) });` over an `mk` of an
   `s32` and of a `u64` converts where `2 - mk(3)` is N0009, and `wrap({ mk(3) })` over `fn(a: ?$T)` passes. Both want
@@ -355,8 +352,9 @@ Found by writing `tests/syntax/exposition.nl`, LANGUAGE-1, section 7:
 - [ ] An argument and its untyped number, of the review of 2026-12-31: with an own `(_ + _)` of a distinct `M`, `1 + ({
   3 })` runs the operator where `1 + 3` is folded; `let x: u8 = 1 << ({ 2.0 })` is N0015 over `s32` and `s32` where `1
   << 2.0` names the float; and `({ 7 }) % 2` into an `f64` says that no `%` takes two `f64`.
-- [ ] A string inside another pattern, `.name("a")`, and a constant of a string that the interpreter gives its value are
-  no `case` yet, R-212, P6. A `switch` over a string takes a literal and a constant whose value is one.
+- [ ] A string inside another pattern, `.name("a")`, by its literal or by the name of a constant, and a constant of a
+  string that the interpreter gives its value are no `case` yet, R-212, P6. A `switch` over a string takes a literal and
+  a constant whose value is one.
 - [ ] `nya format` leaves a `T.{ ... }` where `T` is expected anyway, `return Size.{ ... }` in a function that gives a
   `Size`, where R-102 has it write `.{ ... }`: fields and arguments need their types, which the formatter does not have,
   R-004. `r102_format_writes_the_placed_literal_and_the_short_field_form` holds it, P3.
@@ -1333,8 +1331,7 @@ From the sweep of 2027-01-02, four lists over the whole language:
   - N0009, a function or a literal given where a `c_fn` is wanted, R-201, and a `.{ ... }` whose type is to come from
     the function's `@implicit`, R-279. N0012, `Money(Euro)` over `distinct(T: type)`, R-033, and an operator attached to
     a generic type. N0015, `==` of tuples, arrays and options, R-110. N0017, `Option(u32).none`, R-118. N0019, a forward
-    declaration, R-256. N0030, overloads that `requires` alone tells apart, R-186, and a `b8` or `String` constant
-    inside another pattern, R-212.
+    declaration, R-256. N0030, overloads that `requires` alone tells apart, R-186.
 - [ ] Forms whose phase in the code is not the one of the Plan, which is right. Each is a `not_supported` or
   `value_waits` with a wrong name:
   - Nested patterns of a variant in the interpreter say P6, `interpret/bytecode.rs:2241`; the Plan has R-212 there at

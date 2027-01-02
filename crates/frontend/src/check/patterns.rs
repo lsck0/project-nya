@@ -9,7 +9,8 @@
 //! 3. `coverage_check` reports each arm no value reaches and the first value no arm takes, which `arms_judge` of
 //!    `coverage.rs` finds.
 //!
-//! A constant of an enum's type is a pattern of its value, which `enum_constant_pattern` asks the interpreter for.
+//! A constant whose signature does not hold its value, an enum's or one a call gives, is a pattern of the value that
+//! `evaluated_constant_pattern` asks the interpreter for.
 //!
 //! A `switch` over a string is one over the index of its case, `string_switch.rs`. Ranges, the patterns of structs and a
 //! string inside another pattern are P6's.
@@ -21,7 +22,7 @@ use harness::intern::NameId;
 
 use super::control::Wanted;
 use super::coverage::{Judgement, Missing, NamedValues, ROWS_MAX};
-use super::enums::{EnumSignature, EnumType, EnumValue, enum_constant_bits, enum_value_named};
+use super::enums::{EnumSignature, EnumType, EnumValue, constant_bits, enum_value_named};
 use super::generics::{Members, members_of};
 use super::names::{self, Binding, Found, name_find};
 use super::string_switch::StringSwitch;
@@ -264,6 +265,11 @@ pub(super) fn variant_index(db: Db<'_>, union: Type, variants: &[VariantSignatur
 fn is_language_item(db: Db<'_>, written: Type) -> bool {
     let Some((declaration, _)) = written.as_declared(db) else { return false };
     queries::is_language_item(db, declaration)
+}
+
+/// Whether a type is an integer or a boolean, whose values the interpreter gives as bits.
+fn is_counted(written: Type) -> bool {
+    written.as_scalar().is_some_and(|scalar| scalar.is_integer() || scalar.is_boolean())
 }
 
 impl BodyChecker<'_> {
@@ -512,8 +518,12 @@ impl BodyChecker<'_> {
             }
             read.push(PatternRead { row, bound });
         }
-        let rows: Option<Vec<Pattern>> = read.iter().map(|pattern| pattern.row).collect();
+        let errors_before = self.body.diagnostics.len();
         self.alternatives_bind(patterns, &read);
+        // A bare name that is taken was to be a constant, so what the arm takes is not known, R-142.
+        let is_taken = |row: &Pattern| matches!(row, Pattern::Bind(_)) && self.body.diagnostics.len() > errors_before;
+        let rows = read.iter().map(|pattern| pattern.row).collect::<Option<Vec<Pattern>>>();
+        let rows = rows.filter(|rows| !rows.iter().any(is_taken));
         let start = self.body.patterns.len() as u32;
         let row_type = if strings.is_some() { Type::scalar(Scalar::U32) } else { scrutinee };
         for &row in rows.iter().flatten() {
@@ -923,8 +933,8 @@ impl BodyChecker<'_> {
         name_find(self.db, self.scope_at(node), self.view.token_text(node)).declaration()
     }
 
-    /// Whether a name is a constant of a number, a character or an enum, which a pattern matches by value, R-212, instead
-    /// of binding the name.
+    /// Whether a name is a constant of a number, a truth, a character, an enum or a text, which a pattern matches by value,
+    /// R-212, instead of binding the name.
     fn names_matched_constant(&self, node: NodeIndex) -> bool {
         let name = self.view.token_text(node);
         let Found::Declarations(named) = name_find(self.db, self.scope_at(node), name) else { return false };
@@ -932,8 +942,14 @@ impl BodyChecker<'_> {
             return false;
         }
         match queries::declaration_signature(self.db, named.first()).kind {
-            SignatureKind::Integer { .. } | SignatureKind::Float { .. } | SignatureKind::Character(_) => true,
-            SignatureKind::Constant(own) => own.is_character(self.db) || self.is_enum_or_in_error(own),
+            SignatureKind::Integer { .. }
+            | SignatureKind::Float { .. }
+            | SignatureKind::Boolean(_)
+            | SignatureKind::Character(_)
+            | SignatureKind::Text { .. } => true,
+            SignatureKind::Constant(own) => {
+                own.is_character(self.db) || self.is_string(own) || is_counted(own) || self.is_enum_or_in_error(own)
+            }
             _ => false,
         }
     }
@@ -1043,7 +1059,7 @@ impl BodyChecker<'_> {
         let (name, span) = self.member_name(node);
         if let Some(constant) = self.attached_constant_find(enumeration, name).and_then(|found| found.declaration()) {
             match queries::declaration_signature(self.db, constant).kind {
-                SignatureKind::Constant(_) => return self.enum_constant_pattern(node, constant, enumeration),
+                SignatureKind::Constant(_) => return self.evaluated_constant_pattern(node, constant, enumeration),
                 // None is of the enum's type, which the check of the value reports.
                 SignatureKind::Error
                 | SignatureKind::Integer { .. }
@@ -1064,20 +1080,26 @@ impl BodyChecker<'_> {
         Pattern::Integer(self.body.integers.len() as u32 - 1)
     }
 
-    /// The constant of an enum's type that a path names; `None` for any other, which `constant_read` checks as a value.
-    fn enum_constant_named(&self, node: NodeIndex) -> Option<Declaration> {
+    /// The constant of an enum's, an integer or a boolean type that a path names and whose value its signature does not
+    /// hold; `None` for any other, which `constant_read` checks as a value.
+    fn evaluated_constant_named(&self, node: NodeIndex) -> Option<Declaration> {
         let (names, walk) = self.path_find(self.unwrapped(node))?;
         if walk.steps.len() < names.len() {
             return None;
         }
         let constant = walk.found.declaration()?;
         let written = queries::declaration_signature(self.db, constant).constant()?;
-        self.is_enum_or_in_error(written).then_some(constant)
+        (is_counted(written) || self.is_enum_or_in_error(written)).then_some(constant)
     }
 
     /// A constant whose value the interpreter gives, matched by that value, R-212; `None` once a diagnostic refused it,
     /// one of another type or a second name of a value among them, which a `case` names by its own, R-304.
-    fn enum_constant_pattern(&mut self, node: NodeIndex, constant: Declaration, scrutinee: Type) -> Option<Pattern> {
+    fn evaluated_constant_pattern(
+        &mut self,
+        node: NodeIndex,
+        constant: Declaration,
+        scrutinee: Type,
+    ) -> Option<Pattern> {
         let span = self.view.span(node);
         self.seen_at(node).uses(self.view.last_token_span(node), Target::Declaration(constant));
         let written = queries::declaration_signature(self.db, constant).constant()?;
@@ -1087,17 +1109,22 @@ impl BodyChecker<'_> {
                 self.error_expression();
                 return None;
             }
-            Members::Values(signature) if written == scrutinee => signature,
+            Members::Values(signature) if written == scrutinee => Some(signature),
+            _ if written == scrutinee => None,
             _ => {
                 let message = format!("expected `{}`, found `{}`", self.name(scrutinee), self.name(written));
                 self.error(Code::TypeMismatch, message, span, "another type");
                 return None;
             }
         };
-        let Some(bits) = enum_constant_bits(self.db, constant) else {
+        let Some(bits) = constant_bits(self.db, constant) else {
             // The error stands at the constant.
             self.error_expression();
             return None;
+        };
+        let Some(signature) = signature else {
+            let is_boolean = written.as_scalar().is_some_and(Scalar::is_boolean);
+            return Some(if is_boolean { Pattern::Boolean(bits != 0) } else { self.bits_matched(bits) });
         };
         let Some(&value) = signature.values.iter().find(|value| value.bits == bits) else {
             // The coverage check counts the values that an open enum names.
@@ -1119,8 +1146,8 @@ impl BodyChecker<'_> {
 
     /// A literal or a named constant, matched by value, in the scrutinee's type.
     fn constant_read(&mut self, node: NodeIndex, scrutinee: Type, names: &mut Names) -> Option<Pattern> {
-        if let Some(constant) = self.enum_constant_named(node) {
-            return self.enum_constant_pattern(node, constant, scrutinee);
+        if let Some(constant) = self.evaluated_constant_named(node) {
+            return self.evaluated_constant_pattern(node, constant, scrutinee);
         }
         let ended_before = self.path_ended;
         let reported = self.body.diagnostics.len();
