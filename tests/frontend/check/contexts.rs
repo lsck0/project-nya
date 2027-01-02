@@ -180,3 +180,33 @@ const main := fn() {
     let outcome = crate::run_source("r200_with_return", source, &[]);
     assert_eq!((outcome.code, outcome.stdout.as_str()), (0, "90\n5\n"), "{:?}", outcome.errors());
 }
+
+#[test]
+fn a_with_replaces_any_place_for_its_block_and_restores_it_however_the_block_ends() {
+    let declarations = "const Counters := struct { frames: u64 = 5; seen: u64 = 0; };
+
+const replaced := fn(counters: *mut Counters) -> u64 {
+    with counters.frames = counters.frames + 1 {
+        counters.seen = counters.frames;
+        if counters.frames == 6 { return counters.frames; }
+    }
+    return 0;
+};
+
+";
+    let locals = "    let mut counters := Counters.{};
+    let returned := replaced(&mut counters);
+    let after_return := counters.frames;
+    let value := with counters = .{ frames = 40 } { counters.frames + 1 };
+";
+    let cases = [
+        ("returned == 6", "the value inside"),
+        ("counters.seen == 6", "a store in the block"),
+        ("after_return == 5", "restored by a return"),
+        ("value == 41", "the block's value"),
+        ("counters.frames == 5", "restored at the block's end"),
+    ];
+    let (source, expected) = super::super::check::report_program(declarations, locals, &cases);
+    let run = super::super::check::program_run("with_over_a_place", &source);
+    assert_eq!((run.code, run.stdout), (0, expected), "{}", run.stderr);
+}

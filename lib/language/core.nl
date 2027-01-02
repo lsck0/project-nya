@@ -524,6 +524,19 @@ pub const (let _ := _ else {_}) := fn($binding: meta.Pattern, value: $T, $otherw
     };
 };
 
+// A `with` replaces what a place holds for its block, R-200. Its value is the block's, built before the old one is back.
+pub const (with _ = _ {_}) := fn($place: meta.Code, $value: meta.Code, $body: meta.Code) -> meta.Code {
+    return quote {
+        {
+            let place := &mut $place;
+            let replaced := *place;
+            defer *place = replaced;
+            *place = $value;
+            $body
+        }
+    };
+};
+
 // A `while`'s condition is lazy, so it runs on every iteration, and one without a `limit` hands `limit none` on, R-067.
 pub const (while _ {_}) := fn($condition: meta.Code, $body: meta.LoopBody) -> meta.Code {
     return quote {

@@ -2524,6 +2524,9 @@ impl<'syntax, 'db> UseFinder<'syntax, 'db> {
                     self.word(b"and");
                     self.operand(PartKind::Operand, Piece { from: and + 1, ..entries });
                 }
+                NodeKind::Chain if tree.tokens.kind(tree.main_token(node)) == TokenKind::With => {
+                    self.replacement(piece_of(tree, slot));
+                }
                 NodeKind::Limit => {
                     self.word(b"limit");
                     let to = tree.children(slot).count() as u32;
@@ -2534,6 +2537,24 @@ impl<'syntax, 'db> UseFinder<'syntax, 'db> {
             }
         }
         self.record(piece_of(tree, node), tree.main_token(node));
+    }
+
+    /// `place = value` of a `with`, R-200; a run without a `=` is one operand, which no template takes.
+    fn replacement(&mut self, run: Piece) {
+        let syntax = self.syntax;
+        let tree = &syntax.tree;
+        let is_assignment = |&at: &u32| {
+            let node = tree.slot(run.node, at as usize);
+            node.is_some_and(|node| {
+                tree.kind(node) == NodeKind::Operator && token_text(syntax, tree.main_token(node)) == b"="
+            })
+        };
+        let Some(assignment) = (run.from..run.to).find(is_assignment) else {
+            return self.operand(PartKind::Operand, run);
+        };
+        self.operand(PartKind::Operand, Piece { to: assignment, ..run });
+        self.word(b"=");
+        self.operand(PartKind::Operand, Piece { from: assignment + 1, ..run });
     }
 
     /// `let pattern := value` of a form.

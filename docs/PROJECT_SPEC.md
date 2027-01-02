@@ -12637,3 +12637,7 @@ Requirement ids point to where the rule lives now.
   files it makes 41,330 for 1,000, under both rows. `std/meta` declares more names, which every program interns, so one
   list of salsa now grows between 100 and 200 files and no longer before them. Rejected: an axis of another size, which
   would write every row of it anew.
+- 2027-01-02, `with` replaces what any mutable place holds, decided by the agent, under R-200, R-275 and R-400: it is a
+  template of `language/core` over `defer`, `with place = value { ... }`, which takes the address of the place once, so
+  nothing in it can tell a field of the context from another place. Its value is its block's, built before the old value
+  is back. Rejected: a form for the fields of the context alone, which the compiler would have to know by name.
