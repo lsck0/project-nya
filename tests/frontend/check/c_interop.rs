@@ -3,12 +3,15 @@
 //! layouts with clang's, and `tests/shipped/` runs programs over SDL's binding.
 
 use std::path::Path;
+use std::sync::Arc;
 
-use harness::sim::{Platform, Seed};
+use harness::sim::{Platform, Seed, SimulatedConsole};
 use harness::target::TARGETS;
 
 use super::super::check::{
-    LIBRARY_PATH, check_error_text, check_run, check_run_with, codes_and_lines, platform_with_std,
+    LIBRARY_PATH, SOURCE_PATH, algebraic_checks_clean, algebraic_one_error, check_error_text, check_run,
+    check_run_with, checker_codes, codes_and_lines, diagnostic_positions, needle_line, platform_with_std,
+    source_checks_clean, source_one_error_at,
 };
 
 const BINDING: &str = "\
@@ -518,5 +521,151 @@ const sum := fn(row: Row, count: c_int) -> u64 {
         ("const Count := c_int; const twice := fn() -> u32 { return Count; };", "N0017"),
     ] {
         assert_eq!(declarations_check(declarations), found(code, 3), "{declarations}");
+    }
+}
+
+#[test]
+fn r057_scalar_c_import_calls_check() {
+    let platform = platform_with_std(Seed(0));
+    let call = b"scope main;\n\n@c_import const write: fn(descriptor: s32, bytes: *u8, count: u64) -> s64;\n\nconst main := fn() {\n    let written := write(1, \"hi\\n\", 3);\n};\n";
+    let (_, code, diagnostics) = check_run(&platform, call);
+    assert_eq!((code, diagnostics.len()), (0, 0), "a scalar C call checks: {diagnostics:?}");
+    let wrong = b"scope main;\n\n@c_import const write: fn(descriptor: s32, bytes: *u8, count: u64) -> s64;\n\nconst work := fn(text: String) {\n    let written := write(text, \"hi\", 2);\n};\n";
+    let (_, code, diagnostics) = check_run(&platform, wrong);
+    assert_eq!((code, diagnostics.len()), (1, 1), "a String for an s32 is one error: {diagnostics:?}");
+    assert_eq!(diagnostics[0]["spans"][0]["line"].as_u64(), Some(6), "the error is at the argument");
+}
+
+/// Codegen names functions of its own under `__nya_`, so no `@c_import` calls one, by its mark or by its name, R-057.
+#[test]
+fn a_c_import_of_a_symbol_the_compiler_keeps_is_refused_at_its_mark() {
+    for (import, place) in [
+        ("@c_import(.{ symbol = \"__nya_yield\" }) const kept: fn();", (3, 23)),
+        ("@c_import const __nya_kept: fn();", (3, 1)),
+    ] {
+        let source = format!("scope main;\n\n{import}\n\nconst main := fn() {{ }};\n");
+        let (_, code, diagnostics) = check_run(&platform_with_std(Seed(0)), source.as_bytes());
+        assert_eq!((code, diagnostics.len()), (1, 1), "{import}: {diagnostics:?}");
+        assert_eq!(checker_codes(&diagnostics), [frontend::diagnostic::Code::MarkInvalid.to_string()], "{import}");
+        assert_eq!(diagnostic_positions(&diagnostics), [place], "{import}");
+    }
+    let source = b"scope main;\n\n@c_import const _nya_free: fn();\n\nconst main := fn() { };\n";
+    let (_, code, diagnostics) = check_run(&platform_with_std(Seed(0)), source);
+    assert_eq!((code, diagnostics.len()), (0, 0), "{diagnostics:?}");
+}
+
+/// `nya build -target <target> -format json` of `source` on `platform`: the exit code and the diagnostic events.
+fn build_run(platform: &Platform, source: &str, target: &str) -> (u8, Vec<serde_json::Value>) {
+    let console = Arc::new(SimulatedConsole::new());
+    let platform = Platform { console: console.clone(), ..platform.clone() };
+    platform.files.write(Path::new(SOURCE_PATH), source.as_bytes()).expect("the simulated file system writes");
+    let arguments = ["build", SOURCE_PATH, "-target", target, "-format", "json"].map(str::to_owned);
+    let code = cli::run(&arguments, &platform);
+    let diagnostics = String::from_utf8_lossy(&console.output())
+        .lines()
+        .filter_map(|line| serde_json::from_str::<serde_json::Value>(line).ok())
+        .filter(|event| event["event"] == "diagnostic")
+        .collect();
+    (code, diagnostics)
+}
+
+/// clang 23.1.7 defines `_Float16` on every target of R-012 but `wasm64`, where it reports "_Float16 is not supported
+/// on this target", so there `f16` across C is an error, R-199.
+#[test]
+fn r303_f16_across_c_is_an_error_where_clang_has_no_float16() {
+    let source = "scope main;
+
+@c_import const half_ratio: fn(value: f32) -> f16;
+
+const main := fn() {
+    let ratio := half_ratio(1.5);
+};
+";
+    let (code, diagnostics) = build_run(&platform_with_std(Seed(0)), source, "wasm64-web");
+    assert_eq!((code, diagnostics.len()), (1, 1), "f16 crosses C only where clang defines _Float16: {diagnostics:?}");
+    assert_eq!(diagnostics[0]["severity"], "error", "{diagnostics:?}");
+    assert_eq!(
+        diagnostics[0]["spans"][0]["line"].as_u64(),
+        Some(needle_line(source, "@c_import const half_ratio")),
+        "the error is at the C signature: {diagnostics:?}"
+    );
+    let message = diagnostics[0]["message"].as_str().expect("a diagnostic carries its message");
+    assert!(message.contains("f16"), "the error names f16: {message}");
+}
+
+#[test]
+fn r303_struct_aligned_over_16_bytes_passed_by_value_is_an_error() {
+    let declarations = "scope main;
+
+@c_layout
+@align(16)
+const Even := struct {
+    value: u64;
+};
+
+@c_layout
+@align(32)
+const Wide := struct {
+    value: u64;
+};
+";
+    let even = format!("{declarations}\n@c_import const take_even: fn(value: Even) -> s32;\n");
+    source_checks_clean(&even, "a struct aligned to 16 bytes passes by value");
+    let wide_pointer = format!("{declarations}\n@c_import const take_wide: fn(value: *Wide) -> s32;\n");
+    source_checks_clean(&wide_pointer, "a struct aligned over 16 bytes passes by pointer");
+    let parameter = format!("{declarations}\n@c_import const take_wide: fn(value: Wide) -> s32;\n");
+    source_one_error_at(&parameter, "const take_wide", "a parameter aligned over 16 bytes by value");
+    let result = format!("{declarations}\n@c_import const make_wide: fn() -> Wide;\n");
+    source_one_error_at(&result, "const make_wide", "a result aligned over 16 bytes by value");
+}
+
+#[test]
+fn r037_c_layout_enum_states_its_type() {
+    let unstated = "scope main;
+
+@c_layout
+const Mode := enum {
+    off;
+    on;
+};
+";
+    algebraic_one_error(unstated, Some("enum {"), &[], "a @c_layout enum without a backing type");
+    let stated = "scope main;
+
+@c_layout
+const Mode := enum u32 {
+    off;
+    on;
+};
+";
+    algebraic_checks_clean(stated, "a @c_layout enum stating u32");
+}
+
+#[test]
+fn c_import_symbol_is_one_a_c_library_can_define() {
+    let platform = platform_with_std(Seed(0));
+    let refused = [
+        "@c_import(.{ symbol = \"\" }) const f: fn();",
+        "@c_import(.{ symbol = \"ab\\0c\" }) const f: fn();",
+        "@c_import(.{ symbol = \"\\u{1}\" }) const f: fn();",
+        "@c_import(.{ symbol = \"llvm.trap\" }) const f: fn();",
+        "@c_import(.{ symbol = \"gone)\" }) const f: fn();",
+        "@c_import(.{ symbol = \"gone(\" }) const f: fn();",
+        "@c_import(.{ symbol = \".LC0\" }) const f: fn() -> s32;",
+        "@c_import(.{ symbol = \".L\" }) const f: fn() -> s32;",
+        "@c_import(.{ symbol = \".text\" }) const f: fn() -> s32;",
+        "@c_import(.{ symbol = \"main\" }) const f: fn() -> s32;",
+        "@c_import const main: fn() -> s32;",
+        "@c_import(.{ symbol = \"main.f() -> language.core.void\" }) const g: fn();",
+    ];
+    for declaration in refused {
+        let (_, code, diagnostics) = check_run(&platform, format!("scope main;\n\n{declaration}\n").as_bytes());
+        assert_eq!(code, 1, "{declaration}: {diagnostics:?}");
+        assert_eq!(codes_and_lines(&diagnostics), [("N0013".to_owned(), 3)], "{declaration}");
+    }
+    for symbol in ["main_loop", "_main", "llvm", "llvm_trap", "f.part", "write@GLIBC_2.2.5"] {
+        let source = format!("scope main;\n\n@c_import(.{{ symbol = \"{symbol}\" }}) const f: fn();\n");
+        let (_, code, diagnostics) = check_run(&platform, source.as_bytes());
+        assert_eq!((code, diagnostics.len()), (0, 0), "`{symbol}`: {diagnostics:?}");
     }
 }

@@ -3,7 +3,9 @@
 
 use harness::sim::Seed;
 
-use super::super::check::{check_run, platform_with_std};
+use super::super::check::{
+    algebraic_checks_clean, algebraic_one_error, algebraic_reports, check_run, platform_with_std,
+};
 
 const DECLARATIONS: &str = "scope main;
 
@@ -218,4 +220,317 @@ fn a_tuple_that_doubles_at_each_level_is_checked_by_its_types() {
         let row = (0..levels).map(level).collect::<String>() + &format!("const t{levels} := fn(v: $T) {{ }};\n");
         assert_eq!(checked(&program(&row, "t0(true);")).messages, Vec::<String>::new(), "{pair}");
     }
+}
+
+#[test]
+fn r213_tuple_is_a_structural_product_built_read_and_destructured() {
+    let source = r#"scope main;
+
+const io := scope "std/io";
+
+const report := fn(holds: b8, label: String) {
+    if holds {
+        io.println(label);
+    } else {
+        io.println("wrong");
+    }
+};
+
+const bounds := fn() -> (u32, u32) {
+    return (2, 7);
+};
+
+const width := fn(span: (u32, u32)) -> u32 {
+    return span.1 - span.0;
+};
+
+const extent := fn() -> struct { low: u32; high: u32; } {
+    return .{ low = 3, high = 9 };
+};
+
+const Box := struct {
+    size: struct { width: u32; height: u32; };
+};
+
+const main := fn() {
+    let (low, high) := bounds();
+    report(low == 2 and high == 7, "a tuple destructures by position");
+    let pair := (4, 1);
+    report(pair.0 == 4 and pair.1 == 1, "a tuple is read by .0 and .1");
+    report(width(bounds()) == 5, "two tuples of the same types are one type");
+    let .{ low as start, high as end } := extent();
+    report(end - start == 6, "an anonymous struct return type is built and destructured");
+    let box: Box = .{ size = .{ width = 4, height = 5 } };
+    report(box.size.width * box.size.height == 20, "an anonymous struct field is built and read");
+};
+"#;
+    algebraic_reports(
+        "r213_tuples",
+        source,
+        &[
+            "a tuple destructures by position",
+            "a tuple is read by .0 and .1",
+            "two tuples of the same types are one type",
+            "an anonymous struct return type is built and destructured",
+            "an anonymous struct field is built and read",
+        ],
+    );
+}
+
+#[test]
+fn r213_no_one_element_tuple_no_unit_type_and_anonymous_structs_are_structural() {
+    let single = "scope main;\n\nconst first := fn() -> s32 {\n    let single := (3);\n    return single.0;\n};\n";
+    algebraic_one_error(single, Some("single.0"), &[], "(3) is no tuple, so it has no .0");
+    let unit = "scope main;\n\nconst nothing := fn() -> () {\n};\n";
+    algebraic_one_error(unit, Some("-> ()"), &[], "() is no type");
+    let void = "scope main;\n\nconst nothing := fn() -> void {\n};\n";
+    algebraic_checks_clean(void, "void is the empty product");
+    let places = "scope main;
+
+const Box := struct {
+    size: struct { width: u32; };
+};
+
+const Crate := struct {
+    size: struct { width: u32; };
+};
+
+const repack := fn(box: Box) -> Crate {
+    return .{ size = box.size };
+};
+";
+    algebraic_checks_clean(places, "the same struct written in two fields is one type");
+    let returned = "scope main;
+
+const Measured := struct {};
+const Measured.extent: fn(item: *Self) -> struct { width: u32; height: u32; };
+
+const Tile := struct {
+    side: u32;
+};
+
+const Tile.extent := fn(tile: *Tile) -> struct { width: u32; height: u32; } {
+    return .{ width = tile.side, height = tile.side };
+};
+
+const tile_extent := fn(tile: *Tile) -> struct { width: u32; height: u32; } {
+    return tile.extent();
+};
+
+const width_of := fn(item: *$T) -> u32
+requires T: Measured
+{
+    return item.extent().width;
+};
+
+const tile_width := fn(tile: *Tile) -> u32 {
+    return width_of(tile);
+};
+
+const same := fn(value: $T) -> T {
+    return value;
+};
+
+const literal_extent := fn(width: u32, height: u32) -> struct { width: u32; height: u32; } {
+    return same(.{ width, height });
+};
+";
+    algebraic_checks_clean(returned, "two return types, a shape's requirement and a literal given to $T are one type");
+    for (target, what) in [
+        ("struct { height: u32; width: u32; }", "fields in another order are another type"),
+        ("struct { width: u32; depth: u32; }", "a field of another name is another type"),
+        ("struct { width: u32; height: b8; }", "a field of another type is another type"),
+        ("Size", "an anonymous struct never converts to a nominal one"),
+    ] {
+        let differing = format!(
+            "scope main;
+
+const Size := struct {{
+    width: u32;
+    height: u32;
+}};
+
+const extent := fn() -> struct {{ width: u32; height: u32; }} {{
+    return .{{ width = 2, height = 3 }};
+}};
+
+const converted := fn() -> {target} {{
+    return extent();
+}};
+"
+        );
+        algebraic_one_error(&differing, Some("return extent()"), &[], what);
+    }
+    let same_place = "scope main;
+
+const Box := struct {
+    size: struct { width: u32; };
+};
+
+const resize := fn(width: u32) -> Box {
+    return .{ size = .{ width = width } };
+};
+
+const copy := fn(box: Box) -> Box {
+    return .{ size = box.size };
+};
+";
+    algebraic_checks_clean(same_place, "a field's anonymous struct is built like any struct");
+}
+
+/// A field's default, mark, tag and `///` line are part of an anonymous struct's identity: a pointer to one passes
+/// where the parameter writes the same, and any difference is another pointee type.
+#[test]
+fn r213_what_else_a_field_carries_is_part_of_an_anonymous_structs_identity() {
+    let program = |returned: &str, taken: &str| {
+        format!(
+            "scope main;
+
+const Bounds := struct {{
+    maximum: u32;
+}};
+
+const extent := fn() -> struct {{ {returned} }} {{
+    return .{{ width = 2 }};
+}};
+
+const width_of := fn(size: *struct {{ {taken} }}) -> u32 {{
+    return size.width;
+}};
+
+const measured := fn() -> u32 {{
+    let size := extent();
+    return width_of(&size);
+}};
+"
+        )
+    };
+    let plain = "width: u32;";
+    let carried = [
+        ("width: u32 = 1;", "width: u32 = 2;", "a default"),
+        ("@align(64) width: u32;", "@align(32) width: u32;", "a mark"),
+        ("#Bounds.{ maximum = 9 } width: u32;", "#Bounds.{ maximum = 8 } width: u32;", "a tag"),
+        ("/// The width in cells.\n    width: u32;", "/// The width in pixels.\n    width: u32;", "a `///` line"),
+    ];
+    for (one, other, what) in carried {
+        algebraic_checks_clean(&program(one, one), &format!("{what} equal in both places"));
+        for (returned, taken) in [(one, other), (one, plain), (plain, one)] {
+            algebraic_one_error(
+                &program(returned, taken),
+                Some("width_of(&size)"),
+                &[],
+                &format!("{what} that differs"),
+            );
+        }
+    }
+}
+
+#[test]
+fn r213_struct_literal_given_to_a_type_parameter_is_structural() {
+    let structural = "scope main;
+
+const width_of := fn(value: $T) -> u32 {
+    return value.x;
+};
+
+const same := fn(first: $T, second: T) -> b8 {
+    return true;
+};
+
+const measured := fn(x: u32) -> u32 {
+    let other: u32 = 2;
+    if same(.{ x }, .{ x = other }) {
+        return width_of(.{ x });
+    }
+    return 0;
+};
+";
+    algebraic_checks_clean(structural, "two .{ x } literals given to $T parameters are one structural type");
+    let nominal = "scope main;
+
+const Point := struct {
+    x: u32;
+};
+
+const pointed := fn(value: $T) -> Point {
+    return value;
+};
+
+const made := fn(x: u32) -> Point {
+    return pointed(.{ x });
+};
+";
+    algebraic_one_error(
+        nominal,
+        None,
+        &["Point"],
+        "the structural struct a $T binds never converts to a nominal one with the same fields",
+    );
+}
+
+#[test]
+fn r213_trace_handle_is_empty_until_recorded_and_no_part_of_the_value() {
+    let source = r#"scope main;
+
+const io := scope "std/io";
+const meta := scope "std/meta";
+const error := scope "std/error";
+
+const report := fn(holds: b8, label: String) {
+    if holds {
+        io.println(label);
+    } else {
+        io.println("wrong");
+    }
+};
+
+const Exhausted := union {
+    out_of_memory;
+};
+
+const Full := union {
+    full;
+};
+
+const reserve := fn(count: u32) -> Result(u32, error.Error) {
+    if count > 8 {
+        let failure: Exhausted = .out_of_memory;
+        return .error(failure);
+    }
+    return .value(count);
+};
+
+const main := fn() {
+    let empty := meta.default(error.Trace);
+    let built: union { full; } = .full;
+    report(meta.trace(&built) == empty, "a literal builds the empty trace");
+    let number: s64 = 4;
+    let token: OneOf(String, s64) = number;
+    report(meta.trace(&token) == empty, "a wrap builds the empty trace");
+    report(meta.size_of(Exhausted) < meta.size_of(union { out_of_memory; }), "a const-bound union carries no trace handle");
+    let structural := meta.type_info(union { full; });
+    let nominal := meta.type_info(Full);
+    report(meta.variants(union { full; }).count == meta.variants(Full).count, "meta.variants leaves the handle out");
+    report(structural.fields.count == nominal.fields.count, "meta.type_info's fields leave the handle out");
+    report(structural.variants.count == nominal.variants.count, "meta.type_info's variants leave the handle out");
+    if let .error(failure) := reserve(9) {
+        report(failure.name == "out_of_memory", "a const-bound error converts into error.Error by variant name");
+    } else {
+        report(false, "a const-bound error converts into error.Error by variant name");
+    }
+};
+"#;
+    algebraic_reports(
+        "r213_trace_handle",
+        source,
+        &[
+            "a literal builds the empty trace",
+            "a wrap builds the empty trace",
+            "a const-bound union carries no trace handle",
+            "meta.variants leaves the handle out",
+            "meta.type_info's fields leave the handle out",
+            "meta.type_info's variants leave the handle out",
+            "a const-bound error converts into error.Error by variant name",
+        ],
+    );
 }

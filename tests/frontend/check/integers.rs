@@ -1,9 +1,12 @@
 //! Number literals, constants and operands: the type each takes, what widens and what waits for the operand join.
 
-use harness::sim::Seed;
+use harness::sim::{Platform, Seed};
 use serde_json::Value;
 
-use super::super::check::{check_error_text, check_run, codes_and_lines, platform_with_std};
+use super::super::check::{
+    MAIN, assert_project_clean, assert_project_one_error, check_error_text, check_one_error, check_run,
+    codes_and_lines, no_diagnostic, one_error_at, platform_with_std, primary_positions, r116_probe,
+};
 
 /// A boolean type holds `true` and `false` alone, R-115, so a number is refused wherever one gives it a value, `0` and
 /// `1` too, whose bits a `b1` would hold.
@@ -313,5 +316,353 @@ fn floats_convert_from_the_numbers_that_widen_into_them() {
         assert_eq!((code, diagnostics.len()), (1, 1), "{from} into {to}: {diagnostics:?}");
         let message = diagnostics[0]["message"].as_str().unwrap_or_default();
         assert!(message.contains("std/convert"), "a lossy conversion names its rounding, R-031: {message}");
+    }
+}
+
+#[test]
+fn r030_integer_scalars_and_b8_without_arithmetic_order_or_bitwise() {
+    let platform = platform_with_std(Seed(0));
+    let scalars = br"scope main;
+
+const unsigned := fn(a: u8, b: u16, c: u32, d: u64) -> b8 {
+    return a == a;
+};
+
+const signed := fn(f: s8, g: s16, h: s32, i: s64) -> b8 {
+    return f == f;
+};
+
+const same := fn(left: b8, right: b8) -> b8 {
+    return left == right;
+};
+
+const differ := fn(left: b8, right: b8) -> b8 {
+    return left != right;
+};
+
+const main := fn() {
+    let flag: b8 = true;
+    let other: b8 = false;
+    let equal := same(flag, other);
+};
+";
+    let (_, code, diagnostics) = check_run(&platform, scalars);
+    assert_eq!((code, diagnostics.len()), (0, 0), "every integer scalar and b8's `==` and `!=` check: {diagnostics:?}");
+    for (operator, why) in
+        [("+", "b8 has no arithmetic"), ("<", "b8 has no order"), ("&", "b8 has no bitwise operator")]
+    {
+        let source = format!(
+            "scope main;
+
+const combined := fn(left: b8, right: b8) -> b8 {{
+    return left {operator} right;
+}};
+"
+        );
+        check_one_error(&platform, source.as_bytes(), "return left", why);
+    }
+    let literal = b"scope main;\n\nconst main := fn() {\n    let flag: b8 = 1;\n};\n";
+    check_one_error(&platform, literal, "let flag", "no integer converts to b8 implicitly");
+    let integer = b"scope main;\n\nconst truth := fn(count: u8) -> b8 {\n    return count;\n};\n";
+    check_one_error(&platform, integer, "return count;", "a u8 is no b8");
+    let int = b"scope main;\n\nconst main := fn() {\n    let count: int = 3;\n};\n";
+    check_one_error(&platform, int, "let count: int", "there is no int");
+}
+
+/// One `const` of type `type_name` holding `literal` on line 3, and the 1-based byte column of the literal.
+fn constant_source(type_name: &str, literal: &str) -> (Vec<u8>, u64) {
+    let declaration = format!("const value: {type_name} = ");
+    let column = declaration.len() as u64 + 1;
+    (format!("scope main;\n\n{declaration}{literal};\n").into_bytes(), column)
+}
+
+#[test]
+fn r262_number_literals_take_their_exact_values() {
+    let platform = platform_with_std(Seed(0));
+    let exact = b"scope main;\n\nconst decimal: u8 = 255;\nconst hexadecimal: u8 = 0xFF;\nconst octal: u8 = 0o377;\n\
+const binary: u8 = 0b1111_1111;\nconst separated: u32 = 1_000_000;\nconst grouped: u16 = 0xFF_FF;\n\
+const widest: u64 = 18_446_744_073_709_551_615;\nconst exponent: u64 = 1e9;\nconst scaled: u8 = 2.5e1;\n\
+const hexadecimal_float: u8 = 0x1.8p3;\nconst zero: u8 = 0;\n";
+    let (_, code, diagnostics) = check_run(&platform, exact);
+    assert_eq!((code, diagnostics.len()), (0, 0), "every literal its type holds exactly checks: {diagnostics:?}");
+    let inexact: &[(&str, &str)] = &[
+        ("u8", "256"),
+        ("u8", "0x100"),
+        ("u8", "0o400"),
+        ("u8", "0b1_0000_0000"),
+        ("u64", "18_446_744_073_709_551_616"),
+        ("u8", "2.5"),
+        ("u8", "0x1p-1"),
+        ("u64", "1e-9"),
+    ];
+    for (type_name, literal) in inexact {
+        let (source, column) = constant_source(type_name, literal);
+        let (_, code, diagnostics) = check_run(&platform, &source);
+        assert_eq!((code, diagnostics.len()), (1, 1), "{literal} into {type_name} is one error: {diagnostics:?}");
+        assert_eq!(primary_positions(&diagnostics), [(3, column)], "the error is at {literal}");
+    }
+    let named: &[(&str, &str, &[&str])] = &[("u8", "12.75", &["12", "13"]), ("u8", "1e3", &["255"])];
+    for (type_name, literal, nearest) in named {
+        let (source, column) = constant_source(type_name, literal);
+        let (_, code, diagnostics) = check_run(&platform, &source);
+        assert_eq!((code, diagnostics.len()), (1, 1), "{literal} into {type_name} is one error: {diagnostics:?}");
+        assert_eq!(primary_positions(&diagnostics), [(3, column)], "the error is at {literal}");
+        let message = diagnostics[0]["message"].as_str().expect("a message");
+        for value in *nearest {
+            assert!(message.contains(value), "{literal} into {type_name} names the nearest value {value}: {message}");
+        }
+    }
+}
+
+/// The code of the one error `literal` into `type_name` gives, which stands at the literal.
+fn literal_error_code(platform: &Platform, type_name: &str, literal: &str) -> String {
+    let (source, column) = constant_source(type_name, literal);
+    let (_, code, diagnostics) = check_run(platform, &source);
+    let shown = &literal[..literal.len().min(16)];
+    assert_eq!((code, diagnostics.len()), (1, 1), "{shown} into {type_name} is one error: {diagnostics:?}");
+    assert_eq!(primary_positions(&diagnostics), [(3, column)], "the error is at {shown}");
+    diagnostics[0]["code"].as_str().expect("a code").to_owned()
+}
+
+#[test]
+fn r262_literals_within_and_past_the_value_bounds_are_one_error_at_the_literal() {
+    let platform = platform_with_std(Seed(0));
+    let integer_range = literal_error_code(&platform, "u8", "0x100");
+    let float_range = literal_error_code(&platform, "u8", "1e3");
+    let inexact = literal_error_code(&platform, "u64", "1e-9");
+    let widest = format!("0x8{}", "0".repeat(16_383));
+    assert_eq!(literal_error_code(&platform, "u64", &widest), integer_range, "2^65535, 65,536 bits, is a value");
+    assert_eq!(literal_error_code(&platform, "u64", "1e30000"), float_range, "10^30000 is a value");
+    assert_eq!(literal_error_code(&platform, "u64", "1e-30000"), inexact, "10^-30000 is a value");
+    let past_widest = format!("0x1{}", "0".repeat(16_384));
+    for literal in [past_widest.as_str(), "1e40000", "1e-40000"] {
+        literal_error_code(&platform, "u64", literal);
+    }
+    // A tiny decimal rounds to zero in an `f64`, so only the bound refuses one there.
+    let (within, _) = constant_source("f64", "1e-30000");
+    let (_, code, diagnostics) = check_run(&platform, &within);
+    assert_eq!((code, diagnostics.len()), (0, 0), "10^-30000 rounds into f64: {diagnostics:?}");
+    literal_error_code(&platform, "f64", "1e-40000");
+}
+
+#[test]
+fn r262_decimal_floats_round_into_float_types_and_the_rest_are_exact_or_name_the_nearest() {
+    let platform = platform_with_std(Seed(0));
+    let held = b"scope main;\n\nconst tenth: f32 = 0.1;\nconst odd: f32 = 16777217.0;\nconst tiny: f32 = 1e-50;\n\
+const largest: f32 = 3.4028235e38;\nconst even: f32 = 16777216;\nconst hexadecimal: f32 = 0x1.FFFFFEp127;\n\
+const smallest: f32 = 0x1p-126;\nconst wide: f64 = 0.1;\nconst odd_wide: f64 = 16777217;\nconst NS: u64 = 1e9;\n";
+    let (_, code, diagnostics) = check_run(&platform, held);
+    assert_eq!((code, diagnostics.len()), (0, 0), "rounded decimals and exact literals check: {diagnostics:?}");
+    for (type_name, literal) in [("f32", "1e39"), ("f32", "0x1.FFFFFFp0"), ("f32", "0x1p128"), ("f64", "1e309")] {
+        literal_error_code(&platform, type_name, literal);
+    }
+    let (source, column) = constant_source("f32", "16777217");
+    let (_, code, diagnostics) = check_run(&platform, &source);
+    assert_eq!((code, diagnostics.len()), (1, 1), "16777217 into f32 is one error: {diagnostics:?}");
+    assert_eq!(primary_positions(&diagnostics), [(3, column)], "the error is at 16777217");
+    let message = diagnostics[0]["message"].as_str().expect("a message");
+    for value in ["16777216", "16777218"] {
+        assert!(message.contains(value), "16777217 into f32 names the nearest value {value}: {message}");
+    }
+}
+
+const R116_OPERATORS: &str = r"scope main;
+
+const mix := fn(count: u32, signed: s32) -> u32 {
+    let mut total: u32 = count +% 250;
+    total = total -% 3;
+    total = total *% 7;
+    let third := count / 3;
+    total += count;
+    total -= third;
+    total *= 2;
+    total /= 3;
+    total %= 5;
+    total &= 255;
+    total |= 1;
+    total ^= 2;
+    let negative := -signed;
+    let flipped := ~count;
+    return total + third / 2;
+};
+";
+
+#[test]
+fn r116_integer_operators_check_by_their_rules() {
+    assert_project_clean(
+        &[(MAIN, R116_OPERATORS)],
+        "wrapping, unsigned division and every compound assignment but the shifts check",
+    );
+    let division = r116_probe("    let quotient := signed / other;");
+    let files = [(MAIN, division.as_str())];
+    let error = assert_project_one_error(&files, MAIN, "signed / other", "`/` on signed integers");
+    assert_message_names(&error, &DIVISIONS);
+    let remainder = r116_probe("    let remainder := signed % other;");
+    let files = [(MAIN, remainder.as_str())];
+    let error = assert_project_one_error(&files, MAIN, "signed % other", "`%` on signed integers");
+    assert_message_names(&error, &REMAINDERS);
+    let typed: [(&str, &str, &[&str; 3], &str); 4] = [
+        (
+            "scope main;\n\nconst OFFSET: s32 = -7;\nconst HALF: s32 = OFFSET / 2;\n",
+            "OFFSET / 2",
+            &DIVISIONS,
+            "`/` on a typed signed constant",
+        ),
+        (
+            "scope main;\n\nconst OFFSET: s32 = -7;\nconst REST: s32 = OFFSET % 2;\n",
+            "OFFSET % 2",
+            &REMAINDERS,
+            "`%` on a typed signed constant",
+        ),
+        (
+            "scope main;\n\nconst halve := fn($count: s32) -> s32 {\n    return count / 2;\n};\n\nconst HALF: s32 = halve(-7);\n",
+            "count / 2",
+            &DIVISIONS,
+            "`/` on a `$` parameter of a signed type",
+        ),
+        (
+            "scope main;\n\nconst rest := fn($count: s32) -> s32 {\n    return count % 2;\n};\n\nconst REST: s32 = rest(-7);\n",
+            "count % 2",
+            &REMAINDERS,
+            "`%` on a `$` parameter of a signed type",
+        ),
+    ];
+    for (source, needle, names, why) in typed {
+        let files = [(MAIN, source)];
+        let error = assert_project_one_error(&files, MAIN, needle, why);
+        assert_message_names(&error, names);
+    }
+    let cases: &[(&str, &str, &str)] = &[
+        ("    let negative := -count;", "-count", "prefix `-` on an unsigned integer"),
+        ("    let masked := signed & other;", "signed & other", "`&` on a signed integer"),
+        ("    let flipped := ~signed;", "~signed", "`~` on a signed integer"),
+        ("    let mut total: u32 = count;\n    total +%= 1;", "total +%= 1", "`+%=` is no compound assignment"),
+    ];
+    for &(body, needle, why) in cases {
+        let source = r116_probe(body);
+        assert_project_one_error(&[(MAIN, source.as_str())], MAIN, needle, why);
+    }
+}
+
+/// The functions R-116's error on a signed `/` names, and those it names on a signed `%`.
+const DIVISIONS: [&str; 3] = ["math.div_truncate", "math.div_floor", "math.div_euclid"];
+const REMAINDERS: [&str; 3] = ["math.rem_truncate", "math.rem_floor", "math.rem_euclid"];
+
+/// Asserts the message of `diagnostic` names each of `names`.
+fn assert_message_names(diagnostic: &serde_json::Value, names: &[&str]) {
+    let message = diagnostic["message"].as_str().unwrap_or_default();
+    for name in names {
+        assert!(message.contains(name), "the error names `{name}`: {message}");
+    }
+}
+
+const R116_FLOATS: &str = r"scope main;
+
+const ratio := fn(left: f64, right: f64, small: f32) -> f64 {
+    let quotient := left / right;
+    let negated := -left;
+    let mut total := quotient * right + negated - left;
+    total /= 2.0;
+    if left < right and left <= right and right > left and right >= left and left != right {
+        total = total + 1.0;
+    }
+    let halved: f32 = small / 2.0;
+    return total;
+};
+";
+
+#[test]
+fn r116_float_operators_check_and_floats_take_no_remainder() {
+    assert_project_clean(&[(MAIN, R116_FLOATS)], "`+ - * /`, prefix `-`, `/=` and the comparisons on floats");
+    let remainder = "scope main;\n\nconst rest := fn(left: f64, right: f64) -> f64 {\n    return left % right;\n};\n";
+    let files = [(MAIN, remainder)];
+    assert_project_one_error(&files, MAIN, "left % right", "floats have no `%`");
+}
+
+const INTEGERS_128_VALID: &str = "scope main;
+
+const ordered := fn(low: u64, high: u128, signed: s128, small: u32) -> b8 {
+    let sum: u128 = high + low;
+    let wide: s128 = low;
+    let product := signed * small - wide;
+    return sum >= high and product < wide;
+};
+";
+
+const INTEGERS_128_INVALID: &[(&str, &str)] = &[
+    (
+        "scope main;\n\nconst mixed := fn(high: u128, signed: s128) -> b8 {\n    return high < signed;\n};\n",
+        "return high < signed;",
+    ),
+    (
+        "scope main;\n\nconst narrowed := fn(high: u128) -> u64 {\n    let narrow: u64 = high;\n    return narrow;\n};\n",
+        "let narrow: u64 = high;",
+    ),
+    (
+        "scope main;\n\nconst crossed := fn(signed: s128) -> u128 {\n    let unsigned: u128 = signed;\n    return unsigned;\n};\n",
+        "let unsigned: u128 = signed;",
+    ),
+    (
+        "scope main;\n\nconst counted := fn(high: u128) -> b8 {\n    let flag: b8 = high;\n    return flag;\n};\n",
+        "let flag: b8 = high;",
+    ),
+];
+
+const B8_VECTORS_VALID: &str = "scope main;
+
+const math := scope \"std/math\";
+
+const compared := fn(bytes: u8x64, others: u8x64, lanes: f32x4, more: f32x4, pair: u64x2) -> b8 {
+    let narrow: b8x64 = math.lanes_less(bytes, others);
+    let wide: b8x4 = math.lanes_less(lanes, more);
+    let two: b8x2 = math.lanes_less(pair, pair);
+    let same := narrow == math.lanes_less(others, bytes);
+    let different := wide != math.lanes_less(more, lanes);
+    return (math.all(narrow) and math.any(wide)) or (same and different and math.any(two));
+};
+";
+
+/// Each source makes `masks` by a lane-wise comparison, then does one thing a `b8` vector does not have.
+const B8_VECTORS_INVALID: &[(&str, &str)] = &[
+    (
+        "scope main;\n\nconst math := scope \"std/math\";\n\nconst summed := fn(lanes: u32x4) -> b8 {\n    let masks := math.lanes_less(lanes, lanes);\n    return math.all(masks + masks);\n};\n",
+        "return math.all(masks + masks);",
+    ),
+    (
+        "scope main;\n\nconst math := scope \"std/math\";\n\nconst ordered := fn(lanes: u32x4) -> b8 {\n    let masks := math.lanes_less(lanes, lanes);\n    return masks < masks;\n};\n",
+        "return masks < masks;",
+    ),
+    (
+        "scope main;\n\nconst math := scope \"std/math\";\n\nconst masked := fn(lanes: u32x4) -> b8 {\n    let masks := math.lanes_less(lanes, lanes);\n    return math.any(masks & masks);\n};\n",
+        "return math.any(masks & masks);",
+    ),
+    (
+        "scope main;\n\nconst math := scope \"std/math\";\n\nconst joined := fn(lanes: u32x4) -> b8 {\n    let masks := math.lanes_less(lanes, lanes);\n    return masks and masks;\n};\n",
+        "return masks and masks;",
+    ),
+    (
+        "scope main;\n\nconst math := scope \"std/math\";\n\nconst negated := fn(lanes: u32x4) -> b8 {\n    let masks := math.lanes_less(lanes, lanes);\n    return math.all(not masks);\n};\n",
+        "return math.all(not masks);",
+    ),
+    (
+        "scope main;\n\nconst math := scope \"std/math\";\n\nconst merged := fn(lanes: u32x4) -> b8 {\n    let masks := math.lanes_less(lanes, lanes);\n    return math.any(masks | masks);\n};\n",
+        "return math.any(masks | masks);",
+    ),
+    (
+        "scope main;\n\nconst math := scope \"std/math\";\n\nconst written := fn() -> b8 {\n    let made: b8x4 = .{ true, false, true, true };\n    return math.all(made);\n};\n",
+        "let made: b8x4 = .{ true, false, true, true };",
+    ),
+];
+
+#[test]
+fn r030_128_bit_integers_and_b8_vectors_check() {
+    let platform = platform_with_std(Seed(0));
+    no_diagnostic(&platform, INTEGERS_128_VALID, "u128 and s128 join and widen as the narrower integers do");
+    for (source, marker) in INTEGERS_128_INVALID {
+        one_error_at(&platform, source, marker);
+    }
+    no_diagnostic(&platform, B8_VECTORS_VALID, "b8x2 to b8x64 come from lane-wise comparisons, read by all and any");
+    for (source, marker) in B8_VECTORS_INVALID {
+        one_error_at(&platform, source, marker);
     }
 }

@@ -6,10 +6,16 @@ use std::path::Path;
 use std::sync::Arc;
 
 use frontend::check::NEEDS_MAX;
-use harness::jobs::{self, ThreadExecutor};
+use harness::jobs;
+use harness::jobs::ThreadExecutor;
 use harness::sim::Seed;
 
-use super::super::check::{check_run, codes_and_lines, platform_with_std, project_check};
+use crate::lines::line_of;
+
+use super::super::check::{
+    CYCLE_MAIN, SOURCE_PATH, check_path, check_run, check_source, codes_and_lines, diagnostic_text, platform_with_std,
+    position, primary_line, primary_site, primary_span, project_check,
+};
 use super::names::{errors, one_error, places};
 
 /// A local may take a name the prelude gives every file, R-210: inside its block the name is the local's.
@@ -1142,5 +1148,165 @@ fn function_row(count: usize, through_result: bool) -> String {
 fn a_row_of_constants_through_functions_checks_clean_at_any_length() {
     for through_result in [false, true] {
         assert_eq!(errors(&function_row(3_000, through_result)), [], "through the result type: {through_result}");
+    }
+}
+
+const ORDER_FREE: &str = "scope main;
+
+const start := fn(reading: *Reading) -> u32 {
+    return scaled(reading.sensor, FACTOR);
+};
+
+const scaled := fn(value: u32, factor: u32) -> u32 {
+    return value * factor;
+};
+
+const Reading := struct {
+    sensor: u32;
+    next: *Reading;
+    unit: Unit;
+};
+
+const Unit := struct {
+    divisor: u32;
+};
+
+const FACTOR: u32 = 4;
+";
+
+#[test]
+fn r198_declarations_resolve_in_any_order() {
+    let (code, diagnostics) = check_source(ORDER_FREE);
+    assert_eq!((code, diagnostics.len()), (0, 0), "every use above its declaration resolves: {diagnostics:?}");
+    let renamed = ORDER_FREE.replace("const FACTOR: u32", "const FACTORS: u32");
+    let (code, diagnostics) = check_source(&renamed);
+    assert_eq!((code, diagnostics.len()), (1, 1), "a name declared nowhere is one error: {diagnostics:?}");
+    assert_eq!(primary_line(&diagnostics[0]), Some(line_of(renamed.as_bytes(), "FACTOR)")), "the error is at the use");
+    let mistyped = ORDER_FREE.replace("scaled(reading.sensor, FACTOR)", "scaled(reading.unit, FACTOR)");
+    let (code, diagnostics) = check_source(&mistyped);
+    assert_eq!((code, diagnostics.len()), (1, 1), "the field's type declared below is a Unit: {diagnostics:?}");
+    assert_eq!(
+        primary_line(&diagnostics[0]),
+        Some(line_of(mistyped.as_bytes(), "reading.unit")),
+        "the error is at the field"
+    );
+}
+
+const PARTNER_PATH: &str = "/project/partner.nl";
+
+const CYCLE_PARTNER: &str = "scope partner;
+
+const main := scope \"main\";
+
+pub const SCALE: u32 = 2;
+
+pub const Pair := struct {
+    low: u32;
+    high: u32;
+};
+
+pub const middle := fn(value: u32) -> u32 {
+    return main.leaf(value);
+};
+";
+
+#[test]
+fn r198_imports_cycle_and_call_back_and_forth() {
+    let platform = platform_with_std(Seed(0));
+    platform.files.write(Path::new(PARTNER_PATH), CYCLE_PARTNER.as_bytes()).expect("the simulated file system writes");
+    let (code, diagnostics) = check_path(&platform, SOURCE_PATH, CYCLE_MAIN.as_bytes());
+    assert_eq!((code, diagnostics.len()), (0, 0), "two files importing each other check: {diagnostics:?}");
+    let partner_wrong = CYCLE_PARTNER.replace("main.leaf(value)", "main.leaf(value, value)");
+    platform.files.write(Path::new(PARTNER_PATH), partner_wrong.as_bytes()).expect("the simulated file system writes");
+    let (code, diagnostics) = check_path(&platform, SOURCE_PATH, CYCLE_MAIN.as_bytes());
+    assert_eq!((code, diagnostics.len()), (1, 1), "the call back through the cycle is checked: {diagnostics:?}");
+    let primary = primary_span(&diagnostics[0]);
+    let location = (primary["file"].as_str(), primary["line"].as_u64());
+    let line = line_of(partner_wrong.as_bytes(), "main.leaf(");
+    assert_eq!(location, (Some(PARTNER_PATH), Some(line)), "the error is at the call in partner.nl");
+    platform.files.write(Path::new(PARTNER_PATH), CYCLE_PARTNER.as_bytes()).expect("the simulated file system writes");
+    let line = line_of(CYCLE_MAIN.as_bytes(), "partner.SCALE");
+    for (what, source) in [
+        ("a field of the other module's type", CYCLE_MAIN.replace("pair.high", "pair.top")),
+        ("a constant the other module never declares", CYCLE_MAIN.replace("partner.SCALE", "partner.SCALES")),
+    ] {
+        let (code, diagnostics) = check_path(&platform, SOURCE_PATH, source.as_bytes());
+        assert_eq!((code, diagnostics.len()), (1, 1), "{what} is one error: {diagnostics:?}");
+        let primary = primary_span(&diagnostics[0]);
+        let location = (primary["file"].as_str(), primary["line"].as_u64());
+        assert_eq!(location, (Some(SOURCE_PATH), Some(line)), "{what} is an error at its use above the import");
+    }
+}
+
+const SELF_BY_VALUE: &str = "scope main;
+
+const Node := struct { value: u32; next: Node; };
+";
+
+const SELF_BY_POINTER: &str = "scope main;
+
+const Node := struct { value: u32; next: *Node; };
+";
+
+#[test]
+fn r198_type_containing_itself_by_value_is_one_cycle_error() {
+    let (code, diagnostics) = check_source(SELF_BY_POINTER);
+    assert_eq!((code, diagnostics.len()), (0, 0), "a pointer's layout needs no pointee layout: {diagnostics:?}");
+    let (code, diagnostics) = check_source(SELF_BY_VALUE);
+    assert_eq!((code, diagnostics.len()), (1, 1), "a field of its own type by value is one cycle: {diagnostics:?}");
+    let (line, column) = position(SELF_BY_VALUE.as_bytes(), "Node; }");
+    assert_eq!(primary_site(&diagnostics[0]), (line, column, "Node".to_owned()), "the cycle is at the field's type");
+    assert!(diagnostic_text(&diagnostics[0]).contains("Node"), "the cycle names its step: {diagnostics:?}");
+}
+
+/// Two cycles whose steps the file states largest key first, so a report in file order would start at the wrong step.
+/// Each runs on the `SimulatedExecutor` its platform's seed schedules.
+const MUTUAL_TYPES: &str = "scope main;
+
+const Beta := struct { alpha: Alpha; };
+
+const Alpha := struct { beta: Beta; };
+";
+
+const MUTUAL_VALUES: &str = "scope main;
+
+const SECOND := FIRST;
+
+const FIRST := SECOND;
+";
+
+const SCHEDULE_SEED_COUNT: u64 = 32;
+
+#[test]
+fn r198_cycle_reported_once_from_its_smallest_key_under_any_schedule() {
+    // Each cycle's smallest key, its other step, and the use through which each needs the other.
+    let cases = [
+        (MUTUAL_TYPES, "Alpha", "Beta", "Beta; };", "Alpha; };"),
+        (MUTUAL_VALUES, "FIRST", "SECOND", "SECOND;", "FIRST;"),
+    ];
+    for (source, smallest, other, smallest_use, other_use) in cases {
+        let (code, first) = check_source(source);
+        assert_eq!((code, first.len()), (1, 1), "one cycle is one diagnostic: {first:?}");
+        let text = diagnostic_text(&first[0]);
+        let (smallest_at, other_at) = (text.find(smallest), text.find(other));
+        assert!(
+            smallest_at.is_some() && other_at.is_some() && smallest_at < other_at,
+            "the cycle names each step from `{smallest}`, the smallest key: {text}"
+        );
+        let (line, column) = position(source.as_bytes(), smallest_use);
+        assert_eq!(primary_site(&first[0]), (line, column, other.to_owned()), "it starts at `{smallest}`'s use");
+        let (line, column) = position(source.as_bytes(), other_use);
+        let secondary: Vec<(Option<u64>, Option<u64>, Option<&str>)> = first[0]["spans"]
+            .as_array()
+            .expect("a diagnostic has spans")
+            .iter()
+            .filter(|span| span["primary"] == false)
+            .map(|span| (span["line"].as_u64(), span["column"].as_u64(), span["text"].as_str()))
+            .collect();
+        assert_eq!(secondary, [(Some(line), Some(column), Some(smallest))], "`{other}`'s use is a secondary span");
+        for seed in 1..SCHEDULE_SEED_COUNT {
+            let (code, diagnostics) = check_path(&platform_with_std(Seed(seed)), SOURCE_PATH, source.as_bytes());
+            assert_eq!((code, &diagnostics), (1, &first), "schedule seed {seed} reports the cycle alike");
+        }
     }
 }

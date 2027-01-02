@@ -3,9 +3,13 @@
 use frontend::diagnostic::Code;
 use harness::sim::Seed;
 
+use crate::lines::line_of;
+
 use super::super::check::{
-    assert_one_edit, check_error_text, check_run, codes_and_lines, edits_apply, platform_with_std, primary_positions,
+    MAIN, SOURCE_PATH, assert_one_edit, check_error_text, check_one_error, check_run, codes_and_lines, edits_apply,
+    error_line, platform_with_std, primaries, primary_positions, project_located, run_output,
 };
+use super::super::meta::{checks_clean, diagnostic_position};
 
 #[test]
 fn string_literal_chooses_the_string_or_byte_pointer_overload_alone() {
@@ -417,4 +421,251 @@ fn an_argument_never_widens_into_a_type_another_one_binds() {
     assert_eq!(converted_call("pair(number, n)"), refused);
     assert_eq!(converted_call("wider(number, n)"), (0, Vec::new(), String::new()));
     assert_eq!(converted_call("wider(n, number)"), refused);
+}
+
+const R063_HELPERS: &str = r#"scope helpers;
+
+const BONUS := 2;
+
+pub const restore := fn(amount: u32, bonus: u32 = BONUS) -> u32 {
+    return amount + bonus;
+};
+"#;
+
+const R063_DEFAULTS: &str = r#"scope main;
+
+const helpers := scope "helpers";
+
+const BONUS := "seven";
+
+const Money := struct {
+    cents: u64;
+};
+
+const Money.(_ + _) := fn(left: Money, right: Money, rounding: u64 = 0) -> Money {
+    return .{ cents = left.cents + right.cents + rounding };
+};
+
+const heal := fn(amount: u32, bonus: u32 = amount) -> u32 {
+    return amount + bonus;
+};
+
+const spawn := fn(health: u32, armor: u32 = 1, speed: u32 = armor + 1) -> u32 {
+    return health + armor + speed;
+};
+
+const use_defaults := fn(left: Money, right: Money) {
+    let doubled := heal(5);
+    let explicit := heal(5, 1);
+    let total := left + right;
+    let rounded := (_ + _)(left, right, 1);
+    let restored := helpers.restore(3);
+    let fresh := spawn(10);
+    let armored := spawn(10, 2);
+    let full := spawn(10, 2, 3);
+};
+"#;
+
+const R063_REFUSED: &str = r#"scope main;
+
+const meta := scope "std/meta";
+
+const heal := fn(amount: u32, bonus: u32 = 1) -> u32 {
+    return amount + bonus;
+};
+
+const misplaced := fn(amount: u32 = 1, target: u32) -> u32 {
+    return amount + target;
+};
+
+const location_of := fn(site: meta.Location) -> meta.Location {
+    return site;
+};
+
+const nested := fn(amount: u32, site: meta.Location = location_of(meta.caller())) -> u32 {
+    return amount;
+};
+
+const use_defaults := fn() {
+    let action := heal;
+    let short := action(5);
+    let full := action(5, 1);
+    let here := meta.caller();
+};
+"#;
+
+#[test]
+fn r063_trailing_defaults_are_left_out_and_resolve_where_declared() {
+    let files = [(MAIN, R063_DEFAULTS), ("helpers.nl", R063_HELPERS)];
+    let (code, located, _) = project_located(&files);
+    assert_eq!(
+        (code, located),
+        (0, vec![]),
+        "a default reading `amount`, a run of two left out, an operator's left to its default and passed by name, \
+         `BONUS` resolved in helpers, where it is an integer, never main's String"
+    );
+    let files = [(MAIN, R063_REFUSED)];
+    let (code, located, _) = project_located(&files);
+    let expected = vec![
+        error_line(&files, MAIN, "const misplaced"),
+        error_line(&files, MAIN, "const nested"),
+        error_line(&files, MAIN, "let short"),
+        error_line(&files, MAIN, "let here"),
+    ];
+    assert_eq!(
+        (code, primaries(&located)),
+        (1, expected),
+        "a default before a plain parameter, `meta.caller()` inside a default but not all of it, a function value \
+         missing its defaulted argument, `meta.caller()` outside a default"
+    );
+}
+
+const R063_CALLER_PATH: &str = "target/frontend/r063_caller/main.nl";
+const R063_CALLER: &str = r#"scope main;
+
+const io := scope "std/io";
+const meta := scope "std/meta";
+
+const Money := struct {
+    cents: u64;
+};
+
+const Money.(_ + _) := fn(left: Money, right: Money, site: meta.Location = meta.caller()) -> meta.Location {
+    return site;
+};
+
+const Narrow := struct {
+    value: u32;
+};
+
+const Spot := struct {
+    site: meta.Location;
+};
+
+@implicit
+const to_spot := fn(narrow: Narrow, site: meta.Location = meta.caller()) -> Spot {
+    return .{ site = site };
+};
+
+const spot_of := fn(spot: Spot) -> meta.Location {
+    return spot.site;
+};
+
+const location_here := fn(site: meta.Location = meta.caller()) -> meta.Location {
+    return site;
+};
+
+const report := fn(holds: b8, text: String) {
+    if holds {
+        io.println(text);
+    } else {
+        io.println("elsewhere");
+    }
+};
+
+const main := fn() {
+    let first := location_here();
+    let second := location_here();
+    report(first.line == 44 and second.line == 45, "at each call");
+    let money: Money = .{ cents = 1 };
+    let added := money + money;
+    report(added.line == 48 and added.column == 24, "at the operator's symbol");
+    let narrow: Narrow = .{ value = 1 };
+    let converted := spot_of(narrow);
+    report(converted.line == 51 and converted.column == 30, "at the wrap site");
+};
+"#;
+
+#[test]
+fn r063_caller_default_is_the_call_the_operator_or_the_wrap_site() {
+    let (code, texts) = run_output(R063_CALLER_PATH, R063_CALLER, "stdout");
+    assert_eq!(
+        (code, texts),
+        (
+            0,
+            vec!["at each call\n".to_owned(), "at the operator's symbol\n".to_owned(), "at the wrap site\n".to_owned()]
+        ),
+        "each `site` is its own call's line, an operator use's symbol and a conversion's argument"
+    );
+}
+
+const PURE_HEAD: &str = "scope main;
+
+#context.Field.{ name = \"counters\" }
+const Counters := struct {
+    frames: u64 = 0;
+};
+
+const frame_count := fn() {
+    context.counters.frames += 1;
+};
+
+const step := fn() {
+    frame_count();
+};
+
+@c_import const strlen: fn(bytes: *u8) -> u64;
+
+const fill := fn(values: *mut u64[], count: u64) {
+    for index in 0..count {
+        _ = values.push(index);
+    }
+};
+
+const Holder := struct {
+    values: *mut u64[];
+};
+
+";
+
+#[test]
+fn r391_pure_functions_are_checked_through_the_call_graph() {
+    let platform = platform_with_std(Seed(0));
+    let filling = format!(
+        "{PURE_HEAD}#pure const squares := fn(count: u64) -> u64[] {{\n    let mut values: u64[] = .{{}};\n    \
+         for index in 0..count {{\n        _ = values.push(index * index);\n    }}\n    return values;\n}};\n"
+    );
+    checks_clean(&platform, &filling, "a pure function fills a local DynamicArray and returns it");
+    let path =
+        format!("{PURE_HEAD}#pure const total := fn(value: u64) -> u64 {{\n    step();\n    return value;\n}};\n");
+    let (_, code, diagnostics) = check_run(&platform, path.as_bytes());
+    assert_eq!((code, diagnostics.len()), (1, 1), "a context write two calls away: {diagnostics:?}");
+    let line = line_of(path.as_bytes(), "#pure const total");
+    let (file, found, _) = diagnostic_position(&diagnostics[0]);
+    assert_eq!((file, found), (Some(SOURCE_PATH), Some(line)), "the error is at the pure function");
+    let message = diagnostics[0]["message"].as_str().expect("a message");
+    let step = message.find("step").expect("the path names `step`");
+    let frame_count = message.find("frame_count").expect("the path names `frame_count`");
+    assert!(step < frame_count, "the path runs from `step` to `frame_count`: {message}");
+    let untrusted = format!("{PURE_HEAD}#pure const length := fn() -> u64 {{\n    return strlen(\"four\");\n}};\n");
+    check_one_error(&platform, untrusted.as_bytes(), "#pure const length", "an unmarked C import is impure");
+    let trusted = untrusted.replacen("@c_import const strlen", "#pure(.{ trusted = true }) @c_import const strlen", 1);
+    checks_clean(&platform, &trusted, "a C import stating trusted purity is pure");
+    let pointer = format!("{PURE_HEAD}#pure const reset := fn(value: *mut u64) {{\n    *value = 0;\n}};\n");
+    check_one_error(&platform, pointer.as_bytes(), "#pure const reset", "a pure function takes no `*mut`");
+    let reading =
+        format!("{PURE_HEAD}#pure const frames := fn() -> u64 {{\n    return context.counters.frames;\n}};\n");
+    check_one_error(&platform, reading.as_bytes(), "#pure const frames", "a pure function reads no context field");
+    let trapping = format!(
+        "{PURE_HEAD}const meta := scope \"std/meta\";\n\n#pure const nonzero := fn(value: u64) -> u64 {{\n    \
+         if value == 0 {{\n        meta.trap(.bounds, \"zero\");\n    }}\n    return value;\n}};\n"
+    );
+    check_one_error(&platform, trapping.as_bytes(), "#pure const nonzero", "an intrinsic with an effect is impure");
+    let local = format!(
+        "{PURE_HEAD}#pure const filled := fn(count: u64) -> u64[] {{\n    let mut values: u64[] = .{{}};\n    \
+         fill(&mut values, count);\n    return values;\n}};\n"
+    );
+    checks_clean(&platform, &local, "a helper writing only through `&mut` of the caller's own local is pure");
+    let allocators = format!(
+        "{PURE_HEAD}#pure const allocators_held := fn(count: u64) -> u64 {{\n    _ = context.allocator;\n    \
+         _ = context.temporary;\n    return count;\n}};\n"
+    );
+    checks_clean(&platform, &allocators, "a pure function reads its allocators, the context fields it may read");
+    let shared = format!("{PURE_HEAD}#pure const refill := fn(holder: *Holder) {{\n    fill(holder.values, 3);\n}};\n");
+    check_one_error(
+        &platform,
+        shared.as_bytes(),
+        "#pure const refill",
+        "a helper writing through a `*mut` of non-local data",
+    );
 }

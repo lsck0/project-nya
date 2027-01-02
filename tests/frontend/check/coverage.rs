@@ -2,9 +2,12 @@
 //! is an error, and the verdict equals the enumerator's over generated switches.
 
 use fuzz::oracle::{Pattern, SwitchShape, switch_enumerate, switch_generate};
-use harness::sim::Seed;
+use harness::sim::{Seed, SeededTest, seeded_run};
 
-use super::super::check::{check_run, codes_and_lines, platform_with_std};
+use super::super::check::{
+    assert_program_checks, check_run, codes_and_lines, one_error, platform_with_std, primary_of, program_check,
+    program_one_error_at, variant,
+};
 use super::control::{body_checks, body_error};
 
 #[test]
@@ -284,4 +287,411 @@ fn r212_a_name_for_the_whole_covers_what_its_pattern_does() {
     body_checks(&one("        case low @ 0: {};\n        case _: {};\n", "count"));
     body_error(&one("        case yes @ true: {};\n", "flag"), "N0035", 1);
     body_error(&one("        case a @ 1: {};\n        case b @ 1: {};\n        case _: {};\n", "count"), "N0036", 3);
+}
+
+const CLOSED_SWITCHES: &str = r#"scope main;
+
+const Direction := enum u8 {
+    north;
+    east;
+    south;
+    west;
+};
+
+const Signal := struct {
+    ready: b8;
+    urgent: b8;
+};
+
+const turned := fn(direction: Direction) -> Direction {
+    return switch direction {
+        case .north: { .east };
+        case .east: { .south };
+        case .south: { .west };
+        case .west: { .north };
+    };
+};
+
+const heading := fn(found: ?Direction) -> u8 {
+    return switch found {
+        case .some(.north), .some(.south): { 1 };
+        case .some(.east): { 2 };
+        case .some(.west): { 3 };
+        case .none: { 0 };
+    };
+};
+
+const priority := fn(signal: Signal) -> u8 {
+    return switch signal {
+        case .{ ready = true, urgent = true }: { 3 };
+        case .{ ready = true, urgent = false }: { 2 };
+        case .{ ready = false, .. }: { 0 };
+    };
+};
+
+const flag_value := fn(flag: b8) -> u8 {
+    return switch flag {
+        case true: { 1 };
+        case false: { 0 };
+    };
+};
+"#;
+
+#[test]
+fn r046_switch_over_a_closed_enum_union_or_b8_covers_every_value_through_nested_patterns() {
+    assert_program_checks(CLOSED_SWITCHES, "switches covering a closed enum, ?Direction, a struct of b8 and a b8");
+    let missing = [
+        ("        case .west: { .north };\n", "switch direction", "a closed enum missing .west"),
+        ("        case .some(.west): { 3 };\n", "switch found", "a union missing .some(.west) under nesting"),
+        ("        case .{ ready = true, urgent = false }: { 2 };\n", "switch signal", "struct fields missing a pair"),
+        ("        case false: { 0 };\n", "switch flag", "a b8 missing false"),
+    ];
+    for (arm, needle, what) in missing {
+        program_one_error_at(&variant(CLOSED_SWITCHES, arm, ""), needle, what);
+    }
+    let after_every_value = variant(
+        CLOSED_SWITCHES,
+        "        case .west: { .north };\n",
+        "        case .west: { .north };\n        case _: { .north };\n",
+    );
+    program_one_error_at(&after_every_value, "case _: { .north };", "a `case _` no value of a closed enum reaches");
+    let repeated = variant(
+        CLOSED_SWITCHES,
+        "        case .some(.west): { 3 };\n",
+        "        case .some(.west): { 3 };\n        case .some(.east): { 4 };\n",
+    );
+    program_one_error_at(&repeated, "case .some(.east): { 4 };", "an arm an earlier arm already takes");
+}
+
+#[test]
+fn r046_arms_are_tried_in_order() {
+    let ordered = "scope main;
+
+const bucket := fn(count: u8) -> u8 {
+    return switch count {
+        case 5: { 2 };
+        case 1..10: { 1 };
+        case _: { 0 };
+    };
+};
+";
+    assert_program_checks(ordered, "5 before the range holding it");
+    let shadowed = variant(
+        ordered,
+        "        case 5: { 2 };\n        case 1..10: { 1 };\n",
+        "        case 1..10: { 1 };\n        case 5: { 2 };\n",
+    );
+    program_one_error_at(&shadowed, "case 5: { 2 };", "5 after the range that takes it first");
+}
+
+/// `bucket(5)` evaluated at compile time, R-210, and checked by an `assert` over that constant, which fails the build
+/// when false, R-121: 2 when the first arm that matches runs alone, 1 when another arm runs first, 3 on a fallthrough.
+const ARM_ORDER: &str = "scope main;
+
+const bucket := fn(count: u8) -> u8 {
+    let mut result: u8 = 0;
+    switch count {
+        case 5: { result += 2; };
+        case 1..10: { result += 1; };
+        case _: { };
+    }
+    return result;
+};
+
+const BUCKET := bucket(5);
+
+const main := fn() {
+    assert BUCKET == 2;
+};
+";
+
+#[test]
+fn r046_the_first_matching_arm_runs_alone_and_no_arm_falls_through() {
+    assert_program_checks(ARM_ORDER, "bucket(5) is 2: the arm of 5 runs, before the range and without falling into it");
+    for other in ["assert BUCKET == 1;", "assert BUCKET == 3;"] {
+        program_one_error_at(&variant(ARM_ORDER, "assert BUCKET == 2;", other), other, "bucket(5) is no other value");
+    }
+    let arrow = variant(ARM_ORDER, "        case _: { };\n", "        case _ =>: { };\n");
+    program_one_error_at(&arrow, "case _ =>: { };", "a switch arm written with an arrow");
+}
+
+const OPEN_SWITCHES: &str = r#"scope main;
+
+const Key := enum open u8 {
+    escape = 27;
+    space = 32;
+};
+
+const byte_kind := fn(count: u8) -> u8 {
+    return switch count {
+        case 0..=127: { 1 };
+        case 128..=255: { 2 };
+        case _: { 0 };
+    };
+};
+
+const letter_kind := fn(letter: char) -> u8 {
+    return switch letter {
+        case 'a'..='z': { 1 };
+        case _: { 3 };
+    };
+};
+
+const word_kind := fn(word: String) -> u8 {
+    return switch word {
+        case "quit": { 1 };
+        case _: { 4 };
+    };
+};
+
+const key_kind := fn(key: Key) -> u8 {
+    return switch key {
+        case .escape: { 1 };
+        case .space: { 2 };
+        case _: { 5 };
+    };
+};
+"#;
+
+#[test]
+fn r046_switch_over_an_open_enum_integer_char_or_string_ends_in_exactly_one_case_underscore() {
+    assert_program_checks(OPEN_SWITCHES, "open switches ending in `case _`, one of them left unreachable over u8");
+    let missing = [
+        ("        case _: { 0 };\n", "switch count", "an integer switch without `case _`, every value covered"),
+        ("        case _: { 3 };\n", "switch letter", "a char switch without `case _`"),
+        ("        case _: { 4 };\n", "switch word", "a String switch without `case _`"),
+        ("        case _: { 5 };\n", "switch key", "an open enum switch naming every value without `case _`"),
+    ];
+    for (arm, needle, what) in missing {
+        program_one_error_at(&variant(OPEN_SWITCHES, arm, ""), needle, what);
+    }
+    let twice = variant(OPEN_SWITCHES, "        case _: { 3 };\n", "        case _: { 3 };\n        case _: { 6 };\n");
+    program_one_error_at(&twice, "case _: { 6 };", "a second `case _`");
+    let default = variant(OPEN_SWITCHES, "        case _: { 4 };\n", "        default { 4 }\n");
+    program_one_error_at(&default, "default { 4 }", "there is no `default`");
+}
+
+/// A switch over a struct of 30 `b8` columns: one arm per column taking it set, then, unless `open`, the arm with
+/// every column clear.
+fn columns_program(open: bool) -> String {
+    const COLUMNS: u32 = 30;
+    let fields: String = (0..COLUMNS).map(|column| format!("    c{column:02}: b8;\n")).collect();
+    let arms: String =
+        (0..COLUMNS).map(|column| format!("        case .{{ c{column:02} = true, .. }}: {{ {column} }};\n")).collect();
+    let clear: Vec<String> = (0..COLUMNS).map(|column| format!("c{column:02} = false")).collect();
+    let last =
+        if open { String::new() } else { format!("        case .{{ {} }}: {{ {COLUMNS} }};\n", clear.join(", ")) };
+    format!(
+        "scope main;\n\nconst Columns := struct {{\n{fields}}};\n\nconst first_set := fn(columns: Columns) -> u8 {{\n    return switch columns {{\n{arms}{last}    }};\n}};\n"
+    )
+}
+
+#[test]
+fn r046_switch_over_thirty_boolean_columns_checks_inside_the_coverage_budget() {
+    assert_program_checks(&columns_program(false), "30 boolean columns, each arm reachable, every value covered");
+    let open = columns_program(true);
+    program_one_error_at(&open, "switch columns", "30 boolean columns missing the row with every column clear");
+}
+
+/// A generated table past any row budget: a switch over a struct of `p<pigeon>_<hole>` flags, 13 pigeons and 12 holes,
+/// whose arms are the pigeonhole principle's clauses, one per pigeon that sits in no hole and one per two pigeons that
+/// share a hole. No value escapes every arm, every arm takes a value the arms before it leave, and proving it walks a
+/// matrix of `n^(c n)` rows, `c` a constant, in any column order, since tree resolution refutes the pigeonhole
+/// principle no faster.
+fn pigeonhole_program() -> String {
+    const PIGEONS: u32 = 13;
+    const HOLES: u32 = PIGEONS - 1;
+    let flag = |pigeon: u32, hole: u32| format!("p{pigeon:02}_{hole:02}");
+    let fields: String = (0..PIGEONS)
+        .flat_map(|pigeon| (0..HOLES).map(move |hole| format!("    {}: b8;\n", flag(pigeon, hole))))
+        .collect();
+    let mut arms = String::new();
+    let mut value = 0;
+    for pigeon in 0..PIGEONS {
+        let clear: Vec<String> = (0..HOLES).map(|hole| format!("{} = false", flag(pigeon, hole))).collect();
+        arms.push_str(&format!("        case .{{ {}, .. }}: {{ {value} }};\n", clear.join(", ")));
+        value += 1;
+    }
+    for hole in 0..HOLES {
+        for first in 0..PIGEONS {
+            for second in first + 1..PIGEONS {
+                let (first, second) = (flag(first, hole), flag(second, hole));
+                arms.push_str(&format!("        case .{{ {first} = true, {second} = true, .. }}: {{ {value} }};\n"));
+                value += 1;
+            }
+        }
+    }
+    format!(
+        "scope main;\n\nconst Seating := struct {{\n{fields}}};\n\nconst clause := fn(seating: Seating) -> u32 {{\n    return switch seating {{\n{arms}    }};\n}};\n"
+    )
+}
+
+#[test]
+fn r046_a_switch_past_the_coverage_budget_is_an_error_at_the_switch_naming_the_budget() {
+    let table = pigeonhole_program();
+    let diagnostic =
+        program_one_error_at(&table, "switch seating", "a generated table whose coverage walk passes the budget");
+    let message = diagnostic["message"].as_str().expect("a diagnostic has a message");
+    assert!(message.contains("budget"), "the error names the coverage budget: {diagnostic}");
+}
+
+const PER_INSTANCE_SWITCHES: &str = r#"scope main;
+
+const meta := scope "std/meta";
+
+const Readings := struct {
+    sure: Result(u32, noreturn);
+    risky: Result(u32, union { empty; });
+};
+
+const value_or_zero := fn(T: type, result: T) -> u32 {
+    return switch result {
+        case .value(found): { found };
+        case .error(_): { 0 };
+    };
+};
+
+const readings_total := fn(T: type, readings: T) -> u32 {
+    let mut total: u32 = 0;
+    unroll for field in meta.fields(T) {
+        total += switch meta.field_get(readings, field) {
+            case .value(found): { found };
+            case .error(_): { 0 };
+        };
+    }
+    return total;
+};
+
+const never_fails := fn() -> Result(u32, noreturn) {
+    return 7;
+};
+
+const totals := fn(readings: Readings) -> u32 {
+    return value_or_zero(Result(u32, noreturn), never_fails()) + readings_total(Readings, readings);
+};
+"#;
+
+#[test]
+fn r046_an_arm_unreachable_in_a_copy_checked_per_instance_never_errors() {
+    assert_program_checks(
+        PER_INSTANCE_SWITCHES,
+        "error arms that the noreturn instance and the noreturn field copy leave dead",
+    );
+    let concrete = format!(
+        "{PER_INSTANCE_SWITCHES}\nconst direct := fn() -> u32 {{\n    return switch never_fails() {{\n        case .value(found): {{ found }};\n        case .error(_): {{ 0 }};\n    }};\n}};\n"
+    );
+    let dead_offset = concrete.rfind("case .error(_): { 0 };").expect("the dead arm stands");
+    let dead = u64::try_from(concrete[..dead_offset].matches('\n').count() + 1).expect("a line fits");
+    let diagnostic = one_error(&concrete, "the same error arm in a body checked once over Result(u32, noreturn)");
+    assert_eq!(primary_of(&diagnostic)["line"].as_u64(), Some(dead), "the error is at the dead arm of `direct`");
+}
+
+const EMPTY_PAYLOAD_SWITCHES: &str = r#"scope main;
+
+const meta := scope "std/meta";
+
+const Outcome := union {
+    done: u32;
+    stuck: noreturn;
+};
+
+const value_or := fn(result: Result($T, $E), fallback: T) -> T {
+    return switch result {
+        case .value(found): { found };
+        case .error(_): { fallback };
+    };
+};
+
+const never_fails := fn() -> Result(u32, noreturn) {
+    return 7;
+};
+
+const generic_read := fn() -> u32 {
+    return value_or(never_fails(), 0);
+};
+
+const direct_read := fn() -> u32 {
+    return switch never_fails() {
+        case .value(found): { found };
+    };
+};
+
+const finished := fn(outcome: Outcome) -> u32 {
+    return switch outcome {
+        case .done(count): { count };
+    };
+};
+
+const foreign := fn(any: meta.Any) -> u32 {
+    if let .some(cast) := meta.cast(Outcome, any) {
+        return switch cast {
+            case .done(count): { count };
+            case .stuck(_): { 0 };
+        };
+    }
+    return 1;
+};
+
+@c_import const outcome_current: fn() -> ?*Outcome;
+
+const imported := fn() -> u32 {
+    if let .some(current) := outcome_current() {
+        return switch current {
+            case .done(count): { count };
+            case .stuck(_): { 2 };
+        };
+    }
+    return 3;
+};
+"#;
+
+#[test]
+fn r046_coverage_leaves_out_built_noreturn_payloads_and_judges_reachability_at_the_definition() {
+    assert_program_checks(
+        EMPTY_PAYLOAD_SWITCHES,
+        "a generic error arm dead for E = noreturn, noreturn payloads without arms on built values",
+    );
+    let foreign = variant(EMPTY_PAYLOAD_SWITCHES, "            case .stuck(_): { 0 };\n", "");
+    assert_program_checks(&foreign, "an empty payload behind a pointer from meta.cast needs no arm");
+    let imported = variant(EMPTY_PAYLOAD_SWITCHES, "            case .stuck(_): { 2 };\n", "");
+    assert_program_checks(&imported, "an empty payload behind a pointer from @c_import needs no arm");
+}
+
+/// The checker's verdict on generated switches equals the brute-force enumeration of `fuzz::oracle`, the one
+/// exhaustiveness enumerator, COMPILER_SPEC, Fuzzing: an error at each arm no value reaches, then one at the `switch`
+/// when some value reaches no arm, and nothing else.
+#[test]
+fn r046_coverage_verdict_equals_a_brute_force_enumeration_over_generated_switches() {
+    let test = SeededTest::new(
+        "frontend",
+        "r046_coverage_verdict_equals_a_brute_force_enumeration_over_generated_switches",
+        100_000,
+    );
+    seeded_run(&test, |seed: Seed| {
+        let generated = fuzz::oracle::switch_generate(seed, fuzz::oracle::SwitchShape::Concrete);
+        let coverage = fuzz::oracle::switch_enumerate(&generated.switch);
+        let mut expected: Vec<u64> =
+            coverage.unreachable.iter().map(|arm| u64::from(generated.arm_lines[*arm as usize])).collect();
+        if coverage.missing.is_some() {
+            expected.push(u64::from(generated.switch_line));
+        }
+        expected.sort_unstable();
+        let (code, diagnostics) = program_check(&generated.source);
+        let mut lines: Vec<u64> = diagnostics
+            .iter()
+            .filter(|diagnostic| diagnostic["severity"] == "error")
+            .filter_map(|diagnostic| primary_of(diagnostic)["line"].as_u64())
+            .collect();
+        lines.sort_unstable();
+        let expected_code = u8::from(!expected.is_empty());
+        let count = diagnostics.len();
+        if (code, lines.len(), &lines) != (expected_code, count, &expected) {
+            return Err(format!(
+                "exit {code}, errors on lines {lines:?} of {count} diagnostics; the enumeration expects exit \
+                 {expected_code} and errors on lines {expected:?}:\n{}",
+                generated.source
+            ));
+        }
+        Ok(())
+    });
 }

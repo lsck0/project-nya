@@ -442,6 +442,13 @@ tests/
   frontend/check/open_values.rs  tuples and branches whose type their place says, evaluated, R-061, R-261
   frontend/control_forms.rs  every control form in every place, as both parsers and the formatter read it, R-061
   frontend/check/allocations.rs  the allocator calls one more of an item adds to a check, R-378
+  frontend/check/contexts.rs  the fields of a context and `with`, R-200
+  frontend/check/conversions.rs  conversions between scalars, distinct types and declared ones, R-044, R-033, R-043
+  frontend/check/induced.rs  the members `std` induces over a type's parts, R-237, R-226
+  frontend/check/loops.rs  `for` over ranges, slices and walks, and loops without a limit, R-059, R-067, R-194
+  frontend/check/options.rs  `Option`, `or` and the postfix `?`, R-034
+  frontend/check/results.rs  `Result`, the postfix `!`, error unions and a program's own of both, R-035, R-036, R-253
+  frontend/check/strings.rs  strings and characters: literals, comparison, slices, walks and `switch`, R-106 to R-112
   frontend/check/constants.rs  constants whose value a body gives, R-070
   frontend/check/indexing.rs  arrays, slices and ranges, and the errors of each
   frontend/check/scope_parameters.rs  the imports that set a scope line's parameters, and the tools, R-229, R-238

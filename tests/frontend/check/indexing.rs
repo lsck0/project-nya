@@ -4,7 +4,12 @@ use std::path::Path;
 
 use harness::sim::{Platform, Seed};
 
-use super::super::check::{NUMBERS, check_run, codes_and_lines, platform_with_std, with_meta};
+use crate::lines::line_of;
+
+use super::super::check::{
+    NUMBERS, assert_checks, assert_one_error_at, check_run, codes_and_lines, container_check, line_containing,
+    platform_with_std, with_meta,
+};
 use super::super::outline::{MAIN_PATH, program_load};
 use super::generics::assert_prints_ok;
 
@@ -190,4 +195,361 @@ fn an_index_takes_the_exact_operator_and_of_a_pair_the_reading_one() {
         );
         assert_prints_ok(&format!("index_exact_{name}"), &source);
     }
+}
+
+#[test]
+fn r277_array_and_slice_types_are_std_core_types() {
+    let platform = platform_with_std(Seed(0));
+    let types = with_meta(&format!(
+        "{NUMBERS}const Reading := struct {{
+    sensor: u32;
+    value: s64;
+}};
+
+const sum := fn(values: Slice(*s32)) -> s32 {{
+    let mut total: s32 = 0;
+    for index in 0..values.count {{
+        total = total + values[index];
+    }}
+    return total;
+}};
+
+const clear := fn(values: Slice(*mut s32)) {{
+    for index in 0..values.count {{
+        values[index] = 0;
+    }}
+}};
+
+const last := fn(values: *s32[4]) -> s32 {{
+    return values[3];
+}};
+
+const rows := fn(grid: *u8[3][4]) -> u8[4] {{
+    return grid[2];
+}};
+
+const columns := fn(grid: *(u8[3])[4]) -> u8[3] {{
+    return grid[3];
+}};
+
+const deepest := fn(cube: *u8[1][2][3][4]) -> u8 {{
+    return cube[0][1][2][3];
+}};
+
+const named := fn(readings: Array(Reading, 2)) -> Reading[2] {{
+    return readings;
+}};
+
+const main := fn() {{
+    let mut values: s32[4] = numbers();
+    let same: Array(s32, 4) = values;
+    let count: u64 = values.count;
+    let total := sum(values[..]);
+    clear(values[..]);
+    let ending := last(&values);
+}};
+"
+    ));
+    assert_checks(
+        &platform,
+        types.as_bytes(),
+        "`T[N]`, `Array`, `Slice`, nesting and `.count` as language/core declares them",
+    );
+    let narrow_count = with_meta(&format!(
+        "{NUMBERS}const main := fn() {{
+    let values: s32[4] = numbers();
+    let count: u32 = values.count;
+}};
+"
+    ));
+    assert_one_error_at(
+        &platform,
+        narrow_count.as_bytes(),
+        line_containing(&narrow_count, "let count: u32"),
+        "an array's `count` is its `u64` parameter",
+    );
+    let row_order = with_meta(
+        "const rows := fn(grid: *u8[3][4]) -> u8[3] {
+    return grid[2];
+};
+",
+    );
+    assert_one_error_at(
+        &platform,
+        row_order.as_bytes(),
+        line_containing(&row_order, "return grid[2];"),
+        "`u8[3][4]` is three rows of four",
+    );
+    let pointers = with_meta(&format!(
+        "{NUMBERS}const last := fn(values: (*s32)[4]) -> s32 {{
+    return values[3];
+}};
+
+const main := fn() {{
+    let values: s32[4] = numbers();
+    let ending := last(&values);
+}};
+"
+    ));
+    assert_one_error_at(
+        &platform,
+        pointers.as_bytes(),
+        line_containing(&pointers, "last(&values)"),
+        "`(*s32)[4]` is four pointers, not a pointer to four",
+    );
+    let fifth = with_meta(
+        "const deepest := fn(cube: *u8[1][2][3][4][5]) -> u8 {
+    return 0;
+};
+",
+    );
+    assert_one_error_at(
+        &platform,
+        fifth.as_bytes(),
+        line_containing(&fifth, "u8[1][2][3][4][5]"),
+        "a fifth index is an error",
+    );
+    let reading_slice = with_meta(
+        "const clear := fn(values: Slice(*s32)) {
+    values[0] = 0;
+};
+",
+    );
+    assert_one_error_at(
+        &platform,
+        reading_slice.as_bytes(),
+        line_containing(&reading_slice, "values[0] = 0;"),
+        "a `Slice(*T)` only reads",
+    );
+    let parameter_field = with_meta(
+        "const Counted := struct(T: type, count: u64) {
+    first: T;
+    count: u64;
+};
+",
+    );
+    assert_one_error_at(
+        &platform,
+        parameter_field.as_bytes(),
+        line_containing(&parameter_field, "    count: u64;"),
+        "a field named like a type parameter",
+    );
+    let not_pointer = with_meta(
+        "const sum := fn(values: Slice(s32)) -> s32 {
+    return 0;
+};
+",
+    );
+    let line = line_containing(&not_pointer, "Slice(s32)");
+    assert_one_error_at(&platform, not_pointer.as_bytes(), line, "`Slice(P)` requires `meta.kind(P) is .pointer`");
+}
+
+/// `T[_]` takes `N` from its literal, a list through `Array`'s `(.{ _ })` hook, R-280, so it checks from P5, where the
+/// hooks land.
+#[test]
+fn r277_an_inferred_length_takes_its_count_from_the_literal() {
+    let platform = platform_with_std(Seed(0));
+    let inferred = with_meta(
+        "const last := fn(values: *s32[4]) -> s32 {
+    return values[3];
+};
+
+const main := fn() {
+    let values: s32[_] = .{ 1, 2, 3, 4 };
+    let count: u64 = values.count;
+    let ending := last(&values);
+};
+",
+    );
+    assert_checks(&platform, inferred.as_bytes(), "`s32[_]` takes its count 4 from the literal and is an `s32[4]`");
+    let other_count = with_meta(
+        "const last := fn(values: *s32[3]) -> s32 {
+    return values[2];
+};
+
+const main := fn() {
+    let values: s32[_] = .{ 1, 2, 3, 4 };
+    let ending := last(&values);
+};
+",
+    );
+    assert_one_error_at(
+        &platform,
+        other_count.as_bytes(),
+        line_containing(&other_count, "last(&values)"),
+        "`s32[_]` from a literal of four is no `s32[3]`",
+    );
+}
+
+#[test]
+fn r277_question_type_is_option_and_a_postfix_binds_tighter_than_a_prefix() {
+    let platform = platform_with_std(Seed(0));
+    let optional = with_meta(&format!(
+        "{NUMBERS}const main := fn() {{
+    let maybe: ?s32[4] = .some(numbers());
+    let same: Option(s32[4]) = maybe;
+    let none: ?s32[4] = .none;
+}};
+"
+    ));
+    assert_checks(&platform, optional.as_bytes(), "`?s32[4]` is `Option(s32[4])`");
+    let prefix_first = with_meta(&format!(
+        "{NUMBERS}const main := fn() {{
+    let maybe: ?s32[4] = .some(numbers());
+    let other: (?s32)[4] = maybe;
+}};
+"
+    ));
+    let line = line_containing(&prefix_first, "let other");
+    assert_one_error_at(&platform, prefix_first.as_bytes(), line, "`?s32[4]` is an optional array, not `(?s32)[4]`");
+}
+
+/// The 8 bits of a `b1[8]`, every one `false`, built through `meta.storage_literal`, R-280.
+const FLAGS: &str = "const flags_clear := fn() -> b1[8] {
+    return meta.storage_literal(b1[8], .{ items = meta.storage_literal(meta.storage(b1, 8), .{ false, false, false, false, false, false, false, false }) });
+};
+
+";
+
+#[test]
+fn r277_a_bit_array_is_packed_read_and_written_by_value_with_no_slice() {
+    let platform = platform_with_std(Seed(0));
+    let packed = with_meta(&format!(
+        "{FLAGS}const main := fn() {{
+    let mut flags: b1[8] = flags_clear();
+    flags[3] = true;
+    let one: b1 = flags[3];
+    let count: u64 = flags.count;
+}};
+"
+    ));
+    assert_checks(&platform, packed.as_bytes(), "`b1[8]` reads a `b1` by index and writes one through `(_[_] = _)`");
+    let sliced = with_meta(&format!(
+        "{FLAGS}const main := fn() {{
+    let flags: b1[8] = flags_clear();
+    let view := flags[..];
+}};
+"
+    ));
+    let line = line_containing(&sliced, "flags[..]");
+    assert_one_error_at(&platform, sliced.as_bytes(), line, "`Array(b1, N)` has no `Slice`");
+    let addressed = with_meta(&format!(
+        "{FLAGS}const main := fn() {{
+    let flags: b1[8] = flags_clear();
+    let bit := &flags[3];
+}};
+"
+    ));
+    let line = line_containing(&addressed, "&flags[3]");
+    assert_one_error_at(&platform, addressed.as_bytes(), line, "a bit of `b1[8]` is a value, never a place");
+    let started = with_meta(&format!(
+        "{FLAGS}const main := fn() {{
+    let flags: b1[8] = flags_clear();
+    let start := meta.storage_start(&flags.items);
+}};
+"
+    ));
+    let line = line_containing(&started, "meta.storage_start");
+    assert_one_error_at(&platform, started.as_bytes(), line, "`meta.storage(b1, count)` has no `meta.storage_start`");
+}
+
+#[test]
+fn r277_shorthand_names_dynamic_array_without_import() {
+    let platform = platform_with_std(Seed(0));
+    let unimported = b"scope main;\n\nconst total := fn(values: *u32[]) -> u32 {\n    let mut sum: u32 = 0;\n    for value in values.items {\n        sum = sum + value;\n    }\n    return sum;\n};\n\nconst caller := fn() -> u32 {\n    let values: u32[] = .{};\n    return total(&values);\n};\n";
+    let (_, code, diagnostics) = check_run(&platform, unimported);
+    assert_eq!((code, diagnostics.len()), (0, 0), "`u32[]` needs no import of std/list: {diagnostics:?}");
+    let same = b"scope main;\n\nconst list := scope \"std/list\";\n\nconst same := fn(values: list.DynamicArray(u32)) -> u32[] {\n    return values;\n};\n\nconst nothing := fn() -> ?u32[] {\n    return .none;\n};\n";
+    let (_, code, diagnostics) = check_run(&platform, same);
+    assert_eq!((code, diagnostics.len()), (0, 0), "`u32[]` is `list.DynamicArray(u32)`: {diagnostics:?}");
+    let other = "scope main;\n\nconst list := scope \"std/list\";\n\nconst other := fn(values: list.Fixed(u32, 4)) -> u32[] {\n    return values;\n};\n";
+    let (_, code, diagnostics) = check_run(&platform, other.as_bytes());
+    assert_eq!((code, diagnostics.len()), (1, 1), "`u32[]` is no `list.Fixed(u32, 4)`: {diagnostics:?}");
+    let span = &diagnostics[0]["spans"][0];
+    assert_eq!((span["line"].as_u64(), span["column"].as_u64()), (Some(6), Some(12)), "the error is at `values`");
+}
+
+/// The scores table of R-193: a family declaring a reading `(_[_])` that returns `?u32` and the assignment shape.
+const SCORES: &str = r#"scope main;
+
+const Scores := struct {
+    names: String[4] = .{};
+    values: u32[4] = .{};
+    count: u64 = 0;
+};
+
+const Scores.(_[_]) := fn(scores: *Scores, name: String) -> ?u32 {
+    for index in 0..scores.count {
+        if scores.names[index] == name {
+            return scores.values[index];
+        }
+    }
+    return .none;
+};
+
+const Scores.(_[_] = _) := fn(scores: *mut Scores, name: String, value: u32) {
+    for index in 0..scores.count {
+        if scores.names[index] == name {
+            scores.values[index] = value;
+            return;
+        }
+    }
+    scores.names[scores.count] = name;
+    scores.values[scores.count] = value;
+    scores.count += 1;
+};
+
+const Catalog := struct {
+    first: Scores = .{};
+};
+
+const Catalog.(_[_]) := fn(catalog: *Catalog, name: String) -> ?Scores {
+    if name == "red" {
+        return catalog.first;
+    }
+    return .none;
+};
+"#;
+
+#[test]
+fn r193_index_is_what_the_operator_returns_and_an_option_in_an_assignment_chain_is_no_place() {
+    let option = format!(
+        "{SCORES}\nconst lookup := fn(scores: *Scores) -> ?u32 {{\n    let found: ?u32 = scores[\"ada\"];\n    return found;\n}};\n"
+    );
+    let (code, diagnostics) = container_check(&option);
+    assert_eq!(
+        (code, diagnostics.len()),
+        (0, 0),
+        "`scores[\"ada\"]` is the `?u32` its `(_[_])` returns: {diagnostics:?}"
+    );
+
+    let unwrapped = format!(
+        "{SCORES}\nconst lookup := fn(scores: *Scores) -> u32 {{\n    let found: u32 = scores[\"ada\"];\n    return found;\n}};\n"
+    );
+    let (code, diagnostics) = container_check(&unwrapped);
+    assert_eq!((code, diagnostics.len()), (1, 1), "a `?u32` index is no `u32`: {diagnostics:?}");
+    assert_eq!(
+        diagnostics[0]["spans"][0]["line"].as_u64(),
+        Some(line_of(unwrapped.as_bytes(), "let found: u32")),
+        "the error is at the binding: {diagnostics:?}"
+    );
+
+    let chained =
+        format!("{SCORES}\nconst store := fn(catalog: *mut Catalog) {{\n    catalog[\"red\"][\"ada\"] = 1;\n}};\n");
+    let (code, diagnostics) = container_check(&chained);
+    assert_eq!(
+        (code, diagnostics.len()),
+        (1, 1),
+        "an `Option` left of the assignment shape is one error: {diagnostics:?}"
+    );
+    assert_eq!(
+        diagnostics[0]["spans"][0]["line"].as_u64(),
+        Some(line_of(chained.as_bytes(), "catalog[\"red\"][\"ada\"] = 1;")),
+        "the error is at the assignment: {diagnostics:?}"
+    );
+    let message = diagnostics[0]["message"].as_str().expect("a diagnostic has a message");
+    assert!(
+        message.contains("`catalog[\"red\"]` is `?Scores`, not a place"),
+        "the error names the option and the place it is not: {message}"
+    );
 }

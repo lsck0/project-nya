@@ -224,7 +224,7 @@ tests = [
 ]
 
 [R-022]
-tests = [{ test = "tests/frontend/check.rs::r022_unexported_declaration_stays_in_its_module", phase = "P1a", passed = true }]
+tests = [{ test = "tests/frontend/check/names.rs::r022_unexported_declaration_stays_in_its_module", phase = "P1a", passed = true }]
 
 [R-024]
 tests = [
@@ -232,7 +232,7 @@ tests = [
 ]
 
 [R-025]
-tests = [{ test = "tests/frontend/check.rs::r025_function_symbols_carry_scope_path_and_signature", phase = "P1a", passed = true }]
+tests = [{ test = "tests/frontend/check/signatures.rs::r025_function_symbols_carry_scope_path_and_signature", phase = "P1a", passed = true }]
 
 [R-026]
 tests = [{ test = "tests/frontend/loader.rs::r026_file_is_a_scope_named_by_its_path_without_extension", phase = "P1a", passed = true }]
@@ -244,15 +244,15 @@ tests = [
 
 [R-028]
 tests = [
-    { test = "tests/frontend/check.rs::r028_fields_read_anywhere_and_write_only_through_mut", phase = "P1a", passed = true },
+    { test = "tests/frontend/check/places.rs::r028_fields_read_anywhere_and_write_only_through_mut", phase = "P1a", passed = true },
     { test = "tests/frontend/check/places.rs::r028_a_visibility_word_before_a_field_is_an_error_its_certain_fix_deletes", phase = "P1a", passed = true },
 ]
 
 [R-030]
 tests = [
-    { test = "tests/frontend/check.rs::r030_integer_scalars_and_b8_without_arithmetic_order_or_bitwise", phase = "P1a", passed = true },
-    { test = "tests/frontend/check.rs::r030_128_bit_integers_and_b8_vectors_check", phase = "P3" },
-    { test = "tests/frontend/check.rs::r030_b8_and_b1_are_equatable_and_hashable_by_value", phase = "P6" },
+    { test = "tests/frontend/check/integers.rs::r030_integer_scalars_and_b8_without_arithmetic_order_or_bitwise", phase = "P1a", passed = true },
+    { test = "tests/frontend/check/integers.rs::r030_128_bit_integers_and_b8_vectors_check", phase = "P3" },
+    { test = "tests/frontend/check/induced.rs::r030_b8_and_b1_are_equatable_and_hashable_by_value", phase = "P6" },
 ]
 
 [R-031]
@@ -275,49 +275,49 @@ tests = [
 
 [R-033]
 tests = [
-    { test = "tests/frontend/check.rs::r033_distinct_type_inherits_attachments_with_itself_substituted", phase = "P2" },
-    { test = "tests/frontend/check.rs::r033_distinct_of_a_struct_keeps_every_field", phase = "P2" },
-    { test = "tests/frontend/check.rs::r033_distinct_of_a_struct_keeps_every_default", phase = "P3" },
+    { test = "tests/frontend/check/conversions.rs::r033_distinct_type_inherits_attachments_with_itself_substituted", phase = "P2" },
+    { test = "tests/frontend/check/conversions.rs::r033_distinct_of_a_struct_keeps_every_field", phase = "P2" },
+    { test = "tests/frontend/check/conversions.rs::r033_distinct_of_a_struct_keeps_every_default", phase = "P3" },
 ]
 
 [R-034]
 tests = [
-    { test = "tests/frontend/check.rs::r034_question_type_is_std_core_option_built_by_variant_and_read_by_switch", phase = "P1b", passed = true },
-    { test = "tests/frontend/check.rs::r034_a_noreturn_default_is_an_error_whose_fix_writes_let_else_and_there_is_no_or_else", phase = "P6" },
-    { test = "tests/frontend/check.rs::r034_a_payload_wraps_into_some_wherever_an_option_is_expected", phase = "P6", passed = true },
-    { test = "tests/frontend/check.rs::r034_check_offers_the_or_rewrite_of_if_let_some_else", phase = "P6" },
-    { test = "tests/frontend/check.rs::r034_none_is_the_null_address_over_a_pointer_and_never_a_zero_otherwise", phase = "P6", passed = true },
-    { test = "tests/frontend/check.rs::r034_none_is_written_out_and_never_implied", phase = "P6", passed = true },
-    { test = "tests/frontend/check.rs::r034_nya_fix_rewrites_if_let_some_else_to_or", phase = "P6" },
-    { test = "tests/frontend/check.rs::r034_option_shorthand_is_option_through_the_prefix_type_operator", phase = "P6", passed = true },
-    { test = "tests/frontend/check.rs::r034_or_gives_the_payload_or_the_default_evaluated_before_the_call", phase = "P6" },
-    { test = "tests/frontend/check.rs::r034_question_mark_in_a_result_function_is_an_error_whose_help_writes_or_error", phase = "P6" },
-    { test = "tests/frontend/check.rs::r034_question_mark_stands_only_where_the_return_type_accepts_a_void_residual", phase = "P6", passed = true },
-    { test = "tests/frontend/check.rs::r034_std_check_warns_at_an_or_default_that_is_a_call_not_constant", phase = "P6" },
+    { test = "tests/frontend/check/options.rs::r034_question_type_is_std_core_option_built_by_variant_and_read_by_switch", phase = "P1b", passed = true },
+    { test = "tests/frontend/check/options.rs::r034_a_noreturn_default_is_an_error_whose_fix_writes_let_else_and_there_is_no_or_else", phase = "P6" },
+    { test = "tests/frontend/check/options.rs::r034_a_payload_wraps_into_some_wherever_an_option_is_expected", phase = "P6", passed = true },
+    { test = "tests/frontend/check/options.rs::r034_check_offers_the_or_rewrite_of_if_let_some_else", phase = "P6" },
+    { test = "tests/frontend/check/options.rs::r034_none_is_the_null_address_over_a_pointer_and_never_a_zero_otherwise", phase = "P6", passed = true },
+    { test = "tests/frontend/check/options.rs::r034_none_is_written_out_and_never_implied", phase = "P6", passed = true },
+    { test = "tests/frontend/check/options.rs::r034_nya_fix_rewrites_if_let_some_else_to_or", phase = "P6" },
+    { test = "tests/frontend/check/options.rs::r034_option_shorthand_is_option_through_the_prefix_type_operator", phase = "P6", passed = true },
+    { test = "tests/frontend/check/options.rs::r034_or_gives_the_payload_or_the_default_evaluated_before_the_call", phase = "P6" },
+    { test = "tests/frontend/check/options.rs::r034_question_mark_in_a_result_function_is_an_error_whose_help_writes_or_error", phase = "P6" },
+    { test = "tests/frontend/check/options.rs::r034_question_mark_stands_only_where_the_return_type_accepts_a_void_residual", phase = "P6", passed = true },
+    { test = "tests/frontend/check/options.rs::r034_std_check_warns_at_an_or_default_that_is_a_call_not_constant", phase = "P6" },
 ]
 
 [R-035]
 tests = [
-    { test = "tests/frontend/check.rs::r035_result_has_no_type_shorthand", phase = "P5", passed = true },
-    { test = "tests/frontend/check.rs::r035_result_is_a_union_read_by_pattern_its_value_implicit_and_a_void_end_success", phase = "P5", passed = true },
+    { test = "tests/frontend/check/results.rs::r035_result_has_no_type_shorthand", phase = "P5", passed = true },
+    { test = "tests/frontend/check/results.rs::r035_result_is_a_union_read_by_pattern_its_value_implicit_and_a_void_end_success", phase = "P5", passed = true },
 ]
 
 [R-036]
 tests = [
-    { test = "tests/frontend/check.rs::r036_bang_calls_propagated_on_a_copy_with_its_site_and_stops_with_the_copy", phase = "P5" },
-    { test = "tests/frontend/check.rs::r036_bang_needs_a_lattice_error_and_a_return_type_accepting_its_residual", phase = "P5", passed = true },
-    { test = "tests/frontend/check.rs::r036_bang_or_question_mark_on_a_failure_in_a_constant_initializer_fails_the_build", phase = "P5", passed = true },
-    { test = "tests/frontend/check.rs::r036_bang_proceeds_with_the_value_and_stops_through_from_residual_and_chains", phase = "P5", passed = true },
-    { test = "tests/frontend/check.rs::r036_question_mark_on_a_result_drops_the_error_and_returns_none", phase = "P5", passed = true },
+    { test = "tests/frontend/check/results.rs::r036_bang_calls_propagated_on_a_copy_with_its_site_and_stops_with_the_copy", phase = "P5" },
+    { test = "tests/frontend/check/results.rs::r036_bang_needs_a_lattice_error_and_a_return_type_accepting_its_residual", phase = "P5", passed = true },
+    { test = "tests/frontend/check/results.rs::r036_bang_or_question_mark_on_a_failure_in_a_constant_initializer_fails_the_build", phase = "P5", passed = true },
+    { test = "tests/frontend/check/results.rs::r036_bang_proceeds_with_the_value_and_stops_through_from_residual_and_chains", phase = "P5", passed = true },
+    { test = "tests/frontend/check/results.rs::r036_question_mark_on_a_result_drops_the_error_and_returns_none", phase = "P5", passed = true },
     { test = "tests/backend/codegen_llvm.rs::r036_backend_keeps_the_proceeding_path_hot_and_the_stopping_path_out_of_line", phase = "P5" },
 ]
 
 [R-037]
 tests = [
-    { test = "tests/frontend/check.rs::r037_enum_values_number_from_zero_and_convert_both_ways", phase = "P6" },
-    { test = "tests/frontend/check.rs::r037_enum_is_ordered_only_where_its_scope_attaches_compare", phase = "P6" },
-    { test = "tests/frontend/check.rs::r037_open_enum_states_its_type_and_values_are_non_negative_unless_signed", phase = "P6", passed = true },
-    { test = "tests/frontend/check.rs::r037_c_layout_enum_states_its_type", phase = "P6", passed = true },
+    { test = "tests/frontend/check/enums.rs::r037_enum_values_number_from_zero_and_convert_both_ways", phase = "P6" },
+    { test = "tests/frontend/check/enums.rs::r037_enum_is_ordered_only_where_its_scope_attaches_compare", phase = "P6" },
+    { test = "tests/frontend/check/enums.rs::r037_open_enum_states_its_type_and_values_are_non_negative_unless_signed", phase = "P6", passed = true },
+    { test = "tests/frontend/check/c_interop.rs::r037_c_layout_enum_states_its_type", phase = "P6", passed = true },
     { test = "tests/frontend/layout.rs::r037_enum_backing_is_stated_or_the_smallest_unsigned_that_holds_its_values", phase = "P6", passed = true },
     { test = "tests/frontend/layout.rs::r037_nominal_union_tags_number_in_declaration_order", phase = "P6", passed = true },
 ]
@@ -339,18 +339,18 @@ tests = [
 tests = [
     { test = "tests/frontend/resolve.rs::r043_integer_widens_to_a_float_only_where_every_value_converts_exactly", phase = "P3", passed = true },
     { test = "tests/frontend/resolve.rs::r043_std_convert_from_a_float_checks_rounds_and_saturates", phase = "P3" },
-    { test = "tests/frontend/check.rs::r043_floats_widen_only_where_every_value_converts", phase = "P3", passed = true },
+    { test = "tests/frontend/check/conversions.rs::r043_floats_widen_only_where_every_value_converts", phase = "P3", passed = true },
 ]
 
 [R-044]
 tests = [
-    { test = "tests/frontend/check.rs::r044_integer_conversion_between_integer_types_checks", phase = "P0", passed = true },
+    { test = "tests/frontend/check/conversions.rs::r044_integer_conversion_between_integer_types_checks", phase = "P0", passed = true },
     { test = "tests/cli/executable.rs::r044_integer_conversion_widens_every_pair_at_run_time", phase = "P1a", passed = true },
-    { test = "tests/frontend/check.rs::r044_integer_conversion_across_sign_is_an_error", phase = "P1a", passed = true },
-    { test = "tests/frontend/check.rs::r044_distinct_converts_from_run_time_values_only_in_its_module_unless_pub", phase = "P2" },
-    { test = "tests/frontend/check.rs::r044_conversion_operator_only_from_the_target_or_source_scope", phase = "P2" },
-    { test = "tests/frontend/check.rs::r044_conversions_are_explicit_and_only_widening_or_declared", phase = "P2", passed = true },
-    { test = "tests/frontend/check.rs::r044_float_conversions_are_only_those_that_keep_every_value", phase = "P3", passed = true },
+    { test = "tests/frontend/check/conversions.rs::r044_integer_conversion_across_sign_is_an_error", phase = "P1a", passed = true },
+    { test = "tests/frontend/check/conversions.rs::r044_distinct_converts_from_run_time_values_only_in_its_module_unless_pub", phase = "P2" },
+    { test = "tests/frontend/check/conversions.rs::r044_conversion_operator_only_from_the_target_or_source_scope", phase = "P2" },
+    { test = "tests/frontend/check/conversions.rs::r044_conversions_are_explicit_and_only_widening_or_declared", phase = "P2", passed = true },
+    { test = "tests/frontend/check/conversions.rs::r044_float_conversions_are_only_those_that_keep_every_value", phase = "P3", passed = true },
 ]
 
 [R-045]
@@ -359,25 +359,25 @@ tests = [
     { test = "tests/backend/lower.rs::r045_vector_arithmetic_runs_lane_by_lane_and_a_lane_traps_as_its_scalar", phase = "P3" },
     { test = "tests/backend/lower.rs::r045_fourth_lanes_store_zero_and_a_lane_past_the_last_traps", phase = "P3" },
     { test = "tests/backend/lower.rs::r045_matrices_multiply_column_major_and_trap_past_the_last_column", phase = "P3" },
-    { test = "tests/frontend/check.rs::r045_vector_and_matrix_operators_follow_the_lane_type", phase = "P3" },
-    { test = "tests/frontend/check.rs::r045_a_struct_holding_a_three_lane_vector_and_a_matrix_are_plain", phase = "P3", passed = true },
+    { test = "tests/frontend/check/vectors.rs::r045_vector_and_matrix_operators_follow_the_lane_type", phase = "P3" },
+    { test = "tests/frontend/check/vectors.rs::r045_a_struct_holding_a_three_lane_vector_and_a_matrix_are_plain", phase = "P3", passed = true },
     { test = "tests/frontend/layout.rs::r045_vectors_take_their_lanes_size_three_counted_as_four", phase = "P3" },
     { test = "tests/backend/lower.rs::r045_a_vector_shift_trap_names_the_first_failing_lane", phase = "P7" },
     { test = "tests/backend/lower.rs::r045_vector_shifts_run_lane_by_lane_and_trap_past_the_width", phase = "P5" },
-    { test = "tests/frontend/check.rs::r045_vector_shifts_follow_the_lane_type", phase = "P5", passed = true },
+    { test = "tests/frontend/check/shifts.rs::r045_vector_shifts_follow_the_lane_type", phase = "P5", passed = true },
 ]
 
 [R-046]
 tests = [
-    { test = "tests/frontend/check.rs::r046_switch_over_a_closed_enum_union_or_b8_covers_every_value_through_nested_patterns", phase = "P6" },
-    { test = "tests/frontend/check.rs::r046_arms_are_tried_in_order", phase = "P6" },
-    { test = "tests/frontend/check.rs::r046_the_first_matching_arm_runs_alone_and_no_arm_falls_through", phase = "P6" },
-    { test = "tests/frontend/check.rs::r046_switch_over_an_open_enum_integer_char_or_string_ends_in_exactly_one_case_underscore", phase = "P6" },
-    { test = "tests/frontend/check.rs::r046_switch_over_thirty_boolean_columns_checks_inside_the_coverage_budget", phase = "P6" },
-    { test = "tests/frontend/check.rs::r046_a_switch_past_the_coverage_budget_is_an_error_at_the_switch_naming_the_budget", phase = "P6" },
-    { test = "tests/frontend/check.rs::r046_an_arm_unreachable_in_a_copy_checked_per_instance_never_errors", phase = "P6" },
-    { test = "tests/frontend/check.rs::r046_coverage_leaves_out_built_noreturn_payloads_and_judges_reachability_at_the_definition", phase = "P6" },
-    { test = "tests/frontend/check.rs::r046_coverage_verdict_equals_a_brute_force_enumeration_over_generated_switches", phase = "P6" },
+    { test = "tests/frontend/check/coverage.rs::r046_switch_over_a_closed_enum_union_or_b8_covers_every_value_through_nested_patterns", phase = "P6" },
+    { test = "tests/frontend/check/coverage.rs::r046_arms_are_tried_in_order", phase = "P6" },
+    { test = "tests/frontend/check/coverage.rs::r046_the_first_matching_arm_runs_alone_and_no_arm_falls_through", phase = "P6" },
+    { test = "tests/frontend/check/coverage.rs::r046_switch_over_an_open_enum_integer_char_or_string_ends_in_exactly_one_case_underscore", phase = "P6" },
+    { test = "tests/frontend/check/coverage.rs::r046_switch_over_thirty_boolean_columns_checks_inside_the_coverage_budget", phase = "P6" },
+    { test = "tests/frontend/check/coverage.rs::r046_a_switch_past_the_coverage_budget_is_an_error_at_the_switch_naming_the_budget", phase = "P6" },
+    { test = "tests/frontend/check/coverage.rs::r046_an_arm_unreachable_in_a_copy_checked_per_instance_never_errors", phase = "P6" },
+    { test = "tests/frontend/check/coverage.rs::r046_coverage_leaves_out_built_noreturn_payloads_and_judges_reachability_at_the_definition", phase = "P6" },
+    { test = "tests/frontend/check/coverage.rs::r046_coverage_verdict_equals_a_brute_force_enumeration_over_generated_switches", phase = "P6" },
     { test = "tests/fuzz/oracle.rs::r046_enumerator_answers_hand_written_switches", phase = "P6" },
     { test = "tests/fuzz/oracle.rs::r046_checker_agrees_with_enumerator_on_hand_written_switches", phase = "P6" },
     { test = "tests/fuzz/oracle.rs::r046_exhaustiveness_differential_over_concrete_switches", phase = "P6" },
@@ -391,46 +391,46 @@ tests = [
 
 [R-047]
 tests = [
-    { test = "tests/frontend/check.rs::r047_only_a_let_mut_local_is_reassigned", phase = "P1a", passed = true },
-    { test = "tests/frontend/check.rs::r047_a_star_mut_pointer_writes_and_a_star_pointer_only_reads", phase = "P1a", passed = true },
-    { test = "tests/frontend/check.rs::r047_a_star_mut_pointer_passes_as_a_star_pointer_never_back", phase = "P1a", passed = true },
+    { test = "tests/frontend/check/places.rs::r047_only_a_let_mut_local_is_reassigned", phase = "P1a", passed = true },
+    { test = "tests/frontend/check/places.rs::r047_a_star_mut_pointer_writes_and_a_star_pointer_only_reads", phase = "P1a", passed = true },
+    { test = "tests/frontend/check/places.rs::r047_a_star_mut_pointer_passes_as_a_star_pointer_never_back", phase = "P1a", passed = true },
     { test = "tests/backend/codegen_llvm.rs::r047_a_star_mut_pointer_narrows_to_a_star_pointer_emitting_no_code", phase = "P1a", passed = true },
 ]
 
 [R-048]
-tests = [{ test = "tests/frontend/check.rs::r048_phantom_parameters_make_distinct_types_of_one_layout", phase = "P5" }]
+tests = [{ test = "tests/frontend/check/generics.rs::r048_phantom_parameters_make_distinct_types_of_one_layout", phase = "P5" }]
 
 [R-049]
-tests = [{ test = "tests/frontend/check.rs::r049_struct_literal_names_every_field_without_default", phase = "P3", passed = true }]
+tests = [{ test = "tests/frontend/check/literals.rs::r049_struct_literal_names_every_field_without_default", phase = "P3", passed = true }]
 
 [R-050]
 tests = [
-    { test = "tests/frontend/check.rs::r050_a_body_returns_only_through_return", phase = "P1a", passed = true },
+    { test = "tests/frontend/check/control.rs::r050_a_body_returns_only_through_return", phase = "P1a", passed = true },
     { test = "tests/backend/lower.rs::r050_named_functions_at_file_scope_and_in_a_body_return_only_through_return", phase = "P1a", passed = true },
     { test = "tests/backend/lower.rs::r050_function_constants_return_only_through_return", phase = "P3", passed = true },
 ]
 
 [R-051]
 tests = [
-    { test = "tests/frontend/check.rs::r051_generic_struct_instantiates_once_per_set_of_type_and_value_arguments", phase = "P1b", passed = true },
-    { test = "tests/frontend/check.rs::r051_generic_union_instantiates_over_its_type_parameter", phase = "P1b", passed = true },
-    { test = "tests/frontend/check.rs::r051_dollar_type_in_a_parameter_binds_from_the_argument_type", phase = "P1b", passed = true },
-    { test = "tests/frontend/check.rs::r051_dollar_parameters_bind_at_compile_time_from_arguments", phase = "P5" },
-    { test = "tests/frontend/check.rs::r051_dollar_on_a_type_parameter_is_an_error_whose_fix_drops_it", phase = "P5", passed = true },
+    { test = "tests/frontend/check/generics.rs::r051_generic_struct_instantiates_once_per_set_of_type_and_value_arguments", phase = "P1b", passed = true },
+    { test = "tests/frontend/check/generics.rs::r051_generic_union_instantiates_over_its_type_parameter", phase = "P1b", passed = true },
+    { test = "tests/frontend/check/generics.rs::r051_dollar_type_in_a_parameter_binds_from_the_argument_type", phase = "P1b", passed = true },
+    { test = "tests/frontend/check/generics.rs::r051_dollar_parameters_bind_at_compile_time_from_arguments", phase = "P5" },
+    { test = "tests/frontend/check/generics.rs::r051_dollar_on_a_type_parameter_is_an_error_whose_fix_drops_it", phase = "P5", passed = true },
     { test = "tests/backend/lower.rs::r051_each_set_of_compile_time_arguments_instantiates_the_declaration_once", phase = "P5" },
 ]
 
 [R-052]
 tests = [
-    { test = "tests/frontend/check.rs::r052_generic_type_requires_trails_its_body_and_names_the_failed_entry", phase = "P5" },
+    { test = "tests/frontend/check/generics.rs::r052_generic_type_requires_trails_its_body_and_names_the_failed_entry", phase = "P5" },
 ]
 
 [R-053]
 tests = [
-    { test = "tests/frontend/check.rs::r053_a_literal_sees_only_its_capture_list_and_writes_only_mut_captures", phase = "P5" },
-    { test = "tests/frontend/check.rs::r053_a_literal_with_captures_stands_only_as_a_call_argument", phase = "P5", passed = true },
-    { test = "tests/frontend/check.rs::r053_a_constants_literal_captures_nothing_and_sees_constants_only", phase = "P5", passed = true },
-    { test = "tests/frontend/check.rs::r053_captures_read_and_write_the_callers_locals_through_dollar_and_closure_parameters", phase = "P5" },
+    { test = "tests/frontend/check/captures.rs::r053_a_literal_sees_only_its_capture_list_and_writes_only_mut_captures", phase = "P5" },
+    { test = "tests/frontend/check/captures.rs::r053_a_literal_with_captures_stands_only_as_a_call_argument", phase = "P5", passed = true },
+    { test = "tests/frontend/check/captures.rs::r053_a_constants_literal_captures_nothing_and_sees_constants_only", phase = "P5", passed = true },
+    { test = "tests/frontend/check/captures.rs::r053_captures_read_and_write_the_callers_locals_through_dollar_and_closure_parameters", phase = "P5" },
 ]
 
 [R-056]
@@ -438,42 +438,42 @@ tests = [
     { test = "tests/backend/lower.rs::r056_defers_run_last_in_first_out_at_every_block_exit", phase = "P3", passed = true },
     { test = "tests/backend/lower.rs::r056_a_trap_runs_no_defer_and_a_trapping_defer_leaves_the_later_ones_unrun", phase = "P3", passed = true },
     { test = "tests/backend/lower.rs::r056_error_and_success_defers_follow_the_returned_value", phase = "P3", passed = true },
-    { test = "tests/frontend/check.rs::r056_return_break_and_continue_in_a_deferred_statement_are_errors", phase = "P3", passed = true },
-    { test = "tests/frontend/check.rs::r056_error_and_success_defers_need_a_fallible_return", phase = "P3", passed = true },
+    { test = "tests/frontend/check/control.rs::r056_return_break_and_continue_in_a_deferred_statement_are_errors", phase = "P3", passed = true },
+    { test = "tests/frontend/check/control.rs::r056_error_and_success_defers_need_a_fallible_return", phase = "P3", passed = true },
 ]
 
 [R-057]
 tests = [
-    { test = "tests/frontend/check.rs::r057_scalar_c_import_calls_check", phase = "P0", passed = true },
+    { test = "tests/frontend/check/c_interop.rs::r057_scalar_c_import_calls_check", phase = "P0", passed = true },
     { test = "tests/backend/c_import.rs::r057_c_import_symbol_names_another_and_scalar_calls_match_c", phase = "P1a", passed = true },
     { test = "tests/c_abi/scalar.rs::r057_scalar_c_signatures_agree_with_clang_built_c_both_ways", phase = "P1a", passed = true },
 ]
 
 [R-059]
 tests = [
-    { test = "tests/frontend/check.rs::r059_for_walks_integer_ranges", phase = "P1b", passed = true },
-    { test = "tests/frontend/check.rs::r059_for_walks_a_slice_yielding_element_pointers", phase = "P1b", passed = true },
-    { test = "tests/frontend/check.rs::r059_for_walks_a_character_range", phase = "P3", passed = true },
-    { test = "tests/frontend/check.rs::r059_for_walks_a_type_attaching_walk", phase = "P3", passed = true },
+    { test = "tests/frontend/check/loops.rs::r059_for_walks_integer_ranges", phase = "P1b", passed = true },
+    { test = "tests/frontend/check/loops.rs::r059_for_walks_a_slice_yielding_element_pointers", phase = "P1b", passed = true },
+    { test = "tests/frontend/check/loops.rs::r059_for_walks_a_character_range", phase = "P3", passed = true },
+    { test = "tests/frontend/check/loops.rs::r059_for_walks_a_type_attaching_walk", phase = "P3", passed = true },
     { test = "tests/cli/commands.rs::r059_for_walks_arrays_strings_character_ranges_and_iterators", phase = "P3", passed = true },
 ]
 
 [R-060]
 tests = [
-    { test = "tests/frontend/check.rs::r060_a_call_returning_a_union_without_variants_ends_its_path", phase = "P5", passed = true },
-    { test = "tests/frontend/check.rs::r060_a_loop_without_break_is_noreturn_and_a_loop_a_break_leaves_is_not", phase = "P5", passed = true },
-    { test = "tests/frontend/check.rs::r060_return_break_and_continue_are_noreturn_values", phase = "P5", passed = true },
-    { test = "tests/frontend/check.rs::r060_a_call_returning_noreturn_ends_its_path_for_initialization", phase = "P5", passed = true },
-    { test = "tests/frontend/check.rs::r060_the_empty_type_and_every_type_holding_it_by_value_have_size_zero", phase = "P6" },
-    { test = "tests/frontend/check.rs::r060_a_payload_holding_noreturn_by_value_needs_no_arm_and_noreturn_array_of_zero_does", phase = "P6" },
+    { test = "tests/frontend/check/control.rs::r060_a_call_returning_a_union_without_variants_ends_its_path", phase = "P5", passed = true },
+    { test = "tests/frontend/check/control.rs::r060_a_loop_without_break_is_noreturn_and_a_loop_a_break_leaves_is_not", phase = "P5", passed = true },
+    { test = "tests/frontend/check/control.rs::r060_return_break_and_continue_are_noreturn_values", phase = "P5", passed = true },
+    { test = "tests/frontend/check/control.rs::r060_a_call_returning_noreturn_ends_its_path_for_initialization", phase = "P5", passed = true },
+    { test = "tests/frontend/check/control.rs::r060_the_empty_type_and_every_type_holding_it_by_value_have_size_zero", phase = "P6" },
+    { test = "tests/frontend/check/control.rs::r060_a_payload_holding_noreturn_by_value_needs_no_arm_and_noreturn_array_of_zero_does", phase = "P6" },
     { test = "tests/backend/lower/control_forms.rs::r060_a_form_takes_the_type_of_the_branches_that_end", phase = "P6", passed = true },
     { test = "tests/backend/lower/control_forms.rs::r060_an_operand_that_never_ends_decides_nothing", phase = "P6", passed = true },
 ]
 
 [R-061]
 tests = [
-    { test = "tests/frontend/check.rs::r061_if_and_switch_used_as_values_end_every_branch_in_an_expression_without_semicolon", phase = "P6", passed = true },
-    { test = "tests/frontend/check.rs::r061_else_takes_a_block_or_another_if_and_a_chain_used_as_a_value_needs_its_final_else", phase = "P6", passed = true },
+    { test = "tests/frontend/check/control.rs::r061_if_and_switch_used_as_values_end_every_branch_in_an_expression_without_semicolon", phase = "P6", passed = true },
+    { test = "tests/frontend/check/control.rs::r061_else_takes_a_block_or_another_if_and_a_chain_used_as_a_value_needs_its_final_else", phase = "P6", passed = true },
     { test = "tests/frontend/control_forms.rs::r061_both_parsers_and_the_formatter_take_a_form_in_every_place", phase = "P6", passed = true },
     { test = "tests/frontend/control_forms.rs::r061_a_form_ends_the_operators_it_stands_behind", phase = "P6", passed = true },
     { test = "tests/frontend/control_forms.rs::r061_the_table_of_forms_holds_each_form_of_both_parsers", phase = "P6", passed = true },
@@ -484,8 +484,8 @@ tests = [
 
 [R-063]
 tests = [
-    { test = "tests/frontend/check.rs::r063_trailing_defaults_are_left_out_and_resolve_where_declared", phase = "P2" },
-    { test = "tests/frontend/check.rs::r063_caller_default_is_the_call_the_operator_or_the_wrap_site", phase = "P2" },
+    { test = "tests/frontend/check/calls.rs::r063_trailing_defaults_are_left_out_and_resolve_where_declared", phase = "P2" },
+    { test = "tests/frontend/check/calls.rs::r063_caller_default_is_the_call_the_operator_or_the_wrap_site", phase = "P2" },
     { test = "tests/frontend/check/calls.rs::r063_a_mistake_in_a_default_is_the_declarations_alone", phase = "P2" },
     { test = "tests/frontend/check/calls.rs::r063_a_call_gives_from_the_plain_parameters_to_every_one", phase = "P2" },
     { test = "tests/frontend/check/calls.rs::r063_a_default_sees_the_names_of_its_own_scope_and_none_of_the_callers", phase = "P2" },
@@ -495,12 +495,12 @@ tests = [
 
 [R-064]
 tests = [
-    { test = "tests/frontend/check.rs::r064_a_result_or_must_use_value_is_used_or_discarded_with_underscore_assignment", phase = "P6" },
-    { test = "tests/frontend/check.rs::r064_a_parameter_named_underscore_takes_its_argument_without_a_name", phase = "P6" },
-    { test = "tests/frontend/check.rs::r064_const_underscore_needs_a_tag_and_a_key_no_other_underscore_of_its_scope_has", phase = "P6" },
-    { test = "tests/frontend/check.rs::r064_const_underscore_keeps_its_symbol_while_moved_or_its_other_fields_edited", phase = "P6" },
-    { test = "tests/frontend/check.rs::r064_const_underscore_identity_holds_the_tag_type_beside_its_key_values", phase = "P6" },
-    { test = "tests/frontend/check.rs::r064_a_tag_attaches_label_for_traces_and_crashes_without_changing_the_identity", phase = "P6" },
+    { test = "tests/frontend/check/control.rs::r064_a_result_or_must_use_value_is_used_or_discarded_with_underscore_assignment", phase = "P6" },
+    { test = "tests/frontend/check/control.rs::r064_a_parameter_named_underscore_takes_its_argument_without_a_name", phase = "P6" },
+    { test = "tests/frontend/check/tags.rs::r064_const_underscore_needs_a_tag_and_a_key_no_other_underscore_of_its_scope_has", phase = "P6" },
+    { test = "tests/frontend/check/tags.rs::r064_const_underscore_keeps_its_symbol_while_moved_or_its_other_fields_edited", phase = "P6" },
+    { test = "tests/frontend/check/tags.rs::r064_const_underscore_identity_holds_the_tag_type_beside_its_key_values", phase = "P6" },
+    { test = "tests/frontend/check/tags.rs::r064_a_tag_attaches_label_for_traces_and_crashes_without_changing_the_identity", phase = "P6" },
 ]
 
 [R-065]
@@ -510,9 +510,9 @@ tests = [
 
 [R-066]
 tests = [
-    { test = "tests/frontend/check.rs::r066_a_capture_block_sees_only_its_list_and_constants_and_writes_only_mut_captures", phase = "P5", passed = true },
-    { test = "tests/frontend/check.rs::r066_a_capture_block_has_its_last_value_and_return_break_and_continue_act_on_the_enclosing_function_and_loop", phase = "P5" },
-    { test = "tests/frontend/check.rs::r066_the_language_server_moves_a_capture_block_without_control_flow_out_into_a_function", phase = "P5" },
+    { test = "tests/frontend/check/captures.rs::r066_a_capture_block_sees_only_its_list_and_constants_and_writes_only_mut_captures", phase = "P5", passed = true },
+    { test = "tests/frontend/check/captures.rs::r066_a_capture_block_has_its_last_value_and_return_break_and_continue_act_on_the_enclosing_function_and_loop", phase = "P5" },
+    { test = "tests/frontend/check/captures.rs::r066_the_language_server_moves_a_capture_block_without_control_flow_out_into_a_function", phase = "P5" },
 ]
 
 [R-067]
@@ -520,7 +520,7 @@ tests = [
     { test = "tests/frontend/expand.rs::r067_while_limit_passes_n_iterations_and_traps_at_the_next", phase = "P1b", passed = true },
     { test = "tests/frontend/expand.rs::r067_loop_limit_counts_continue_as_a_back_edge", phase = "P1b", passed = true },
     { test = "tests/frontend/expand.rs::r067_while_without_limit_hands_limit_none", phase = "P1b", passed = true },
-    { test = "tests/frontend/check.rs::r067_recursion_and_unbounded_loops_warn_unless_limited", phase = "P5" },
+    { test = "tests/frontend/check/loops.rs::r067_recursion_and_unbounded_loops_warn_unless_limited", phase = "P5" },
     { test = "tests/backend/lower.rs::r067_limit_calls_traps_on_the_call_past_its_bound", phase = "P5" },
     { test = "tests/backend/lower.rs::r067_limit_depth_traps_naming_the_entry", phase = "P5" },
     { test = "tests/backend/lower.rs::r067_limit_iterations_counts_back_edges_and_continue_and_traps_at_the_next", phase = "P5" },
@@ -560,7 +560,7 @@ tests = [
 
 [R-073]
 tests = [
-    { test = "tests/frontend/check.rs::r073_tags_take_struct_values_constants_and_calls_and_a_misspelt_mark_or_tag_is_undefined", phase = "P5" },
+    { test = "tests/frontend/check/tags.rs::r073_tags_take_struct_values_constants_and_calls_and_a_misspelt_mark_or_tag_is_undefined", phase = "P5" },
 ]
 
 [R-074]
@@ -572,7 +572,7 @@ tests = [
 
 [R-075]
 tests = [
-    { test = "tests/frontend/check.rs::r075_unroll_for_copies_its_body_per_element_and_drops_a_compile_time_none_arm", phase = "P5" },
+    { test = "tests/frontend/check/generics.rs::r075_unroll_for_copies_its_body_per_element_and_drops_a_compile_time_none_arm", phase = "P5" },
 ]
 
 [R-077]
@@ -624,23 +624,23 @@ tests = [
 
 [R-082]
 tests = [
-    { test = "tests/frontend/check.rs::r082_compile_time_requires_fails_at_the_call_naming_the_clause", phase = "P5" },
+    { test = "tests/frontend/check/clauses.rs::r082_compile_time_requires_fails_at_the_call_naming_the_clause", phase = "P5" },
 ]
 
 [R-083]
 tests = [
-    { test = "tests/frontend/check.rs::r083_two_tables_give_two_types_and_one_table_one", phase = "P5" },
-    { test = "tests/frontend/check.rs::r083_a_type_built_around_a_table_calls_that_tables_functions", phase = "P5" },
+    { test = "tests/frontend/check/generics.rs::r083_two_tables_give_two_types_and_one_table_one", phase = "P5" },
+    { test = "tests/frontend/check/generics.rs::r083_a_type_built_around_a_table_calls_that_tables_functions", phase = "P5" },
 ]
 
 [R-084]
 tests = [
-    { test = "tests/frontend/check.rs::r084_bindings_from_arguments_then_expected_type_then_literals", phase = "P5", passed = true },
-    { test = "tests/frontend/check.rs::r084_unbound_parameters_default_and_postponed_literals_wait_for_their_type", phase = "P5" },
-    { test = "tests/frontend/check.rs::r084_generic_body_checked_at_its_definition_without_instances", phase = "P5" },
-    { test = "tests/frontend/check.rs::r084_shape_entries_join_with_plus_and_a_failed_membership_names_the_missing_part", phase = "P5" },
-    { test = "tests/frontend/check.rs::r084_shaped_body_checked_once_at_its_definition_against_what_its_shapes_grant", phase = "P5" },
-    { test = "tests/frontend/check.rs::r084_unroll_for_copies_and_compile_time_arms_resolve_per_instance", phase = "P5" },
+    { test = "tests/frontend/check/generics.rs::r084_bindings_from_arguments_then_expected_type_then_literals", phase = "P5", passed = true },
+    { test = "tests/frontend/check/generics.rs::r084_unbound_parameters_default_and_postponed_literals_wait_for_their_type", phase = "P5" },
+    { test = "tests/frontend/check/generics.rs::r084_generic_body_checked_at_its_definition_without_instances", phase = "P5" },
+    { test = "tests/frontend/check/generics.rs::r084_shape_entries_join_with_plus_and_a_failed_membership_names_the_missing_part", phase = "P5" },
+    { test = "tests/frontend/check/generics.rs::r084_shaped_body_checked_once_at_its_definition_against_what_its_shapes_grant", phase = "P5" },
+    { test = "tests/frontend/check/generics.rs::r084_unroll_for_copies_and_compile_time_arms_resolve_per_instance", phase = "P5" },
     { test = "tests/backend/lower.rs::r084_resolution_in_a_shaped_body_is_final", phase = "P5" },
 ]
 
@@ -736,13 +736,13 @@ tests = [
 [R-100]
 tests = [
     { test = "tests/cli/commands.rs::r100_character_literal_holds_its_scalar_value_at_run_time", phase = "P3", passed = true },
-    { test = "tests/frontend/check.rs::r100_character_literal_is_an_untyped_scalar_value_defaulting_to_char", phase = "P3", passed = true },
+    { test = "tests/frontend/check/strings.rs::r100_character_literal_is_an_untyped_scalar_value_defaulting_to_char", phase = "P3", passed = true },
 ]
 
 [R-101]
 tests = [
-    { test = "tests/frontend/check.rs::r101_boolean_operators_take_b8_only", phase = "P1b", passed = true },
-    { test = "tests/frontend/check.rs::r101_and_or_and_not_are_never_redefined", phase = "P1b", passed = true },
+    { test = "tests/frontend/check/operators.rs::r101_boolean_operators_take_b8_only", phase = "P1b", passed = true },
+    { test = "tests/frontend/check/operators.rs::r101_and_or_and_not_are_never_redefined", phase = "P1b", passed = true },
     { test = "tests/frontend/expand.rs::r101_and_or_run_their_right_operand_only_when_needed", phase = "P1b", passed = true },
     { test = "tests/frontend/precedence.rs::r101_mixing_and_with_or_needs_parentheses", phase = "P1b", passed = true },
     { test = "tests/frontend/std_sources.rs::r101_std_core_declares_and_or_as_lazy_templates_and_not_over_b8", phase = "P1b", passed = true },
@@ -750,17 +750,17 @@ tests = [
 
 [R-102]
 tests = [
-    { test = "tests/frontend/check.rs::r102_named_field_and_variant_literals_take_the_type_expected_where_they_stand", phase = "P1a", passed = true },
-    { test = "tests/frontend/check.rs::r102_literal_takes_its_type_from_where_it_stands", phase = "P3" },
-    { test = "tests/frontend/check.rs::r102_run_time_value_converts_into_a_distinct_type_only_in_its_module", phase = "P3" },
-    { test = "tests/frontend/check.rs::r102_literal_without_expected_type_is_an_error_with_a_fix", phase = "P3", passed = true },
-    { test = "tests/frontend/check.rs::r102_format_writes_the_placed_literal_and_the_short_field_form", phase = "P3" },
-    { test = "tests/frontend/check.rs::r102_literal_given_to_a_generic_is_one_structural_type_never_nominal", phase = "P5" },
+    { test = "tests/frontend/check/literals.rs::r102_named_field_and_variant_literals_take_the_type_expected_where_they_stand", phase = "P1a", passed = true },
+    { test = "tests/frontend/check/literals.rs::r102_literal_takes_its_type_from_where_it_stands", phase = "P3" },
+    { test = "tests/frontend/check/literals.rs::r102_run_time_value_converts_into_a_distinct_type_only_in_its_module", phase = "P3" },
+    { test = "tests/frontend/check/literals.rs::r102_literal_without_expected_type_is_an_error_with_a_fix", phase = "P3", passed = true },
+    { test = "tests/frontend/check/literals.rs::r102_format_writes_the_placed_literal_and_the_short_field_form", phase = "P3" },
+    { test = "tests/frontend/check/literals.rs::r102_literal_given_to_a_generic_is_one_structural_type_never_nominal", phase = "P5" },
     { test = "tests/frontend/exposition.rs::r102_format_rewrites_each_other_legal_spelling_to_the_one_form", phase = "P1a", passed = true },
     { test = "tests/frontend/format.rs::r102_format_moves_a_declared_type_before_its_literal_unless_it_cannot_stand_there", phase = "P1a", passed = true },
     { test = "tests/frontend/format.rs::r102_format_shortens_a_repeated_name_only_where_it_builds", phase = "P1a", passed = true },
     { test = "tests/properties.rs::r102_a_literal_means_the_same_with_its_type_before_it", phase = "P1a", passed = true },
-    { test = "tests/frontend/check.rs::r102_a_constant_has_the_type_before_its_literal_without_its_value", phase = "P1a", passed = true },
+    { test = "tests/frontend/check/literals.rs::r102_a_constant_has_the_type_before_its_literal_without_its_value", phase = "P1a", passed = true },
 ]
 
 [R-105]
@@ -778,7 +778,7 @@ tests = [
     { test = "tests/determinism.rs::r106_hello_build_byte_identical_across_thread_counts", phase = "P0" },
     { test = "tests/determinism.rs::r106_hello_run_prints_hello_at_each_thread_count", phase = "P0" },
     { test = "tests/determinism.rs::r106_literal_has_a_zero_byte_after_its_count", phase = "P0" },
-    { test = "tests/frontend/check.rs::r106_string_literal_is_utf8_with_escapes_and_alone_takes_a_pointer", phase = "P0", passed = true },
+    { test = "tests/frontend/check/strings.rs::r106_string_literal_is_utf8_with_escapes_and_alone_takes_a_pointer", phase = "P0", passed = true },
     { test = "tests/cli/commands.rs::r106_string_bytes_start_passes_to_c_and_escapes_give_their_bytes", phase = "P3", passed = true },
 ]
 
@@ -786,7 +786,7 @@ tests = [
 tests = [
     { test = "tests/cli/commands.rs::r107_text_views_at_run_time", phase = "P3" },
     { test = "tests/cli/commands.rs::r107_string_slice_off_a_character_boundary_traps_with_bounds", phase = "P3", passed = true },
-    { test = "tests/frontend/check.rs::r107_string_slices_by_byte_range_and_has_no_integer_index", phase = "P3", passed = true },
+    { test = "tests/frontend/check/strings.rs::r107_string_slices_by_byte_range_and_has_no_integer_index", phase = "P3", passed = true },
     { test = "tests/cli/commands.rs::r107_from_utf8_and_from_c_validate_at_run_time", phase = "P5" },
     { test = "tests/cli/commands.rs::r107_text_cut_splits_at_the_first_separator", phase = "P6" },
     { test = "tests/cli/commands.rs::r107_text_buffer_copy_lossy_and_c_string_write_into_an_arena", phase = "P5" },
@@ -795,47 +795,47 @@ tests = [
 [R-108]
 tests = [
     { test = "tests/cli/commands.rs::r108_char_walk_skips_surrogates_and_from_checks_the_scalar_range", phase = "P3", passed = true },
-    { test = "tests/frontend/check.rs::r108_char_compares_converts_and_has_no_arithmetic", phase = "P3", passed = true },
-    { test = "tests/frontend/check.rs::r108_char_attaches_hash", phase = "P6" },
+    { test = "tests/frontend/check/strings.rs::r108_char_compares_converts_and_has_no_arithmetic", phase = "P3", passed = true },
+    { test = "tests/frontend/check/strings.rs::r108_char_attaches_hash", phase = "P6" },
 ]
 
 [R-109]
 tests = [
     { test = "tests/cli/commands.rs::r109_string_walk_yields_each_scalar_value", phase = "P3", passed = true },
-    { test = "tests/frontend/check.rs::r109_string_walks_as_chars_and_its_bytes_as_a_u8_slice", phase = "P3", passed = true },
+    { test = "tests/frontend/check/strings.rs::r109_string_walks_as_chars_and_its_bytes_as_a_u8_slice", phase = "P3", passed = true },
 ]
 
 [R-110]
 tests = [
     { test = "tests/cli/commands.rs::r110_strings_compare_by_bytes_pointers_by_pointee_and_nan_unequal", phase = "P3" },
-    { test = "tests/frontend/check.rs::r110_equality_over_strings_pointers_and_floats_and_none_over_slices", phase = "P3" },
-    { test = "tests/frontend/check.rs::r110_string_attaches_hash", phase = "P6" },
+    { test = "tests/frontend/check/strings.rs::r110_equality_over_strings_pointers_and_floats_and_none_over_slices", phase = "P3" },
+    { test = "tests/frontend/check/strings.rs::r110_string_attaches_hash", phase = "P6" },
 ]
 
 [R-111]
 tests = [
     { test = "tests/cli/commands.rs::r111_string_switch_matches_by_bytes", phase = "P3", passed = true },
     { test = "tests/cli/commands.rs::r111_string_switch_is_one_lookup_built_at_compile_time", phase = "P3", passed = true },
-    { test = "tests/frontend/check.rs::r111_switch_over_string_takes_literal_cases_and_a_catch_all", phase = "P3", passed = true },
+    { test = "tests/frontend/check/strings.rs::r111_switch_over_string_takes_literal_cases_and_a_catch_all", phase = "P3", passed = true },
 ]
 
 [R-112]
 tests = [
     { test = "tests/cli/commands.rs::r112_join_writes_the_parts_into_an_arena", phase = "P5" },
-    { test = "tests/frontend/check.rs::r112_strings_have_no_concatenation_operator_and_join_into_an_arena", phase = "P3" },
+    { test = "tests/frontend/check/strings.rs::r112_strings_have_no_concatenation_operator_and_join_into_an_arena", phase = "P3" },
 ]
 
 [R-113]
 tests = [
-    { test = "tests/frontend/check.rs::r113_address_of_gives_pointer_and_mut_only_through_mut", phase = "P1a", passed = true },
+    { test = "tests/frontend/check/places.rs::r113_address_of_gives_pointer_and_mut_only_through_mut", phase = "P1a", passed = true },
     { test = "tests/backend/lower.rs::r113_writes_through_pointers_reach_locals_and_fields", phase = "P1a", passed = true },
-    { test = "tests/frontend/check.rs::r113_address_of_an_indexed_element_is_mut_only_through_mut", phase = "P1b", passed = true },
+    { test = "tests/frontend/check/places.rs::r113_address_of_an_indexed_element_is_mut_only_through_mut", phase = "P1b", passed = true },
     { test = "tests/backend/lower.rs::r113_address_of_an_indexed_element_points_into_the_array", phase = "P1b", passed = true },
 ]
 
 [R-115]
 tests = [
-    { test = "tests/frontend/check.rs::r115_booleans_take_b1_or_b8_and_void_stands_wherever_a_type_does", phase = "P2" },
+    { test = "tests/frontend/check/signatures.rs::r115_booleans_take_b1_or_b8_and_void_stands_wherever_a_type_does", phase = "P2" },
 ]
 
 [R-116]
@@ -853,40 +853,40 @@ tests = [
     { test = "tests/cli/commands.rs::r116_math_names_every_rounding_and_its_edges", phase = "P2" },
     { test = "tests/cli/commands.rs::r116_shifts_discard_and_trap_past_the_width", phase = "P5" },
     { test = "tests/cli/commands.rs::r116_wrapping_operators_and_unsigned_division_compute_at_run_time", phase = "P2", passed = true },
-    { test = "tests/frontend/check.rs::r116_float_operators_check_and_floats_take_no_remainder", phase = "P3", passed = true },
-    { test = "tests/frontend/check.rs::r116_integer_operators_check_by_their_rules", phase = "P2" },
-    { test = "tests/frontend/check.rs::r116_shift_takes_any_unsigned_amount_and_has_its_left_operand_type", phase = "P5", passed = true },
+    { test = "tests/frontend/check/integers.rs::r116_float_operators_check_and_floats_take_no_remainder", phase = "P3", passed = true },
+    { test = "tests/frontend/check/integers.rs::r116_integer_operators_check_by_their_rules", phase = "P2" },
+    { test = "tests/frontend/check/shifts.rs::r116_shift_takes_any_unsigned_amount_and_has_its_left_operand_type", phase = "P5", passed = true },
 ]
 
 [R-117]
 tests = [
-    { test = "tests/frontend/check.rs::r117_every_variable_is_initialized_where_declared", phase = "P3", passed = true },
-    { test = "tests/frontend/check.rs::r117_zero_exists_only_where_zero_is_a_value", phase = "P3", passed = true },
-    { test = "tests/frontend/check.rs::r117_defaults_zeros_and_optional_defaults_at_run_time", phase = "P3", passed = true },
-    { test = "tests/frontend/check.rs::r117_generic_fill_takes_the_element_default", phase = "P5", passed = true },
+    { test = "tests/frontend/check/values.rs::r117_every_variable_is_initialized_where_declared", phase = "P3", passed = true },
+    { test = "tests/frontend/check/values.rs::r117_zero_exists_only_where_zero_is_a_value", phase = "P3", passed = true },
+    { test = "tests/frontend/check/values.rs::r117_defaults_zeros_and_optional_defaults_at_run_time", phase = "P3", passed = true },
+    { test = "tests/frontend/check/values.rs::r117_generic_fill_takes_the_element_default", phase = "P5", passed = true },
 ]
 
 [R-118]
 tests = [
-    { test = "tests/frontend/check.rs::r102_named_field_and_variant_literals_take_the_type_expected_where_they_stand", phase = "P1a", passed = true },
-    { test = "tests/frontend/check.rs::r118_positional_literal_builds_arrays_slices_and_vectors_only", phase = "P3", passed = true },
-    { test = "tests/frontend/check.rs::r118_union_values_are_variants_and_payload_variants_are_functions", phase = "P3" },
+    { test = "tests/frontend/check/literals.rs::r102_named_field_and_variant_literals_take_the_type_expected_where_they_stand", phase = "P1a", passed = true },
+    { test = "tests/frontend/check/literals.rs::r118_positional_literal_builds_arrays_slices_and_vectors_only", phase = "P3", passed = true },
+    { test = "tests/frontend/check/literals.rs::r118_union_values_are_variants_and_payload_variants_are_functions", phase = "P3" },
 ]
 
 [R-120]
 tests = [
-    { test = "tests/frontend/check.rs::r120_implicit_variant_wraps_at_every_site", phase = "P6" },
-    { test = "tests/frontend/check.rs::r120_union_is_built_by_name_except_through_an_implicit_variant", phase = "P6", passed = true },
-    { test = "tests/frontend/check.rs::r120_ambiguous_wrap_is_an_error_at_the_use_naming_both", phase = "P6", passed = true },
-    { test = "tests/frontend/check.rs::r120_wrap_chains_outer_first_and_type_parameters_bind_through_the_payload", phase = "P6" },
-    { test = "tests/frontend/check.rs::r120_type_parameter_binds_by_equality_never_by_conversion", phase = "P6" },
-    { test = "tests/frontend/check.rs::r120_one_of_builds_a_union_of_implicit_variants_named_by_type", phase = "P6" },
-    { test = "tests/frontend/check.rs::r120_mismatch_names_the_binding_an_earlier_argument_made", phase = "P6" },
-    { test = "tests/frontend/check.rs::r120_type_parameters_bind_pointees_constructors_and_operand_joins", phase = "P6" },
-    { test = "tests/frontend/check.rs::r120_binding_fails_through_two_implicit_variants_or_too_few_type_parameters", phase = "P6" },
-    { test = "tests/frontend/check.rs::r120_declared_conversion_never_chains", phase = "P6" },
-    { test = "tests/frontend/check.rs::r120_none_is_built_only_by_name_and_zero_only_for_a_pointer_optional", phase = "P6" },
-    { test = "tests/frontend/check.rs::r120_nya_fix_drops_a_written_wrap_where_the_wrap_applies", phase = "P6" },
+    { test = "tests/frontend/check/union_conversions.rs::r120_implicit_variant_wraps_at_every_site", phase = "P6" },
+    { test = "tests/frontend/check/union_conversions.rs::r120_union_is_built_by_name_except_through_an_implicit_variant", phase = "P6", passed = true },
+    { test = "tests/frontend/check/union_conversions.rs::r120_ambiguous_wrap_is_an_error_at_the_use_naming_both", phase = "P6", passed = true },
+    { test = "tests/frontend/check/union_conversions.rs::r120_wrap_chains_outer_first_and_type_parameters_bind_through_the_payload", phase = "P6" },
+    { test = "tests/frontend/check/union_conversions.rs::r120_type_parameter_binds_by_equality_never_by_conversion", phase = "P6" },
+    { test = "tests/frontend/check/union_conversions.rs::r120_one_of_builds_a_union_of_implicit_variants_named_by_type", phase = "P6" },
+    { test = "tests/frontend/check/union_conversions.rs::r120_mismatch_names_the_binding_an_earlier_argument_made", phase = "P6" },
+    { test = "tests/frontend/check/union_conversions.rs::r120_type_parameters_bind_pointees_constructors_and_operand_joins", phase = "P6" },
+    { test = "tests/frontend/check/union_conversions.rs::r120_binding_fails_through_two_implicit_variants_or_too_few_type_parameters", phase = "P6" },
+    { test = "tests/frontend/check/union_conversions.rs::r120_declared_conversion_never_chains", phase = "P6" },
+    { test = "tests/frontend/check/union_conversions.rs::r120_none_is_built_only_by_name_and_zero_only_for_a_pointer_optional", phase = "P6" },
+    { test = "tests/frontend/check/union_conversions.rs::r120_nya_fix_drops_a_written_wrap_where_the_wrap_applies", phase = "P6" },
 ]
 
 [R-121]
@@ -1002,9 +1002,9 @@ tests = [
 
 [R-154]
 tests = [
-    { test = "tests/frontend/check.rs::r154_predicate_on_a_literal_is_checked_while_compiling", phase = "P5" },
-    { test = "tests/frontend/check.rs::r154_predicate_never_over_mut_and_no_range_or_failing_zero", phase = "P5" },
-    { test = "tests/frontend/check.rs::r154_checked_constructor_converts_in_any_module", phase = "P5" },
+    { test = "tests/frontend/check/clauses.rs::r154_predicate_on_a_literal_is_checked_while_compiling", phase = "P5" },
+    { test = "tests/frontend/check/clauses.rs::r154_predicate_never_over_mut_and_no_range_or_failing_zero", phase = "P5" },
+    { test = "tests/frontend/check/clauses.rs::r154_checked_constructor_converts_in_any_module", phase = "P5" },
     { test = "tests/backend/lower.rs::r154_predicate_checked_at_run_time_and_on_inherited_results", phase = "P5" },
     { test = "tests/backend/lower.rs::r154_inherited_function_returning_an_option_gives_none_never_a_trap", phase = "P5" },
     { test = "tests/backend/lower.rs::r154_inherited_function_returning_a_result_gives_the_predicate_error_never_a_trap", phase = "P5" },
@@ -1031,11 +1031,11 @@ tests = [
     { test = "tests/frontend/resolve.rs::r185_attached_function_is_called_through_its_receiver", phase = "P2" },
     { test = "tests/frontend/resolve.rs::r185_float_types_attach_their_constants", phase = "P3" },
     { test = "tests/frontend/resolve.rs::r185_type_built_by_a_constructor_takes_its_attachments", phase = "P2", passed = true },
-    { test = "tests/frontend/check.rs::r185_attached_function_is_called_through_its_receiver", phase = "P1b", passed = true },
-    { test = "tests/frontend/check.rs::r185_batch_attaches_to_slice_and_a_slice_call_finds_only_slice", phase = "P1b", passed = true },
-    { test = "tests/frontend/check.rs::r185_mut_receiver_takes_mut_only_from_a_mut_place", phase = "P1b", passed = true },
-    { test = "tests/frontend/check.rs::r185_constructor_attachment_serves_every_type_it_builds", phase = "P1b", passed = true },
-    { test = "tests/frontend/check.rs::r185_receiver_not_a_place_is_a_temporary", phase = "P1b", passed = true },
+    { test = "tests/frontend/check/attachments.rs::r185_attached_function_is_called_through_its_receiver", phase = "P1b", passed = true },
+    { test = "tests/frontend/check/attachments.rs::r185_batch_attaches_to_slice_and_a_slice_call_finds_only_slice", phase = "P1b", passed = true },
+    { test = "tests/frontend/check/attachments.rs::r185_mut_receiver_takes_mut_only_from_a_mut_place", phase = "P1b", passed = true },
+    { test = "tests/frontend/check/attachments.rs::r185_constructor_attachment_serves_every_type_it_builds", phase = "P1b", passed = true },
+    { test = "tests/frontend/check/attachments.rs::r185_receiver_not_a_place_is_a_temporary", phase = "P1b", passed = true },
 ]
 
 [R-186]
@@ -1074,13 +1074,13 @@ tests = [
 
 [R-193]
 tests = [
-    { test = "tests/frontend/check.rs::r193_index_is_what_the_operator_returns_and_an_option_in_an_assignment_chain_is_no_place", phase = "P6" },
+    { test = "tests/frontend/check/indexing.rs::r193_index_is_what_the_operator_returns_and_an_option_in_an_assignment_chain_is_no_place", phase = "P6" },
     { test = "tests/cli/commands.rs::r193_index_assignment_calls_the_family_operator_or_writes_through_the_writing_index", phase = "P6" },
 ]
 
 [R-194]
 tests = [
-    { test = "tests/frontend/check.rs::r194_for_over_a_mut_container_yields_the_mut_entries_its_next_returns", phase = "P6", passed = true },
+    { test = "tests/frontend/check/loops.rs::r194_for_over_a_mut_container_yields_the_mut_entries_its_next_returns", phase = "P6", passed = true },
     { test = "tests/cli/commands.rs::r194_for_calls_walk_then_next_until_none_over_any_iterator", phase = "P6" },
     { test = "tests/backend/codegen_llvm.rs::r194_for_compiles_to_the_same_code_as_while_let_over_next", phase = "P6" },
 ]
@@ -1095,24 +1095,24 @@ tests = [
 
 [R-197]
 tests = [
-    { test = "tests/frontend/check.rs::r197_a_dead_branch_is_checked_for_names_types_and_signatures", phase = "P5" },
-    { test = "tests/frontend/check.rs::r197_a_dead_branch_runs_no_requires_creates_no_instance_and_expands_no_macro", phase = "P5" },
-    { test = "tests/frontend/check.rs::r197_a_dead_branch_evaluates_no_constant_used_only_there", phase = "P5" },
-    { test = "tests/frontend/check.rs::r197_a_dead_switch_arm_is_checked_and_runs_nothing", phase = "P5" },
-    { test = "tests/frontend/check.rs::r197_an_unroll_for_copy_drops_its_if_let_over_a_compile_time_none_unchecked", phase = "P5" },
-    { test = "tests/frontend/check.rs::r197_a_dead_branch_error_fails_the_build_in_every_mode", phase = "P5" },
+    { test = "tests/frontend/check/dead_arms.rs::r197_a_dead_branch_is_checked_for_names_types_and_signatures", phase = "P5" },
+    { test = "tests/frontend/check/dead_arms.rs::r197_a_dead_branch_runs_no_requires_creates_no_instance_and_expands_no_macro", phase = "P5" },
+    { test = "tests/frontend/check/dead_arms.rs::r197_a_dead_branch_evaluates_no_constant_used_only_there", phase = "P5" },
+    { test = "tests/frontend/check/dead_arms.rs::r197_a_dead_switch_arm_is_checked_and_runs_nothing", phase = "P5" },
+    { test = "tests/frontend/check/dead_arms.rs::r197_an_unroll_for_copy_drops_its_if_let_over_a_compile_time_none_unchecked", phase = "P5" },
+    { test = "tests/frontend/check/dead_arms.rs::r197_a_dead_branch_error_fails_the_build_in_every_mode", phase = "P5" },
     { test = "tests/frontend/build_loop.rs::r197_build_nl_reads_the_mode_of_the_program_it_builds_as_builder_mode", phase = "P5" },
     { test = "tests/frontend/build_loop.rs::r197_a_constant_build_nl_and_the_program_share_is_evaluated_for_each_under_its_own_mode", phase = "P5" },
     { test = "tests/backend/link.rs::r197_a_dead_branch_and_an_unreached_function_cost_nothing_in_the_executable", phase = "P5" },
-    { test = "tests/frontend/check.rs::r197_dead_branch_fixtures_with_a_windows_only_requires", phase = "P5" },
+    { test = "tests/frontend/check/dead_arms.rs::r197_dead_branch_fixtures_with_a_windows_only_requires", phase = "P5" },
 ]
 
 [R-198]
 tests = [
-    { test = "tests/frontend/check.rs::r198_declarations_resolve_in_any_order", phase = "P1a", passed = true },
-    { test = "tests/frontend/check.rs::r198_imports_cycle_and_call_back_and_forth", phase = "P1a", passed = true },
-    { test = "tests/frontend/check.rs::r198_type_containing_itself_by_value_is_one_cycle_error", phase = "P1a", passed = true },
-    { test = "tests/frontend/check.rs::r198_cycle_reported_once_from_its_smallest_key_under_any_schedule", phase = "P1a", passed = true },
+    { test = "tests/frontend/check/scopes.rs::r198_declarations_resolve_in_any_order", phase = "P1a", passed = true },
+    { test = "tests/frontend/check/scopes.rs::r198_imports_cycle_and_call_back_and_forth", phase = "P1a", passed = true },
+    { test = "tests/frontend/check/scopes.rs::r198_type_containing_itself_by_value_is_one_cycle_error", phase = "P1a", passed = true },
+    { test = "tests/frontend/check/scopes.rs::r198_cycle_reported_once_from_its_smallest_key_under_any_schedule", phase = "P1a", passed = true },
     { test = "tests/determinism.rs::r198_cycle_diagnostic_identical_under_100_schedule_seeds", phase = "P2" },
     { test = "tests/frontend/database.rs::r198_compile_time_code_uses_declarations_below_it", phase = "P3", passed = true },
     { test = "tests/frontend/database.rs::r198_compile_time_code_uses_declarations_in_another_module", phase = "P3", passed = true },
@@ -1124,16 +1124,16 @@ tests = [
 [R-199]
 tests = [
     { test = "tests/backend/lower.rs::r199_128_bit_integers_compute_and_trap_and_f16_round_trips", phase = "P3" },
-    { test = "tests/frontend/check.rs::r199_f16_is_storage_converted_through_std_convert", phase = "P3" },
+    { test = "tests/frontend/check/conversions.rs::r199_f16_is_storage_converted_through_std_convert", phase = "P3" },
 ]
 
 [R-200]
 tests = [
-    { test = "tests/frontend/check.rs::r200_a_tagged_context_field_starts_from_its_defaults_and_with_replaces_it_in_place_for_its_block", phase = "P5" },
-    { test = "tests/frontend/check.rs::r200_check_context_lists_the_context_fields_each_function_and_its_callees_reach", phase = "P5" },
-    { test = "tests/frontend/check.rs::r200_the_context_environment_holds_the_program_arguments", phase = "P5" },
-    { test = "tests/frontend/check.rs::r200_the_context_environment_holds_the_program_name_executable_working_directory_and_process_id", phase = "P5" },
-    { test = "tests/frontend/check.rs::r200_with_restores_the_field_when_its_block_is_left_by_return", phase = "P5" },
+    { test = "tests/frontend/check/contexts.rs::r200_a_tagged_context_field_starts_from_its_defaults_and_with_replaces_it_in_place_for_its_block", phase = "P5" },
+    { test = "tests/frontend/check/contexts.rs::r200_check_context_lists_the_context_fields_each_function_and_its_callees_reach", phase = "P5" },
+    { test = "tests/frontend/check/contexts.rs::r200_the_context_environment_holds_the_program_arguments", phase = "P5" },
+    { test = "tests/frontend/check/contexts.rs::r200_the_context_environment_holds_the_program_name_executable_working_directory_and_process_id", phase = "P5" },
+    { test = "tests/frontend/check/contexts.rs::r200_with_restores_the_field_when_its_block_is_left_by_return", phase = "P5" },
 ]
 
 [R-209]
@@ -1148,40 +1148,40 @@ tests = [
 
 [R-210]
 tests = [
-    { test = "tests/frontend/check.rs::r210_const_and_let_forms_name_every_value", phase = "P1a", passed = true },
-    { test = "tests/frontend/check.rs::r210_member_form_declares_a_constant_on_a_type", phase = "P1a", passed = true },
-    { test = "tests/frontend/check.rs::r210_const_in_a_body_is_evaluated_at_compile_time", phase = "P1a", passed = true },
-    { test = "tests/frontend/check.rs::r210_let_and_parameters_are_never_reassigned", phase = "P1a", passed = true },
-    { test = "tests/frontend/check.rs::r210_mut_local_from_untyped_literals_states_its_type", phase = "P1a", passed = true },
-    { test = "tests/frontend/check.rs::r210_file_scope_holds_only_const", phase = "P1a", passed = true },
-    { test = "tests/frontend/check.rs::r210_function_sees_its_constants_and_no_enclosing_local", phase = "P1a", passed = true },
-    { test = "tests/frontend/check.rs::r210_shadowing_only_parameters_and_read_only_locals", phase = "P1a", passed = true },
+    { test = "tests/frontend/check/names.rs::r210_const_and_let_forms_name_every_value", phase = "P1a", passed = true },
+    { test = "tests/frontend/check/names.rs::r210_member_form_declares_a_constant_on_a_type", phase = "P1a", passed = true },
+    { test = "tests/frontend/check/constants.rs::r210_const_in_a_body_is_evaluated_at_compile_time", phase = "P1a", passed = true },
+    { test = "tests/frontend/check/names.rs::r210_let_and_parameters_are_never_reassigned", phase = "P1a", passed = true },
+    { test = "tests/frontend/check/names.rs::r210_mut_local_from_untyped_literals_states_its_type", phase = "P1a", passed = true },
+    { test = "tests/frontend/check/names.rs::r210_file_scope_holds_only_const", phase = "P1a", passed = true },
+    { test = "tests/frontend/check/names.rs::r210_function_sees_its_constants_and_no_enclosing_local", phase = "P1a", passed = true },
+    { test = "tests/frontend/check/names.rs::r210_shadowing_only_parameters_and_read_only_locals", phase = "P1a", passed = true },
     { test = "tests/frontend/summary.rs::r210_colon_form_alone_declares_ahead", phase = "P5" },
-    { test = "tests/frontend/check.rs::r210_const_underscore_is_the_one_name_bound_twice_in_a_scope", phase = "P6" },
+    { test = "tests/frontend/check/tags.rs::r210_const_underscore_is_the_one_name_bound_twice_in_a_scope", phase = "P6" },
 ]
 
 [R-211]
 tests = [
     { test = "tests/cli/executable.rs::r211_switch_over_union_variants_runs_natively", phase = "P1a", passed = true },
-    { test = "tests/frontend/check.rs::r211_switch_binds_each_variant_payload_by_its_type", phase = "P1a", passed = true },
-    { test = "tests/frontend/check.rs::r211_switch_names_only_declared_variants", phase = "P1a", passed = true },
-    { test = "tests/frontend/check.rs::r211_option_is_an_ordinary_union_whose_payload_is_its_instance_type", phase = "P1b", passed = true },
-    { test = "tests/frontend/check.rs::r211_payload_is_any_type_and_meta_variant_names_the_current_one", phase = "P6" },
+    { test = "tests/frontend/check/patterns.rs::r211_switch_binds_each_variant_payload_by_its_type", phase = "P1a", passed = true },
+    { test = "tests/frontend/check/patterns.rs::r211_switch_names_only_declared_variants", phase = "P1a", passed = true },
+    { test = "tests/frontend/check/options.rs::r211_option_is_an_ordinary_union_whose_payload_is_its_instance_type", phase = "P1b", passed = true },
+    { test = "tests/frontend/check/patterns.rs::r211_payload_is_any_type_and_meta_variant_names_the_current_one", phase = "P6" },
     { test = "tests/frontend/layout.rs::r211_union_tag_is_stated_or_the_smallest_integer_that_fits", phase = "P6" },
 ]
 
 [R-212]
 tests = [
-    { test = "tests/frontend/check.rs::r212_constant_patterns_match_by_value_and_any_other_constant_offers_a_guard", phase = "P6" },
-    { test = "tests/frontend/check.rs::r212_ranges_match_integer_and_character_constants_and_no_float_is_a_pattern", phase = "P6" },
-    { test = "tests/frontend/check.rs::r212_a_range_excludes_its_end_and_an_inclusive_range_holds_it", phase = "P6" },
-    { test = "tests/frontend/check.rs::r212_a_slice_is_never_taken_apart_by_a_pattern", phase = "P6", passed = true },
-    { test = "tests/frontend/check.rs::r212_variant_struct_scope_and_tuple_patterns_bind_names", phase = "P6" },
-    { test = "tests/frontend/check.rs::r212_alternatives_bind_only_names_both_bind_each_of_one_type_and_mutability", phase = "P6", passed = true },
-    { test = "tests/frontend/check.rs::r212_a_pointer_payload_binds_as_itself_through_a_pointer_never_as_a_pointer_to_a_pointer", phase = "P6", passed = true },
-    { test = "tests/frontend/check.rs::r212_a_guard_is_ignored_by_the_coverage_check", phase = "P6", passed = true },
-    { test = "tests/frontend/check.rs::r212_patterns_stand_in_if_let_while_let_for_let_else_and_is", phase = "P6" },
-    { test = "tests/frontend/check.rs::r212_matching_through_a_pointer_binds_pointers_of_its_mutability_and_looks_through_payload_pointers", phase = "P6" },
+    { test = "tests/frontend/check/patterns.rs::r212_constant_patterns_match_by_value_and_any_other_constant_offers_a_guard", phase = "P6" },
+    { test = "tests/frontend/check/patterns.rs::r212_ranges_match_integer_and_character_constants_and_no_float_is_a_pattern", phase = "P6" },
+    { test = "tests/frontend/check/patterns.rs::r212_a_range_excludes_its_end_and_an_inclusive_range_holds_it", phase = "P6" },
+    { test = "tests/frontend/check/patterns.rs::r212_a_slice_is_never_taken_apart_by_a_pattern", phase = "P6", passed = true },
+    { test = "tests/frontend/check/patterns.rs::r212_variant_struct_scope_and_tuple_patterns_bind_names", phase = "P6" },
+    { test = "tests/frontend/check/patterns.rs::r212_alternatives_bind_only_names_both_bind_each_of_one_type_and_mutability", phase = "P6", passed = true },
+    { test = "tests/frontend/check/patterns.rs::r212_a_pointer_payload_binds_as_itself_through_a_pointer_never_as_a_pointer_to_a_pointer", phase = "P6", passed = true },
+    { test = "tests/frontend/check/patterns.rs::r212_a_guard_is_ignored_by_the_coverage_check", phase = "P6", passed = true },
+    { test = "tests/frontend/check/patterns.rs::r212_patterns_stand_in_if_let_while_let_for_let_else_and_is", phase = "P6" },
+    { test = "tests/frontend/check/patterns.rs::r212_matching_through_a_pointer_binds_pointers_of_its_mutability_and_looks_through_payload_pointers", phase = "P6" },
     { test = "tests/frontend/syntax.rs::r212_a_name_for_the_whole_stands_wherever_a_pattern_does", phase = "P1a", passed = true },
     { test = "tests/frontend/syntax.rs::r212_a_name_for_the_whole_over_every_value_is_the_one_name", phase = "P1a", passed = true },
     { test = "tests/frontend/syntax.rs::r212_a_mark_is_no_name_for_the_whole", phase = "P1a", passed = true },
@@ -1194,28 +1194,28 @@ tests = [
 
 [R-213]
 tests = [
-    { test = "tests/frontend/check.rs::r213_tuple_is_a_structural_product_built_read_and_destructured", phase = "P6" },
-    { test = "tests/frontend/check.rs::r213_no_one_element_tuple_no_unit_type_and_anonymous_structs_are_structural", phase = "P6" },
-    { test = "tests/frontend/check.rs::r213_what_else_a_field_carries_is_part_of_an_anonymous_structs_identity", phase = "P6" },
-    { test = "tests/frontend/check.rs::r213_anonymous_union_is_structural_and_holds_a_trace_handle", phase = "P6" },
-    { test = "tests/frontend/check.rs::r213_struct_literal_given_to_a_type_parameter_is_structural", phase = "P6" },
-    { test = "tests/frontend/check.rs::r213_trace_handle_is_empty_until_recorded_and_no_part_of_the_value", phase = "P6" },
+    { test = "tests/frontend/check/tuples.rs::r213_tuple_is_a_structural_product_built_read_and_destructured", phase = "P6" },
+    { test = "tests/frontend/check/tuples.rs::r213_no_one_element_tuple_no_unit_type_and_anonymous_structs_are_structural", phase = "P6" },
+    { test = "tests/frontend/check/tuples.rs::r213_what_else_a_field_carries_is_part_of_an_anonymous_structs_identity", phase = "P6" },
+    { test = "tests/frontend/check/union_conversions.rs::r213_anonymous_union_is_structural_and_holds_a_trace_handle", phase = "P6" },
+    { test = "tests/frontend/check/tuples.rs::r213_struct_literal_given_to_a_type_parameter_is_structural", phase = "P6" },
+    { test = "tests/frontend/check/tuples.rs::r213_trace_handle_is_empty_until_recorded_and_no_part_of_the_value", phase = "P6" },
     { test = "tests/frontend/layout.rs::r213_anonymous_union_tags_number_in_sorted_name_order", phase = "P6", passed = true },
 ]
 
 [R-214]
 tests = [
-    { test = "tests/frontend/check.rs::r214_type_holds_itself_through_a_pointer_or_a_slice", phase = "P6" },
-    { test = "tests/frontend/check.rs::r214_type_holding_itself_by_value_is_an_error_naming_the_cycle", phase = "P6" },
-    { test = "tests/frontend/check.rs::r214_tree_in_an_arena_clones_deep_into_another_arena", phase = "P6" },
+    { test = "tests/frontend/check/union_conversions.rs::r214_type_holds_itself_through_a_pointer_or_a_slice", phase = "P6" },
+    { test = "tests/frontend/check/union_conversions.rs::r214_type_holding_itself_by_value_is_an_error_naming_the_cycle", phase = "P6" },
+    { test = "tests/frontend/check/union_conversions.rs::r214_tree_in_an_arena_clones_deep_into_another_arena", phase = "P6" },
 ]
 
 [R-215]
-tests = [{ test = "tests/frontend/check.rs::r215_generic_and_empty_unions", phase = "P6" }]
+tests = [{ test = "tests/frontend/check/union_conversions.rs::r215_generic_and_empty_unions", phase = "P6" }]
 
 [R-217]
 tests = [
-    { test = "tests/frontend/check.rs::r217_every_walk_and_adapter_attaches_its_item", phase = "P6" },
+    { test = "tests/frontend/check/loops.rs::r217_every_walk_and_adapter_attaches_its_item", phase = "P6" },
     { test = "tests/cli/commands.rs::r217_iter_adapters_and_consumers_compose_and_run_only_when_pulled", phase = "P6" },
     { test = "tests/cli/commands.rs::r217_collect_fails_when_its_arena_is_full", phase = "P6" },
     { test = "tests/backend/codegen_llvm.rs::r217_a_capturing_pipeline_compiles_to_its_hand_written_loop", phase = "P6" },
@@ -1233,15 +1233,15 @@ tests = [
 
 [R-219]
 tests = [
-    { test = "tests/frontend/check.rs::r219_literal_without_types_takes_them_from_the_parameter_signature", phase = "P6" },
-    { test = "tests/frontend/check.rs::r219_literal_at_an_overloaded_callee_takes_the_types_of_the_chosen_candidate", phase = "P6" },
+    { test = "tests/frontend/check/literals.rs::r219_literal_without_types_takes_them_from_the_parameter_signature", phase = "P6" },
+    { test = "tests/frontend/check/literals.rs::r219_literal_at_an_overloaded_callee_takes_the_types_of_the_chosen_candidate", phase = "P6" },
     { test = "tests/frontend/syntax.rs::r219_braceless_literal_stands_only_as_argument_assigned_value_or_return", phase = "P6" },
 ]
 
 [R-221]
 tests = [
-    { test = "tests/frontend/check.rs::r221_angle_brackets_stand_only_in_operators", phase = "P1a", passed = true },
-    { test = "tests/frontend/check.rs::r221_parentheses_hold_parameters_and_brackets_captures", phase = "P5" },
+    { test = "tests/frontend/check/operators.rs::r221_angle_brackets_stand_only_in_operators", phase = "P1a", passed = true },
+    { test = "tests/frontend/check/signatures.rs::r221_parentheses_hold_parameters_and_brackets_captures", phase = "P5" },
 ]
 
 [R-222]
@@ -1253,25 +1253,25 @@ tests = [
 
 [R-223]
 tests = [
-    { test = "tests/frontend/check.rs::r223_shape_met_by_fields_and_attachments_never_declared", phase = "P6", passed = true },
-    { test = "tests/frontend/check.rs::r223_member_writing_through_mut_fails_a_reading_requirement", phase = "P6", passed = true },
-    { test = "tests/frontend/check.rs::r223_own_attachment_wins_over_shape_default", phase = "P6" },
-    { test = "tests/frontend/check.rs::r223_two_defaults_at_one_step_error_at_each_use", phase = "P6" },
-    { test = "tests/frontend/check.rs::r223_generic_body_takes_defaults_only_from_required_shapes", phase = "P6" },
-    { test = "tests/frontend/check.rs::r223_included_shapes_and_associated_types_are_required", phase = "P6", passed = true },
-    { test = "tests/frontend/check.rs::r223_shape_whose_defaults_reach_each_other_is_an_error", phase = "P6" },
-    { test = "tests/frontend/check.rs::r223_float_is_outside_the_shapes_and_total_order_is_inside", phase = "P6" },
-    { test = "tests/frontend/check.rs::r223_total_order_of_f32_tells_zeros_apart_and_a_nan_equal", phase = "P6" },
-    { test = "tests/frontend/check.rs::r223_core_shapes_hold_for_exactly_the_types_their_table_lists", phase = "P6" },
-    { test = "tests/frontend/check.rs::r223_type_meets_a_shape_only_through_attachments_in_a_scope_that_counts", phase = "P6" },
-    { test = "tests/frontend/check.rs::r223_operator_on_concrete_type_never_iterates_every_shape", phase = "P6" },
-    { test = "tests/frontend/check.rs::r223_dollar_requirement_met_by_overloads_together_per_residual", phase = "P6" },
-    { test = "tests/frontend/check.rs::r223_check_lists_types_meeting_two_shapes_defaulting_one_name", phase = "P6" },
-    { test = "tests/frontend/check.rs::r223_bodiless_attachment_without_self_is_a_forward_declaration", phase = "P6" },
-    { test = "tests/frontend/check.rs::r223_struct_holding_a_requirement_is_never_a_value", phase = "P6", passed = true },
-    { test = "tests/frontend/check.rs::r223_only_declaring_scope_gives_requirements_and_defaults", phase = "P6" },
-    { test = "tests/frontend/check.rs::r223_subject_scope_shapes_tried_before_caller_shapes", phase = "P6" },
-    { test = "tests/frontend/check.rs::r223_constructor_associated_constant_names_its_parameters", phase = "P6" },
+    { test = "tests/frontend/check/shapes.rs::r223_shape_met_by_fields_and_attachments_never_declared", phase = "P6", passed = true },
+    { test = "tests/frontend/check/shapes.rs::r223_member_writing_through_mut_fails_a_reading_requirement", phase = "P6", passed = true },
+    { test = "tests/frontend/check/shapes.rs::r223_own_attachment_wins_over_shape_default", phase = "P6" },
+    { test = "tests/frontend/check/shapes.rs::r223_two_defaults_at_one_step_error_at_each_use", phase = "P6" },
+    { test = "tests/frontend/check/shapes.rs::r223_generic_body_takes_defaults_only_from_required_shapes", phase = "P6" },
+    { test = "tests/frontend/check/shapes.rs::r223_included_shapes_and_associated_types_are_required", phase = "P6", passed = true },
+    { test = "tests/frontend/check/shapes.rs::r223_shape_whose_defaults_reach_each_other_is_an_error", phase = "P6" },
+    { test = "tests/frontend/check/shapes.rs::r223_float_is_outside_the_shapes_and_total_order_is_inside", phase = "P6" },
+    { test = "tests/frontend/check/shapes.rs::r223_total_order_of_f32_tells_zeros_apart_and_a_nan_equal", phase = "P6" },
+    { test = "tests/frontend/check/shapes.rs::r223_core_shapes_hold_for_exactly_the_types_their_table_lists", phase = "P6" },
+    { test = "tests/frontend/check/shapes.rs::r223_type_meets_a_shape_only_through_attachments_in_a_scope_that_counts", phase = "P6" },
+    { test = "tests/frontend/check/shapes.rs::r223_operator_on_concrete_type_never_iterates_every_shape", phase = "P6" },
+    { test = "tests/frontend/check/shapes.rs::r223_dollar_requirement_met_by_overloads_together_per_residual", phase = "P6" },
+    { test = "tests/frontend/check/shapes.rs::r223_check_lists_types_meeting_two_shapes_defaulting_one_name", phase = "P6" },
+    { test = "tests/frontend/check/shapes.rs::r223_bodiless_attachment_without_self_is_a_forward_declaration", phase = "P6" },
+    { test = "tests/frontend/check/shapes.rs::r223_struct_holding_a_requirement_is_never_a_value", phase = "P6", passed = true },
+    { test = "tests/frontend/check/shapes.rs::r223_only_declaring_scope_gives_requirements_and_defaults", phase = "P6" },
+    { test = "tests/frontend/check/shapes.rs::r223_subject_scope_shapes_tried_before_caller_shapes", phase = "P6" },
+    { test = "tests/frontend/check/shapes.rs::r223_constructor_associated_constant_names_its_parameters", phase = "P6" },
 ]
 
 [R-225]
@@ -1281,8 +1281,8 @@ tests = [
 
 [R-226]
 tests = [
-    { test = "tests/frontend/check.rs::r226_hash_of_is_stable_and_custom_identity_hashes_consistently", phase = "P6" },
-    { test = "tests/frontend/check.rs::r226_hashable_and_equatable_members_exclude_floats_and_pointers", phase = "P6" },
+    { test = "tests/frontend/check/induced.rs::r226_hash_of_is_stable_and_custom_identity_hashes_consistently", phase = "P6" },
+    { test = "tests/frontend/check/induced.rs::r226_hashable_and_equatable_members_exclude_floats_and_pointers", phase = "P6" },
     { test = "tests/fuzz/oracle.rs::r226_hash_pairs_cover_every_std_form_equal_and_unequal", phase = "P6" },
 ]
 
@@ -1312,27 +1312,27 @@ tests = [
 tests = [
     { test = "tests/frontend/layout.rs::r232_align_on_a_type_and_a_field_sets_its_alignment", phase = "P3" },
     { test = "tests/frontend/layout.rs::r232_arenas_honour_align_on_a_type", phase = "P5" },
-    { test = "tests/frontend/check.rs::r232_build_target_is_arch_os_and_features", phase = "P5" },
+    { test = "tests/frontend/check/constants.rs::r232_build_target_is_arch_os_and_features", phase = "P5" },
 ]
 
 [R-236]
 tests = [
-    { test = "tests/frontend/check.rs::r236_a_generic_from_residual_states_what_its_residual_must_be", phase = "P6" },
-    { test = "tests/frontend/check.rs::r236_a_program_declares_its_own_prefix_type_operator", phase = "P6" },
-    { test = "tests/frontend/check.rs::r236_a_programs_own_validated_reads_wraps_and_propagates_as_result_does", phase = "P6", passed = true },
-    { test = "tests/frontend/check.rs::r236_for_takes_any_type_attaching_walk_and_pipe_any_call", phase = "P6" },
-    { test = "tests/frontend/check.rs::r236_from_residual_resolves_over_the_residual_type_one_overload_per_residual", phase = "P6", passed = true },
-    { test = "tests/frontend/check.rs::r236_ranges_are_std_generic_operators_over_addable_types", phase = "P6" },
+    { test = "tests/frontend/check/results.rs::r236_a_generic_from_residual_states_what_its_residual_must_be", phase = "P6" },
+    { test = "tests/frontend/check/operators.rs::r236_a_program_declares_its_own_prefix_type_operator", phase = "P6" },
+    { test = "tests/frontend/check/results.rs::r236_a_programs_own_validated_reads_wraps_and_propagates_as_result_does", phase = "P6", passed = true },
+    { test = "tests/frontend/check/loops.rs::r236_for_takes_any_type_attaching_walk_and_pipe_any_call", phase = "P6" },
+    { test = "tests/frontend/check/results.rs::r236_from_residual_resolves_over_the_residual_type_one_overload_per_residual", phase = "P6", passed = true },
+    { test = "tests/frontend/check/loops.rs::r236_ranges_are_std_generic_operators_over_addable_types", phase = "P6" },
 ]
 
 [R-237]
 tests = [
-    { test = "tests/frontend/check.rs::r237_equatable_and_hashable_induced_over_products_sums_and_enums", phase = "P6" },
-    { test = "tests/frontend/check.rs::r237_program_shape_induced_over_parts", phase = "P6" },
-    { test = "tests/frontend/check.rs::r237_induced_shapes_leave_float_pointer_and_marked_types", phase = "P6" },
-    { test = "tests/frontend/check.rs::r237_induced_hash_walks_parts_never_padding_or_packed_bits", phase = "P6" },
-    { test = "tests/frontend/check.rs::r237_formattable_and_defaultable_induced_print_the_debug_form_and_the_declared_default", phase = "P6" },
-    { test = "tests/frontend/check.rs::r237_plain_propagating_and_defaultable_induced_over_parts", phase = "P6" },
+    { test = "tests/frontend/check/induced.rs::r237_equatable_and_hashable_induced_over_products_sums_and_enums", phase = "P6" },
+    { test = "tests/frontend/check/induced.rs::r237_program_shape_induced_over_parts", phase = "P6" },
+    { test = "tests/frontend/check/induced.rs::r237_induced_shapes_leave_float_pointer_and_marked_types", phase = "P6" },
+    { test = "tests/frontend/check/induced.rs::r237_induced_hash_walks_parts_never_padding_or_packed_bits", phase = "P6" },
+    { test = "tests/frontend/check/induced.rs::r237_formattable_and_defaultable_induced_print_the_debug_form_and_the_declared_default", phase = "P6" },
+    { test = "tests/frontend/check/induced.rs::r237_plain_propagating_and_defaultable_induced_over_parts", phase = "P6" },
     { test = "tests/fuzz/oracle.rs::r237_equal_values_hash_equally_for_every_induced_and_attached_pair", phase = "P6" },
 ]
 
@@ -1350,19 +1350,19 @@ tests = [
 
 [R-239]
 tests = [
-    { test = "tests/frontend/check.rs::r239_b1_is_read_and_written_by_value_and_widens_to_b8", phase = "P6" },
-    { test = "tests/frontend/check.rs::r239_b1_has_no_address", phase = "P6" },
-    { test = "tests/frontend/check.rs::r239_bit_views_are_std_bits_and_slice_of_b1_cannot_exist", phase = "P6" },
+    { test = "tests/frontend/check/places.rs::r239_b1_is_read_and_written_by_value_and_widens_to_b8", phase = "P6" },
+    { test = "tests/frontend/check/places.rs::r239_b1_has_no_address", phase = "P6" },
+    { test = "tests/frontend/check/places.rs::r239_bit_views_are_std_bits_and_slice_of_b1_cannot_exist", phase = "P6" },
     { test = "tests/frontend/layout.rs::r239_b1_fields_and_arrays_pack_into_bits", phase = "P6" },
 ]
 
 [R-240]
 tests = [
-    { test = "tests/frontend/check.rs::r240_clause_is_one_pure_conjunction", phase = "P5" },
-    { test = "tests/frontend/check.rs::r240_mut_borrow_of_a_clause_read_place_only_as_call_argument", phase = "P5" },
-    { test = "tests/frontend/check.rs::r240_scope_parameter_clause_fails_at_the_import_that_sets_it", phase = "P5", passed = true },
-    { test = "tests/frontend/check.rs::r240_function_clause_stands_between_signature_and_body", phase = "P5" },
-    { test = "tests/frontend/check.rs::r240_assert_condition_is_pure", phase = "P5" },
+    { test = "tests/frontend/check/clauses.rs::r240_clause_is_one_pure_conjunction", phase = "P5" },
+    { test = "tests/frontend/check/clauses.rs::r240_mut_borrow_of_a_clause_read_place_only_as_call_argument", phase = "P5" },
+    { test = "tests/frontend/check/clauses.rs::r240_scope_parameter_clause_fails_at_the_import_that_sets_it", phase = "P5", passed = true },
+    { test = "tests/frontend/check/clauses.rs::r240_function_clause_stands_between_signature_and_body", phase = "P5" },
+    { test = "tests/frontend/check/clauses.rs::r240_assert_condition_is_pure", phase = "P5" },
     { test = "tests/backend/lower.rs::r240_struct_clause_checked_at_statement_end_and_call_return", phase = "P5" },
     { test = "tests/backend/lower.rs::r240_variable_clause_checked_after_every_assignment", phase = "P5" },
     { test = "tests/backend/lower.rs::r240_struct_clause_checked_at_the_end_of_a_plain_statement", phase = "P5" },
@@ -1397,7 +1397,7 @@ tests = [
 
 [R-247]
 tests = [
-    { test = "tests/frontend/check.rs::r247_meta_element_steps_a_pointer_keeping_its_mut", phase = "P1a", passed = true },
+    { test = "tests/frontend/check/places.rs::r247_meta_element_steps_a_pointer_keeping_its_mut", phase = "P1a", passed = true },
     { test = "tests/backend/lower.rs::r247_meta_element_steps_whole_elements", phase = "P1a", passed = true },
     { test = "tests/frontend/lang.rs::r247_intrinsic_is_declared_only_in_std_under_a_listed_name_and_signature", phase = "P2", passed = true },
     { test = "tests/frontend/std_sources.rs::r247_std_meta_declares_every_meta_primitive_and_type_as_a_bodiless_intrinsic", phase = "P5" },
@@ -1412,7 +1412,7 @@ tests = [
 ]
 
 [R-249]
-tests = [{ test = "tests/frontend/check.rs::r249_bitwise_operators_attach_to_a_type_like_the_rest", phase = "P2", passed = true }]
+tests = [{ test = "tests/frontend/check/operators.rs::r249_bitwise_operators_attach_to_a_type_like_the_rest", phase = "P2", passed = true }]
 
 [R-251]
 tests = [
@@ -1421,13 +1421,13 @@ tests = [
 
 [R-253]
 tests = [
-    { test = "tests/frontend/check.rs::r253_an_inferred_error_union_is_the_join_of_what_the_body_returns", phase = "P6" },
-    { test = "tests/frontend/check.rs::r253_an_inferred_join_with_error_error_is_error_error_and_one_name_with_two_payloads_errors", phase = "P6" },
-    { test = "tests/frontend/check.rs::r253_bang_needs_the_callee_error_below_the_callers_naming_the_missing_variant", phase = "P6" },
-    { test = "tests/frontend/check.rs::r253_error_unions_are_structural_one_type_in_any_order_and_widen_by_variants", phase = "P6", passed = true },
-    { test = "tests/frontend/check.rs::r253_every_error_union_converts_to_error_error_and_error_create_builds_one", phase = "P6" },
-    { test = "tests/frontend/check.rs::r253_switch_over_an_error_union_names_every_variant_and_an_error_arm_covers_all", phase = "P6", passed = true },
-    { test = "tests/frontend/check.rs::r253_underscore_stands_only_in_a_non_pub_acyclic_declared_signature", phase = "P6" },
+    { test = "tests/frontend/check/results.rs::r253_an_inferred_error_union_is_the_join_of_what_the_body_returns", phase = "P6" },
+    { test = "tests/frontend/check/results.rs::r253_an_inferred_join_with_error_error_is_error_error_and_one_name_with_two_payloads_errors", phase = "P6" },
+    { test = "tests/frontend/check/results.rs::r253_bang_needs_the_callee_error_below_the_callers_naming_the_missing_variant", phase = "P6" },
+    { test = "tests/frontend/check/results.rs::r253_error_unions_are_structural_one_type_in_any_order_and_widen_by_variants", phase = "P6", passed = true },
+    { test = "tests/frontend/check/results.rs::r253_every_error_union_converts_to_error_error_and_error_create_builds_one", phase = "P6" },
+    { test = "tests/frontend/check/results.rs::r253_switch_over_an_error_union_names_every_variant_and_an_error_arm_covers_all", phase = "P6", passed = true },
+    { test = "tests/frontend/check/results.rs::r253_underscore_stands_only_in_a_non_pub_acyclic_declared_signature", phase = "P6" },
 ]
 
 [R-254]
@@ -1486,8 +1486,8 @@ tests = [
 
 [R-258]
 tests = [
-    { test = "tests/frontend/check.rs::r258_prelude_is_seen_without_import_and_only_std_core", phase = "P2" },
-    { test = "tests/frontend/check.rs::r258_prelude_gives_result_propagation_unwrap_pipe_and_format_without_import", phase = "P6" },
+    { test = "tests/frontend/check/names.rs::r258_prelude_is_seen_without_import_and_only_std_core", phase = "P2" },
+    { test = "tests/frontend/check/results.rs::r258_prelude_gives_result_propagation_unwrap_pipe_and_format_without_import", phase = "P6" },
     { test = "tests/frontend/std_sources.rs::r258_std_core_declares_result_propagation_unwrap_pipe_and_format", phase = "P6" },
 ]
 
@@ -1528,20 +1528,20 @@ tests = [
 
 [R-261]
 tests = [
-    { test = "tests/frontend/check.rs::r261_untyped_operators_fold_exactly_and_stay_untyped", phase = "P2", passed = true },
-    { test = "tests/frontend/check.rs::r261_untyped_float_operators_fold_exactly_and_take_no_remainder", phase = "P3", passed = true },
-    { test = "tests/frontend/check.rs::r261_untyped_literal_takes_the_type_its_place_operand_or_parameter_gives", phase = "P2", passed = true },
-    { test = "tests/frontend/check.rs::r261_untyped_float_takes_the_type_its_place_or_only_overload_gives", phase = "P3" },
-    { test = "tests/frontend/check.rs::r261_untyped_literal_defaults_to_s32_and_f64_where_nothing_decides", phase = "P3" },
-    { test = "tests/frontend/check.rs::r261_range_of_untyped_literals_walks_s32_and_the_help_types_it", phase = "P2" },
+    { test = "tests/frontend/check/folding.rs::r261_untyped_operators_fold_exactly_and_stay_untyped", phase = "P2", passed = true },
+    { test = "tests/frontend/check/folding.rs::r261_untyped_float_operators_fold_exactly_and_take_no_remainder", phase = "P3", passed = true },
+    { test = "tests/frontend/check/folding.rs::r261_untyped_literal_takes_the_type_its_place_operand_or_parameter_gives", phase = "P2", passed = true },
+    { test = "tests/frontend/check/folding.rs::r261_untyped_float_takes_the_type_its_place_or_only_overload_gives", phase = "P3" },
+    { test = "tests/frontend/check/folding.rs::r261_untyped_literal_defaults_to_s32_and_f64_where_nothing_decides", phase = "P3" },
+    { test = "tests/frontend/check/folding.rs::r261_range_of_untyped_literals_walks_s32_and_the_help_types_it", phase = "P2" },
     { test = "tests/determinism.rs::r261_untyped_float_fold_keeps_the_sign_of_zero", phase = "P3" },
 ]
 
 [R-262]
 tests = [
-    { test = "tests/frontend/check.rs::r262_number_literals_take_their_exact_values", phase = "P1a", passed = true },
-    { test = "tests/frontend/check.rs::r262_literals_within_and_past_the_value_bounds_are_one_error_at_the_literal", phase = "P1a", passed = true },
-    { test = "tests/frontend/check.rs::r262_decimal_floats_round_into_float_types_and_the_rest_are_exact_or_name_the_nearest", phase = "P1a", passed = true },
+    { test = "tests/frontend/check/integers.rs::r262_number_literals_take_their_exact_values", phase = "P1a", passed = true },
+    { test = "tests/frontend/check/integers.rs::r262_literals_within_and_past_the_value_bounds_are_one_error_at_the_literal", phase = "P1a", passed = true },
+    { test = "tests/frontend/check/integers.rs::r262_decimal_floats_round_into_float_types_and_the_rest_are_exact_or_name_the_nearest", phase = "P1a", passed = true },
     { test = "tests/frontend/format.rs::r262_format_writes_hex_digits_uppercase_and_prefixes_and_exponents_lowercase", phase = "P1a", passed = true },
     { test = "tests/frontend/syntax.rs::r262_malformed_number_is_an_error_at_its_first_wrong_byte", phase = "P1a", passed = true },
     { test = "tests/frontend/syntax.rs::r262_leading_zero_bare_dots_and_suffixes_are_errors_with_a_fix", phase = "P1a", passed = true },
@@ -1552,7 +1552,7 @@ tests = [
     { test = "tests/backend/lower.rs::r263_registry_entries_call_the_functions_they_name", phase = "P3" },
     { test = "tests/backend/lower.rs::r263_call_through_entry_takes_every_argument", phase = "P3" },
     { test = "tests/backend/lower.rs::r263_function_value_made_other_than_by_naming_is_error", phase = "P3", passed = true },
-    { test = "tests/frontend/check.rs::r263_call_through_function_value_excludes_dollar_arguments", phase = "P5" },
+    { test = "tests/frontend/check/function_values.rs::r263_call_through_function_value_excludes_dollar_arguments", phase = "P5" },
 ]
 
 [R-266]
@@ -1683,7 +1683,7 @@ tests = [
 
 [R-276]
 tests = [
-    { test = "tests/frontend/check.rs::r276_let_chain_binds_left_to_right_and_its_value_ends_at_and", phase = "P2" },
+    { test = "tests/frontend/check/control.rs::r276_let_chain_binds_left_to_right_and_its_value_ends_at_and", phase = "P2" },
     { test = "tests/frontend/expand.rs::r276_guard_conditions_join_with_and_left_to_right_and_short_circuit", phase = "P1b", passed = true },
     { test = "tests/frontend/expand.rs::r276_a_guard_that_is_not_a_condition_is_an_error", phase = "P1b", passed = true },
     { test = "tests/frontend/expand.rs::r276_a_guard_is_ignored_by_the_coverage_check", phase = "P6", passed = true },
@@ -1692,19 +1692,19 @@ tests = [
 
 [R-277]
 tests = [
-    { test = "tests/frontend/check.rs::r277_array_and_slice_types_are_std_core_types", phase = "P1b", passed = true },
-    { test = "tests/frontend/check.rs::r277_question_type_is_option_and_a_postfix_binds_tighter_than_a_prefix", phase = "P1b", passed = true },
-    { test = "tests/frontend/check.rs::r277_a_bit_array_is_packed_read_and_written_by_value_with_no_slice", phase = "P1b", passed = true },
+    { test = "tests/frontend/check/indexing.rs::r277_array_and_slice_types_are_std_core_types", phase = "P1b", passed = true },
+    { test = "tests/frontend/check/indexing.rs::r277_question_type_is_option_and_a_postfix_binds_tighter_than_a_prefix", phase = "P1b", passed = true },
+    { test = "tests/frontend/check/indexing.rs::r277_a_bit_array_is_packed_read_and_written_by_value_with_no_slice", phase = "P1b", passed = true },
     { test = "tests/backend/lower.rs::r277_arrays_and_slices_are_std_types_read_by_field_and_index", phase = "P1b", passed = true },
     { test = "tests/backend/lower.rs::r277_storage_start_and_element_step_through_an_array", phase = "P1b", passed = true },
     { test = "tests/backend/lower.rs::r277_the_empty_slice_reading_or_writing_counts_zero_and_its_start_is_never_read", phase = "P1b", passed = true },
     { test = "tests/backend/lower.rs::r277_a_bit_array_reads_back_what_was_written", phase = "P1b", passed = true },
     { test = "tests/backend/lower.rs::r277_a_bit_array_packs_one_bit_a_slot_from_bit_0_of_its_first_word", phase = "P1b", passed = true },
-    { test = "tests/frontend/check.rs::r277_an_inferred_length_takes_its_count_from_the_literal", phase = "P5" },
+    { test = "tests/frontend/check/indexing.rs::r277_an_inferred_length_takes_its_count_from_the_literal", phase = "P5" },
     { test = "tests/backend/lower.rs::r277_reading_an_unwritten_slot_traps_as_uninitialized", phase = "P6" },
     { test = "tests/backend/lower.rs::r277_the_index_check_survives_checks_off", phase = "P6" },
     { test = "tests/backend/lower.rs::r277_an_underscore_index_in_a_body_is_a_hole", phase = "P7" },
-    { test = "tests/frontend/check.rs::r277_shorthand_names_dynamic_array_without_import", phase = "P5" },
+    { test = "tests/frontend/check/indexing.rs::r277_shorthand_names_dynamic_array_without_import", phase = "P5" },
 ]
 
 [R-278]
@@ -1778,16 +1778,16 @@ tests = [
 
 [R-283]
 tests = [
-    { test = "tests/frontend/check.rs::r283_pointer_read_where_value_is_wanted_checks", phase = "P1a", passed = true },
+    { test = "tests/frontend/check/places.rs::r283_pointer_read_where_value_is_wanted_checks", phase = "P1a", passed = true },
     { test = "tests/backend/lower.rs::r283_pointer_read_copies_the_pointee", phase = "P1a", passed = true },
     { test = "tests/frontend/resolve.rs::r283_writing_pointer_passes_as_reading_one_and_reads_where_a_value_is_wanted", phase = "P2", passed = true },
 ]
 
 [R-284]
 tests = [
-    { test = "tests/frontend/check.rs::r284_labelled_block_breaks_and_values_check", phase = "P1a", passed = true },
+    { test = "tests/frontend/check/control.rs::r284_labelled_block_breaks_and_values_check", phase = "P1a", passed = true },
     { test = "tests/backend/lower.rs::r284_labelled_block_yields_its_break_or_last_value", phase = "P1a", passed = true },
-    { test = "tests/frontend/check.rs::r284_loop_label_stands_before_the_limit_and_break_and_continue_name_it", phase = "P1a", passed = true },
+    { test = "tests/frontend/check/control.rs::r284_loop_label_stands_before_the_limit_and_break_and_continue_name_it", phase = "P1a", passed = true },
     { test = "tests/backend/lower.rs::r284_break_and_continue_of_a_labelled_loop_act_on_the_loop_they_name", phase = "P1a", passed = true },
 ]
 
@@ -1855,8 +1855,8 @@ tests = [
 
 [R-303]
 tests = [
-    { test = "tests/frontend/check.rs::r303_struct_aligned_over_16_bytes_passed_by_value_is_an_error", phase = "P3" },
-    { test = "tests/frontend/check.rs::r303_f16_across_c_is_an_error_where_clang_has_no_float16", phase = "P3" },
+    { test = "tests/frontend/check/c_interop.rs::r303_struct_aligned_over_16_bytes_passed_by_value_is_an_error", phase = "P3" },
+    { test = "tests/frontend/check/c_interop.rs::r303_f16_across_c_is_an_error_where_clang_has_no_float16", phase = "P3" },
     { test = "tests/c_abi/aggregate.rs::r303_aggregate_c_signatures_agree_with_c_both_ways", phase = "P3" },
     { test = "tests/c_abi/aggregate.rs::r303_f16_crosses_as_float16_on_the_host", phase = "P3" },
 ]
@@ -1883,11 +1883,11 @@ tests = [
 
 [R-311]
 tests = [
-    { test = "tests/frontend/check.rs::r311_parameters_take_only_keyable_values", phase = "P5" },
-    { test = "tests/frontend/check.rs::r311_float_and_string_arguments_key_by_content_and_bits", phase = "P5" },
-    { test = "tests/frontend/check.rs::r311_function_arguments_key_by_declaration_and_instance", phase = "P5" },
-    { test = "tests/frontend/check.rs::r311_instantiation_nests_at_most_64_unless_limit_depth_raises_it", phase = "P5" },
-    { test = "tests/frontend/check.rs::r311_error_inside_an_instance_names_innermost_four_and_outermost", phase = "P5" },
+    { test = "tests/frontend/check/generics.rs::r311_parameters_take_only_keyable_values", phase = "P5" },
+    { test = "tests/frontend/check/generics.rs::r311_float_and_string_arguments_key_by_content_and_bits", phase = "P5" },
+    { test = "tests/frontend/check/generics.rs::r311_function_arguments_key_by_declaration_and_instance", phase = "P5" },
+    { test = "tests/frontend/check/generics.rs::r311_instantiation_nests_at_most_64_unless_limit_depth_raises_it", phase = "P5" },
+    { test = "tests/frontend/check/generics.rs::r311_error_inside_an_instance_names_innermost_four_and_outermost", phase = "P5" },
     { test = "tests/frontend/check.rs::r311_type_identity_unchanged_by_shuffle_and_edit_for_10000_seeds", phase = "P5" },
 ]
 
@@ -2101,20 +2101,20 @@ tests = [
 
 [R-373]
 tests = [
-    { test = "tests/frontend/check.rs::r373_constructor_shape_met_by_attachments_and_called_as_method", phase = "P6" },
-    { test = "tests/frontend/check.rs::r373_constructor_missing_a_shape_is_reported_with_the_attachment_to_write", phase = "P6" },
-    { test = "tests/frontend/check.rs::r373_member_bindings_match_the_requirement_one_way", phase = "P6" },
-    { test = "tests/frontend/check.rs::r373_constructor_generic_body_checked_once_at_its_definition", phase = "P6" },
-    { test = "tests/frontend/check.rs::r373_generic_function_passes_only_to_a_dollar_parameter", phase = "P6", passed = true },
-    { test = "tests/frontend/check.rs::r373_dollar_constructor_binds_a_constructor_never_a_function_returning_a_type", phase = "P6" },
-    { test = "tests/frontend/check.rs::r373_dollar_member_parameter_meets_only_in_compile_time_code", phase = "P6" },
-    { test = "tests/frontend/check.rs::r373_membership_memoized_per_constructor_and_fixed_arguments", phase = "P6" },
+    { test = "tests/frontend/check/shapes.rs::r373_constructor_shape_met_by_attachments_and_called_as_method", phase = "P6" },
+    { test = "tests/frontend/check/shapes.rs::r373_constructor_missing_a_shape_is_reported_with_the_attachment_to_write", phase = "P6" },
+    { test = "tests/frontend/check/shapes.rs::r373_member_bindings_match_the_requirement_one_way", phase = "P6" },
+    { test = "tests/frontend/check/shapes.rs::r373_constructor_generic_body_checked_once_at_its_definition", phase = "P6" },
+    { test = "tests/frontend/check/shapes.rs::r373_generic_function_passes_only_to_a_dollar_parameter", phase = "P6", passed = true },
+    { test = "tests/frontend/check/shapes.rs::r373_dollar_constructor_binds_a_constructor_never_a_function_returning_a_type", phase = "P6" },
+    { test = "tests/frontend/check/shapes.rs::r373_dollar_member_parameter_meets_only_in_compile_time_code", phase = "P6" },
+    { test = "tests/frontend/check/shapes.rs::r373_membership_memoized_per_constructor_and_fixed_arguments", phase = "P6" },
 ]
 
 [R-374]
 tests = [
-    { test = "tests/frontend/check.rs::r374_underscore_leaves_a_parameter_open_as_a_constructor", phase = "P5" },
-    { test = "tests/frontend/check.rs::r374_section_leaves_a_later_or_a_type_parameter_open_beside_values", phase = "P5" },
+    { test = "tests/frontend/check/generics.rs::r374_underscore_leaves_a_parameter_open_as_a_constructor", phase = "P5" },
+    { test = "tests/frontend/check/generics.rs::r374_section_leaves_a_later_or_a_type_parameter_open_beside_values", phase = "P5" },
 ]
 
 [R-378]
@@ -2164,14 +2164,14 @@ tests = [
 tests = [
     { test = "tests/backend/codegen_llvm.rs::r390_ordinary_calls_carry_no_tail_marker_and_tail_calls_are_musttail", phase = "P3", passed = true },
     { test = "tests/backend/lower.rs::r390_tail_cycle_and_self_call_run_on_a_64_kib_stack_in_debug_and_release", phase = "P3" },
-    { test = "tests/frontend/check.rs::r390_tail_is_reserved_as_if_is", phase = "P3" },
-    { test = "tests/frontend/check.rs::r390_refused_tail_gives_its_golden_error", phase = "P3" },
-    { test = "tests/frontend/check.rs::r390_tail_is_a_std_core_template_over_meta_tail_call", phase = "P3" },
+    { test = "tests/frontend/check/tail_calls.rs::r390_tail_is_reserved_as_if_is", phase = "P3" },
+    { test = "tests/frontend/check/tail_calls.rs::r390_refused_tail_gives_its_golden_error", phase = "P3" },
+    { test = "tests/frontend/check/tail_calls.rs::r390_tail_is_a_std_core_template_over_meta_tail_call", phase = "P3" },
     { test = "tests/frontend/interpret.rs::r390_tail_cycle_and_self_call_run_in_constant_stack_in_the_interpreter", phase = "P3" },
 ]
 
 [R-391]
-tests = [{ test = "tests/frontend/check.rs::r391_pure_functions_are_checked_through_the_call_graph", phase = "P5" }]
+tests = [{ test = "tests/frontend/check/calls.rs::r391_pure_functions_are_checked_through_the_call_graph", phase = "P5" }]
 
 [R-401]
 tests = [

@@ -1,10 +1,16 @@
 //! Tags, R-073: what stands behind a `#`, where, what is refused, and `meta.tag_find`, which reads one back, R-175.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
+use std::path::Path;
+use std::sync::Arc;
 
-use harness::sim::Seed;
+use harness::sim::{Platform, Seed, SimulatedConsole};
 
-use super::super::check::{SOURCE_PATH, check_error_text, check_events, check_run, platform_with_std};
+use super::super::check::{
+    SOURCE_PATH, assert_names, assert_program_checks, check_error_text, check_events, check_one_error, check_run,
+    line_holding, one_error, platform_with_std, primary_of, program_one_error_at, variant,
+};
+use super::super::meta::{checks_clean, facts_hold};
 
 const TAGGED: &str = "scope main;
 
@@ -101,7 +107,7 @@ fn a_tag_is_a_literal_a_constant_a_call_or_a_bare_name_before_each_thing_it_may_
 }
 
 /// The code, the line and the message of the one error `edited` has in place of the tag `written` of `TAGGED`.
-fn one_error(written: &str, edited: &str) -> (String, u64, String) {
+fn tagged_one_error(written: &str, edited: &str) -> (String, u64, String) {
     let source = TAGGED.replacen(written, edited, 1);
     assert_ne!(source, TAGGED, "`{written}` stands in the program");
     let (_, code, diagnostics) = check_run(&platform_with_std(Seed(0)), source.as_bytes());
@@ -128,7 +134,7 @@ fn a_tag_that_is_no_struct_value_or_stands_nowhere_is_one_error() {
         ("#bounds_to(4294967295)\n", "N0048", "overflow"),
     ];
     for (edited, code, message) in cases {
-        let error = one_error(volume, edited);
+        let error = tagged_one_error(volume, edited);
         assert!(error.2.contains(message), "{edited}: {error:?}");
         assert_eq!(error.0, code, "{edited}: {error:?}");
         let is_evaluated = code == "N0048";
@@ -138,8 +144,8 @@ fn a_tag_that_is_no_struct_value_or_stands_nowhere_is_one_error() {
 
 #[test]
 fn a_tag_after_what_it_describes_or_before_nothing_is_one_error() {
-    assert_eq!(one_error("volume: u32 = 8;", "volume: u32 = 8 #LOUD;").0, "N0003");
-    assert_eq!(one_error("plain: u32 = 0;", "plain: u32 = 0;\n    #LOUD").0, "N0003");
+    assert_eq!(tagged_one_error("volume: u32 = 8;", "volume: u32 = 8 #LOUD;").0, "N0003");
+    assert_eq!(tagged_one_error("plain: u32 = 0;", "plain: u32 = 0;\n    #LOUD").0, "N0003");
 }
 
 #[test]
@@ -148,7 +154,7 @@ fn a_tag_before_an_alias_or_a_scope_pattern_is_checked_once() {
     let alias = format!("{last}\n#Missing\nconst Limits := Bounds;\n");
     let pattern = format!("{last}\n#Missing\nconst .{{ size_of, align_of }} := scope \"std/meta\";\n");
     for edited in [alias, pattern] {
-        let error = one_error(last, &edited);
+        let error = tagged_one_error(last, &edited);
         assert_eq!((error.0.as_str(), error.2.as_str()), ("N0008", "no value named `Missing`"), "{edited}");
     }
 }
@@ -260,4 +266,276 @@ fn a_tag_within_a_nested_function_type_waits_for_its_phase() {
         let (code, text) = check_error_text(&platform_with_std(Seed(0)), source.as_bytes());
         assert_eq!((code, text.as_str()), (2, "nya check: not supported yet: P5\n"), "{declaration}");
     }
+}
+
+const TAGGED_SETTINGS: &str = "const Bounds := struct {
+    minimum: u32;
+    maximum: u32;
+};
+
+const Command := struct {
+    #tag.Key
+    name: String;
+    summary: String = \"\";
+};
+
+#Command.{ name = \"quit\" }
+const command_quit := fn() {};
+
+const NONE_FOUND: Bounds = .{ minimum = 99, maximum = 99 };
+
+const LOUD: Bounds = .{ minimum = 5, maximum = 6 };
+
+const bounds_up_to := fn(maximum: u32 = 1) -> Bounds {
+    return .{ minimum = 0, maximum = maximum };
+};
+
+const Settings := struct {
+    #Bounds.{ minimum = 0, maximum = 10 }
+    volume: u32 = 8;
+
+    #bounds_up_to
+    muted: u32 = 0;
+
+    #bounds_up_to(4)
+    level: u32 = 2;
+
+    #LOUD
+    alarm: u32 = 5;
+};
+
+@must_use
+const volume_clamp := fn(#Bounds.{ minimum = 0, maximum = 10 } volume: u32) -> #Bounds.{ minimum = 0, maximum = 10 } u32 {
+    return volume;
+};
+";
+
+#[test]
+fn r073_tags_take_struct_values_constants_and_calls_and_a_misspelt_mark_or_tag_is_undefined() {
+    let platform = platform_with_std(Seed(0));
+    facts_hold(
+        &platform,
+        TAGGED_SETTINGS,
+        &[
+            "meta.tag_find(meta.fields(Settings)[0], Bounds).or(NONE_FOUND).maximum == 10",
+            "meta.tag_find(meta.fields(Settings)[1], Bounds).or(NONE_FOUND).maximum == 1",
+            "meta.tag_find(meta.fields(Settings)[2], Bounds).or(NONE_FOUND).maximum == 4",
+            "meta.tag_find(meta.fields(Settings)[3], Bounds).or(NONE_FOUND).minimum == 5",
+            "meta.tag_find(meta.parameters(volume_clamp)[0], Bounds).or(NONE_FOUND).maximum == 10",
+            "meta.tag_find(meta.result(volume_clamp), Bounds).or(NONE_FOUND).minimum == 0",
+            "meta.tag_find(meta.result(volume_clamp), Bounds).or(NONE_FOUND).maximum == 10",
+        ],
+    );
+    let head = "scope main;\n\nconst meta := scope \"std/meta\";\n\n";
+    let mark = format!("{head}{}", TAGGED_SETTINGS.replacen("@must_use", "@must_uze", 1));
+    check_one_error(&platform, mark.as_bytes(), "@must_uze", "a misspelt mark is an undefined name");
+    let tag = format!(
+        "{head}{}",
+        TAGGED_SETTINGS.replacen(
+            "#Bounds.{ minimum = 0, maximum = 10 }\n",
+            "#Bound.{ minimum = 0, maximum = 10 }\n",
+            1
+        )
+    );
+    check_one_error(&platform, tag.as_bytes(), "#Bound.{", "a misspelt tag is an undefined name");
+    let trailing =
+        format!("{head}{}", TAGGED_SETTINGS.replacen("    #LOUD\n    alarm: u32 = 5;", "    alarm: u32 = 5 #LOUD;", 1));
+    assert_ne!(trailing, format!("{head}{TAGGED_SETTINGS}"), "the tag moves after its field");
+    check_one_error(&platform, trailing.as_bytes(), "alarm: u32 = 5 #LOUD;", "a tag stands before what it annotates");
+    let argument = format!("{head}{}", TAGGED_SETTINGS.replacen("@must_use", "@deprecated(1)", 1));
+    check_one_error(
+        &platform,
+        argument.as_bytes(),
+        "@deprecated(1)",
+        "`@deprecated` takes a `String`, never an integer",
+    );
+    let body = "const value := fn() -> u32 {\n    return 1;\n};\n";
+    checks_clean(&platform, &format!("scope main;\n@single\n\n{body}"), "`@single` follows the scope line");
+    let above = format!("@single\nscope main;\n\n{body}");
+    check_one_error(&platform, above.as_bytes(), "@single", "`@single` above the scope line is an error");
+    let traced = "scope main;\n\nconst total := fn(count: u64) -> u64 {\n    let mut total: u64 = 0;\n    \
+                  @trace(\"sum\") {\n        for index in 0..count {\n            total += index;\n        }\n    }\n    \
+                  return total;\n};\n";
+    checks_clean(&platform, traced, "`@trace` stands before a block");
+    let key = format!("{head}{}", TAGGED_SETTINGS.replacen("#tag.Key", "#tag.Kee", 1));
+    check_one_error(&platform, key.as_bytes(), "#tag.Kee", "a tag type's key field is marked `#tag.Key`, R-064");
+    checks_clean(
+        &platform,
+        &format!("scope main;\n@override_syntax\n\n{body}"),
+        "`@override_syntax` follows the scope line",
+    );
+    let override_above = format!("@override_syntax\nscope main;\n\n{body}");
+    check_one_error(
+        &platform,
+        override_above.as_bytes(),
+        "@override_syntax",
+        "`@override_syntax` above the scope line",
+    );
+}
+
+/// `nya check -format json` over `source` with `arguments` after it, on a platform holding `std/`: the exit code and
+/// every event.
+fn program_check_events(source: &str, arguments: &[&str]) -> (u8, Vec<serde_json::Value>) {
+    let console = Arc::new(SimulatedConsole::new());
+    let platform = Platform { console: console.clone(), ..platform_with_std(Seed(0)) };
+    platform.files.write(Path::new(SOURCE_PATH), source.as_bytes()).expect("the simulated file system writes");
+    let mut line: Vec<String> = ["check", SOURCE_PATH, "-format", "json"].map(str::to_owned).to_vec();
+    line.extend(arguments.iter().map(|argument| (*argument).to_owned()));
+    let code = cli::run(&line, &platform);
+    let events = String::from_utf8_lossy(&console.output())
+        .lines()
+        .map(|line| serde_json::from_str(line).unwrap_or_else(|_| panic!("every line is one JSON event: {line}")))
+        .collect();
+    (code, events)
+}
+
+const COMMAND_TAG: &str = r#"scope main;
+
+const Command := struct {
+    #tag.Key
+    name: String;
+    summary: String = "";
+};
+"#;
+
+const TAGGED_COMMANDS: &str = r#"
+#Command.{ name = "quit", summary = "leave the program" }
+const _ := fn() {};
+
+#Command.{ name = "help", summary = "list the commands" }
+const _ := fn() {};
+"#;
+
+#[test]
+fn r064_const_underscore_needs_a_tag_and_a_key_no_other_underscore_of_its_scope_has() {
+    let tagged = format!("{COMMAND_TAG}{TAGGED_COMMANDS}");
+    assert_program_checks(&tagged, "two tagged `const _` with distinct keys in one scope");
+    let equal_keys = variant(&tagged, r#"name = "help""#, r#"name = "quit""#);
+    let diagnostic = one_error(&equal_keys, "two `const _` whose key fields are equal, their summaries apart");
+    let declarations: Vec<usize> = equal_keys.match_indices("const _ := fn() {};").map(|(offset, _)| offset).collect();
+    assert_eq!(declarations.len(), 2, "the program holds two `const _`");
+    let second_line = equal_keys[..declarations[1]].matches('\n').count() + 1;
+    let line = primary_of(&diagnostic)["line"].as_u64();
+    assert_eq!(line, u64::try_from(second_line).ok(), "the error is at the second `const _`");
+    assert_names(&diagnostic, declarations[0], "the error names the first `const _`");
+    let untagged = format!("{tagged}\nconst _ := 7;\n");
+    program_one_error_at(&untagged, "const _ := 7;", "a `const _` without a tag");
+}
+
+const COMMAND_RUN: &str = r#"
+const meta := scope "std/meta";
+
+const COMMANDS := meta.tagged(Command);
+
+const command_run := fn(name: String) -> b8 {
+    unroll for command in COMMANDS {
+        if command.tag.name == name {
+            command.target();
+            return true;
+        }
+    }
+    return false;
+};
+"#;
+
+/// The stable symbols of every item `nya check` lowers from `source`, read from the `symbol` field of its `codegen`
+/// dump, PROJECT_SPEC, Decisions, 2026-12-22, the codegen dump's items.
+fn lowered_symbols(source: &str) -> BTreeSet<String> {
+    let (code, events) = program_check_events(source, &["-compiler_dump", "codegen"]);
+    assert_eq!(code, 0, "the program checks and lowers: {events:?}\n{source}");
+    let symbols: BTreeSet<String> = events
+        .iter()
+        .filter(|event| event["event"] == "dump" && event["stage"] == "codegen")
+        .filter_map(|event| event["symbol"].as_str().map(str::to_owned))
+        .collect();
+    assert!(!symbols.is_empty(), "the codegen dump names the lowered functions: {events:?}");
+    symbols
+}
+
+#[test]
+fn r064_const_underscore_keeps_its_symbol_while_moved_or_its_other_fields_edited() {
+    let written = format!("{COMMAND_TAG}{TAGGED_COMMANDS}{COMMAND_RUN}");
+    let moved = format!(
+        "{COMMAND_TAG}{}{COMMAND_RUN}",
+        r#"
+#Command.{ name = "help", summary = "print every command" }
+const _ := fn() {};
+
+#Command.{ name = "quit", summary = "exit at once" }
+const _ := fn() {};
+"#
+    );
+    let renamed = variant(&written, r#"name = "quit""#, r#"name = "exit""#);
+    let symbols = lowered_symbols(&written);
+    assert_eq!(lowered_symbols(&moved), symbols, "moving a `const _` or editing its summary renames nothing");
+    assert_ne!(lowered_symbols(&renamed), symbols, "a changed key field is a changed identity");
+}
+
+const ROUTE_TAGGED: &str = r#"
+const Route := struct {
+    #tag.Key
+    name: String;
+};
+
+#Command.{ name = "quit", summary = "leave the program" }
+const _ := fn() {};
+
+#Route.{ name = "quit" }
+const _ := fn() {};
+
+const meta := scope "std/meta";
+
+const COMMANDS := meta.tagged(Command);
+const ROUTES := meta.tagged(Route);
+
+const tagged_run := fn() {
+    unroll for command in COMMANDS {
+        command.target();
+    }
+    unroll for route in ROUTES {
+        route.target();
+    }
+};
+"#;
+
+#[test]
+fn r064_const_underscore_identity_holds_the_tag_type_beside_its_key_values() {
+    let both = format!("{COMMAND_TAG}{ROUTE_TAGGED}");
+    assert_program_checks(&both, "two `const _` of equal key values under two tag types");
+    let command_only = variant(&both, "#Route.{ name = \"quit\" }\nconst _ := fn() {};\n", "");
+    let (with_route, without_route) = (lowered_symbols(&both), lowered_symbols(&command_only));
+    assert!(without_route.is_subset(&with_route), "the route's `const _` renames nothing else: {with_route:?}");
+    assert_eq!(with_route.len(), without_route.len() + 1, "the route's `const _` has its own symbol: {with_route:?}");
+}
+
+const COMMAND_LABEL: &str = r#"
+const Command.label := fn(command: *Command) -> String {
+    return command.name;
+};
+"#;
+
+#[test]
+fn r064_a_tag_attaches_label_for_traces_and_crashes_without_changing_the_identity() {
+    let labelled = format!("{COMMAND_TAG}{COMMAND_LABEL}{TAGGED_COMMANDS}{COMMAND_RUN}");
+    assert_program_checks(&labelled, "a tag type attaching `label` over two tagged `const _`");
+    let relabelled = variant(&labelled, "    return command.name;\n", "    return command.summary;\n");
+    assert_program_checks(&relabelled, "a `label` reading another field");
+    assert_eq!(lowered_symbols(&relabelled), lowered_symbols(&labelled), "a changed label renames nothing");
+}
+
+#[test]
+fn r210_const_underscore_is_the_one_name_bound_twice_in_a_scope() {
+    let tagged = format!("{COMMAND_TAG}{TAGGED_COMMANDS}\nconst LIMIT: u32 = 1;\n");
+    assert_program_checks(&tagged, "two `const _` in one file scope");
+    let twice = format!("{tagged}const LIMIT: u32 = 2;\n");
+    let diagnostic = program_one_error_at(&twice, "const LIMIT: u32 = 2;", "a constant bound twice in one scope");
+    let lines: Vec<Option<u64>> = diagnostic["spans"]
+        .as_array()
+        .map(Vec::as_slice)
+        .unwrap_or_default()
+        .iter()
+        .map(|span| span["line"].as_u64())
+        .collect();
+    let first = line_holding(&twice, "const LIMIT: u32 = 1;");
+    assert!(lines.contains(&Some(first)), "the error names both declarations: {diagnostic}");
 }

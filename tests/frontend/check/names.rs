@@ -2,9 +2,14 @@
 
 use std::path::Path;
 
-use harness::sim::Seed;
+use harness::sim::{FileSystem, RealFileSystem, Seed};
 
-use super::super::check::{check_error_text, check_run, codes_and_lines, platform_with_std};
+use crate::lines::line_of;
+
+use super::super::check::{
+    MAIN, assert_project_clean, assert_project_one_error, check_error_text, check_run, check_source, codes_and_lines,
+    platform_with_std, position, primary_line, span_places,
+};
 
 #[test]
 fn a_block_s_names_end_with_it() {
@@ -570,4 +575,449 @@ fn a_local_of_an_inner_block_shadows_a_compile_time_parameter() {
     assert_eq!((code, diagnostics.len()), (0, 0), "{diagnostics:?}");
     let (_, code, diagnostics) = check_run(&platform, source("let y: T = 1;").as_bytes());
     assert_eq!((code, codes_and_lines(&diagnostics)), (1, vec![("N0017".to_owned(), 6)]), "{diagnostics:?}");
+}
+
+/// The lines of every span of a diagnostic.
+fn span_lines(diagnostic: &serde_json::Value) -> Vec<u64> {
+    let spans = diagnostic["spans"].as_array().map(Vec::as_slice).unwrap_or_default();
+    spans.iter().filter_map(|span| span["line"].as_u64()).collect()
+}
+
+const FORMS: &str = "scope main;
+
+const io := scope \"std/io\";
+
+const STEP_COUNT := 64;
+const FLOOR: u32 = 2;
+
+const Counter := struct {
+    clicks: u32 = 0;
+};
+
+const counted := fn(counter: *Counter, extra: u32) -> u32 {
+    const STEP: u32 = 1;
+    let base := counter.clicks;
+    let floor: u32 = FLOOR;
+    let mut total: u32 = 0;
+    total = base + extra;
+    total = total + STEP;
+    return total + floor;
+};
+
+const main := fn() {
+    io.println(\"counted\");
+};
+";
+
+#[test]
+fn r210_const_and_let_forms_name_every_value() {
+    let (code, diagnostics) = check_source(FORMS);
+    assert_eq!((code, diagnostics.len()), (0, 0), "const, let and let mut in their forms check: {diagnostics:?}");
+    let cases = [
+        ("const STEP: u32 = 1;", "const STEP: u32 = \"one\";", "const STEP:", "a stated type the value does not fit"),
+        ("let base := counter.clicks;", "let base := counter;", "base + extra", "a type `:=` inferred from the value"),
+    ];
+    for (declaration, mutated, needle, what) in cases {
+        let source = FORMS.replace(declaration, mutated);
+        let (code, diagnostics) = check_source(&source);
+        assert_eq!((code, diagnostics.len()), (1, 1), "{what} is one error: {diagnostics:?}");
+        let line = line_of(source.as_bytes(), needle);
+        assert_eq!(primary_line(&diagnostics[0]), Some(line), "{what} is an error at `{needle}`");
+    }
+}
+
+const MEMBER: &str = "scope main;
+
+const Counter := struct {
+    clicks: u32;
+};
+
+const Counter.doubled := fn(counter: *Counter) -> u32 {
+    return counter.clicks + counter.clicks;
+};
+
+const twice := fn(counter: *Counter) -> u32 {
+    return Counter.doubled(counter);
+};
+";
+
+#[test]
+fn r210_member_form_declares_a_constant_on_a_type() {
+    let (code, diagnostics) = check_source(MEMBER);
+    assert_eq!((code, diagnostics.len()), (0, 0), "the member is called through its type: {diagnostics:?}");
+    let missing = MEMBER.replace("Counter.doubled(counter)", "Counter.tripled(counter)");
+    let (code, diagnostics) = check_source(&missing);
+    assert_eq!((code, diagnostics.len()), (1, 1), "a member the type never declares is one error: {diagnostics:?}");
+    assert_eq!(primary_line(&diagnostics[0]), Some(line_of(missing.as_bytes(), "Counter.tripled")), "at the call");
+    let mistyped = MEMBER.replace("return counter.clicks + counter.clicks;", "return counter;");
+    let (code, diagnostics) = check_source(&mistyped);
+    assert_eq!((code, diagnostics.len()), (1, 1), "the member's body is checked as any function's: {diagnostics:?}");
+    assert_eq!(primary_line(&diagnostics[0]), Some(line_of(mistyped.as_bytes(), "return counter;")), "at the return");
+}
+
+#[test]
+fn r210_let_and_parameters_are_never_reassigned() {
+    let local =
+        "scope main;\n\nconst once := fn() -> u32 {\n    let count: u32 = 1;\n    count = 2;\n    return count;\n};\n";
+    let (code, diagnostics) = check_source(local);
+    assert_eq!((code, diagnostics.len()), (1, 1), "a let is never reassigned: {diagnostics:?}");
+    assert_eq!(primary_line(&diagnostics[0]), Some(5), "the error is at the assignment");
+    let parameter = "scope main;\n\nconst once := fn(count: u32) -> u32 {\n    count = 2;\n    return count;\n};\n";
+    let (code, diagnostics) = check_source(parameter);
+    assert_eq!((code, diagnostics.len()), (1, 1), "a parameter is a read-only local: {diagnostics:?}");
+    assert_eq!(primary_line(&diagnostics[0]), Some(4), "the error is at the assignment");
+    let mutable = "scope main;\n\nconst twice := fn() -> u32 {\n    let mut count: u32 = 1;\n    count = 2;\n    return count;\n};\n";
+    let (code, diagnostics) = check_source(mutable);
+    assert_eq!((code, diagnostics.len()), (0, 0), "a let mut is reassigned: {diagnostics:?}");
+}
+
+#[test]
+fn r210_mut_local_from_untyped_literals_states_its_type() {
+    let untyped =
+        "scope main;\n\nconst count_frames := fn() {\n    let mut frames := 0;\n    frames = frames + 1;\n};\n";
+    let (code, diagnostics) = check_source(untyped);
+    assert_eq!((code, diagnostics.len()), (1, 1), "a let mut from a literal alone states its type: {diagnostics:?}");
+    assert_eq!(primary_line(&diagnostics[0]), Some(4), "the error is at the let");
+    let typed =
+        "scope main;\n\nconst count_frames := fn() {\n    let mut frames: u64 = 0;\n    frames = frames + 1;\n};\n";
+    let (code, diagnostics) = check_source(typed);
+    assert_eq!((code, diagnostics.len()), (0, 0), "the typed counter checks: {diagnostics:?}");
+    let read_only =
+        "scope main;\n\nconst offset_start := fn() -> s32 {\n    let offset := 0;\n    return offset;\n};\n";
+    let (code, diagnostics) = check_source(read_only);
+    assert_eq!(
+        (code, diagnostics.len()),
+        (0, 0),
+        "a read-only let from a literal alone needs no type: {diagnostics:?}"
+    );
+}
+
+#[test]
+fn r210_file_scope_holds_only_const() {
+    let (code, diagnostics) = check_source("scope main;\n\nlet count: u32 = 0;\n");
+    assert_eq!((code, diagnostics.len()), (1, 1), "a file level let is one error: {diagnostics:?}");
+    assert_eq!(primary_line(&diagnostics[0]), Some(3), "the error is at the let");
+}
+
+const NESTED_SCOPE: &str = "scope main;
+
+const outer := fn(count: u32) -> u32 {
+    const LIMIT: u32 = 2;
+    let hidden: u32 = 1;
+    const inner := fn() -> u32 {
+        return LIMIT;
+    };
+    return inner() + hidden;
+};
+";
+
+#[test]
+fn r210_function_sees_its_constants_and_no_enclosing_local() {
+    let (code, diagnostics) = check_source(NESTED_SCOPE);
+    assert_eq!((code, diagnostics.len()), (0, 0), "an inner function sees an enclosing constant: {diagnostics:?}");
+    for name in ["hidden", "count"] {
+        let source = NESTED_SCOPE.replace("return LIMIT;", &format!("return {name};"));
+        let (code, diagnostics) = check_source(&source);
+        assert_eq!((code, diagnostics.len()), (1, 1), "the enclosing `{name}` is no name here: {diagnostics:?}");
+        let line = line_of(source.as_bytes(), &format!("return {name};"));
+        assert_eq!(primary_line(&diagnostics[0]), Some(line), "the error is at the use");
+    }
+}
+
+const SHADOW_ALLOWED: &str = "scope main;
+
+const Sample := union {
+    counted: u32;
+    missing;
+};
+
+const shadow := fn(count: u32, flag: b8, sample: Sample) -> u32 {
+    let base: u32 = 1;
+    switch flag {
+        case true: {
+            let count: u32 = 2;
+            let base: u32 = 3;
+            return count + base;
+        };
+        case false: {};
+    }
+    switch sample {
+        case .counted(count): {
+            return count;
+        };
+        case .missing: {};
+    }
+    return count + base;
+};
+";
+
+const SHADOW_MUTABLE: &str = "scope main;
+
+const shadow := fn(flag: b8) -> u32 {
+    let mut total: u32 = 1;
+    switch flag {
+        case true: {
+            let total: u32 = 2;
+            return total;
+        };
+        case false: {};
+    }
+    total = total + 1;
+    return total;
+};
+";
+
+const SHADOW_MUTABLE_BY_PATTERN: &str = "scope main;
+
+const Sample := union {
+    counted: u32;
+    missing;
+};
+
+const shadow := fn(sample: Sample) -> u32 {
+    let mut count: u32 = 1;
+    switch sample {
+        case .counted(count): {
+            return count;
+        };
+        case .missing: {};
+    }
+    count = count + 1;
+    return count;
+};
+";
+
+const BOUND_TWICE: &str = "scope main;
+
+const twice := fn() -> u32 {
+    let value: u32 = 1;
+    let value: u32 = 2;
+    return value;
+};
+";
+
+const SHADOW_CONSTANT: &str = "scope main;
+
+const scale := fn(value: u32) -> u32 {
+    return value + value;
+};
+
+const shadow := fn() -> u32 {
+    let scale: u32 = 5;
+    return scale;
+};
+";
+
+#[test]
+fn r210_shadowing_only_parameters_and_read_only_locals() {
+    let (code, diagnostics) = check_source(SHADOW_ALLOWED);
+    assert_eq!((code, diagnostics.len()), (0, 0), "an inner let or payload binding shadows: {diagnostics:?}");
+    let cases = [
+        (SHADOW_MUTABLE, "let mut total", "let total", "shadowing an outer let mut"),
+        (SHADOW_MUTABLE_BY_PATTERN, "let mut count", ".counted(count)", "a binding shadowing an outer let mut"),
+        (BOUND_TWICE, "let value: u32 = 1", "let value: u32 = 2", "binding one name twice in one block"),
+        (SHADOW_CONSTANT, "const scale", "let scale", "shadowing a constant"),
+    ];
+    for (source, first, second, what) in cases {
+        let (code, diagnostics) = check_source(source);
+        assert_eq!((code, diagnostics.len()), (1, 1), "{what} is one error: {diagnostics:?}");
+        let lines = span_lines(&diagnostics[0]);
+        for needle in [first, second] {
+            assert!(lines.contains(&line_of(source.as_bytes(), needle)), "{what} names `{needle}`: {diagnostics:?}");
+        }
+    }
+}
+
+const LOCAL_NAMED_AS_PRELUDE_TYPE: &str = "scope main;
+
+const Row := struct {
+    walk: u32;
+    next: u32;
+};
+
+const Row.within := fn(row: *Row, more: u32) -> u32 {
+    return row.walk + more;
+};
+
+const Row.chosen := fn(Range: Row) -> u32 {
+    let first := Range.walk;
+    let second: u32 = Range.next;
+    return first + second + Range.within(4);
+};
+";
+
+/// The prelude attaches `walk`, `next` and `within` to its own `Range`, and none of them is the local's, R-210.
+#[test]
+fn a_member_of_a_local_named_as_a_type_of_the_prelude_is_the_locals() {
+    let (code, diagnostics) = check_source(LOCAL_NAMED_AS_PRELUDE_TYPE);
+    assert_eq!((code, diagnostics.len()), (0, 0), "the local's fields and its method: {diagnostics:?}");
+}
+
+const INVENTORY_PATH: &str = "/project/inventory.nl";
+
+const INVENTORY: &[u8] = b"scope inventory;\n\npub const capacity := fn() -> u32 {\n    return weight_limit() * 2;\n};\n\nconst weight_limit := fn() -> u32 {\n    return 40;\n};\n";
+
+#[test]
+fn r022_unexported_declaration_stays_in_its_module() {
+    let platform = platform_with_std(Seed(0));
+    platform.files.write(Path::new(INVENTORY_PATH), INVENTORY).expect("the simulated file system writes");
+    let exported = b"scope main;\n\nconst inventory := scope \"inventory\";\n\nconst main := fn() {\n    let bound := inventory.capacity();\n};\n";
+    let (_, code, diagnostics) = check_run(&platform, exported);
+    assert_eq!(
+        (code, diagnostics.len()),
+        (0, 0),
+        "a pub declaration is seen, and uses its own module's: {diagnostics:?}"
+    );
+    let unexported = b"scope main;\n\nconst inventory := scope \"inventory\";\n\nconst main := fn() {\n    let bound := inventory.weight_limit();\n};\n";
+    let (_, code, diagnostics) = check_run(&platform, unexported);
+    assert_eq!((code, diagnostics.len()), (1, 1), "a declaration without pub stays in its module: {diagnostics:?}");
+    let (line, column) = position(unexported, "weight_limit");
+    let span = &diagnostics[0]["spans"][0];
+    assert_eq!((span["line"].as_u64(), span["column"].as_u64()), (Some(line), Some(column)), "at the name: {span}");
+    assert_eq!(span["text"], "weight_limit");
+}
+
+const R258_PRELUDE: &str = r#"scope main;
+
+const io := scope "std/io";
+
+const pick := fn(found: ?u16, fallback: Option(u16)) -> Branch(u16, void) {
+    let mut chosen: u16 = 0;
+    let mut present: b8 = false;
+    switch found {
+        case .some(port): {
+            chosen = port;
+            present = true;
+        };
+        case .none: {};
+    }
+    if not present {
+        switch fallback {
+            case .some(port): {
+                chosen = port;
+                present = true;
+            };
+            case .none: {};
+        }
+    }
+    let result: Branch(u16, void) = switch present {
+        case true: { .proceed(chosen) };
+        case false: { .stop(.{}) };
+    };
+    return result;
+};
+
+const order_of := fn(left: u32, right: u32) -> Order {
+    if left < right {
+        return .less;
+    }
+    if left == right {
+        return Order.equal;
+    }
+    return .greater;
+};
+
+const halt := fn() -> noreturn {
+    loop {}
+};
+
+const sum := fn(values: Slice(*u16), found: ?u16) -> u16 {
+    let .some(start) := found else {
+        return 0;
+    };
+    let mut total: u16 = start;
+    for value in values {
+        total += *value;
+    }
+    let span: Range(u16) = 0..total;
+    for step in span {
+        assert step < total;
+    }
+    let closed: RangeInclusive(u16) = 1..=start;
+    for step in closed {
+        total += step;
+    }
+    while total > 100 {
+        total -= 1;
+    }
+    if found is .none {
+        total = 0;
+    }
+    if let .some(port) := found {
+        total += port;
+    }
+    let mut next: ?u16 = found;
+    while let .some(port) := next {
+        total += port;
+        next = .none;
+    }
+    let wanted: u16 = 7;
+    if (wanted in values) and (total > 0 or start == 1) {
+        total += values[0];
+    }
+    return total;
+};
+
+const table := fn() -> u64 {
+    let counts: u16[3] = .{ 1, 2, 3 };
+    let same: Array(u16, 3) = counts;
+    let middle: u16 = same[1];
+    let wide: u64 = middle;
+    let wider: u64 = widen(counts[2]);
+    return wide + wider;
+};
+
+const label := fn() -> String {
+    return "port";
+};
+
+const main := fn() {
+    let found: ?u16 = .some(8080);
+    let picked := pick(found, .none);
+    io.println("picked");
+};
+"#;
+
+/// The 1-based line of language/core.nl's declaration marked `@lang(.<item>)`, the line after the mark, R-401.
+fn core_line_marked(item: &str) -> u64 {
+    let core = RealFileSystem::new().read(Path::new("lib/language/core.nl")).expect("language/core.nl reads");
+    let core = String::from_utf8(core).expect("language/core.nl is UTF-8");
+    let mark = format!("@lang(.{item})");
+    let index = core.lines().position(|line| line.trim() == mark).expect("language/core.nl marks the item");
+    u64::try_from(index + 2).expect("a line number fits u64")
+}
+
+#[test]
+fn r258_prelude_is_seen_without_import_and_only_std_core() {
+    assert_project_clean(
+        &[(MAIN, R258_PRELUDE)],
+        "the prelude's types, `Order` and its values, `Slice`, `Range`, `RangeInclusive`, `Array`, `T[N]`, `String`, \
+         `widen`, `..=`, indexing, the free `in` over a slice and its control forms need no line",
+    );
+    for (name, item, shadowing) in [
+        ("String", "string", "scope main;\n\nconst String := struct {\n    bytes: u64;\n};\n"),
+        ("void", "void", "scope main;\n\nconst void := struct {};\n"),
+    ] {
+        let files = [(MAIN, shadowing)];
+        let needle = format!("const {name}");
+        let error = assert_project_one_error(&files, MAIN, &needle, "binding a prelude name shadows it");
+        let prelude = ("core.nl".to_owned(), core_line_marked(item));
+        let places = span_places(&error);
+        assert!(places.contains(&prelude), "the error names the prelude's `{name}` at {prelude:?}: {places:?}");
+    }
+    let cases: &[(&str, &str, &str)] = &[
+        (
+            "scope main;\n\nconst main := fn() {\n    io.println(\"picked\");\n};\n",
+            "io.println",
+            "the rest of std is imported",
+        ),
+        (
+            "scope main;\n\nconst same := fn(value: u32) -> Self {\n    return value;\n};\n",
+            "-> Self",
+            "`Self` names nothing outside a shape's attached declarations",
+        ),
+    ];
+    for &(source, needle, why) in cases {
+        assert_project_one_error(&[(MAIN, source)], MAIN, needle, why);
+    }
 }

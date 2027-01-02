@@ -6,8 +6,10 @@ use std::path::Path;
 use harness::sim::Seed;
 
 use super::super::check::{
-    CORE_PATH, check_error_text, check_run, codes_and_lines, platform_with_std, primary_span,
-    text_certain_edits_applied,
+    CORE_PATH, MAIN, assert_one_edit, assert_program_checks, assert_project_clean, assert_project_one_error,
+    check_error_text, check_one_error, check_run, checker_codes, codes_and_lines, diagnostic_positions, errors_of,
+    one_error_on, one_error_within, platform_with_std, primary_line, primary_of, primary_span, program_one_error_at,
+    text_certain_edits_applied, unmarked_write_code, variant,
 };
 
 #[test]
@@ -484,4 +486,485 @@ fn r275_a_short_if_takes_a_call_only_where_it_never_returns() {
     // Its end is reached where the condition fails, and its names end with it.
     body_error("    if flag: return 1;\n", "N0016", 2);
     body_error("    if let .counted(n) := sample: return n;\n    return n;\n", "N0008", 2);
+}
+
+#[test]
+fn r050_a_body_returns_only_through_return() {
+    let platform = platform_with_std(Seed(0));
+    let missing = b"scope main;\n\nconst one := fn() -> u32 {\n    let value: u32 = 1;\n};\n";
+    let (_, code, diagnostics) = check_run(&platform, missing);
+    assert_eq!((code, diagnostics.len()), (1, 1), "a value-returning body without return: {diagnostics:?}");
+    let lines: Vec<u64> = diagnostic_positions(&diagnostics).iter().map(|(line, _)| *line).collect();
+    assert!(lines.len() == 1 && (3..=5).contains(&lines[0]), "the error is within the function: {diagnostics:?}");
+    let unmarked = unmarked_write_code(&platform);
+    let missing_code = checker_codes(&diagnostics).remove(0);
+    assert_ne!(missing_code, unmarked, "a missing return is its own refusal");
+    let trailing = b"scope main;\n\nconst two := fn() -> u32 {\n    2\n};\n";
+    let (_, code, diagnostics) = check_run(&platform, trailing);
+    assert_eq!((code, diagnostics.len()), (1, 1), "a body's last expression is never its value: {diagnostics:?}");
+    assert_eq!(diagnostic_positions(&diagnostics), [(4, 5)], "the error is at the bare value");
+    assert_ne!(checker_codes(&diagnostics).remove(0), unmarked, "a bare value ending a body is its own refusal");
+    let returning = b"scope main;\n\n@c_import const exit: fn(status: s32) -> noreturn;\n@c_import const abs: fn(value: s32) -> s32;\n\npub const one := fn() -> u32 {\n    return 1;\n};\n\nconst parity := fn(value: u32) -> u32 {\n    return switch (value % 2) == 0 {\n        case true: { 0 };\n        case false: { 1 };\n    };\n};\n\nconst stop := fn() -> u32 {\n    exit(3);\n};\n\nconst nothing := fn() {\n    let value: u32 = 1;\n};\n\nconst twice := fn(value: u32) -> u32 {\n    const double := fn(input: u32) -> u32 {\n        return input * 2;\n    };\n    return double(value);\n};\n\nconst magnitude := fn(value: s32) -> s32 {\n    return abs(value);\n};\n";
+    let (_, code, diagnostics) = check_run(&platform, returning);
+    assert_eq!(
+        (code, diagnostics.len()),
+        (0, 0),
+        "every form that ends in return or may reach its end: {diagnostics:?}"
+    );
+}
+
+#[test]
+fn r284_labelled_block_breaks_and_values_check() {
+    let platform = platform_with_std(Seed(0));
+    let blocks = br"scope main;
+
+const search := fn(target: s32) -> s32 {
+    let found := block:scan {
+        let mut index: s32 = 0;
+        loop limit iterations 10 {
+            switch index == target {
+                case true: { break scan index; };
+                case false: {};
+            }
+            switch index == 6 {
+                case true: { break; };
+                case false: {};
+            }
+            index = index + 1;
+        }
+        9
+    };
+    return found;
+};
+
+const main := fn() {
+    let mut count: s32 = 1;
+    block:skip {
+        count = 2;
+        {
+            switch count == 2 {
+                case true: { break skip; };
+                case false: {};
+            }
+        }
+        count = 5;
+    }
+    let result: s32 = search(count);
+};
+";
+    let (_, code, diagnostics) = check_run(&platform, blocks);
+    assert_eq!((code, diagnostics.len()), (0, 0), "labelled blocks with and without values check: {diagnostics:?}");
+    let bare = b"scope main;\n\nconst main := fn() {\n    let value: s32 = block:early { break early; };\n};\n";
+    check_one_error(&platform, bare, "block:early", "a block left by a bare `break name;` is void");
+    let looped = b"scope main;\n\nconst main := fn() {\n    let value: s32 = loop limit iterations 3 { break; };\n};\n";
+    check_one_error(&platform, looped, "let value", "a loop a `break` leaves is void");
+    let endless = b"scope main;\n\nconst main := fn() {\n    let value: s32 = loop limit none {};\n};\n";
+    let (_, code, diagnostics) = check_run(&platform, endless);
+    assert_eq!(
+        (code, diagnostics.len()),
+        (0, 0),
+        "a loop no `break` leaves is noreturn, which fits an s32: {diagnostics:?}"
+    );
+    let continued = b"scope main;\n\nconst main := fn() {\n    block:outer {\n        continue outer;\n    }\n};\n";
+    check_one_error(&platform, continued, "continue outer;", "`continue` on a block is an error");
+    let valued = br"scope main;
+
+const main := fn() {
+    loop:outer limit iterations 3 {
+        break outer 1;
+    }
+};
+";
+    check_one_error(&platform, valued, "break outer 1;", "`break name value;` leaves only a labelled block");
+    let escaping = br"scope main;
+
+const main := fn() {
+    block:outer {
+        const leave := fn() {
+            break outer;
+        };
+    }
+};
+";
+    check_one_error(&platform, escaping, "break outer;", "a `break` never leaves its function");
+}
+
+#[test]
+fn r284_loop_label_stands_before_the_limit_and_break_and_continue_name_it() {
+    let platform = platform_with_std(Seed(0));
+    let labelled = br"scope main;
+
+const main := fn() {
+    let mut row: s32 = 0;
+    loop:outer limit iterations 10 {
+        row = row + 1;
+        loop:inner limit none {
+            switch row == 4 {
+                case true: { break outer; };
+                case false: {};
+            }
+            switch row == 2 {
+                case true: { continue outer; };
+                case false: { break inner; };
+            }
+        }
+    }
+};
+";
+    let (_, code, diagnostics) = check_run(&platform, labelled);
+    assert_eq!((code, diagnostics.len()), (0, 0), "a labelled loop is left and continued by name: {diagnostics:?}");
+    let after = b"scope main;\n\nconst main := fn() {\n    loop limit iterations 3 :outer { break outer; }\n};\n";
+    let (_, code, diagnostics) = check_run(&platform, after);
+    let line = diagnostics.first().and_then(primary_line);
+    assert_eq!((code, line), (1, Some(4)), "a label after the `limit` clause is an error: {diagnostics:?}");
+    for statement in ["break inner;", "continue inner;"] {
+        let source = format!(
+            "scope main;\n\nconst main := fn() {{\n    loop:outer limit iterations 3 {{\n        {statement}\n    }}\n}};\n"
+        );
+        check_one_error(&platform, source.as_bytes(), statement, "no enclosing loop has the label `inner`");
+    }
+}
+
+const R276_CHAINS: &str = r"scope main;
+
+const Entry := struct {
+    port: ?u16;
+};
+
+const entry_port := fn(found: ?Entry) -> u16 {
+    let mut result: u16 = 0;
+    switch found {
+        case .some(entry) if let .some(port) := entry.port and port > 1024: {
+            result = port;
+        };
+        case _: {};
+    }
+    return result;
+};
+
+const first_port := fn(found: ?u16, ready: b8, open: b8) -> u16 {
+    let mut result: u16 = 1;
+    if let .some(port) := found and port > 1024 and ready {
+        result = port;
+    } else {
+        result = 2;
+    }
+    if let true := (ready and open) {
+        result = 3;
+    } else {
+        result = 4;
+    }
+    if let .some(port) := found and (ready and open) {
+        result = port;
+    }
+    if let .some(port) := found {
+        result = port + 1;
+    }
+    return result;
+};
+";
+
+#[test]
+fn r276_let_chain_binds_left_to_right_and_its_value_ends_at_and() {
+    assert_project_clean(
+        &[(MAIN, R276_CHAINS)],
+        "let-chains in a guard and in `if let`, a parenthesized `and` among them, and an `if let` without `else` \
+         whose generated arm never warns",
+    );
+    let reversed = R276_CHAINS.replace(
+        "if let .some(port) := entry.port and port > 1024",
+        "if port > 1024 and let .some(port) := entry.port",
+    );
+    let files = [(MAIN, reversed.as_str())];
+    assert_project_one_error(&files, MAIN, "if port > 1024 and let", "an entry reads only the names before it");
+    let alternative = R276_CHAINS.replace("found and port > 1024 and ready", "found or ready");
+    let files = [(MAIN, alternative.as_str())];
+    let error = assert_project_one_error(&files, MAIN, "found or ready", "a top-level `or` after the value");
+    assert_one_edit(&error, "found or ready", "(found or ready)");
+}
+
+#[test]
+fn r056_return_break_and_continue_in_a_deferred_statement_are_errors() {
+    let platform = platform_with_std(Seed(0));
+    let cases: [(&str, &[u8], u64); 3] = [
+        ("`return` in a defer", b"scope main;\n\nconst leave := fn() {\n    defer return;\n};\n", 4),
+        (
+            "`break` in a defer",
+            b"scope main;\n\nconst leave := fn() {\n    let count: u64 = 2;\n    for index in 0..count {\n        defer break;\n    }\n};\n",
+            6,
+        ),
+        (
+            "`continue` in a defer",
+            b"scope main;\n\nconst leave := fn() {\n    let count: u64 = 2;\n    for index in 0..count {\n        defer continue;\n    }\n};\n",
+            6,
+        ),
+    ];
+    for (case, source, line) in cases {
+        one_error_on(&platform, source, line, case);
+    }
+}
+
+#[test]
+fn r056_error_and_success_defers_need_a_fallible_return() {
+    let platform = platform_with_std(Seed(0));
+    for kind in ["error", "success"] {
+        let source = format!(
+            "scope main;\n\nconst count := fn() -> u64 {{\n    let mut value: u64 = 1;\n    defer(.{kind}) value = 2;\n    return value;\n}};\n"
+        );
+        one_error_on(&platform, source.as_bytes(), 5, &format!("`defer(.{kind})` returning a `u64`"));
+    }
+    let fallible = b"scope main;\n\nconst Outcome := struct {\n    failed: b8;\n};\n\nconst Outcome.is_failure := fn(outcome: *Outcome) -> b8 {\n    return outcome.failed;\n};\n\nconst attempt := fn(value: *mut u64) -> Outcome {\n    defer(.error) *value = 0;\n    defer(.success) *value = 1;\n    return .{ failed = true };\n};\n";
+    let (code, errors) = errors_of(&platform, fallible);
+    assert_eq!((code, errors.len()), (0, 0), "a return type with `is_failure` takes both: {errors:?}");
+}
+
+const EXPRESSION_BRANCHES: &str = r#"scope main;
+
+const label := fn(flag: b8) -> String {
+    let text := if flag { "on" } else { "off" };
+    return text;
+};
+
+const sign := fn(amount: s32) -> s32 {
+    return if amount < 0 { 0 - 1 } else if amount == 0 { 0 } else { 1 };
+};
+
+const size := fn(found: ?u32, other: ?u32) -> u32 {
+    return if let .some(count) := found { count } else if let .some(count) := other { count } else { 0 };
+};
+
+const parity := fn(count: u32) -> String {
+    let name: String = switch count % 2 {
+        case 0: { "even" };
+        case _: { "odd" };
+    };
+    return name;
+};
+"#;
+
+#[test]
+fn r061_if_and_switch_used_as_values_end_every_branch_in_an_expression_without_semicolon() {
+    assert_program_checks(EXPRESSION_BRANCHES, "if, else if, else if let and switch used as values");
+    let missing_else = variant(
+        EXPRESSION_BRANCHES,
+        r#"let text := if flag { "on" } else { "off" };"#,
+        r#"let text := if flag { "on" };"#,
+    );
+    let diagnostic = program_one_error_at(&missing_else, "let text := if flag", "an if used as a value without else");
+    let written = primary_of(&diagnostic)["text"].as_str().unwrap_or_default();
+    assert!(written.starts_with("if flag"), "the error names the `if` as written, not its expansion: {written}");
+    let semicolon = variant(EXPRESSION_BRANCHES, r#"{ "on" } else { "off" }"#, r#"{ "on"; } else { "off" }"#);
+    program_one_error_at(&semicolon, r#"{ "on"; }"#, "a branch used as a value ending in `;`");
+    let unreturned =
+        format!("{EXPRESSION_BRANCHES}\nconst pick := fn(flag: b8) -> u32 {{ if flag {{ 1 }} else {{ 2 }} }};\n");
+    program_one_error_at(&unreturned, "const pick", "a function returns an if's value only through return");
+}
+
+#[test]
+fn r061_else_takes_a_block_or_another_if_and_a_chain_used_as_a_value_needs_its_final_else() {
+    let bare = variant(EXPRESSION_BRANCHES, "else if amount == 0 { 0 } else { 1 };", "else 1;");
+    program_one_error_at(&bare, "else 1;", "`else` followed by neither a block nor an if");
+    let open_chain =
+        variant(EXPRESSION_BRANCHES, "else if amount == 0 { 0 } else { 1 };", "else if amount == 0 { 0 };");
+    program_one_error_at(
+        &open_chain,
+        "else if amount == 0 { 0 };",
+        "an else-if chain used as a value without its final else",
+    );
+}
+
+const NORETURN_PATHS: &str = r#"scope main;
+
+const Never := union {};
+
+const halt := fn() -> noreturn {
+    loop limit none {
+    }
+};
+
+const stall := fn() -> Never {
+    loop limit none {
+    }
+};
+
+const rest := fn() {
+};
+
+const pick := fn(flag: b8) -> u32 {
+    if flag {
+        return 1;
+    }
+    halt();
+};
+
+const choose := fn(flag: b8) -> u32 {
+    if flag {
+        return 2;
+    }
+    stall();
+};
+"#;
+
+#[test]
+fn r060_a_call_returning_a_union_without_variants_ends_its_path() {
+    assert_program_checks(NORETURN_PATHS, "bodies ended by calls returning noreturn and another empty union");
+    let returning = variant(NORETURN_PATHS, "    halt();\n", "    rest();\n");
+    one_error_within(&returning, "const pick", "\n};\n", "a u32 function whose end a void call reaches");
+}
+
+#[test]
+fn r060_a_loop_without_break_is_noreturn_and_a_loop_a_break_leaves_is_not() {
+    let left = variant(
+        NORETURN_PATHS,
+        "const halt := fn() -> noreturn {\n    loop limit none {\n    }\n};",
+        "const halt := fn() -> noreturn {\n    loop limit none {\n        break;\n    }\n};",
+    );
+    one_error_within(&left, "const halt", "\n};\n", "a noreturn function whose loop a break leaves");
+}
+
+const NORETURN_VALUES: &str = r#"scope main;
+
+const rest := fn() {
+};
+
+const size := fn(flag: b8) -> u32 {
+    let chosen: u32 = if flag { 1 } else { return 0; };
+    return chosen;
+};
+
+const total := fn(bound: u32) -> u32 {
+    let mut sum: u32 = 0;
+    let mut index: u32 = 0;
+    loop limit iterations 100 {
+        index += 1;
+        let step: u32 = if index < bound { index } else { break; };
+        let odd: u32 = if step % 2 == 1 { step } else { continue; };
+        sum += odd;
+    }
+    return sum;
+};
+"#;
+
+#[test]
+fn r060_return_break_and_continue_are_noreturn_values() {
+    assert_program_checks(NORETURN_VALUES, "return, break and continue as the value of a u32 branch");
+    for (written, what) in [
+        ("{ return 0; }", "a void call in place of return"),
+        ("{ break; }", "a void call in place of break"),
+        ("{ continue; }", "a void call in place of continue"),
+    ] {
+        let voided = variant(NORETURN_VALUES, written, "{ rest() }");
+        program_one_error_at(&voided, "{ rest() }", what);
+    }
+}
+
+#[test]
+fn r060_a_call_returning_noreturn_ends_its_path_for_initialization() {
+    let settled = format!(
+        "{NORETURN_PATHS}\nconst settled := fn(found: ?u32) -> u32 {{\n    let .some(count) := found else {{\n        halt();\n    }};\n    return count;\n}};\n"
+    );
+    assert_program_checks(&settled, "a let ... else whose else ends in a noreturn call binds its name");
+    let open = variant(&settled, "        halt();\n    };", "        rest();\n    };");
+    program_one_error_at(&open, "let .some(count)", "a let ... else whose else ends in a void call");
+}
+
+const EMPTY_SIZES: &str = r#"scope main;
+
+const Blocked := struct {
+    reason: noreturn;
+};
+
+const empty_only := fn(T: type)
+requires T: Sized(0)
+{
+};
+
+const sizes := fn() {
+    empty_only(noreturn);
+    empty_only(Blocked);
+    empty_only((u32, noreturn));
+    empty_only(noreturn[2]);
+    empty_only(noreturn[0]);
+};
+"#;
+
+#[test]
+fn r060_the_empty_type_and_every_type_holding_it_by_value_have_size_zero() {
+    assert_program_checks(EMPTY_SIZES, "noreturn, a struct, a tuple and arrays holding it by value meet Sized(0)");
+    let sized =
+        variant(EMPTY_SIZES, "    empty_only(noreturn[0]);\n", "    empty_only(noreturn[0]);\n    empty_only(u32);\n");
+    program_one_error_at(&sized, "empty_only(u32);", "a u32 is no empty type");
+}
+
+#[test]
+fn r060_a_payload_holding_noreturn_by_value_needs_no_arm_and_noreturn_array_of_zero_does() {
+    let empty = "scope main;
+
+const Outcome := union {
+    done: u32;
+    never: noreturn;
+    blocked: struct { reason: noreturn; };
+    pair: (u32, noreturn);
+    stuck: noreturn[2];
+    idle: noreturn[0];
+};
+
+const finish := fn(outcome: Outcome) -> u32 {
+    return switch outcome {
+        case .done(count): { count };
+        case .idle(_): { 0 };
+    };
+};
+";
+    assert_program_checks(empty, "payloads with an empty by-value part left out of coverage");
+    let idle = variant(empty, "        case .idle(_): { 0 };\n", "");
+    program_one_error_at(&idle, "switch outcome", "noreturn[0] holds one value, as void does, and needs its arm");
+}
+
+const DISCARDS: &str = r#"scope main;
+
+const parse := fn(text: String) -> Result(u32, union { empty; }) {
+    if text.count == 0 {
+        return .error(.empty);
+    }
+    return 1;
+};
+
+@must_use
+const area := fn(width: u32, height: u32) -> u32 {
+    return width * height;
+};
+
+const doubled := fn(count: u32) -> u32 {
+    return count * 2;
+};
+
+const ignore := fn(_: u32, count: u32) -> u32 {
+    return count;
+};
+
+const run := fn(text: String) -> u32 {
+    _ = parse(text);
+    _ = area(2, 3);
+    doubled(4);
+    return ignore(5, 6);
+};
+"#;
+
+#[test]
+fn r064_a_result_or_must_use_value_is_used_or_discarded_with_underscore_assignment() {
+    assert_program_checks(DISCARDS, "`_ =` over a Result and a @must_use result, another result dropped");
+    let result = variant(DISCARDS, "    _ = parse(text);", "    parse(text);");
+    program_one_error_at(&result, "    parse(text);", "a Result dropped without `_ =`");
+    let must_use = variant(DISCARDS, "    _ = area(2, 3);", "    area(2, 3);");
+    program_one_error_at(&must_use, "    area(2, 3);", "a @must_use result dropped without `_ =`");
+    let let_discard = variant(DISCARDS, "    _ = parse(text);", "    let _ := parse(text);");
+    program_one_error_at(&let_discard, "let _ := parse(text);", "`let _ :=` is no discard form");
+}
+
+#[test]
+fn r064_a_parameter_named_underscore_takes_its_argument_without_a_name() {
+    assert_program_checks(DISCARDS, "a parameter named `_` given an argument");
+    let named = variant(DISCARDS, "    return count;\n", "    return _;\n");
+    program_one_error_at(&named, "return _;", "a `_` parameter has no name to read");
 }

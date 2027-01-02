@@ -1,10 +1,13 @@
 //! Function values: the function a name means as a value, what a place that wants none reports, and the overloads a
 //! function's name leaves undecided.
 
-use frontend::diagnostic::Code;
-use harness::sim::Seed;
+use std::path::Path;
+use std::sync::Arc;
 
-use super::super::check::{check_error_text, check_run, codes_and_lines, platform_with_std};
+use frontend::diagnostic::Code;
+use harness::sim::{Platform, Seed, SimulatedConsole};
+
+use super::super::check::{SOURCE_PATH, check_error_text, check_run, codes_and_lines, platform_with_std};
 use super::calls::checked;
 
 const VALUES: &str = "scope main;
@@ -389,4 +392,55 @@ const f := fn(k: u32) {{
 fn a_constants_function_captures_nothing() {
     let source = "scope main;\nconst add := fn[total](value: u32) -> u32 { return value; };\n";
     assert_eq!(checked(source), [(Code::KindWrong.to_string(), 2)]);
+}
+
+/// `square` is named as an `Operation` value, in a registry entry; `tripled` only as a `$` argument.
+const DISPATCH_SOURCE: &[u8] = b"scope main;
+
+const registry := scope \"std/registry\";
+
+const Operation := fn(value: u64) -> u64;
+
+const square := fn(value: u64) -> u64 {
+    return value * value;
+};
+
+const tripled := fn(value: u64) -> u64 {
+    return value * 3;
+};
+
+const OPERATIONS: Slice(*registry.Entry(Operation)) = .{
+    .{ name = \"square\", function = square },
+};
+
+const apply := fn(value: u64, $operation: Operation) -> u64 {
+    return operation(value);
+};
+
+const applied := fn() -> u64 {
+    return apply(7, tripled);
+};
+
+const dispatch := fn(name: String) -> u64 {
+    if let .some(entry) := OPERATIONS.find(name) {
+        return entry.function(7);
+    }
+    return 0;
+};
+";
+
+/// A call through an `Operation` value reaches every function named as one, and a function passed only as a `$`
+/// argument is not among them, R-263, R-340.
+#[test]
+fn r263_call_through_function_value_excludes_dollar_arguments() {
+    let platform = platform_with_std(Seed(0));
+    let console = Arc::new(SimulatedConsole::new());
+    let platform = Platform { console: console.clone(), ..platform };
+    platform.files.write(Path::new(SOURCE_PATH), DISPATCH_SOURCE).expect("the simulated file system writes");
+    let arguments = ["query", "callees", "main.dispatch", "-format", "json"].map(str::to_owned);
+    let code = cli::run(&arguments, &platform);
+    let output = String::from_utf8_lossy(&console.output()).into_owned();
+    assert_eq!(code, 0, "nya query callees: {output}");
+    assert!(output.contains("main.square"), "the call through the entry reaches `square`: {output}");
+    assert!(!output.contains("main.tripled"), "`tripled`, named only as a `$` argument, is no target: {output}");
 }

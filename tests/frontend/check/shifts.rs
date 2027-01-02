@@ -2,7 +2,10 @@
 
 use harness::sim::Seed;
 
-use super::super::check::{assert_one_edit, check_error_text, check_run, codes_and_lines, platform_with_std};
+use super::super::check::{
+    MAIN, assert_one_edit, assert_project_clean, assert_project_one_error, check_error_text, check_run,
+    codes_and_lines, no_diagnostic, one_error_at, platform_with_std, r116_probe,
+};
 
 /// The exit code and diagnostics of a function holding `statement` on its line 5, over integers and vectors.
 fn statement_run(statement: &str) -> (u8, Vec<serde_json::Value>) {
@@ -212,5 +215,74 @@ fn a_constant_shift_past_the_width_is_left_to_the_interpreter() {
         );
         let (code, errors) = check_error_text(&platform_with_std(Seed(0)), source.as_bytes());
         assert_eq!((code, errors.as_str()), (2, "nya check: not supported yet: P3\n"), "{count}");
+    }
+}
+
+const R116_SHIFTS: &str = r"scope main;
+
+const shift := fn(small: u8, count: u32, wide: u64) -> u32 {
+    let shifted: u32 = count << wide;
+    let by_literal := count >> 3;
+    let mut total: u32 = shifted + by_literal;
+    total <<= small;
+    total >>= 1;
+    let mask: u64 = 1 << wide;
+    return total;
+};
+";
+
+#[test]
+fn r116_shift_takes_any_unsigned_amount_and_has_its_left_operand_type() {
+    assert_project_clean(
+        &[(MAIN, R116_SHIFTS)],
+        "a shift by any unsigned, a literal amount, `<<=`, `>>=` and a literal left operand the expected type picks",
+    );
+    let cases: &[(&str, &str, &str)] = &[
+        ("    let shifted := count << -1;", "count << -1", "a negative literal shift amount"),
+        ("    let narrow: u8 = count << small;", "count << small", "a shift has its left operand's type"),
+    ];
+    for &(body, needle, why) in cases {
+        let source = r116_probe(body);
+        assert_project_one_error(&[(MAIN, source.as_str())], MAIN, needle, why);
+    }
+    let unplaced = r116_probe("    let mask := 1 << wide;");
+    let files = [(MAIN, unplaced.as_str())];
+    let error = assert_project_one_error(&files, MAIN, "1 << wide", "an untyped left operand, nothing expected");
+    assert_eq!(assert_one_edit(&error, "1", "u64.(1)"), "certain", "the help is certain: {error:?}");
+}
+
+/// Vector shifts, which land with the shifts at P5, R-116, R-045: an unsigned vector shifts by an unsigned vector of
+/// its lane count or by any unsigned scalar, and keeps its own type.
+const VECTOR_SHIFTS_VALID: &str = "scope main;
+
+const shifted := fn(a: u32x4, b: u32x4, count: u8) -> u32x4 {
+    let by_lanes := a << b;
+    return by_lanes >> count;
+};
+";
+
+/// Each source shifts a vector where R-045 leaves it without one: a signed lane type, a float lane type and a count of
+/// another lane count.
+const VECTOR_SHIFTS_INVALID: &[(&str, &str)] = &[
+    (
+        "scope main;\n\nconst shifted := fn(a: s32x4, counts: u32x4) -> s32x4 {\n    return a << counts;\n};\n",
+        "return a << counts;",
+    ),
+    (
+        "scope main;\n\nconst shifted := fn(f: f32x4, counts: u32x4) -> f32x4 {\n    return f << counts;\n};\n",
+        "return f << counts;",
+    ),
+    (
+        "scope main;\n\nconst shifted := fn(a: u32x4, counts: u32x2) -> u32x4 {\n    return a << counts;\n};\n",
+        "return a << counts;",
+    ),
+];
+
+#[test]
+fn r045_vector_shifts_follow_the_lane_type() {
+    let platform = platform_with_std(Seed(0));
+    no_diagnostic(&platform, VECTOR_SHIFTS_VALID, "an unsigned vector shifts by a vector or a scalar count");
+    for (source, marker) in VECTOR_SHIFTS_INVALID {
+        one_error_at(&platform, source, marker);
     }
 }

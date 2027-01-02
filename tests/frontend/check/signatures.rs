@@ -1,13 +1,15 @@
 //! Signatures read from declarations: which marks a declaration may carry, which scope owns a conversion, and what
 //! `@c_import` takes.
 
-use std::path::Path;
+use std::collections::BTreeSet;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
-use harness::sim::{Platform, Seed, SimulatedEnvironment};
+use harness::sim::{Platform, ProcessCommand, Seed, SimulatedConsole, SimulatedEnvironment};
 
 use super::super::check::{
-    CORE_PATH, LIBRARY_PATH, SOURCE_PATH, STD_PATH, check_error_text, check_run, codes_and_lines, platform_with_std,
+    CORE_PATH, LIBRARY_PATH, SOURCE_PATH, STD_PATH, assert_errors_at_marks, check_error_text, check_run, checked,
+    codes_and_lines, errors_at, platform_with_std, severity_lines, source_line_of,
 };
 use super::super::database::{database_of, declared};
 
@@ -353,4 +355,202 @@ fn r044_a_conversion_returns_the_type_it_is_attached_to() {
         let (_, code, diagnostics) = check_run(&platform_with_std(Seed(0)), source.as_bytes());
         assert_eq!((code, diagnostics.len()), (0, 0), "{conversion}: {diagnostics:?}");
     }
+}
+
+const SYMBOLS_DIRECTORY: &str = "target/p1a_gate/r025";
+
+const SYMBOLS_SHAPES: &[u8] = b"scope shapes;\n\npub const area := fn(width: u32, height: u32) -> u32 {\n    return width * height;\n};\n\npub const touch := fn(flag: b8) {};\n";
+
+const SYMBOLS_MAIN: &[u8] = b"scope main;\n\nconst shapes := scope \"geometry/shapes\";\n\nconst sum := fn(left: u32, right: u32) -> u32 {\n    return left + right;\n};\n\nconst count := fn(text: String) -> u64 {\n    return text.count;\n};\n\nconst main := fn() {\n    let total := sum(shapes.area(2, 3), 4);\n    let length := count(\"symbols\");\n    shapes.touch(true);\n};\n";
+
+/// `SYMBOLS_MAIN` with `sum` over `u64`, and a new function beside `area`.
+const SYMBOLS_MAIN_CHANGED: &[u8] = b"scope main;\n\nconst shapes := scope \"geometry/shapes\";\n\nconst sum := fn(left: u64, right: u64) -> u64 {\n    return left + right;\n};\n\nconst count := fn(text: String) -> u64 {\n    return text.count;\n};\n\nconst main := fn() {\n    let total := sum(u64.(shapes.area(2, 3)), 4);\n    let length := count(\"symbols\");\n    shapes.touch(shapes.even(2));\n};\n";
+
+const SYMBOLS_SHAPES_CHANGED: &[u8] = b"scope shapes;\n\npub const area := fn(width: u32, height: u32) -> u32 {\n    return width * height;\n};\n\npub const even := fn(value: u32) -> b8 {\n    return (value % 2) == 0;\n};\n\npub const touch := fn(flag: b8) {};\n";
+
+/// The symbols both builds keep: `<scope path>.<name>(<parameter types>) -> <return type>`, R-025.
+const SYMBOLS_KEPT: &[&str] = &[
+    "main.main() -> void",
+    "main.count(language.core.String) -> u64",
+    "geometry.shapes.area(u32, u32) -> u32",
+    "geometry.shapes.touch(b8) -> void",
+];
+
+/// Builds `main` and `shapes` as a project under `SYMBOLS_DIRECTORY` at `threads` and returns the executable's symbols.
+fn symbols_built(main: &[u8], shapes: &[u8], threads: &str) -> BTreeSet<String> {
+    let console = Arc::new(SimulatedConsole::new());
+    let platform = Platform { console: console.clone(), ..crate::process::platform_limited() };
+    let main_path = format!("{SYMBOLS_DIRECTORY}/main.nl");
+    let executable_path = format!("{SYMBOLS_DIRECTORY}/out/bin/main");
+    platform.files.write(Path::new(&main_path), main).expect("the project writes");
+    let shapes_path = format!("{SYMBOLS_DIRECTORY}/geometry/shapes.nl");
+    platform.files.write(Path::new(&shapes_path), shapes).expect("the project writes");
+    if platform.files.exists(Path::new(&executable_path)) {
+        platform.files.remove_file(Path::new(&executable_path)).expect("the last executable is removed");
+    }
+    let arguments = ["build", main_path.as_str(), "-compiler_threads", threads].map(str::to_owned);
+    let code = cli::run(&arguments, &platform);
+    assert_eq!(code, 0, "nya build: {}", String::from_utf8_lossy(&console.output()));
+    let listed = platform
+        .processes
+        .run(&ProcessCommand {
+            program: PathBuf::from("llvm-nm"),
+            arguments: ["--defined-only", "--format=just-symbols", executable_path.as_str()]
+                .map(str::to_owned)
+                .to_vec(),
+            directory: None,
+            environment: Vec::new(),
+        })
+        .expect("llvm-nm of the pinned LLVM runs");
+    assert_eq!(listed.code, Some(0), "llvm-nm: {}", String::from_utf8_lossy(&listed.stderr));
+    String::from_utf8(listed.stdout).expect("symbols are UTF-8").lines().map(str::to_owned).collect()
+}
+
+#[test]
+fn r025_function_symbols_carry_scope_path_and_signature() {
+    let first = symbols_built(SYMBOLS_MAIN, SYMBOLS_SHAPES, "1");
+    for symbol in SYMBOLS_KEPT.iter().chain(&["main.sum(u32, u32) -> u32"]) {
+        assert!(first.contains(*symbol), "the executable holds `{symbol}`: {first:?}");
+    }
+    let again = symbols_built(SYMBOLS_MAIN, SYMBOLS_SHAPES, "2");
+    assert_eq!(again, first, "two builds of one program name the same symbols");
+    let changed = symbols_built(SYMBOLS_MAIN_CHANGED, SYMBOLS_SHAPES_CHANGED, "2");
+    for symbol in SYMBOLS_KEPT {
+        assert!(changed.contains(*symbol), "an edit elsewhere keeps `{symbol}`: {changed:?}");
+    }
+    assert!(changed.contains("geometry.shapes.even(u32) -> b8"), "the new function has its symbol: {changed:?}");
+    assert!(changed.contains("main.sum(u64, u64) -> u64"), "a changed signature is a changed symbol: {changed:?}");
+    assert!(!changed.contains("main.sum(u32, u32) -> u32"), "the old signature's symbol is gone: {changed:?}");
+}
+
+const BOOLEAN_VOID_SOURCE: &str = r#"scope main;
+
+const Empty := struct {};
+
+const Marked := struct {
+    marker: void;
+    count: u32;
+};
+
+const Holder := struct(T: type) {
+    item: T;
+    count: u32;
+};
+
+const tick := fn() {
+};
+
+const tock := fn() -> void {
+    return tick();
+};
+
+const values := fn() {
+    let flag := true;
+    let flag_wide: b8 = flag;
+    let small: b1 = true;
+    let small_read: b8 = small;
+    let off: b1 = false;
+    let returned: void = tick();
+    let unit: void = .{};
+    let empty: Empty = .{};
+    let marked: Marked = .{ marker = .{}, count = 1 };
+    let markers: void[2] = .{ .{}, .{} };
+    let held: Holder(void) = .{ item = .{}, count = 2 };
+    let held_empty: Holder(Empty) = .{ item = .{}, count = 3 };
+};
+"#;
+
+const BOOLEAN_VOID_ERROR_SOURCE: &str = r#"scope main;
+
+const tick := fn() {
+};
+
+const values := fn() {
+    let flag := true;
+    let flag_small: b1 = flag; // error: an unplaced true is a b8
+    let number: u8 = true; // error: a boolean takes only b1 or b8
+    let count: u32 = tick(); // error: a function without -> returns void
+};
+"#;
+
+#[test]
+fn r115_booleans_take_b1_or_b8_and_void_stands_wherever_a_type_does() {
+    let platform = platform_with_std(Seed(0));
+    assert_errors_at_marks(&platform, BOOLEAN_VOID_SOURCE);
+    assert_errors_at_marks(&platform, BOOLEAN_VOID_ERROR_SOURCE);
+}
+
+#[test]
+fn r221_parentheses_hold_parameters_and_brackets_captures() {
+    let source = r#"scope main;
+
+const Pair := struct(T: type) {
+    first: T;
+    second: T;
+};
+
+const Choice := union(T: type) {
+    left: T;
+    right: T;
+};
+
+const Meters := distinct(T: type) T;
+
+const Tally := struct {
+    hits: u32;
+    misses: u32;
+};
+
+const brackets := fn(pair: Pair(u32), choice: Choice(u8), length: Meters(u64)) -> u32 {
+    let total := [pair] {
+        pair.first + pair.second
+    };
+    return total;
+};
+
+const count_above := fn(values: u32[4], $test: fn(value: u32) -> b8) -> u32 {
+    let mut count: u32 = 0;
+    for value in values {
+        if test(value) {
+            count += 1;
+        }
+    }
+    return count;
+};
+
+const captured := fn(values: u32[4], threshold: u32) -> u32 {
+    return count_above(values, fn[threshold](value: u32) -> b8 {
+        return value > threshold;
+    });
+};
+
+const first_even := fn(values: u32[4], tally: *mut Tally) -> ?u32 {
+    defer(.error) tally.misses += 1;
+    defer(.success) tally.hits += 1;
+    for value in values {
+        if value % 2 == 0 {
+            return value;
+        }
+    }
+    return .none;
+};
+
+const indexed := fn(values: u32[2]) -> u32 {
+    return values[0];
+};
+"#;
+    let (code, diagnostics) = checked(source);
+    assert_eq!(
+        (code, diagnostics.len()),
+        (0, 0),
+        "`()` holds every parameter list, `defer`'s included, `fn[captures](parameters)` takes both lists, `[pair]` \
+         opens a block's capture list and `values[0]` indexes: {diagnostics:?}"
+    );
+    let spaced = "scope main;\n\nconst spaced := fn(values: u32[2]) -> u32 {\n    return values [0];\n};\n";
+    let (code, diagnostics) = checked(spaced);
+    assert_eq!(
+        (code, severity_lines(&diagnostics)),
+        (1, errors_at(&[source_line_of(spaced, "values [0]")])),
+        "a `[` after a space opens a capture list, never the index `values[0]` is: {diagnostics:?}"
+    );
 }

@@ -9,7 +9,11 @@ use frontend::loader::{Layout, Library, load};
 use harness::jobs::ThreadExecutor;
 use harness::sim::Seed;
 
-use super::super::check::{LIBRARY_PATH, SOURCE_PATH, check_run, codes_and_lines, platform_with_std};
+use super::super::check::{
+    GEOMETRY_FIELDS, GEOMETRY_PATH, LIBRARY_PATH, NUMBERS, SOURCE_PATH, algebraic_checks_clean, algebraic_one_error,
+    algebraic_reports, assert_checks, assert_one_error_at, check_one_error, check_run, checker_codes, codes_and_lines,
+    diagnostic_positions, line_containing, platform_with_std, unmarked_write_code, with_meta,
+};
 use super::super::database::{database_of, declared};
 
 #[test]
@@ -375,4 +379,485 @@ fn an_operand_and_a_conversion_read_a_pointer() {
         let expected: Vec<(String, u64)> = codes.iter().map(|code| ((*code).to_owned(), 15)).collect();
         assert_eq!(statement_codes(&source), expected, "{statement}");
     }
+}
+
+#[test]
+fn r047_only_a_let_mut_local_is_reassigned() {
+    let platform = platform_with_std(Seed(0));
+    let mutable = b"scope main;\n\nconst main := fn() {\n    let mut count: u32 = 0;\n    count = 1;\n};\n";
+    let (_, code, diagnostics) = check_run(&platform, mutable);
+    assert_eq!((code, diagnostics.len()), (0, 0), "a let mut local is reassigned: {diagnostics:?}");
+    let unmarked = unmarked_write_code(&platform);
+    let parameter = b"scope main;\n\nconst bump := fn(count: u32) {\n    count = 2;\n};\n";
+    let (_, code, diagnostics) = check_run(&platform, parameter);
+    assert_eq!((code, diagnostics.len()), (1, 1), "a parameter is a read-only local: {diagnostics:?}");
+    assert_eq!(diagnostic_positions(&diagnostics), [(4, 5)], "the error is at the assigned place");
+    assert_eq!(
+        checker_codes(&diagnostics),
+        std::slice::from_ref(&unmarked),
+        "writing a parameter is an unmarked write"
+    );
+    let fixed_field = b"scope main;\n\nconst Point := struct {\n    x: u32;\n    y: u32;\n};\n\nconst main := fn() {\n    let point: Point = .{ x = 1, y = 2 };\n    point.x = 3;\n};\n";
+    let (_, code, diagnostics) = check_run(&platform, fixed_field);
+    assert_eq!((code, diagnostics.len()), (1, 1), "a field of a let local is never written: {diagnostics:?}");
+    assert_eq!(diagnostic_positions(&diagnostics), [(10, 5)], "the error is at the written field");
+    assert_eq!(
+        checker_codes(&diagnostics),
+        std::slice::from_ref(&unmarked),
+        "writing a let local's field is an unmarked write"
+    );
+    let parameter_field = b"scope main;\n\nconst Point := struct {\n    x: u32;\n    y: u32;\n};\n\nconst f := fn(point: Point) {\n    point.x = 3;\n};\n";
+    let (_, code, diagnostics) = check_run(&platform, parameter_field);
+    assert_eq!((code, diagnostics.len()), (1, 1), "a field of a by-value parameter is never written: {diagnostics:?}");
+    assert_eq!(diagnostic_positions(&diagnostics), [(9, 5)], "the error is at the written field");
+    assert_eq!(
+        checker_codes(&diagnostics),
+        std::slice::from_ref(&unmarked),
+        "writing a parameter's field is an unmarked write"
+    );
+    let mutable_field = b"scope main;\n\nconst Point := struct {\n    x: u32;\n    y: u32;\n};\n\nconst main := fn() {\n    let mut point: Point = .{ x = 1, y = 2 };\n    point.x = 3;\n};\n";
+    let (_, code, diagnostics) = check_run(&platform, mutable_field);
+    assert_eq!((code, diagnostics.len()), (0, 0), "a field of a let mut local is written: {diagnostics:?}");
+}
+
+#[test]
+fn r047_a_star_mut_pointer_writes_and_a_star_pointer_only_reads() {
+    let platform = platform_with_std(Seed(0));
+    let writing = b"scope main;\n\nconst Sensor := struct {\n    reading: u32;\n};\n\nconst clear := fn(sensor: *mut Sensor, slot: *mut u32) {\n    sensor.reading = 0;\n    *slot = 0;\n};\n";
+    let (_, code, diagnostics) = check_run(&platform, writing);
+    assert_eq!((code, diagnostics.len()), (0, 0), "a *mut T writes what it reaches: {diagnostics:?}");
+    let reading = b"scope main;\n\nconst Sensor := struct {\n    reading: u32;\n};\n\nconst clear := fn(sensor: *Sensor, slot: *u32) {\n    sensor.reading = 0;\n    *slot = 0;\n};\n";
+    let (_, code, diagnostics) = check_run(&platform, reading);
+    assert_eq!((code, diagnostics.len()), (1, 2), "a *T writes neither a field nor its pointee: {diagnostics:?}");
+    assert_eq!(diagnostic_positions(&diagnostics), [(8, 5), (9, 5)], "each error is at its written place");
+    let unmarked = unmarked_write_code(&platform);
+    assert_eq!(checker_codes(&diagnostics), [unmarked.clone(), unmarked], "each write through a *T is unmarked");
+}
+
+#[test]
+fn r047_a_star_mut_pointer_passes_as_a_star_pointer_never_back() {
+    let platform = platform_with_std(Seed(0));
+    let calls = b"scope main;\n\nconst look := fn(value: *u32) {};\n\nconst change := fn(value: *mut u32) {};\n\nconst main := fn() {\n    let mut count: u32 = 0;\n    look(&mut count);\n    look(&count);\n    change(&mut count);\n    change(&count);\n};\n";
+    let (_, code, diagnostics) = check_run(&platform, calls);
+    assert_eq!((code, diagnostics.len()), (1, 1), "only a *T for a *mut T is refused: {diagnostics:?}");
+    assert_eq!(diagnostic_positions(&diagnostics), [(12, 12)], "the error is at the argument");
+    let refusal = checker_codes(&diagnostics).remove(0);
+    assert_ne!(refusal, unmarked_write_code(&platform), "a *T for a *mut T is a type error, no unmarked write");
+}
+
+#[test]
+fn r247_meta_element_steps_a_pointer_keeping_its_mut() {
+    let platform = platform_with_std(Seed(0));
+    let stepping = b"scope main;\n\nconst meta := scope \"std/meta\";\n\nconst Reading := struct {\n    value: u64;\n};\n\nconst second := fn(readings: *Reading) -> u64 {\n    return meta.element(readings, 1).value;\n};\n\nconst clear := fn(readings: *mut Reading) {\n    meta.element(readings, 1).value = 0;\n};\n\nconst spoil := fn(readings: *Reading) {\n    meta.element(readings, 1).value = 0;\n};\n";
+    let (_, code, diagnostics) = check_run(&platform, stepping);
+    assert_eq!((code, diagnostics.len()), (1, 1), "an element of a *T is read only: {diagnostics:?}");
+    assert_eq!(diagnostic_positions(&diagnostics), [(18, 5)], "the error is at the written element's field");
+    let unmarked = unmarked_write_code(&platform);
+    assert_eq!(checker_codes(&diagnostics), [unmarked], "writing an element of a *T is an unmarked write");
+}
+
+#[test]
+fn r028_fields_read_anywhere_and_write_only_through_mut() {
+    let platform = platform_with_std(Seed(0));
+    platform.files.write(Path::new(GEOMETRY_PATH), GEOMETRY_FIELDS).expect("the simulated file system writes");
+    let reached = br#"scope main;
+
+const geometry := scope "geometry";
+
+const sum := fn(point: *geometry.Point) -> s32 {
+    return point.x + point.y;
+};
+
+const moved := fn(point: *mut geometry.Point) {
+    point.x = point.y;
+};
+
+const radius := fn(shape: geometry.Shape) -> s32 {
+    return switch shape {
+        case .circle(value): { value };
+        case .empty: { 0 };
+    };
+};
+
+const main := fn() {
+    let mut point: geometry.Point = .{ x = 1, y = 2 };
+    point.y = point.x;
+    moved(&mut point);
+    let total := sum(&point);
+    let size := radius(.circle(3));
+};
+"#;
+    let (_, code, diagnostics) = check_run(&platform, reached);
+    assert_eq!((code, diagnostics.len()), (0, 0), "fields of another scope's types read and write: {diagnostics:?}");
+    let local = br#"scope main;
+
+const geometry := scope "geometry";
+
+const main := fn() {
+    let point: geometry.Point = .{ x = 1, y = 2 };
+    point.y = 3;
+};
+"#;
+    check_one_error(&platform, local, "point.y = 3;", "a field of a local without `mut` is read-only");
+    let pointer = br#"scope main;
+
+const geometry := scope "geometry";
+
+const moved := fn(point: *geometry.Point) {
+    point.x = 3;
+};
+"#;
+    check_one_error(&platform, pointer, "point.x = 3;", "a field reached through a `*T` is read-only");
+}
+
+#[test]
+fn r113_address_of_gives_pointer_and_mut_only_through_mut() {
+    let platform = platform_with_std(Seed(0));
+    let places = br"scope main;
+
+const LIMIT: s32 = 3;
+
+const Point := struct {
+    x: s32;
+    y: s32;
+};
+
+const moved := fn(point: *mut Point) {
+    let x := &mut point.x;
+    *x = 3;
+};
+
+const main := fn() {
+    let mut count: s32 = 1;
+    let reader := &count;
+    let writer := &mut count;
+    *writer = 2;
+    let read: s32 = *reader;
+    let mut point: Point = .{ x = 1, y = 2 };
+    let field := &mut point.y;
+    *field = 4;
+    moved(&mut point);
+    let view := &point;
+    let x: s32 = view.x;
+    let whole: Point = *view;
+    let ceiling: *s32 = &LIMIT;
+    let bound: s32 = *ceiling;
+};
+";
+    let (_, code, diagnostics) = check_run(&platform, places);
+    assert_eq!(
+        (code, diagnostics.len()),
+        (0, 0),
+        "`&` and `&mut` over locals and fields and `&` of a constant check: {diagnostics:?}"
+    );
+    let constant = b"scope main;\n\nconst LIMIT: s32 = 3;\n\nconst main := fn() {\n    let writer := &mut LIMIT;\n};\n";
+    check_one_error(&platform, constant, "&mut LIMIT", "a constant is read-only memory, so `&mut` of it is an error");
+    let local = b"scope main;\n\nconst main := fn() {\n    let count: s32 = 1;\n    let writer := &mut count;\n};\n";
+    check_one_error(&platform, local, "&mut count", "`&mut` needs a `let mut` local");
+    let field = br"scope main;
+
+const Point := struct {
+    x: s32;
+    y: s32;
+};
+
+const main := fn() {
+    let point: Point = .{ x = 1, y = 2 };
+    let writer := &mut point.x;
+};
+";
+    check_one_error(&platform, field, "&mut point.x", "`&mut` of a field needs it reached through `mut`");
+    let through = br"scope main;
+
+const Point := struct {
+    x: s32;
+    y: s32;
+};
+
+const moved := fn(point: *Point) {
+    let writer := &mut point.x;
+};
+";
+    check_one_error(&platform, through, "&mut point.x", "`&mut` of a field through a `*T` is an error");
+    let write = br"scope main;
+
+const main := fn() {
+    let mut count: s32 = 1;
+    let reader := &count;
+    *reader = 2;
+};
+";
+    check_one_error(&platform, write, "*reader = 2;", "a `*T` writes nothing");
+    let deep = br"scope main;
+
+const Point := struct {
+    x: s32;
+    y: s32;
+};
+
+const deep := fn(pointer: *Point) -> s32 {
+    let inner: *Point = pointer;
+    let outer := &inner;
+    return outer.x;
+};
+";
+    check_one_error(&platform, deep, "return outer.x;", "an expression dereferences at most one level");
+}
+
+#[test]
+fn r283_pointer_read_where_value_is_wanted_checks() {
+    let platform = platform_with_std(Seed(0));
+    let read = br"scope main;
+
+const pointee := fn(pointer: *s32) -> s32 {
+    return pointer;
+};
+
+const doubled := fn(value: s32) -> s32 {
+    return value + value;
+};
+
+const main := fn() {
+    let mut count: s32 = 3;
+    let pointer := &count;
+    let copy: s32 = pointer;
+    let again := pointee(pointer);
+    let twice := doubled(pointer);
+    let writer := &mut count;
+    let held: s32 = writer;
+    *writer = copy;
+};
+";
+    let (_, code, diagnostics) = check_run(&platform, read);
+    assert_eq!((code, diagnostics.len()), (0, 0), "a `*s32` and a `*mut s32` read as an `s32`: {diagnostics:?}");
+    let pointee = br"scope main;
+
+const main := fn() {
+    let count: s32 = 3;
+    let pointer := &count;
+    let copy: u32 = pointer;
+};
+";
+    check_one_error(&platform, pointee, "let copy: u32", "the read gives the pointee's type, an s32 for a u32");
+    let write = br"scope main;
+
+const main := fn() {
+    let mut count: s32 = 3;
+    let mut writer := &mut count;
+    writer = 4;
+};
+";
+    check_one_error(&platform, write, "writer = 4;", "a write goes through `*`, never through the read");
+}
+
+#[test]
+fn r113_address_of_an_indexed_element_is_mut_only_through_mut() {
+    let platform = platform_with_std(Seed(0));
+    let taken = with_meta(&format!(
+        "{NUMBERS}const read_first := fn(values: *s32[4]) -> *s32 {{
+    return &values[0];
+}};
+
+const write_first := fn(values: *mut s32[4]) -> *mut s32 {{
+    return &mut values[0];
+}};
+
+const write_slice := fn(values: Slice(*mut s32)) -> *mut s32 {{
+    return &mut values[0];
+}};
+
+const main := fn() {{
+    let mut values: s32[4] = numbers();
+    let reading: *s32 = &values[1];
+    let writing: *mut s32 = &mut values[2];
+    *writing = 5;
+    let first := read_first(&values);
+    let written := write_first(&mut values);
+    let through := write_slice(values[..]);
+}};
+"
+    ));
+    assert_checks(&platform, taken.as_bytes(), "`&` and `&mut` take an indexed element's pointer");
+    let let_local = with_meta(&format!(
+        "{NUMBERS}const main := fn() {{
+    let values: s32[4] = numbers();
+    let reading: *s32 = &values[1];
+    let writing: *mut s32 = &mut values[2];
+}};
+"
+    ));
+    assert_one_error_at(
+        &platform,
+        let_local.as_bytes(),
+        line_containing(&let_local, "&mut values[2]"),
+        "`&mut` on an element of a `let` array",
+    );
+    let read_pointer = with_meta(
+        "const write_first := fn(values: *s32[4]) -> *mut s32 {
+    return &mut values[0];
+};
+",
+    );
+    assert_one_error_at(
+        &platform,
+        read_pointer.as_bytes(),
+        line_containing(&read_pointer, "&mut values[0]"),
+        "`&mut` on an element through a `*` pointer",
+    );
+    let read_slice = with_meta(
+        "const write_first := fn(values: Slice(*s32)) -> *mut s32 {
+    return &mut values[0];
+};
+",
+    );
+    assert_one_error_at(
+        &platform,
+        read_slice.as_bytes(),
+        line_containing(&read_slice, "&mut values[0]"),
+        "`&mut` on an element of a reading slice",
+    );
+}
+
+#[test]
+fn r239_b1_is_read_and_written_by_value_and_widens_to_b8() {
+    let source = r#"scope main;
+
+const io := scope "std/io";
+const meta := scope "std/meta";
+
+const report := fn(holds: b8, label: String) {
+    if holds {
+        io.println(label);
+    } else {
+        io.println("wrong");
+    }
+};
+
+const Tile := struct {
+    visible: b1;
+    solid: b1;
+    selected: b1;
+    height: u8;
+};
+
+const reveal := fn(tile: *mut Tile) {
+    tile.visible = true;
+    tile.selected = true;
+};
+
+const passes := fn(open: b8) -> b8 {
+    return open;
+};
+
+const main := fn() {
+    let mut tile: Tile = .{ visible = false, solid = true, selected = false, height = 3 };
+    reveal(&mut tile);
+    report(tile.visible and tile.selected, "a *mut to its struct writes a b1");
+    report(tile.solid and tile.height == 3, "the other fields keep their values");
+    report(passes(tile.solid), "a b1 passes for a b8");
+    let wide: b8 = tile.visible;
+    report(wide, "a b1 widens to b8 in an initializer");
+    if tile.visible and not tile.solid {
+        report(false, "if, and, or and not read a b1");
+    } else {
+        report(tile.visible or tile.solid, "if, and, or and not read a b1");
+    }
+    let mut flags := meta.zero(b1[192]);
+    flags[3] = true;
+    flags[63] = true;
+    flags[64] = true;
+    flags[130] = true;
+    let copied := flags[3];
+    flags[3] = false;
+    report(copied and not flags[3], "an element of b1[N] is read by value");
+    report(flags[63] and not flags[0] and not flags[62], "each element is its own bit");
+    report(flags[64] and flags[130] and not flags[65] and not flags[129] and not flags[131], "bits past a word read");
+};
+"#;
+    algebraic_reports(
+        "r239_b1_values",
+        source,
+        &[
+            "a *mut to its struct writes a b1",
+            "the other fields keep their values",
+            "a b1 passes for a b8",
+            "a b1 widens to b8 in an initializer",
+            "if, and, or and not read a b1",
+            "an element of b1[N] is read by value",
+            "each element is its own bit",
+            "bits past a word read",
+        ],
+    );
+}
+
+#[test]
+fn r239_b1_has_no_address() {
+    let whole = "scope main;
+
+const Tile := struct {
+    visible: b1;
+    height: u8;
+};
+
+const height_of := fn(tile: *Tile) -> u8 {
+    return tile.height;
+};
+
+const raised := fn(given: Tile) -> u8 {
+    let tile := given;
+    let height := &tile.height;
+    return height_of(&tile) + *height;
+};
+";
+    algebraic_checks_clean(whole, "& takes the struct and its other fields");
+    let field = "scope main;
+
+const Tile := struct {
+    visible: b1;
+    height: u8;
+};
+
+const shown := fn(tile: *Tile) -> b8 {
+    let visible := &tile.visible;
+    return *visible;
+};
+";
+    algebraic_one_error(field, Some("&tile.visible"), &[], "& on a b1 field");
+    let element = "scope main;
+
+const meta := scope \"std/meta\";
+
+const flipped := fn() -> b8 {
+    let mut flags := meta.zero(b1[8]);
+    let flag := &mut flags[2];
+    *flag = true;
+    return flags[2];
+};
+";
+    algebraic_one_error(element, Some("&mut flags[2]"), &[], "&mut on an element of b1[N]");
+}
+
+#[test]
+fn r239_bit_views_are_std_bits_and_slice_of_b1_cannot_exist() {
+    let views = "scope main;
+
+const bits := scope \"std/bits\";
+const iter := scope \"std/iter\";
+
+const solid_count := fn(walls: bits.BitSlice) -> u64 {
+    return bits.ones(walls) |> iter.count();
+};
+
+const both_set := fn(walls: bits.BitSlice, flags: bits.BitSet, index: u64) -> b8 {
+    return walls[index] and flags[index];
+};
+";
+    algebraic_checks_clean(views, "BitSlice and BitSet index, and bits.ones walks the set bits");
+    let slice = "scope main;
+
+const first := fn(flags: Slice(*b1)) -> b8 {
+    return flags[0];
+};
+";
+    algebraic_one_error(slice, Some("Slice(*b1)"), &[], "Slice(*b1) cannot exist");
 }

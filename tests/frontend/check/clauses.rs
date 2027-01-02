@@ -5,7 +5,10 @@ use std::path::Path;
 
 use harness::sim::Seed;
 
-use super::super::check::{CORE_PATH, check_error_text, check_run, codes_and_lines, platform_with_std};
+use super::super::check::{
+    CORE_PATH, check_error_text, check_run, checked, codes_and_lines, diagnostic_text, errors_at, platform_with_std,
+    severity_lines, source_line_of,
+};
 
 const DECLARATIONS: &str = "scope main;
 
@@ -245,7 +248,8 @@ const sink := fn(value: $T) requires T.density > 1 {};
     assert_eq!(call("Metal"), Vec::<String>::new());
     let found = call("Air");
     assert_eq!(found.len(), 1, "{found:?}");
-    assert!(found[0].contains("which is in error") && found[0].contains("density"), "{found:?}");
+    assert!(found[0].contains("which is in error"), "{found:?}");
+    assert!(found[0].contains("density"), "{found:?}");
 }
 
 /// Checking the clause of `f` for `s32` needs that of `f` for `*s32`, and so on: an error at R-311's depth.
@@ -854,4 +858,345 @@ fn the_kind_a_clause_asks_for_is_known_by_its_declaration() {
     let own = "const Shape := enum {\n    pointer;\n    round;\n};\n\nconst meta := struct { };\n\n\
                const meta.kind := fn(T: type) -> Shape {\n    return .round;\n};";
     assert_eq!(checked(own, "meta.kind", "*u8"), (2, Vec::new()), "the program's own function waits for its phase, P6");
+}
+
+#[test]
+fn r082_compile_time_requires_fails_at_the_call_naming_the_clause() {
+    let source = r#"scope main;
+
+const meta := scope "std/meta";
+
+const shifted := fn(value: u32, $amount: u32) -> u32
+requires amount < 32
+{
+    return value;
+};
+
+const width_of := fn(T: type) -> u64
+requires meta.require(meta.size_of(T) <= 8, "a T of more than eight bytes takes two registers")
+{
+    return meta.size_of(T);
+};
+
+const indexes := fn(text: String) {
+    let fine := shifted(1, 3);
+    let wide := width_of(u64);
+    let broken := shifted(1, 40);
+    let too_wide := width_of(u128);
+    let byte := text[1];
+};
+"#;
+    let (code, diagnostics) = checked(source);
+    assert_eq!(code, 1, "{diagnostics:?}");
+    let expected = errors_at(&[
+        source_line_of(source, "let broken"),
+        source_line_of(source, "let too_wide"),
+        source_line_of(source, "let byte"),
+    ]);
+    assert_eq!(severity_lines(&diagnostics), expected, "each failing call is one error at the call: {diagnostics:?}");
+    assert!(diagnostic_text(&diagnostics[0]).contains("amount < 32"), "the error names the clause: {diagnostics:?}");
+    assert!(
+        diagnostic_text(&diagnostics[1]).contains("a T of more than eight bytes takes two registers"),
+        "a failed `meta.require` prints its help: {diagnostics:?}"
+    );
+    let helps: Vec<String> = diagnostics[2]["notes"]
+        .as_array()
+        .cloned()
+        .unwrap_or_default()
+        .iter()
+        .filter(|note| note["kind"] == "help")
+        .filter_map(|note| note["text"].as_str().map(str::to_owned))
+        .collect();
+    assert!(
+        helps.len() == 1 && !helps[0].is_empty(),
+        "`String`'s integer `(_[_])`, whose entry is always false, fails at the index with its one help: {diagnostics:?}"
+    );
+}
+
+#[test]
+fn r154_predicate_on_a_literal_is_checked_while_compiling() {
+    let source = r#"scope main;
+
+const Celsius := distinct s32 requires value <= 100;
+
+const value: u8 = 1;
+const Small := distinct u8 requires value < 4;
+
+const readings := fn() {
+    let boiling: Celsius = 100;
+    let converted := Celsius.(200);
+    let assigned: Celsius = 200;
+    let three: Small = 3;
+    let five: Small = 5;
+};
+"#;
+    let (code, diagnostics) = checked(source);
+    assert_eq!(code, 1, "{diagnostics:?}");
+    let expected = errors_at(&[
+        source_line_of(source, "let converted"),
+        source_line_of(source, "let assigned"),
+        source_line_of(source, "let five"),
+    ]);
+    assert_eq!(
+        severity_lines(&diagnostics),
+        expected,
+        "each literal the predicate rejects is one error, `value` shadowing the constant: {diagnostics:?}"
+    );
+    for diagnostic in &diagnostics[..2] {
+        assert!(diagnostic_text(diagnostic).contains("value <= 100"), "the error names the clause: {diagnostic:?}");
+    }
+    assert!(diagnostic_text(&diagnostics[2]).contains("value < 4"), "the error names the clause: {diagnostics:?}");
+}
+
+#[test]
+fn r154_predicate_never_over_mut_and_no_range_or_failing_zero() {
+    let views = r#"scope main;
+
+const Cursor := distinct *mut u8 requires true;
+const Window := distinct Slice(*mut u8) requires true;
+const Sorted := distinct Slice(*u8) requires true;
+"#;
+    let (code, diagnostics) = checked(views);
+    assert_eq!(
+        (code, severity_lines(&diagnostics)),
+        (1, errors_at(&[source_line_of(views, "const Cursor"), source_line_of(views, "const Window")])),
+        "a predicate over a `*mut` or a writing view is one error at the declaration, one over a read-only view \
+         checks: {diagnostics:?}"
+    );
+    let source = r#"scope main;
+
+const meta := scope "std/meta";
+
+const Score := distinct u8 requires value <= 10;
+const Positive := distinct u8 requires value > 0;
+
+const Holder := struct {
+    positive: Positive;
+};
+
+const uses := fn() {
+    let zero := meta.zero(Score);
+    let empty := meta.zero(Positive);
+    let defaulted := meta.default(Positive);
+    let held := meta.zero(Holder);
+    for score in Score.(0)..Score.(10) {
+    }
+};
+"#;
+    let (code, diagnostics) = checked(source);
+    assert_eq!(code, 1, "{diagnostics:?}");
+    let expected = errors_at(&[
+        source_line_of(source, "let empty"),
+        source_line_of(source, "let defaulted"),
+        source_line_of(source, "let held"),
+        source_line_of(source, "for score"),
+    ]);
+    assert_eq!(
+        severity_lines(&diagnostics),
+        expected,
+        "a zero or default the clause rejects, of the type or of a type holding it, fails at the use, and a \
+         predicated type has no range: {diagnostics:?}"
+    );
+}
+
+#[test]
+fn r154_checked_constructor_converts_in_any_module() {
+    let platform = platform_with_std(Seed(0));
+    let score =
+        b"scope score;\n\npub const Score := distinct u8 requires value <= 10;\npub const Plain := distinct u8;\n";
+    platform.files.write(Path::new("/project/score.nl"), score).expect("the simulated file system writes");
+    let source = r#"scope main;
+
+const score := scope "score";
+
+const conversions := fn(raw: u8) {
+    let checked := score.Score.(raw);
+    let plain := score.Plain.(raw);
+};
+"#;
+    let (_, code, diagnostics) = check_run(&platform, source.as_bytes());
+    assert_eq!(
+        (code, severity_lines(&diagnostics)),
+        (1, errors_at(&[source_line_of(source, "let plain")])),
+        "a predicated type converts a run time value outside its module, a plain distinct only inside it: \
+         {diagnostics:?}"
+    );
+}
+
+#[test]
+fn r240_clause_is_one_pure_conjunction() {
+    let source = r#"scope main;
+
+const Counter := struct {
+    hits: u32;
+};
+
+const touch := fn(counter: *mut Counter) -> b8 {
+    counter.hits = counter.hits + 1;
+    return true;
+};
+
+const either := fn(left: u32, right: u32) -> u32
+requires left > 0 or right > 0
+{
+    return left;
+};
+
+const grouped := fn(left: u32, right: u32) -> u32
+requires (left > 0 or right > 0) and left < 100
+{
+    return left;
+};
+
+const guarded := fn(counter: *mut Counter) -> u32
+requires touch(counter)
+{
+    return counter.hits;
+};
+
+const decided_at_run_time := fn() -> u32 {
+    let mut health: u32 = 150 requires health <= 100;
+    return health;
+};
+
+#context.State
+const Clicks := struct {
+    clicks: u32 = 0;
+};
+
+const clicked := fn() -> b8 {
+    context.state.clicks += 1;
+    return true;
+};
+
+const counted := fn(value: u32) -> u32
+requires clicked()
+{
+    return value;
+};
+"#;
+    let (code, diagnostics) = checked(source);
+    assert_eq!(code, 1, "{diagnostics:?}");
+    let expected = errors_at(&[
+        source_line_of(source, "requires left > 0 or right > 0"),
+        source_line_of(source, "requires touch(counter)"),
+        source_line_of(source, "requires clicked()"),
+    ]);
+    assert_eq!(
+        severity_lines(&diagnostics),
+        expected,
+        "an `or` outside parentheses, a clause taking a `*mut` and one writing the context are errors, and an entry \
+         reading a variable is left to run time: {diagnostics:?}"
+    );
+}
+
+#[test]
+fn r240_mut_borrow_of_a_clause_read_place_only_as_call_argument() {
+    let source = r#"scope main;
+
+const Stock := struct {
+    count: u32;
+    capacity: u32;
+} requires count <= capacity;
+
+const heal := fn(health: *mut u32) {
+    *health = 100;
+};
+
+const fill := fn(count: *mut u32) {
+    *count = 1;
+};
+
+const borrows := fn() {
+    let mut health: u32 = 100 requires health <= 100;
+    heal(&mut health);
+    let held := &mut health;
+    let mut stock: Stock = .{ count = 1, capacity = 4 };
+    fill(&mut stock.count);
+    let field := &mut stock.count;
+};
+"#;
+    let (code, diagnostics) = checked(source);
+    assert_eq!(code, 1, "{diagnostics:?}");
+    let expected = errors_at(&[source_line_of(source, "let held"), source_line_of(source, "let field")]);
+    assert_eq!(
+        severity_lines(&diagnostics),
+        expected,
+        "`&mut` of a clause's variable or of a field its struct's clause reads stands only as a call argument: \
+         {diagnostics:?}"
+    );
+}
+
+#[test]
+fn r240_scope_parameter_clause_fails_at_the_import_that_sets_it() {
+    let platform = platform_with_std(Seed(0));
+    let job = b"scope job(workers_max: u64 = 8) requires workers_max > 0;\n\npub const workers := fn() -> u64 {\n    return workers_max;\n};\n";
+    platform.files.write(Path::new("/project/job.nl"), job).expect("the simulated file system writes");
+    let source = r#"scope main;
+
+const defaulted := scope "job"(.{});
+const four := scope "job"(.{ workers_max = 4 });
+const none := scope "job"(.{ workers_max = 0 });
+
+const main := fn() {
+    let eight := defaulted.workers();
+    let counted := four.workers();
+};
+"#;
+    let (_, code, diagnostics) = check_run(&platform, source.as_bytes());
+    assert_eq!(
+        (code, severity_lines(&diagnostics)),
+        (1, errors_at(&[source_line_of(source, "const none")])),
+        "the clause holds for the default and for 4, and fails at the import setting 0: {diagnostics:?}"
+    );
+    let text = diagnostic_text(&diagnostics[0]);
+    assert!(text.contains("workers_max > 0"), "the error names the entry: {text}");
+}
+
+#[test]
+fn r240_function_clause_stands_between_signature_and_body() {
+    let source = r#"scope main;
+
+const early := fn(value: u32) -> u32
+requires value > 0
+{
+    return value;
+};
+
+const late := fn(value: u32) -> u32 {
+    return value;
+} requires value > 0;
+"#;
+    let (code, diagnostics) = checked(source);
+    assert_eq!(
+        (code, severity_lines(&diagnostics)),
+        (1, errors_at(&[source_line_of(source, "} requires value > 0")])),
+        "a function's clause trailing its body is an error: {diagnostics:?}"
+    );
+}
+
+#[test]
+fn r240_assert_condition_is_pure() {
+    let source = r#"scope main;
+
+const Counter := struct {
+    hits: u32;
+};
+
+const touch := fn(counter: *mut Counter) -> b8 {
+    counter.hits = counter.hits + 1;
+    return true;
+};
+
+const asserts := fn(counter: *mut Counter) {
+    assert counter.hits < 100;
+    assert touch(counter);
+};
+"#;
+    let (code, diagnostics) = checked(source);
+    assert_eq!(
+        (code, severity_lines(&diagnostics)),
+        (1, errors_at(&[source_line_of(source, "assert touch(counter)")])),
+        "an `assert` whose condition takes a `*mut` is an error: {diagnostics:?}"
+    );
 }

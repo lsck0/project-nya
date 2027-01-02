@@ -9,8 +9,11 @@ use frontend::loader::{Layout, Library, Loaded, load};
 use harness::jobs::SimulatedExecutor;
 use harness::sim::Seed;
 
+use crate::lines::line_of;
+
 use super::super::check::{
-    CORE_PATH, LIBRARY_PATH, check_error_text, check_run, codes_and_lines, platform_with_std, project_check,
+    CORE_PATH, LIBRARY_PATH, check_error_text, check_run, check_source, codes_and_lines, platform_with_std,
+    primary_line, project_check, source_checks_clean, source_one_error_at,
 };
 
 const TYPES: &str = "scope main;
@@ -689,5 +692,76 @@ fn a_cycle_through_two_constants_of_one_name_names_their_scopes() {
         let expected = "`panel.WIDTH` needs itself to be computed: `panel.WIDTH` needs `window.WIDTH`, \
                         `window.WIDTH` needs `panel.WIDTH`";
         assert_eq!(message, expected, "{value}");
+    }
+}
+
+const CONSTANT_FROM_PARAMETER: &str = "scope main;
+
+const limited := fn(count: u32) -> u32 {
+    const LIMIT: u32 = count;
+    return LIMIT;
+};
+";
+
+#[test]
+fn r210_const_in_a_body_is_evaluated_at_compile_time() {
+    let (code, diagnostics) = check_source(CONSTANT_FROM_PARAMETER);
+    assert_eq!((code, diagnostics.len()), (1, 1), "a parameter is no compile time value: {diagnostics:?}");
+    let line = line_of(CONSTANT_FROM_PARAMETER.as_bytes(), "const LIMIT");
+    assert_eq!(primary_line(&diagnostics[0]), Some(line), "the error is at the constant");
+}
+
+const TARGET_DECLARATIONS: &str = "scope main;
+
+const build := scope \"std/build\";
+const cpu := scope \"std/cpu\";
+
+const TARGET: build.Target = build.target;
+const ARCH: build.Arch = TARGET.arch;
+const OS: build.Os = TARGET.os;
+const FEATURES: Slice(*cpu.Feature) = TARGET.features;
+const FAST: b8 = cpu.Feature.avx2 in build.target.features;
+
+const arch_number := fn(arch: build.Arch) -> u32 {
+    return switch arch {
+        case .x86_64: { 1 };
+        case .aarch64: { 2 };
+        case .riscv64: { 3 };
+        case .wasm64: { 4 };
+    };
+};
+
+const os_number := fn(os: build.Os) -> u32 {
+    return switch os {
+        case .linux: { 1 };
+        case .windows: { 2 };
+        case .android: { 3 };
+        case .none: { 4 };
+        case .web: { 5 };
+    };
+};
+
+const sum_path := fn() -> u32 {
+    if cpu.has(.avx2) {
+        return 2;
+    }
+    return 1;
+};
+";
+
+#[test]
+fn r232_build_target_is_arch_os_and_features() {
+    source_checks_clean(
+        TARGET_DECLARATIONS,
+        "build.target is a build.Target of its two closed enums and a feature slice, `in` over it a constant, \
+         cpu.has a run time test",
+    );
+    for (statement, what) in [
+        ("let wrong: build.Arch = .arm64;", "build.Arch names only .x86_64 .aarch64 .riscv64 .wasm64"),
+        ("let wrong: build.Os = .macos;", "build.Os names only .linux .windows .android .none .web"),
+    ] {
+        let source =
+            format!("{TARGET_DECLARATIONS}\nconst wrong_use := fn() -> u32 {{\n    {statement}\n    return 0;\n}};\n");
+        source_one_error_at(&source, "let wrong", what);
     }
 }

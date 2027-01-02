@@ -3,7 +3,10 @@
 
 use harness::sim::Seed;
 
-use super::super::check::{check_run, codes_and_lines, edits_apply, platform_with_std};
+use super::super::check::{
+    algebraic_checks_clean, algebraic_one_error, algebraic_reports, check_run, codes_and_lines, edits_apply,
+    platform_with_std,
+};
 
 const DIRECTION: &str = "const Direction := enum u8 { north; east = 4; south; };\n";
 
@@ -374,4 +377,202 @@ fn from_value_without_a_call_waits_for_its_phase() {
         let (_, code, diagnostics) = check_run(&platform_with_std(Seed(0)), source.as_bytes());
         assert_eq!((code, diagnostics.len()), (expected, 0), "{value}: {diagnostics:?}");
     }
+}
+
+#[test]
+fn r037_enum_values_number_from_zero_and_convert_both_ways() {
+    let source = r#"scope main;
+
+const io := scope "std/io";
+const meta := scope "std/meta";
+
+const report := fn(holds: b8, label: String) {
+    if holds {
+        io.println(label);
+    } else {
+        io.println("wrong");
+    }
+};
+
+const Direction := enum u8 {
+    north;
+    east;
+    south;
+    west;
+};
+
+const Step := enum u8 {
+    first;
+    jump = 5;
+    after;
+};
+
+const Offset := enum s8 {
+    below = -1;
+    level;
+};
+
+const Code := enum open u16 {
+    ok;
+    missing = 404;
+};
+
+const DIRECTION_COUNT := meta.values(Direction).count;
+
+const code_text := fn(code: Code) -> String {
+    return switch code {
+        case .ok: { "ok" };
+        case .missing: { "missing" };
+        case _: { "other" };
+    };
+};
+
+const keyed := fn(key: $K) -> b8
+requires K: Hashable and K: Equatable
+{
+    return key == key;
+};
+
+const main := fn() {
+    report(meta.enum_value(Step.first) == 0, "the first value is 0");
+    report(meta.enum_value(Step.jump) == 5, "= n states a value");
+    report(meta.enum_value(Step.after) == 6, "a value without = n is the previous plus one");
+    report(meta.enum_value(Offset.below) == -1 and meta.enum_value(Offset.level) == 0, "a signed backing type holds negatives");
+    report(Direction.from_value(2) is .some(.south), "from_value finds a named value");
+    report(Direction.from_value(9) is .none, "a closed enum holds only the values it lists");
+    report(code_text(Code.missing) == "missing", "an open enum names its values");
+    if let .some(code) := Code.from_value(500) {
+        report(meta.enum_value(code) == 500 and code_text(code) == "other", "an open enum holds a value it does not name");
+    } else {
+        report(false, "an open enum holds a value it does not name");
+    }
+    report(meta.size_of(u32[DIRECTION_COUNT]) == 16, "meta.values is known while compiling");
+    report(meta.values(Direction)[0] == .north and meta.values(Direction)[3] == .west, "meta.values is in declaration order");
+    report(Direction.east == meta.values(Direction)[1] and Direction.east != .west, "an enum is Equatable by value");
+    report(keyed(Direction.west), "an enum is Hashable by value");
+};
+"#;
+    algebraic_reports(
+        "r037_enum_values",
+        source,
+        &[
+            "the first value is 0",
+            "= n states a value",
+            "a value without = n is the previous plus one",
+            "a signed backing type holds negatives",
+            "from_value finds a named value",
+            "a closed enum holds only the values it lists",
+            "an open enum names its values",
+            "an open enum holds a value it does not name",
+            "meta.values is known while compiling",
+            "meta.values is in declaration order",
+            "an enum is Equatable by value",
+            "an enum is Hashable by value",
+        ],
+    );
+}
+
+#[test]
+fn r037_enum_is_ordered_only_where_its_scope_attaches_compare() {
+    let source = r#"scope main;
+
+const io := scope "std/io";
+const meta := scope "std/meta";
+
+const report := fn(holds: b8, label: String) {
+    if holds {
+        io.println(label);
+    } else {
+        io.println("wrong");
+    }
+};
+
+const Level := enum u8 {
+    low;
+    middle;
+    high;
+};
+
+const Level.compare := fn(left: *Level, right: *Level) -> Order {
+    let left_value := meta.enum_value(left);
+    let right_value := meta.enum_value(right);
+    return left_value.compare(&right_value);
+};
+
+const main := fn() {
+    report(Level.low < Level.high and not (Level.high < Level.middle), "compare attached gives the order");
+};
+"#;
+    algebraic_reports("r037_enum_order", source, &["compare attached gives the order"]);
+    let unordered = "scope main;
+
+const Direction := enum u8 {
+    north;
+    east;
+};
+
+const before := fn() -> b8 {
+    return Direction.north < Direction.east;
+};
+";
+    algebraic_one_error(unordered, Some("Direction.north < Direction.east"), &[], "an enum is not Ordered by itself");
+    let required = "scope main;
+
+const Direction := enum u8 {
+    north;
+    east;
+};
+
+const ordered := fn(first: $K, second: K) -> b8
+requires K: Ordered
+{
+    return first < second;
+};
+
+const before := fn() -> b8 {
+    return ordered(Direction.north, Direction.east);
+};
+";
+    algebraic_one_error(
+        required,
+        Some("ordered(Direction.north"),
+        &["Ordered"],
+        "an enum without compare meets no Ordered",
+    );
+}
+
+#[test]
+fn r037_open_enum_states_its_type_and_values_are_non_negative_unless_signed() {
+    let open = "scope main;
+
+const Code := enum open {
+    ok;
+    missing = 404;
+};
+";
+    algebraic_one_error(open, Some("enum open {"), &[], "an open enum states its backing type");
+    let stated = "scope main;
+
+const Code := enum open u16 {
+    ok;
+    missing = 404;
+};
+";
+    algebraic_checks_clean(stated, "an open enum with its type");
+    let negative = "scope main;
+
+const Offset := enum u8 {
+    below = -1;
+    level;
+};
+";
+    algebraic_one_error(negative, Some("below = -1"), &[], "a negative value over an unsigned backing type");
+    let signed = "scope main;
+
+const Offset := enum s8 {
+    below = -1;
+    level;
+};
+";
+    algebraic_checks_clean(signed, "a negative value over a signed backing type");
 }

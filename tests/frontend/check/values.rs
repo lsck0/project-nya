@@ -3,7 +3,10 @@
 use frontend::diagnostic::Code;
 use harness::sim::Seed;
 
-use super::super::check::{check_run, codes_and_lines, platform_with_std, position};
+use super::super::check::{
+    assert_bytes, check_run, codes_and_lines, platform_with_std, position, program_built_run, source_checks_clean,
+    source_one_error_at,
+};
 use super::depth::{checked, program, relayed};
 
 const TYPES: &str = "scope main;
@@ -322,4 +325,279 @@ fn defaults_that_build_each_other_are_one_error() {
             assert_eq!(codes_and_lines(&diagnostics)[0].1, line, "{declared} {body}: {diagnostics:?}");
         }
     }
+}
+
+const ZERO_DECLARATIONS: &str = "scope main;
+
+const meta := scope \"std/meta\";
+
+const Config := struct {
+    width: u32 = 7;
+    height: u32 = 9;
+};
+
+const Partial := struct {
+    width: u32;
+    height: u32 = 1;
+};
+
+const Holder := struct {
+    bytes: *u8;
+};
+
+const Closed := enum u8 {
+    first = 1;
+    second = 2;
+};
+
+const Open := enum open u8 {
+    first = 1;
+};
+
+const Shape := union {
+    circle: u32;
+    square: u16;
+};
+
+const Failure := union {
+    empty;
+    bad: u8;
+};
+";
+
+/// A generic container filling its slots with `T`'s default, R-117, over P5's generics.
+const STACK_DECLARATION: &str = "
+const Stack := struct(T: type, N: u64) {
+    items: T[N] = meta.default(T[N]);
+    count: u64 = 0;
+};
+";
+
+#[test]
+fn r117_every_variable_is_initialized_where_declared() {
+    let declared =
+        format!("{ZERO_DECLARATIONS}\nconst count := fn() -> u32 {{\n    let total: u32;\n    return 0;\n}};\n");
+    source_one_error_at(&declared, "let total", "a variable without an initializer");
+    let defaults = format!(
+        "{ZERO_DECLARATIONS}
+const build := fn() -> u32 {{
+    let config: Config = .{{}};
+    let configs: Config[4] = .{{}};
+    let present: ?Config = .{{}};
+    let empty: Slice(*u32) = .{{}};
+    let text: String = meta.default(String);
+    let absent: ?u32 = meta.default(?u32);
+    return config.width;
+}};
+"
+    );
+    source_checks_clean(&defaults, "`.{}` and `meta.default` of types with declared defaults");
+    let partial = format!(
+        "{ZERO_DECLARATIONS}\nconst build := fn() -> u32 {{\n    let partial: Partial = .{{}};\n    return 0;\n}};\n"
+    );
+    source_one_error_at(&partial, "let partial", "`.{}` of a struct with a field without default");
+}
+
+#[test]
+fn r117_zero_exists_only_where_zero_is_a_value() {
+    let zeros = format!(
+        "{ZERO_DECLARATIONS}
+const build := fn() -> u32 {{
+    let config: Config = meta.zero(Config);
+    let partial: Partial = meta.zero(Partial);
+    let pointer: ?*u8 = meta.zero(?*u8);
+    let open: Open = meta.zero(Open);
+    let lanes: f32x4 = meta.zero(f32x4);
+    let character: char = meta.zero(char);
+    let nothing: void = meta.zero(void);
+    let flag: b8 = meta.zero(b8);
+    let ratio: f32 = meta.zero(f32);
+    let number: u32 = meta.default(u32);
+    let opened: Open = meta.default(Open);
+    let shape: Shape = .circle(3);
+    let result: Result(u32, Failure) = .value(7);
+    return config.width;
+}};
+"
+    );
+    source_checks_clean(
+        &zeros,
+        "zero of scalars, vectors, structs, `?*T`, an open enum, `char` and `void`, the default of a type with none \
+         declared, and the unions whose zero the next cases refuse",
+    );
+    for (expression, what) in [
+        ("meta.zero(Holder)", "a type holding a bare pointer"),
+        ("meta.zero(?u32)", "an optional over a non-pointer"),
+        ("meta.zero(Result(u32, Failure))", "a Result, a union with no zero"),
+        ("meta.zero(Shape)", "a user union, which has no zero"),
+        ("meta.zero(Closed)", "a closed enum naming no 0"),
+        ("meta.zero(Slice(*u8))", "a slice, which holds a bare pointer"),
+        ("meta.default(*u8)", "a pointer has neither a default nor a zero"),
+    ] {
+        let source = format!(
+            "{ZERO_DECLARATIONS}\nconst build := fn() -> u32 {{\n    let value := {expression};\n    return 0;\n}};\n"
+        );
+        source_one_error_at(&source, "let value", what);
+    }
+}
+
+#[test]
+fn r117_defaults_zeros_and_optional_defaults_at_run_time() {
+    let source = "scope main;
+
+const meta := scope \"std/meta\";
+
+const Config := struct {
+    width: u32 = 0x44434241;
+    height: u16 = 0x4645;
+    depth: u8 = 0x47;
+};
+
+const Level := enum u8 {
+    high = 2;
+    low = 0;
+};
+
+const Open := enum open u8 {
+    first = 1;
+};
+
+@c_import(.{ symbol = \"write\" })
+const config_write: fn(descriptor: s32, value: *Config, count: u64) -> s64;
+@c_import(.{ symbol = \"write\" })
+const configs_write: fn(descriptor: s32, value: *Config[2], count: u64) -> s64;
+@c_import(.{ symbol = \"write\" })
+const option_write: fn(descriptor: s32, value: *?Config, count: u64) -> s64;
+@c_import(.{ symbol = \"write\" })
+const pointer_write: fn(descriptor: s32, value: *?*u8, count: u64) -> s64;
+@c_import(.{ symbol = \"write\" })
+const level_write: fn(descriptor: s32, value: *Level, count: u64) -> s64;
+@c_import(.{ symbol = \"write\" })
+const text_write: fn(descriptor: s32, value: *String, count: u64) -> s64;
+@c_import(.{ symbol = \"write\" })
+const character_write: fn(descriptor: s32, value: *char, count: u64) -> s64;
+@c_import(.{ symbol = \"write\" })
+const lanes_write: fn(descriptor: s32, value: *f32x4, count: u64) -> s64;
+@c_import(.{ symbol = \"write\" })
+const flag_write: fn(descriptor: s32, value: *b8, count: u64) -> s64;
+@c_import(.{ symbol = \"write\" })
+const ratio_write: fn(descriptor: s32, value: *f32, count: u64) -> s64;
+@c_import(.{ symbol = \"write\" })
+const number_write: fn(descriptor: s32, value: *u32, count: u64) -> s64;
+@c_import(.{ symbol = \"write\" })
+const open_write: fn(descriptor: s32, value: *Open, count: u64) -> s64;
+@c_import
+const strlen: fn(bytes: *u8) -> u64;
+
+const main := fn() {
+    let defaults: Config = .{};
+    let zeroed: Config = meta.zero(Config);
+    let declared: Config = meta.default(Config);
+    let repeated: Config[2] = .{};
+    let present: ?Config = .{};
+    let absent: ?Config = meta.default(?Config);
+    let pointer: ?*u8 = meta.zero(?*u8);
+    let level: Level = meta.zero(Level);
+    let empty: String = meta.default(String);
+    let character: char = meta.zero(char);
+    let lanes: f32x4 = meta.zero(f32x4);
+    let mut flag: b8 = true;
+    let mut ratio: f32 = -1.0;
+    if strlen(\"\") == 0 {
+        flag = meta.zero(b8);
+        ratio = meta.zero(f32);
+    }
+    let number: u32 = meta.default(u32);
+    let opened: Open = meta.default(Open);
+    let missing: ?Config = .none;
+    config_write(1, &defaults, 8);
+    config_write(1, &zeroed, 8);
+    config_write(1, &declared, 8);
+    configs_write(1, &repeated, 16);
+    option_write(1, &present, 12);
+    option_write(1, &absent, 12);
+    pointer_write(1, &pointer, 8);
+    level_write(1, &level, 1);
+    text_write(1, &empty, 16);
+    character_write(1, &character, 4);
+    lanes_write(1, &lanes, 16);
+    flag_write(1, &flag, 1);
+    ratio_write(1, &ratio, 4);
+    number_write(1, &number, 4);
+    open_write(1, &opened, 1);
+    option_write(1, &missing, 12);
+};
+";
+    let output = program_built_run("r117_defaults_zeros", source);
+    assert_eq!(output.code, Some(0), "{}", String::from_utf8_lossy(&output.stderr));
+    let bytes = &output.stdout;
+    assert_eq!(bytes.len(), 131, "every write is whole");
+    for (start, what) in [(0, "`.{}`"), (16, "meta.default"), (24, "the first array element"), (32, "the second")] {
+        assert_bytes(bytes, start, b"ABCDEFG", what);
+    }
+    assert_bytes(bytes, 8, &[0; 7], "meta.zero ignores the field defaults");
+    assert_ne!(bytes[40], bytes[119], "`.{{}}` where `?T` is expected is `.some`, never `.none`");
+    assert_bytes(bytes, 44, b"ABCDEFG", "of T's default");
+    assert_eq!(bytes[52], bytes[119], "meta.default of `?T` carries the tag of `.none`");
+    assert_bytes(bytes, 64, &[0; 8], "meta.zero(?*u8) is `.none`, the null address");
+    assert_bytes(bytes, 72, &[0], "a closed enum's zero is the value naming 0");
+    assert_bytes(bytes, 81, &[0; 8], "meta.default(String) is empty, its count 0");
+    assert_bytes(bytes, 89, &[0; 4], "meta.zero(char) is U+0000");
+    assert_bytes(bytes, 93, &[0; 16], "meta.zero(f32x4) is +0.0 in every lane");
+    assert_bytes(bytes, 109, &[0], "meta.zero(b8), written at run time over `true`, is `false`");
+    assert_bytes(bytes, 110, &[0; 4], "meta.zero(f32), written at run time over -1.0, is +0.0, its sign bit clear");
+    assert_bytes(bytes, 114, &[0; 4], "meta.default(u32), a type with no declared default, is its zero");
+    assert_bytes(bytes, 118, &[0], "meta.default of an open enum is its zero");
+}
+
+#[test]
+fn r117_generic_fill_takes_the_element_default() {
+    let filled = format!(
+        "{ZERO_DECLARATIONS}{STACK_DECLARATION}
+const build := fn() -> u32 {{
+    let strings: Stack(String, 8) = .{{}};
+    let configs: Stack(Config, 8) = .{{}};
+    let options: Stack(?u32, 8) = .{{}};
+    return 0;
+}};
+"
+    );
+    source_checks_clean(&filled, "a generic fill over types with a declared default");
+    let instance = format!(
+        "{ZERO_DECLARATIONS}{STACK_DECLARATION}
+const build := fn() -> u32 {{
+    let pointers: Stack(*u8, 4) = .{{}};
+    return 0;
+}};
+"
+    );
+    let error = source_one_error_at(&instance, "let pointers", "a generic fill over a type with neither");
+    let message = error["message"].as_str().expect("a diagnostic carries its message");
+    assert!(message.contains("*u8"), "the error names the type: {message}");
+    let source = format!(
+        "{}{STACK_DECLARATION}
+@c_import(.{{ symbol = \"write\" }})
+const stack_write: fn(descriptor: s32, value: *Stack(?u32, 2), count: u64) -> s64;
+@c_import(.{{ symbol = \"write\" }})
+const option_write: fn(descriptor: s32, value: *?u32, count: u64) -> s64;
+
+const main := fn() {{
+    let options: Stack(?u32, 2) = .{{}};
+    let missing: ?u32 = .none;
+    let zero: ?u32 = .some(0);
+    stack_write(1, &options, 24);
+    option_write(1, &missing, 8);
+    option_write(1, &zero, 8);
+}};
+",
+        "scope main;\n\nconst meta := scope \"std/meta\";\n"
+    );
+    let output = program_built_run("r117_generic_fill", &source);
+    assert_eq!(output.code, Some(0), "{}", String::from_utf8_lossy(&output.stderr));
+    let bytes = &output.stdout;
+    assert_eq!(bytes.len(), 40, "every write is whole");
+    assert_eq!(bytes[0], bytes[24], "Stack(?u32, 2)'s first slot is `.none`");
+    assert_eq!(bytes[8], bytes[24], "its second slot is `.none`");
+    assert_ne!(bytes[0], bytes[32], "never `.some(0)`, the zero bytes' reading");
+    assert_bytes(bytes, 16, &[0; 8], "the count's default");
 }

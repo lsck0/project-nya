@@ -2,8 +2,11 @@
 
 use harness::sim::Seed;
 
+use crate::lines::line_of;
+
 use super::super::check::{
-    check_error_text, check_run, codes_and_lines, line_containing, platform_with_std, with_meta,
+    algebraic_reports, assert_names, assert_program_checks, check_error_text, check_run, check_source, codes_and_lines,
+    line_containing, one_error_within, platform_with_std, primary_line, program_one_error_at, variant, with_meta,
 };
 use super::control::{body_checks, body_error};
 
@@ -328,4 +331,693 @@ fn r212_a_name_for_the_whole_is_the_value_its_pattern_matches() {
     let wrong =
         "    switch flag {\n        case whole @ true: { return whole; };\n        case _: {};\n    }\n    return 1;\n";
     body_error(wrong, "N0009", 2);
+}
+
+const PAYLOADS: &str = "scope main;
+
+const Pair := struct {
+    low: u32;
+    high: u32;
+};
+
+const Sample := union {
+    counted: u32;
+    pair: Pair;
+    pointed: *Pair;
+    missing;
+};
+
+const first := fn(sample: Sample) -> u32 {
+    return switch sample {
+        case .counted(count): { count };
+        case .pair(pair): { pair.high };
+        case .pointed(pointer): { pointer.low };
+        case .missing: { 0 };
+    };
+};
+";
+
+const PAYLOAD_MISTYPED: &str = "scope main;
+
+const Sample := union {
+    counted: u32;
+    flagged: b8;
+    missing;
+};
+
+const flag := fn(sample: Sample) -> b8 {
+    return switch sample {
+        case .counted(count): { count };
+        case .flagged(flagged): { flagged };
+        case .missing: { false };
+    };
+};
+";
+
+const VARIANT_UNKNOWN: &str = "scope main;
+
+const Sample := union {
+    counted: u32;
+    missing;
+};
+
+const first := fn(sample: Sample) -> u32 {
+    return switch sample {
+        case .counted(count): { count };
+        case .absent: { 0 };
+        case .missing: { 0 };
+    };
+};
+";
+
+#[test]
+fn r211_switch_binds_each_variant_payload_by_its_type() {
+    let (code, diagnostics) = check_source(PAYLOADS);
+    assert_eq!((code, diagnostics.len()), (0, 0), "each arm binds its variant's payload: {diagnostics:?}");
+    let (code, diagnostics) = check_source(PAYLOAD_MISTYPED);
+    assert_eq!((code, diagnostics.len()), (1, 1), "a u32 payload is no b8: {diagnostics:?}");
+    assert_eq!(primary_line(&diagnostics[0]), Some(line_of(PAYLOAD_MISTYPED.as_bytes(), ".counted(count)")));
+}
+
+#[test]
+fn r211_switch_names_only_declared_variants() {
+    let (code, diagnostics) = check_source(VARIANT_UNKNOWN);
+    assert_eq!((code, diagnostics.len()), (1, 1), "a value is one of its declared variants: {diagnostics:?}");
+    assert_eq!(
+        primary_line(&diagnostics[0]),
+        Some(line_of(VARIANT_UNKNOWN.as_bytes(), ".absent")),
+        "the error is at the arm"
+    );
+}
+
+#[test]
+fn r211_payload_is_any_type_and_meta_variant_names_the_current_one() {
+    let source = r#"scope main;
+
+const io := scope "std/io";
+const meta := scope "std/meta";
+
+const report := fn(holds: b8, label: String) {
+    if holds {
+        io.println(label);
+    } else {
+        io.println("wrong");
+    }
+};
+
+const Shape := union {
+    circle: f32;
+    box: struct { width: u32; height: u32; };
+    pair: (u32, u32);
+    maybe: ?u32;
+    point;
+};
+
+const measure := fn(shape: Shape) -> u32 {
+    return switch shape {
+        case .circle(_): { 0 };
+        case .box(.{ width, height }): { width * height };
+        case .pair((first, second)): { first + second };
+        case .maybe(.some(count)): { count };
+        case .maybe(.none): { 1 };
+        case .point: { 2 };
+    };
+};
+
+const counted := fn(count: u32) -> Result(u32, union { empty; }) {
+    if count == 0 {
+        return .error(.empty);
+    }
+    return .value(count);
+};
+
+const or_zero := fn(result: Result(u32, union { empty; })) -> u32 {
+    return switch result {
+        case .value(count): { count };
+        case .error(.empty): { 0 };
+    };
+};
+
+const main := fn() {
+    report(measure(.box(.{ width = 3, height = 4 })) == 12, "an anonymous struct payload");
+    report(measure(.pair((5, 6))) == 11, "a tuple payload");
+    report(measure(.maybe(.some(7))) == 7, "an optional payload");
+    report(measure(.maybe(.none)) == 1, "an optional payload's none");
+    report(measure(.point) == 2, "a variant without payload");
+    let shape: Shape = .circle(2.0);
+    report(meta.variant(shape) == .circle, "meta.variant is the current variant");
+    report(meta.variant(Shape.point) == meta.Variant(Shape).point, "meta.Variant names the variants");
+    report(meta.values(meta.Variant(Shape)).count == 5, "meta.Variant is a closed enum of every variant");
+    report(meta.values(meta.Variant(Shape))[1] == .box, "in declaration order");
+    report(or_zero(counted(4)) == 4 and or_zero(counted(0)) == 0, "a Result is read by pattern");
+    report(meta.variant(counted(0)) == .error, "a Result is an ordinary union");
+};
+"#;
+    algebraic_reports(
+        "r211_payloads",
+        source,
+        &[
+            "an anonymous struct payload",
+            "a tuple payload",
+            "an optional payload",
+            "an optional payload's none",
+            "a variant without payload",
+            "meta.variant is the current variant",
+            "meta.Variant names the variants",
+            "meta.Variant is a closed enum of every variant",
+            "in declaration order",
+            "a Result is read by pattern",
+            "a Result is an ordinary union",
+        ],
+    );
+}
+
+/// `source` with every edit `diagnostic` offers applied, by its byte range.
+fn edits_applied(source: &str, diagnostic: &serde_json::Value) -> String {
+    let mut edits: Vec<(usize, usize, String)> = diagnostic["edits"]
+        .as_array()
+        .expect("a diagnostic carries its edits")
+        .iter()
+        .map(|edit| {
+            let offset = |field: &str| {
+                usize::try_from(edit["span"][field].as_u64().expect("an edit's span has its byte range"))
+                    .expect("an offset fits")
+            };
+            let text = edit["text"].as_str().expect("an edit has its text").to_owned();
+            (offset("byte_start"), offset("byte_end"), text)
+        })
+        .collect();
+    assert!(!edits.is_empty(), "the diagnostic offers its fix as an edit: {diagnostic}");
+    edits.sort_by_key(|edit| std::cmp::Reverse(edit.0));
+    let mut fixed = source.to_owned();
+    for (start, end, text) in edits {
+        fixed.replace_range(start..end, &text);
+    }
+    fixed
+}
+
+const CONSTANT_PATTERNS: &str = r#"scope main;
+
+const Direction := enum u8 {
+    north;
+    east;
+    south;
+    west;
+};
+
+const Point := struct {
+    x: s32;
+    y: s32;
+};
+
+const LIMIT: u8 = 9;
+const ENABLED: b8 = true;
+const QUIT_KEY: char = 'q';
+const HOME: Direction = .north;
+const QUIT := "quit";
+const ORIGIN := Point.{ x = 0, y = 0 };
+
+const count_kind := fn(count: u8) -> u8 {
+    return switch count {
+        case 0: { 0 };
+        case LIMIT: { 2 };
+        case _: { 1 };
+    };
+};
+
+const flag_kind := fn(flag: b8) -> u8 {
+    return switch flag {
+        case ENABLED: { 1 };
+        case false: { 0 };
+    };
+};
+
+const key_kind := fn(key: char) -> u8 {
+    return switch key {
+        case QUIT_KEY: { 1 };
+        case 'h': { 2 };
+        case _: { 0 };
+    };
+};
+
+const direction_kind := fn(direction: Direction) -> u8 {
+    return switch direction {
+        case HOME: { 1 };
+        case .east, .south, .west: { 0 };
+    };
+};
+
+const word_kind := fn(word: String) -> u8 {
+    return switch word {
+        case QUIT: { 1 };
+        case "help": { 2 };
+        case _: { 0 };
+    };
+};
+"#;
+
+const ORIGIN_SWITCH: &str = "
+const at_origin := fn(point: Point) -> b8 {
+    return switch point {
+        case ORIGIN: { true };
+        case _: { false };
+    };
+};
+";
+
+#[test]
+fn r212_constant_patterns_match_by_value_and_any_other_constant_offers_a_guard() {
+    assert_program_checks(CONSTANT_PATTERNS, "constants of an integer, b8, char, enum and String type as patterns");
+    let by_value = variant(CONSTANT_PATTERNS, "case .east, .south, .west: { 0 };", "case .east, .south: { 0 };");
+    program_one_error_at(&by_value, "switch direction", "HOME matches .north alone, so .west is missing");
+    let struct_constant = format!("{CONSTANT_PATTERNS}{ORIGIN_SWITCH}");
+    let diagnostic = program_one_error_at(&struct_constant, "case ORIGIN", "a struct constant as a pattern");
+    assert_program_checks(&edits_applied(&struct_constant, &diagnostic), "the offered guard");
+}
+
+const RANGE_PATTERNS: &str = r#"scope main;
+
+const LIMIT: u8 = 9;
+
+const grade := fn(score: u8) -> u8 {
+    return switch score {
+        case 0: { 0 };
+        case 1..5: { 1 };
+        case 5..=LIMIT: { 2 };
+        case _: { 3 };
+    };
+};
+
+const letter := fn(character: char) -> u8 {
+    return switch character {
+        case 'a'..='z': { 1 };
+        case 'A'..'[': { 2 };
+        case _: { 0 };
+    };
+};
+
+const sign := fn(ratio: f32) -> u8 {
+    return switch ratio {
+        case negative if negative < 0.0: { 1 };
+        case _: { 0 };
+    };
+};
+
+const Span := struct(T: type) {
+    start: T;
+    end: T;
+};
+
+const (_ in _) := fn(value: $T, span: *Span(T)) -> b8
+{
+    return value >= span.start and value < span.end;
+};
+
+const within := fn(score: u32, span: *Span(u32)) -> u8 {
+    return switch score {
+        case inside if inside in span: { 1 };
+        case _: { 0 };
+    };
+};
+
+const FIRST := "a";
+const LAST := "m";
+
+const word_rank := fn(word: String) -> u8 {
+    return switch word {
+        case early if early == FIRST: { 1 };
+        case late if late == LAST: { 2 };
+        case _: { 0 };
+    };
+};
+"#;
+
+const FLOAT_GUARD: &str = "        case negative if negative < 0.0: { 1 };";
+
+#[test]
+fn r212_ranges_match_integer_and_character_constants_and_no_float_is_a_pattern() {
+    assert_program_checks(
+        RANGE_PATTERNS,
+        "a..b and a..=b over integer and character constants, a float and a library type through a guard",
+    );
+    let literal = variant(RANGE_PATTERNS, FLOAT_GUARD, "        case 0.0: { 1 };");
+    program_one_error_at(&literal, "case 0.0", "a float literal as a pattern");
+    let constant = variant(
+        &variant(RANGE_PATTERNS, FLOAT_GUARD, "        case HALF: { 1 };"),
+        "const LIMIT: u8 = 9;\n",
+        "const LIMIT: u8 = 9;\nconst HALF: f32 = 0.5;\n",
+    );
+    program_one_error_at(&constant, "case HALF", "a float constant as a pattern");
+    let range = variant(RANGE_PATTERNS, FLOAT_GUARD, "        case 0.0..1.0: { 1 };");
+    program_one_error_at(&range, "case 0.0..1.0", "a float range as a pattern");
+    let bound = format!(
+        "{RANGE_PATTERNS}\nconst below := fn(score: u8, bound: u8) -> u8 {{\n    return switch score {{\n        case 0..bound: {{ 1 }};\n        case _: {{ 0 }};\n    }};\n}};\n"
+    );
+    program_one_error_at(&bound, "case 0..bound", "a range pattern over a bound that is no constant");
+    let library = variant(RANGE_PATTERNS, "case early if early == FIRST: { 1 };", "case FIRST..LAST: { 1 };");
+    program_one_error_at(
+        &library,
+        "case FIRST..LAST",
+        "a String, a library type, matched by a range pattern of its constants",
+    );
+}
+
+const RANGE_ENDS: &str = r#"scope main;
+
+const ends := fn(score: u8, letter: char) {
+    switch score {
+        case 1..5: { };
+        case 5: { };
+        case _: { };
+    }
+    switch letter {
+        case 'a'..'e': { };
+        case 'e': { };
+        case _: { };
+    }
+};
+"#;
+
+#[test]
+fn r212_a_range_excludes_its_end_and_an_inclusive_range_holds_it() {
+    assert_program_checks(RANGE_ENDS, "5 after 1..5 and 'e' after 'a'..'e', each end left to the next arm");
+    let integer = variant(RANGE_ENDS, "case 1..5: { };", "case 1..=5: { };");
+    program_one_error_at(&integer, "case 5: { };", "5 after 1..=5, which already holds it");
+    let character = variant(RANGE_ENDS, "case 'a'..'e': { };", "case 'a'..='e': { };");
+    program_one_error_at(&character, "case 'e': { };", "'e' after 'a'..='e', which already holds it");
+}
+
+#[test]
+fn r212_a_slice_is_never_taken_apart_by_a_pattern() {
+    let sliced = format!(
+        "{RANGE_PATTERNS}\nconst head := fn(values: Slice(*u32)) -> u32 {{\n    return switch values {{\n        case [first, ..]: {{ first }};\n        case _: {{ 0 }};\n    }};\n}};\n"
+    );
+    program_one_error_at(&sliced, "case [first, ..]", "a slice-shaped pattern over a Slice(*u32)");
+}
+
+const SHAPE_PATTERNS: &str = r#"scope main;
+
+const .{ println as say } := scope "std/io";
+
+const Circle := struct {
+    radius: f32;
+};
+
+const Shape := union {
+    circle: Circle;
+    rectangle: struct { width: f32; height: f32; };
+    point;
+};
+
+const Point := struct {
+    x: s32;
+    y: s32;
+};
+
+const extent := fn(shape: Shape) -> f32 {
+    return switch shape {
+        case .circle(.{ radius }): { radius };
+        case .rectangle(.{ width, .. }): { width };
+        case .point: { 0.0 };
+    };
+};
+
+const has_area := fn(shape: Shape) -> b8 {
+    return switch shape {
+        case .circle, .rectangle(_): { true };
+        case .point: { false };
+    };
+};
+
+const column := fn(point: Point) -> s32 {
+    return switch point {
+        case .{ x = 0, y }: { y };
+        case .{ x as across, .. }: { across };
+    };
+};
+
+const bounds := fn() -> (u32, u32) {
+    return (1, 9);
+};
+
+const span := fn() -> u32 {
+    let (low, high) := bounds();
+    return high - low;
+};
+
+const greet := fn() {
+    say("hello");
+};
+"#;
+
+#[test]
+fn r212_variant_struct_scope_and_tuple_patterns_bind_names() {
+    assert_program_checks(SHAPE_PATTERNS, ".variant, .variant(pattern), .{ } over a struct and a scope, and (a, b)");
+    let unnamed = variant(SHAPE_PATTERNS, "case .{ x as across, .. }", "case .{ x as across }");
+    program_one_error_at(&unnamed, "case .{ x as across }", "a struct pattern without `..` names every field");
+    let rest = variant(SHAPE_PATTERNS, "const .{ println as say } :=", "const .{ println as say, .. } :=");
+    program_one_error_at(&rest, "println as say, ..", "a scope pattern takes no `..`");
+    let payload = variant(SHAPE_PATTERNS, "case .circle(.{ radius }): { radius };", "case .circle(whole): { whole };");
+    program_one_error_at(
+        &payload,
+        "case .circle(whole)",
+        "a payload binds with the payload's type, Circle and not f32",
+    );
+    let tuple = variant(SHAPE_PATTERNS, "let (low, high) := bounds();", "let (low, high, extra) := bounds();");
+    program_one_error_at(&tuple, "let (low, high, extra)", "a tuple pattern of three over a pair");
+    let field = format!(
+        "{SHAPE_PATTERNS}\nconst circle_read := fn(shape: Shape) -> Circle {{\n    return shape.circle;\n}};\n"
+    );
+    program_one_error_at(&field, "shape.circle;", "reading a union field by name does not exist");
+}
+
+const ALTERNATIVE_PATTERNS: &str = r#"scope main;
+
+const Reading := union {
+    celsius: s32;
+    kelvin: s32;
+    label: String;
+};
+
+const Slot := union {
+    shared: *u32;
+    owned: *mut u32;
+};
+
+const degrees := fn(reading: Reading) -> s32 {
+    return switch reading {
+        case .celsius(amount), .kelvin(amount): { amount };
+        case .label(_): { 0 };
+    };
+};
+
+const slot_read := fn(slot: Slot) -> u32 {
+    return switch slot {
+        case .shared(target): { target };
+        case .owned(target): { target };
+    };
+};
+"#;
+
+#[test]
+fn r212_alternatives_bind_only_names_both_bind_each_of_one_type_and_mutability() {
+    assert_program_checks(ALTERNATIVE_PATTERNS, "case p1, p2 binding one name of one type in both");
+    let one_side = variant(ALTERNATIVE_PATTERNS, ".kelvin(amount): { amount }", ".kelvin(_): { amount }");
+    program_one_error_at(&one_side, ".kelvin(_): { amount }", "a name only one alternative binds");
+    let types = variant(
+        ALTERNATIVE_PATTERNS,
+        "        case .celsius(amount), .kelvin(amount): { amount };\n        case .label(_): { 0 };",
+        "        case .celsius(amount), .label(amount): { 0 };\n        case .kelvin(_): { 0 };",
+    );
+    let diagnostic = program_one_error_at(&types, ".label(amount)", "a name bound as an s32 and as a String");
+    for binding in [".celsius(amount)", ".label(amount)"] {
+        let offset = types.find(binding).expect("the alternative stands") + binding.len() - "amount)".len();
+        assert_names(&diagnostic, offset, "the error names both bindings");
+    }
+    let mutability = variant(
+        ALTERNATIVE_PATTERNS,
+        "        case .shared(target): { target };\n        case .owned(target): { target };",
+        "        case .shared(target), .owned(target): { target };",
+    );
+    let diagnostic = program_one_error_at(&mutability, ".owned(target)", "a name bound as a *u32 and as a *mut u32");
+    for binding in [".shared(target)", ".owned(target)"] {
+        let offset = mutability.find(binding).expect("the alternative stands") + binding.len() - "target)".len();
+        assert_names(&diagnostic, offset, "the error names both bindings");
+    }
+}
+
+const SLOT_BUMP: &str = "
+const slot_bump := fn(slot: Slot) {
+    switch &slot {
+        case .owned(target): { *target += 1; };
+        case _: { };
+    }
+};
+";
+
+#[test]
+fn r212_a_pointer_payload_binds_as_itself_through_a_pointer_never_as_a_pointer_to_a_pointer() {
+    let bump = format!("{ALTERNATIVE_PATTERNS}{SLOT_BUMP}");
+    assert_program_checks(&bump, "a write through a *mut u32 payload bound through a read-only *Slot");
+    let shared = variant(&bump, "case .owned(target): { *target += 1; };", "case .shared(target): { *target += 1; };");
+    program_one_error_at(&shared, "*target += 1;", "a write through a *u32 payload");
+}
+
+#[test]
+fn r212_a_guard_is_ignored_by_the_coverage_check() {
+    let guarded = "scope main;
+
+const size := fn(found: ?u32) -> u32 {
+    return switch found {
+        case .some(count) if count > 3: { count };
+        case .some(_): { 3 };
+        case .none: { 0 };
+    };
+};
+";
+    assert_program_checks(guarded, "a guarded arm and an unguarded one over .some");
+    let only_guarded = variant(guarded, "        case .some(_): { 3 };\n", "");
+    program_one_error_at(&only_guarded, "switch found", ".some covered only under a guard");
+}
+
+const PATTERN_SITES: &str = r#"scope main;
+
+const Point := struct {
+    x: s32;
+    y: s32;
+};
+
+const Cursor := struct {
+    remaining: u32;
+};
+
+const find := fn(key: u32) -> ?u32 {
+    if key == 0 {
+        return .none;
+    }
+    return key;
+};
+
+const cursor_next := fn(cursor: *mut Cursor) -> ?u32 {
+    if cursor.remaining == 0 {
+        return .none;
+    }
+    cursor.remaining -= 1;
+    return cursor.remaining;
+};
+
+const digit_value := fn(byte: u8) -> ?u32 {
+    if byte < 48 or byte > 57 {
+        return .none;
+    }
+    return u32.(byte - 48);
+};
+
+const found_or_two := fn(key: u32) -> u32 {
+    let mut result: u32 = 1;
+    if let .some(found) := find(key) {
+        result = found;
+    } else {
+        result = 2;
+    }
+    return result;
+};
+
+const drained := fn(start: u32) -> u32 {
+    let mut cursor: Cursor = .{ remaining = start };
+    let mut sum: u32 = 0;
+    while let .some(step) := cursor_next(&mut cursor) limit iterations 100 {
+        sum += step;
+    }
+    return sum;
+};
+
+const spread := fn(points: Slice(*Point)) -> s32 {
+    let mut sum: s32 = 0;
+    for .{ x, y } in points {
+        sum += x;
+        sum -= y;
+    }
+    return sum;
+};
+
+const first_digit := fn(text: String) -> u32 {
+    for byte in text.bytes() {
+        let .some(digit) := digit_value(byte) else {
+            continue;
+        };
+        return digit;
+    }
+    return 0;
+};
+
+const present := fn(key: u32) -> b8 {
+    return find(key) is .some(_);
+};
+"#;
+
+#[test]
+fn r212_patterns_stand_in_if_let_while_let_for_let_else_and_is() {
+    assert_program_checks(PATTERN_SITES, "patterns in if let, while let, for, let ... else and is");
+    let refutable = format!(
+        "{PATTERN_SITES}\nconst strict := fn(key: u32) -> u32 {{\n    let .some(exact) := find(key);\n    return exact;\n}};\n"
+    );
+    program_one_error_at(&refutable, "let .some(exact)", "a pattern that can fail in a plain let");
+    let open_else = format!(
+        "{PATTERN_SITES}\nconst loose := fn(key: u32) -> u32 {{\n    let .some(near) := find(key) else {{ }};\n    return near;\n}};\n"
+    );
+    program_one_error_at(&open_else, "let .some(near)", "a let ... else whose else does not end its path");
+    let parenthesized = format!(
+        "{PATTERN_SITES}\nconst settled := fn(flag: b8) -> u32 {{\n    let .some(count) := (switch flag {{\n        case true: {{ find(1) }};\n        case false: {{ find(0) }};\n    }}) else {{\n        return 0;\n    }};\n    return count;\n}};\n"
+    );
+    assert_program_checks(&parenthesized, "a let ... else value ending in `}` inside parentheses");
+    let bare = variant(&variant(&parenthesized, ":= (switch flag", ":= switch flag"), "    }) else {", "    } else {");
+    one_error_within(&bare, "const settled", "\n};\n", "a let ... else value ending in `}` outside parentheses");
+    let test = format!(
+        "{PATTERN_SITES}\nconst tested := fn(key: u32) -> u32 {{\n    if find(key) is .some(bound) {{ return bound; }}\n    return 0;\n}};\n"
+    );
+    program_one_error_at(&test, "is .some(bound)", "`is` binds nothing");
+}
+
+const POINTER_PATTERNS: &str = r#"scope main;
+
+const Circle := struct {
+    radius: f32;
+};
+
+const Shape := union {
+    circle: Circle;
+    point;
+};
+
+const Expr := union {
+    number: f64;
+    negate: *Expr;
+    add: struct { left: *Expr; right: *Expr; };
+};
+
+const grow := fn(shape: *mut Shape) {
+    switch shape {
+        case .circle(circle): { circle.radius *= 2.0; };
+        case _: {};
+    }
+};
+
+const evaluate := fn(expr: *Expr) -> f64
+limit depth 64
+{
+    return switch expr {
+        case .number(number): { number };
+        case .negate(inner): { 0.0 - evaluate(inner) };
+        case .add(.{ left = .number(first), right = .number(second) }): { first + second };
+        case .add(.{ left, right }): { evaluate(left) + evaluate(right) };
+    };
+};
+"#;
+
+#[test]
+fn r212_matching_through_a_pointer_binds_pointers_of_its_mutability_and_looks_through_payload_pointers() {
+    assert_program_checks(POINTER_PATTERNS, "a write through a *mut binding, nested patterns through *Expr payloads");
+    let read_only = variant(POINTER_PATTERNS, "fn(shape: *mut Shape)", "fn(shape: *Shape)");
+    program_one_error_at(&read_only, "circle.radius *= 2.0", "matching through a *Shape binds a *Circle");
 }
