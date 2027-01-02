@@ -1604,6 +1604,7 @@ impl<'checker> BodyChecker<'checker> {
         }
         let mutable = self.view.follows_mut(name);
         let declared = self.view.slot(statement, 1).map(|node| self.type_read(node));
+        let reads_start = self.range_reads_start();
         let checked = self.let_value_check(statement, name, declared);
         let is_operand =
             self.view.expanded.is_some_and(|expanded| expanded.temporaries.binary_search(&statement).is_ok());
@@ -1612,6 +1613,9 @@ impl<'checker> BodyChecker<'checker> {
         }
         let local_type = declared.unwrap_or(self.type_of(checked));
         let local = self.local_push(local_type, mutable);
+        if declared.is_none() {
+            self.range_variable_follow(reads_start, checked, local);
+        }
         self.body.locals[local as usize].keeps_temporaries = self.view.mark(name) != 0;
         self.seen_at(name).local(self.view.token_span(name), local, local_type, true);
         self.name_bind(name, Binding::Local(local));

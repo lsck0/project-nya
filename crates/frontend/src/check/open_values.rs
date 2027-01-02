@@ -74,7 +74,7 @@ pub(super) struct OpenValues {
     pub(super) parts: Scratch<OpenPart>,
     pub(super) groups: Scratch<OpenGroup>,
     branches: Scratch<BranchValue>,
-    unjoined: Scratch<BranchValue>,
+    pub(super) unjoined: Scratch<BranchValue>,
 }
 
 impl OpenValues {

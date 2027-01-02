@@ -38,10 +38,10 @@ pub(super) fn is_postfix_operator(name: &str) -> bool {
     !symbol.is_empty() && !symbol.contains(['[', '_']) && !symbol.starts_with(|first: char| first.is_alphanumeric())
 }
 
-/// What a callee names: functions to choose among, a function no declaration tells of, or, once reported, what is none.
+/// What a callee names: functions to choose among, those `Inherited` by a distinct type with the signatures it has them
+/// with, R-033, a function no declaration tells of, or, once reported, what is none.
 pub(super) enum Callees {
     Functions(Vec<Declaration>),
-    /// The functions that a distinct type has of its base, with the signatures it has them with, R-033.
     Inherited(Scratch<Candidate>),
     /// `object.name`, a call of what is attached to the object's type, R-185.
     Method(Receiver),
@@ -345,9 +345,9 @@ impl BodyChecker<'_> {
 
     /// The functions that the distinct type a node names has of its base under a name, R-033.
     pub(super) fn type_inherited(&self, object: NodeIndex, name: &str) -> Scratch<Candidate> {
-        let declared = || match self.type_declared_named(object)? {
-            Owner::Declared(declared) => Some(Type::named(self.db, declared)),
-            _ => None,
+        let declared = || {
+            let Owner::Declared(declared) = self.type_declared_named(object)? else { return None };
+            Some(Type::named(self.db, declared))
         };
         let named = self.type_argument_named(object).or_else(declared);
         let distinct = named.filter(|named| named.distinct_base(self.db).is_some());
@@ -368,13 +368,13 @@ impl BodyChecker<'_> {
         if is_other {
             return None;
         }
-        match name_find(self.db, self.scope_at(object), self.view.token_text(object)) {
-            Found::Scalar(scalar) => Some(Owner::Scalar(scalar)),
-            Found::Declarations(named) if declaration_kind(self.db, named.first()) == Some(DeclarationKind::Type) => {
-                Some(Owner::Declared(named.first()))
-            }
-            _ => None,
+        let found = name_find(self.db, self.scope_at(object), self.view.token_text(object));
+        if let Found::Scalar(scalar) = found {
+            return Some(Owner::Scalar(scalar));
         }
+        let Found::Declarations(named) = found else { return None };
+        let is_type = declaration_kind(self.db, named.first()) == Some(DeclarationKind::Type);
+        is_type.then(|| Owner::Declared(named.first()))
     }
 
     /// `node` as the first argument of an attached function, `writing` when its place is to be written, as it is where
@@ -618,10 +618,13 @@ impl BodyChecker<'_> {
             let Some(operand) = self.view.slot(callee, 0) else { return };
             callee = operand;
         }
-        let meant = match self.callees_find(callee) {
-            Callees::Functions(functions) => functions.first().copied(),
-            Callees::Inherited(candidates) => candidates.first().map(|candidate| candidate.declaration),
-            _ => None,
+        let callees = self.callees_find(callee);
+        let meant = if let Callees::Functions(functions) = &callees {
+            functions.first().copied()
+        } else if let Callees::Inherited(candidates) = &callees {
+            candidates.first().map(|candidate| candidate.declaration)
+        } else {
+            None
         };
         if let Some(meant) = meant {
             self.seen_at(callee).uses(self.callee_span(callee), Target::Declaration(meant));

@@ -568,8 +568,10 @@ impl<'checker> BodyChecker<'checker> {
         // The one result of a value that waits that the target converts from is what it takes, R-282.
         let operand = self.operand_reach(Operand::Node(value));
         // Untyped numbers in branches are of the target's type as one alone is.
+        // The variable of an untyped range is no number the target takes: a conversion is called over its own type, R-261.
         if let Operand::Group { node, group } = operand
             && let part = OpenPart::group(node, group)
+            && !self.reads_range_variable(part.argument)
             && self.is_untyped_operand(operand)
             && self.open_default(part).is_some_and(|_| self.open_takes(part, target, true))
         {

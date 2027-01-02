@@ -76,6 +76,26 @@ const label := fn() -> u32 {
     }
     return t;
 };
+const converted := fn(w: s64) -> s64 {
+    let mut t: s64 = 0;
+    for i in 0 .. 4 { t += s64.(i); }
+    for i in 0 .. 4 { let wide: s128 = s128.(i); t += w - s64.(i); t += s64.(i * 2); }
+    for i in 0 .. 4 { t += s64.(i); t += s64.(narrow(i)); }
+    return t;
+};
+const given_on := fn() -> u32 {
+    let mut t: u32 = 0;
+    let first := block:search {
+        for i in 1 .. 4 { let held := same(i); t += narrow(i); if t > 2 { break search held; } }
+        0
+    };
+    let second := block:search {
+        for i in 1 .. 4 { let held := same(i); if i == first { t += narrow(i); } break search held; }
+        first
+    };
+    for i in 0 .. 3 { if i == second { t += 1; } }
+    return t;
+};
 const says := fn(name: String, holds: b8) { if not holds { io.println(name); } };
 const main := fn() {
     let list: Array(u32, 3) = .{ 5, 6, 7 };
@@ -94,6 +114,8 @@ const main := fn() {
     says("choice", choice() == 2);
     says("counts", counts() == 14);
     says("label", label() == 3);
+    says("converted", converted(10) == 64);
+    says("given on", given_on() == 4);
     io.println("done");
 };
 "#;
@@ -108,6 +130,9 @@ fn a_variable_compared_with_a_local_of_another_takes_its_type() {
     let source = r#"scope main;
 const io := scope "std/io";
 const wide := fn(x: u32) -> u32 { return x; };
+const same := fn(x: $T) -> T { return x; };
+const count := fn(x: $T) -> s32 { return 1; };
+const size := fn(x: $T) -> u32 { return 1; };
 const inner_first := fn() -> u32 {
     let mut t: u32 = 0;
     for o in 0 .. 3 {
@@ -159,7 +184,39 @@ const left_early := fn() -> u32 {
     for o in 0 .. 3 { if o == found { t += 1; } }
     return t;
 };
+const told_late := fn() -> u32 {
+    let mut t: u32 = 0;
+    for a in 0 .. 3 {
+        let first := same(a);
+        for b in 0 .. 3 {
+            let second := same(b);
+            for c in 0 .. 3 { if c == second { t += 1; } }
+            if b == first { t += 1; }
+        }
+        t += wide(a);
+    }
+    return t;
+};
+/// `count` gives an `s32` of whatever it takes, so its result follows no variable, though both are an `s32` at first.
+const never_following := fn() -> u32 {
+    let mut t: u32 = 0;
+    for a in 0 .. 3 {
+        let counted := size(same(a));
+        let inner := block:inside {
+            for b in 0 .. 3 {
+                let given := count(b);
+                if b == counted { t += 2; }
+                break inside given;
+            }
+            0
+        };
+        if a == inner { t += 1; }
+    }
+    return t;
+};
 const main := fn() {
+    if told_late() == 15 { io.println("late"); }
+    if never_following() == 1 { io.println("counted"); }
     if inner_first() == 12 { io.println("inner"); }
     if three_deep() == 39 { io.println("three"); }
     if left_block() == 2 { io.println("block"); }
@@ -167,7 +224,7 @@ const main := fn() {
 };
 "#;
     let run = program_run("held_range_variables", source);
-    assert_eq!((run.code, run.stdout.as_str()), (0, "inner\nthree\nblock\nearly\n"), "{}", run.stderr);
+    assert_eq!((run.code, run.stdout.as_str()), (0, "late\ncounted\ninner\nthree\nblock\nearly\n"), "{}", run.stderr);
 }
 
 /// What a variable of an untyped range is refused, each one error, and the range that its help writes.
@@ -186,6 +243,13 @@ fn a_mistake_with_a_variable_of_an_untyped_range_is_one_error() {
         ("let w := 0 .. 4; for i in w { narrow(i); }", "N0009", "expected `u8`, found `s32`", None),
         ("for i in 'a' ..= 'c' { narrow(i); }", "N0009", "expected `u8`, found `char`", None),
         ("for i in 0 .. 4 { wide(i); narrow(i); }", "N0009", "expected `u8`, found `u32`", Some(("certain", "u8.(0)"))),
+        ("for i in 0 ..= 255 { wide(i); narrow(i); }", "N0009", "expected `u8`", Some(("certain", "u8.(0)"))),
+        ("for i in 0 .. 300 { wide(i); narrow(i); }", "N0009", "expected `u8`", Some(("suggested", "u8.(0)"))),
+        ("for i in -5 .. 4 { long(i); narrow(i); }", "N0009", "expected `u8`", Some(("suggested", "u8.(-5)"))),
+        ("for i in 0 .. LIMIT { wide(i); narrow(i); }", "N0009", "expected `u8`", Some(("suggested", "u8.(0)"))),
+        ("for i in 0 .. 4 { let x := u64.(i); }", "N0011", "widen into `u64`, and `s32` does not", None),
+        ("for i in 0 .. 4 { let x := K.(i); }", "N0011", "no conversion `K.(_)` takes `s32`", None),
+        ("for i in 0 .. 4 { let s := same(i); let y: b8 = v; wide(i); wide(s); }", "N0009", "expected `b8`", None),
         (
             "for i in 0 .. 4 { let y := i; let x: s32 = i; wide(i); }",
             "N0009",
@@ -207,6 +271,8 @@ fn a_mistake_with_a_variable_of_an_untyped_range_is_one_error() {
     ] {
         let source = format!(
             "scope main;\n\nconst narrow := fn(x: u8) {{}};\nconst wide := fn(x: u32) {{}};\n\
+             const long := fn(x: s64) {{}};\nconst same := fn(x: $T) -> T {{ return x; }};\n\
+             const LIMIT := 300;\nconst K := distinct u32;\n\
              const f := fn(v: Slice(*u32)) {{ {body} }};\n"
         );
         let (_, found) = check_text(&source);

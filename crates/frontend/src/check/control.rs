@@ -39,11 +39,13 @@ impl Wanted {
 
 /// Where the paths out of a block, a `switch` or a `loop` meet: whether any does, and without a type of the place, the
 /// one the first value gave and where, which every other value has too, since nothing but R-031's operands joins. A value
-/// that sees no more names than the `name_count` in scope where the join opened is the same past its block.
+/// that sees no more names than the `name_count` in scope where the join opened is the same past its block. `found_number`
+/// is the `RangeVariables::event_number` of `found`.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub(super) struct Join {
     wanted: Wanted,
     found: Option<BranchFound>,
+    found_number: u32,
     reached: bool,
     /// Whether a block that reaches it ends in an expression a diagnostic reported, which may be the one that never
     /// returns or gives the value, so its end is not judged, R-380.
@@ -184,8 +186,28 @@ impl BodyChecker<'_> {
 
     pub(super) fn join_open(&mut self, wanted: Wanted) -> usize {
         let name_count = row_count(self.names.len());
-        self.joins.push(Join { wanted, found: None, reached: false, reported: false, refused: false, name_count });
+        self.joins.push(Join {
+            wanted,
+            found: None,
+            found_number: 0,
+            reached: false,
+            reported: false,
+            refused: false,
+            name_count,
+        });
         self.joins.len() - 1
+    }
+
+    /// Whether an open join found its type after the event `number`.
+    pub(super) fn is_join_found_since(&self, number: u32) -> bool {
+        self.joins.iter().any(|join| join.found.is_some() && join.found_number > number)
+    }
+
+    /// Takes the types back that the open joins found after the event `number`.
+    pub(super) fn joins_reopen(&mut self, number: u32) {
+        for join in self.joins.iter_mut().filter(|join| join.found_number > number) {
+            join.found = None;
+        }
     }
 
     /// Closes the join opened last and gives the expression whose paths met there its type: `noreturn` when none did.
@@ -274,7 +296,10 @@ impl BodyChecker<'_> {
             return;
         }
         match self.joins[join].found {
-            None => self.joins[join].found = Some(BranchFound { written: given, span }),
+            None => {
+                self.joins[join].found = Some(BranchFound { written: given, span });
+                self.joins[join].found_number = self.ranges.event_number();
+            }
             Some(BranchFound { written, .. }) if written == given => {}
             Some(BranchFound { written: found, span: first }) => {
                 let (found, given) = (self.name(found), self.name(given));
@@ -299,7 +324,6 @@ impl BodyChecker<'_> {
     pub(super) fn scope_close(&mut self, scope: OpenScope) {
         self.inner_blocks_open -= 1;
         self.names.truncate(scope.names);
-        self.ranges.scope_close(row_count(scope.names));
         self.block_names = scope.outer;
     }
 
@@ -336,9 +360,16 @@ impl BodyChecker<'_> {
         let mut last = None;
         for node in nodes {
             let checked_before = statements.len();
-            match self.let_pattern(node) {
-                Some(pattern) => statements.extend(self.let_pattern_check(node, pattern)),
-                None => statements.extend(self.statement_check(node)),
+            let start = self.statement_start();
+            loop {
+                match self.let_pattern(node) {
+                    Some(pattern) => statements.extend(self.let_pattern_check(node, pattern)),
+                    None => statements.extend(self.statement_check(node)),
+                }
+                if !self.range_statement_repeat(start) {
+                    break;
+                }
+                statements.truncate(checked_before);
             }
             if let Some(&statement) = statements[checked_before..].last() {
                 last = Some((node, statement));
@@ -643,7 +674,6 @@ impl BodyChecker<'_> {
             // The value may end the path below its top, `break a id(exit(1))`, and then nothing arrives.
             self.path_ended = false;
             let checked = self.join_value(target.join, value);
-            self.ranges.block_value_leave(self.joins[target.join].name_count);
             self.joins[target.join].reached |= !self.path_ended;
             return Some(Statement::Break { target: target.target, value: Some(checked) });
         }

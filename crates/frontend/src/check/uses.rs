@@ -26,7 +26,7 @@ use super::folding::Part;
 use super::integers::Operand;
 use super::open_values::{BranchValue, OpenGroup, OpenPart};
 use super::operators::{Attached, operator_key, operator_shown};
-use super::range_variables::{RangeType, RangeVariable};
+use super::range_variables::{RangeLocal, RangeType};
 use super::union_conversions::wrap_plans_find;
 use super::{
     BodyChecker, Db, FunctionSignature, ImportedFile, Owner, Place, Signature, SignatureKind, Type,
@@ -204,8 +204,8 @@ pooled! {
     OpenPart => open_parts,
     OpenGroup => open_groups,
     BranchValue => branch_values,
-    RangeType => range_types,
-    RangeVariable => range_variables,
+    Option<RangeType> => range_types,
+    RangeLocal => range_locals,
     NodeIndex => members,
     Part => folded_parts,
 }
@@ -1418,10 +1418,11 @@ impl BodyChecker<'_> {
                 }
                 Argument::Asked(_) | Argument::Group(_) => {
                     let wanted = if is_place { self.pointee_or_self(parameter) } else { parameter };
-                    let is_default = wanted == Type::scalar(Scalar::S32)
-                        && is_default_bound(self.db, checked, &candidate.signature, position);
+                    let part = OpenPart { node, argument };
+                    let is_default = is_default_bound(self.db, checked, &candidate.signature, position)
+                        && self.open_default(part) == Some(wanted);
                     let around = std::mem::replace(&mut self.ranges.is_default, is_default);
-                    let value = self.open_value_build(OpenPart { node, argument }, Some(wanted));
+                    let value = self.open_value_build(part, Some(wanted));
                     self.ranges.is_default = around;
                     if is_place {
                         passed.push(self.use_place_value(value, node, parameter));
