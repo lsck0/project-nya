@@ -15,7 +15,7 @@ use super::literals::literal_field;
 use super::names::Scope;
 use super::signatures::{ContextField, FieldSignature, Signature, SignatureKind};
 use super::values::{is_cyclic, zero_refusal};
-use super::{Block, BodyChecker, CONTEXT_NAME, CheckedBody, Db, Expression, Mark, Type, View, marks, scope_path};
+use super::{Block, BodyChecker, CONTEXT_NAME, CheckedBody, Db, Expression, Type, View, scope_path};
 use crate::database::{
     self as queries, Declaration, DeclarationKind, Instance, SourceFile, declaration_name, name_intern, name_text,
 };
@@ -162,13 +162,23 @@ pub(super) fn tagged_fields_append(db: Db<'_>, fields: &mut Vec<FieldSignature>)
     }
 }
 
-/// Whether a declaration is the `std.Context` of an outlined file, whose signature leaves its fields' types unread.
+/// Whether a declaration is the `std.Context` of an outlined file, whose signature leaves its fields' types unread. It is
+/// asked of every type with a mark or a tag, so it reads `@lang(.context)` from the tree, without a list of the marks.
 pub(super) fn leaves_field_types(db: Db<'_>, file: SourceFile, view: &View<'_>) -> bool {
-    let names_context = |mark: Mark<'_>| {
-        let item = mark.arguments.first().and_then(|&argument| view.enum_name(argument));
-        mark.name == "lang" && item == Some(CONTEXT_NAME)
-    };
-    marks(view).into_iter().any(names_context) && queries::is_outlined(db, file)
+    if view.kind(SyntaxTree::ROOT) != NodeKind::Annotated {
+        return false;
+    }
+    let Some(annotations) = view.slot(SyntaxTree::ROOT, 0) else { return false };
+    let mut marks = view.tree.children(annotations).filter(|&node| view.kind(node) != NodeKind::Tag);
+    marks.any(|mark| language_item_marked(view, mark) == Some(CONTEXT_NAME)) && queries::is_outlined(db, file)
+}
+
+/// The item that a mark names if it is a `@lang`.
+fn language_item_marked<'syntax>(view: &View<'syntax>, mark: NodeIndex) -> Option<&'syntax str> {
+    let call = view.slot(mark, 0).filter(|&operand| view.kind(operand) == NodeKind::Call)?;
+    view.slot(call, 0).filter(|&name| view.text(name) == "lang")?;
+    let item = view.tree.children(view.slot(call, 1)?).next()?;
+    view.enum_name(item)
 }
 
 /// The type of the field `index` of a struct's value, which the signature of `std.Context` leaves to be read here.

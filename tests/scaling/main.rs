@@ -261,6 +261,11 @@ fn calls_of_context_fields_stay_in_their_rows() {
 }
 
 #[test]
+fn calls_of_tags_stay_in_their_rows() {
+    axis_hold("tags");
+}
+
+#[test]
 fn calls_of_signature_constants_stay_in_their_rows() {
     axis_hold("signature_constants");
 }

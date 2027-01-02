@@ -12701,11 +12701,18 @@ Requirement ids point to where the rule lives now.
   rise by 5 and four fall by 5 to 10. So no item makes a call more, and the cause is that of the entry on seven rows of
   this date, how often salsa's tables double. Rejected: the same as there.
 - 2027-01-02, the axis `context_fields` of the scaling gate, decided by the agent, under R-378: each item is a struct
-  that `#context.Field` makes a field, which `main` reads. 1,000 of them cost 331,230 calls of the allocator, in
+  that `#context.Field` makes a field, which `main` reads. 1,000 of them cost 330,230 calls of the allocator, in
   `scaling.check` 115,250, for the struct's own check, in `scaling.constants` 74,740, for its tag and its default, in
-  `scaling.salsa` 58,910, `scaling.names` 30,020, `scaling.load` 28,190, `scaling.layout` 7,010, `scaling.fold` 6,000,
+  `scaling.salsa` 58,910, `scaling.names` 29,020, `scaling.load` 28,190, `scaling.layout` 7,010, `scaling.fold` 6,000,
   `scaling.assertion` 5,020, `scaling.lower` 2,060, `scaling.expand` and `scaling.harness` 2,000 each, `scaling.syntax`
   20 and `scaling.codegen` 10. On the commit before the name `context`, the same structs with the same tag, as fields
   that one struct declares, cost 397,225. The axis brings a `std/context` without declared fields, since the real one
   reads 150 files of `std`, 98,813 calls that no item adds, 97,366 of them on that commit too. Rejected: those calls
   under a raised `calls_fixed_max`, which would hide as many in every other axis.
+- 2027-01-02, the axis `tags` of the scaling gate, decided by the agent, under R-378: each item is a struct under a tag
+  of the program's own type, in a program that never names `context`. 1,000 of them cost 327,790 calls of the allocator,
+  in `scaling.check` 120,500, `scaling.constants` 68,010, `scaling.salsa` 58,910, `scaling.names` 29,020,
+  `scaling.load` 28,180, `scaling.layout` 7,000, `scaling.fold` 6,000, `scaling.assertion` 5,020, `scaling.lower` 2,060,
+  `scaling.expand` 2,000, `scaling.harness` 1,060, `scaling.syntax` 20 and `scaling.codegen` 10. The commit before the
+  name `context` costs 327,810, 20 more in `scaling.salsa`, so such a program pays nothing for the context. Rejected:
+  the axis `context_fields` alone, which names `context` and so cannot say that.

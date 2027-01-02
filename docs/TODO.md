@@ -1241,8 +1241,9 @@ Wave 2, threads, in this order:
   - `salsa_calls_per_handle_max` lets one salsa call per item pass that only several threads make: the axes hold 200 and
     400 items, the bound 588 calls. Either the growth from n to 2n is held at several threads, or the axes grow. The
     axis `context_fields` makes such a call, 393 more for 400 structs on 8 threads, since `constant_value` is asked of a
-    declaration before `template` there and its table of memos grows once more, so it holds 100 and 200. That
-    bound and `check_calls_per_worker_max` are measured maxima with a margin, so chance can fail them.
+    declaration before `template` there and its table of memos grows once more, so it holds 100 and 200.
+    The commit before `context` adds as many: 329 to 423 calls at 200 items, 414 to 604 at 400 and 844 to 970 at 800,
+    over 8 runs. That bound and `check_calls_per_worker_max` are measured maxima with a margin, so chance can fail them.
 - [ ] Borrowed answers, and cache hits counted for each handle. Measure.
 - [ ] The run ahead over declarations, instances, constants and names, with the serial walk before the first report. It
   stands but for the names used of outlined files, step 1 of Checking on all threads, which one thread still finds.
