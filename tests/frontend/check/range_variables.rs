@@ -101,6 +101,75 @@ const main := fn() {
     assert_eq!((run.code, run.stdout.as_str()), (0, "done\n"), "{}", run.stderr);
 }
 
+/// A local that took its type from a variable before the first use that gives the variable another one gives no other
+/// variable the type it had: it is of the variable's own, and so is what compares with it.
+#[test]
+fn a_variable_compared_with_a_local_of_another_takes_its_type() {
+    let source = r#"scope main;
+const io := scope "std/io";
+const wide := fn(x: u32) -> u32 { return x; };
+const inner_first := fn() -> u32 {
+    let mut t: u32 = 0;
+    for o in 0 .. 3 {
+        for i in 0 .. 3 {
+            let held := i;
+            t += wide(i);
+            if o == held { t += 1; }
+        }
+    }
+    return t;
+};
+const three_deep := fn() -> u32 {
+    let mut t: u32 = 0;
+    for a in 0 .. 3 {
+        for b in 0 .. 3 {
+            let kept := b;
+            for c in 0 .. 3 {
+                let held := c;
+                t += wide(c);
+                if b == held { t += 1; }
+            }
+            if a == kept { t += 1; }
+        }
+    }
+    return t;
+};
+const left_block := fn() -> u32 {
+    let mut t: u32 = 0;
+    let found := block:search {
+        for i in 1 .. 4 {
+            let held := i;
+            t += wide(i);
+            break search held;
+        }
+        wide(9)
+    };
+    for o in 0 .. 3 { if o == found { t += 1; } }
+    return t;
+};
+const left_early := fn() -> u32 {
+    let mut t: u32 = 0;
+    let found := block:search {
+        for i in 1 .. 4 {
+            if t == 7 { break search i; }
+            t += wide(i);
+        }
+        wide(2)
+    };
+    for o in 0 .. 3 { if o == found { t += 1; } }
+    return t;
+};
+const main := fn() {
+    if inner_first() == 12 { io.println("inner"); }
+    if three_deep() == 39 { io.println("three"); }
+    if left_block() == 2 { io.println("block"); }
+    if left_early() == 7 { io.println("early"); }
+};
+"#;
+    let run = program_run("held_range_variables", source);
+    assert_eq!((run.code, run.stdout.as_str()), (0, "inner\nthree\nblock\nearly\n"), "{}", run.stderr);
+}
+
 /// What a variable of an untyped range is refused, each one error, and the range that its help writes.
 #[test]
 fn a_mistake_with_a_variable_of_an_untyped_range_is_one_error() {

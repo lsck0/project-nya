@@ -25,11 +25,13 @@ pub(super) struct RangeType {
 }
 
 /// A variable of such a range: its local, and while it `is_open`, how many types were told when it was first read where
-/// nothing wants one, which are those that do not follow from that read.
+/// nothing wants one, which are those that do not follow from that read. `names_from` is the least count of names while
+/// it is in scope.
 #[derive(Clone, Copy)]
 pub(super) struct RangeVariable {
     range: u32,
     local: u32,
+    names_from: u32,
     is_open: bool,
     told_before_read: Option<u32>,
 }
@@ -46,11 +48,17 @@ struct BoundNext {
 /// that the checks before this one found, by their ranges, and the `variables` stand by their locals. The body
 /// `is_outdated` once a variable became another type than the rows before it were checked with. `is_default` says that
 /// the type an open value is built as is the one it has where no place wants any.
+///
+/// A variable that became another type after it was read as an `s32` left locals of that type, `let held := i`. While as
+/// many names as `stale_from` are in scope, one of them may be such a local, and no type is told that may follow from
+/// it: the next check finds it. A value that leaves a labelled block takes its type out to `left_to`.
 pub(super) struct RangeVariables {
     told: Scratch<RangeType>,
     known_count: usize,
     variables: Scratch<RangeVariable>,
     bound_next: Option<BoundNext>,
+    stale_from: Option<u32>,
+    left_to: Option<u32>,
     is_outdated: bool,
     pub(super) is_default: bool,
 }
@@ -62,6 +70,8 @@ impl RangeVariables {
             known_count: 0,
             variables: Scratch::unused(),
             bound_next: None,
+            stale_from: None,
+            left_to: None,
             is_outdated: false,
             is_default: false,
         }
@@ -69,6 +79,23 @@ impl RangeVariables {
 
     pub(super) fn is_outdated(&self) -> bool {
         self.is_outdated
+    }
+
+    /// Notes that only `name_count` names are in scope any more.
+    pub(super) fn scope_close(&mut self, name_count: u32) {
+        self.stale_from = self.stale_from.filter(|&from| from <= name_count);
+        self.left_to = self.left_to.filter(|&from| from <= name_count);
+    }
+
+    /// Notes that a value leaves a labelled block, around which `name_count` names are in scope.
+    pub(super) fn block_value_leave(&mut self, name_count: u32) {
+        self.left_to = Some(self.left_to.map_or(name_count, |from| from.min(name_count)));
+        self.stale_from = self.stale_from.map(|from| from.min(name_count));
+    }
+
+    /// Notes that a local of a stale type may be in scope while the variable bound at `names_from` is.
+    fn stale_note(&mut self, names_from: u32) {
+        self.stale_from = [Some(names_from), self.left_to, self.stale_from].into_iter().flatten().min();
     }
 
     /// The variable that is the local `local`.
@@ -150,7 +177,8 @@ impl BodyChecker<'_> {
         let Some(BoundNext { range, mark, is_open }) = self.ranges.bound_next else { return };
         if self.view.expanded.is_some_and(|expanded| expanded.is_variable(mark, name)) {
             self.ranges.bound_next = None;
-            let variable = RangeVariable { range, local, is_open, told_before_read: None };
+            let names_from = row_count(self.names.len()) + 1;
+            let variable = RangeVariable { range, local, names_from, is_open, told_before_read: None };
             self.ranges.variables.started().push(variable);
         }
     }
@@ -209,13 +237,19 @@ impl BodyChecker<'_> {
     fn range_variable_type(&mut self, local: u32, written: Type) {
         let Some(variable) = self.ranges.open_variable_find(local) else { return };
         variable.is_open = false;
-        let RangeVariable { range, told_before_read, .. } = *variable;
-        if written != Type::scalar(Scalar::S32) {
+        let RangeVariable { range, names_from, told_before_read, .. } = *variable;
+        let is_changed = written != Type::scalar(Scalar::S32);
+        if is_changed {
             self.ranges.is_outdated = true;
             self.body.locals[local as usize].local_type = written;
-            if let Some(told) = told_before_read {
-                self.ranges.told.truncate(told as usize);
-            }
+        }
+        if self.ranges.stale_from.is_some() {
+            self.ranges.stale_note(names_from);
+            return;
+        }
+        if let Some(told) = told_before_read.filter(|_| is_changed) {
+            self.ranges.told.truncate(told as usize);
+            self.ranges.stale_note(names_from);
         }
         self.ranges.told.started().push(RangeType { range, written });
     }

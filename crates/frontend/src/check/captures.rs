@@ -18,6 +18,7 @@
 use super::control::Wanted;
 use super::generics::{CompileTimeKind, captured_fields};
 use super::names::{Binding, Bound};
+use super::uses::row_count;
 use super::{BodyChecker, Expression, Local, Place, Type};
 use crate::database::name_text;
 use crate::diagnostic::{Code, Diagnostic, Span};
@@ -140,6 +141,7 @@ impl<'checker> BodyChecker<'checker> {
     fn outer_names_show(&mut self) {
         if let Some(hidden) = self.hidden_names.pop() {
             self.names.truncate(hidden.name_count);
+            self.ranges.scope_close(row_count(hidden.name_count));
         }
     }
 

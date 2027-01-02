@@ -2358,6 +2358,11 @@ For the designer. Each has a recommendation, and work that does not depend on on
     so. Does `cargo xtask ci full` keep its limit of 15 minutes, where a run takes over 35 (SPECS-12)? Recommended: it
     stays as a stated miss until the night run exists. Does the limit of eight parameters hold for nya code too, where
     R-138 says "as many parameters as it needs" (SPECS-23)? Recommended: no, for the compiler's Rust alone.
+16. Two places where requirements contradict, built as recommended. `offset` of a distinct `u64`: R-033 gives it the
+    distinct type, R-223 the `u64` that `Integer` states for each distinct integer. Recommended: the `u64`, or a
+    `c_ulong` is no `Integer`. And the help that types an untyped range, `certain` by R-261: where the later use takes a
+    type that does not hold the first one's, `s32` and `u32`, the edit ends in another error, which R-141 rules out for
+    `nya fix`. Recommended: `suggested` there.
 
 ## Last stop
 

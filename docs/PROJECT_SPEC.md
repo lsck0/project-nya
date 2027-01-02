@@ -12738,11 +12738,16 @@ Requirement ids point to where the rule lives now.
   it only behind a guard. Rejected: N0030 there, which tells a reader to rename what R-212 has them write.
 - 2027-01-02, how the variable of a `for` over untyped integers finds its type, decided by the agent, under R-261. Its
   first use stands behind the range, so the body is checked with an `s32`, and again with the types found where a
-  variable became another one: one check more for a body that has such a use, none for any other. A use whose place
-  wants no type leaves the variable open: an operand beside a literal, the argument of a `$T`, `let k := i`. Operators
-  pass on what their place wants, `values[i + 1]` makes it a `u64`. The help that types the range is `certain` where the
-  first type takes every value of the one it writes, `u8.(0)` behind a use as a `u32`, and `suggested` where the edit
-  would leave the first use in error, `s32` and `u32`, since R-141 has `nya fix` apply what is certain. The listed test
+  variable became another one: one check more for a body that has such a use, none for any other, and one more for each
+  level of loops where a variable takes its type from a loop inside it, `if outer == held` behind `let held := inner`. A
+  local that had the `s32` of a variable which then became a `u32` is of a type that the next check ends, so no type is
+  told while such a local may be in scope: 750 generated programs of nested loops, with their ranges typed and without,
+  are taken alike, where 216 of the first 400 were refused before that rule. A use whose place wants no type leaves the
+  variable open: an operand beside a literal, the argument of a `$T`, `let k := i`. Operators pass on what their place
+  wants, `values[i + 1]` makes it a `u64`. The help that types the range is `certain` where the first type takes every
+  value of the one it writes, `u8.(0)` behind a use as a `u32`, and `suggested` where the edit would leave the first use
+  in error, `s32` and `u32`, since R-141 has `nya fix` apply what is certain and R-261 says `certain` for both; the
+  designer may lift either. The listed test
   `tests/frontend/check/folding.rs::r261_range_of_untyped_literals_walks_s32_and_the_help_types_it` wanted an error for
   a range whose one use is a `u8`, against the requirement, and is now
   `r261_range_of_untyped_literals_takes_its_first_use_and_the_help_types_it`, over a use as a `u32` and a later one as a
@@ -12756,18 +12761,19 @@ Requirement ids point to where the rule lives now.
   the phase as before. Rejected: the default of a type's parameter, which P5 builds.
 - 2027-01-02, a distinct number has the attached functions of its base, decided by the agent, under R-033, R-116 and
   R-278: an index and the end of a range ask `offset` of it, so `values[count]` over a `c_uint` needs them. The distinct
-  type stands where R-033 says, but in the result of `offset`, which `Integer` writes as a `u64` for each of its members
-  and which would make a `c_ulong` no `Integer`; the test that held a range over one back for P2,
+  type stands where R-033 says. `offset` of a distinct `u64` meets two rules: R-033 would give the distinct type, and
+  R-223 has every distinct integer a member of `Integer`, whose `offset` gives a `u64`. R-223 is followed, as the one
+  that names the function, and neither text is changed; the test that held a range over one back for P2,
   `a_range_over_a_c_number_and_a_bit_field_wait_for_their_phase`, is now
   `a_range_over_a_c_number_walks_and_a_bit_field_waits_for_its_phase`. Its own function or operator of a name comes
   before the inherited one, for a call and for a shape alike, so a type whose own `(_ + _)` gives a `b8` is not
   `Addable`. What a shift moves keeps its distinct type and a count of a distinct unsigned integer counts as its base. A
   function that returns its base in an option or a `Result` stays refused, now with its phase, since the backend tells
   `?K` from `?u32`. Rejected: an index that converts to its base by itself, a rule for indices alone.
-- 2027-01-02, `component.type_checker` raised from 28,300 to 28,800 lines, `component.overload_resolution` from 4,130 to
-  4,212, `component.queries` from 4,320 to 4,335 and `component.linking` lowered from 4,737 to 4,140, the total
-  unchanged, decided by the agent as COMPILER_SPEC, Line budgets, allows. The type checker grows by 494 lines to 28,783,
-  of which the variable of an untyped range takes 300, a distinct number 105 and the parameter that takes a name again
+- 2027-01-02, `component.type_checker` raised from 28,300 to 28,830 lines, `component.overload_resolution` from 4,130 to
+  4,212, `component.queries` from 4,320 to 4,335 and `component.linking` lowered from 4,737 to 4,110, the total
+  unchanged, decided by the agent as COMPILER_SPEC, Line budgets, allows. The type checker grows by 525 lines to 28,814,
+  of which the variable of an untyped range takes 330, a distinct number 105 and the parameter that takes a name again
   at a generic declaration 80. Overload resolution grows by 75 to 4,204, the open value that such a variable is, and the
   queries by 21 to 4,329. Rejected: a raise of the total.
 - 2027-01-02, `scaling.salsa` set to what it measures after the correct programs refused, decided by the agent, under

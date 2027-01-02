@@ -299,6 +299,7 @@ impl BodyChecker<'_> {
     pub(super) fn scope_close(&mut self, scope: OpenScope) {
         self.inner_blocks_open -= 1;
         self.names.truncate(scope.names);
+        self.ranges.scope_close(row_count(scope.names));
         self.block_names = scope.outer;
     }
 
@@ -642,6 +643,7 @@ impl BodyChecker<'_> {
             // The value may end the path below its top, `break a id(exit(1))`, and then nothing arrives.
             self.path_ended = false;
             let checked = self.join_value(target.join, value);
+            self.ranges.block_value_leave(self.joins[target.join].name_count);
             self.joins[target.join].reached |= !self.path_ended;
             return Some(Statement::Break { target: target.target, value: Some(checked) });
         }
