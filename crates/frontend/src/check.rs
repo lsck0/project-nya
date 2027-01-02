@@ -109,7 +109,10 @@ pub(crate) use enums::{enum_value_names_build, has_enum_value};
 pub use forms::form_find;
 pub(crate) use forms::kept_form_raised;
 pub use generics::{CompileTimeKind, CompileTimeParameter, TypeParameters};
-pub(crate) use generics::{INSTANCE_DEPTH_MAX, Members, declared_parameters_named, members_of, type_parameters_build};
+pub(crate) use generics::{
+    INSTANCE_DEPTH_MAX, Members, declared_parameters_named, inherited_signature_build, members_of,
+    type_parameters_build,
+};
 pub use input::{
     AggregateLayout, CalleeInput, Convention, Conversion, FunctionInput, InputMissing, NicheLayout, ParameterRole,
     ShaderFunction, ShaderInput, ShaderParameter, Shape, SharedImport, StructNames, declaration_path,

@@ -360,10 +360,9 @@ Limits met, each a dead end that names a phase which will not lift it:
 - [ ] 1,024 bindings of a generic candidate, `check/candidates.rs`: stated in COMPILER_SPEC with an error of its own
   (RESOLUTION-10). Stops in the checker still say "P2" for work that the resolver was to bring: build each or name its
   phase (RESOLUTION-17).
-- [ ] `c_uint`, C's `unsigned int`, and each other distinct integer, R-044, stops with "not supported yet: P2" as the
-  value or the count of a shift, `count << 2` and `value << count`, as an index, `values[count]`, and as the end of a
-  range, `values[0 .. count]` and `for index in 0 .. count`. What a binding gives as an `unsigned int` needs
-  `u32.(count)` there until each is built.
+- [ ] A distinct type has no constant of its base yet, `Meters.maximum`, R-033, so a shape that requires one stops with
+  "not supported yet: P2" over it, as does a call of an inherited function that returns its base in an option or a
+  `Result`; and an integer of a distinct type, a function and a type as the value an enum states stop with P3.
 - [ ] In a shader, a plain `for` is refused as "a pointer to what no slot binds", at the entry's name and without its
   line; `@gpu.target(4000000000)` is accepted. P10; R-091 is to say that a `for` over a range is allowed, recommended
   (SPIRV-BIND-8, SPIRV-BIND-11). 900 random shaders passed `spirv-val`, and the 500 that ran gave what the CPU gives.
@@ -1331,8 +1330,9 @@ From the sweep of 2027-01-02, four lists over the whole language:
   `value_waits` with a wrong name:
   - Nested patterns of a variant in the interpreter say P6, `interpret/bytecode.rs:2241`; the Plan has R-212 there at
     P5.
-  - A distinct type that meets a shape says P2, `check/shapes.rs:152`, R-033; `type` as a value says P3, `lang.rs:1074`,
-    R-074; `add_overflow`, `subtract_overflow` and `multiply_overflow` say P3, `lang.rs:1049`, R-032. All three are P5.
+  - A distinct type under a shape with a constant says P2, `check/shapes.rs`, R-033; `type` as a value says P3,
+    `lang.rs:1074`, R-074; `add_overflow`, `subtract_overflow` and `multiply_overflow` say P3, `lang.rs:1049`, R-032.
+    All three are P5.
   - `nya build profile` says P3, `cli/commands.rs:154`; R-134 is P7.
   - `const X := 1 requires ...` says P1a, `check/signatures.rs:2297`, R-240, P5; `m.Price.twice`, an attachment that
     names its type through a scope, says P1b, `check/signatures.rs:2822`, where R-222, P2, wants it to attach nothing

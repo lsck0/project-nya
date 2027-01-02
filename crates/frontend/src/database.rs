@@ -849,6 +849,7 @@ queries_asked! {
     is_language_item = is_language_item_or_phase(declaration: Declaration) -> bool;
     shape_requirement = shape_requirement_or_phase(shape: Declaration) -> Option<Declaration>;
     shape_constant_types = shape_constant_types_or_phase(shape: Declaration) -> Arc<[StatedConstant]>;
+    inherited_signature = inherited_signature_or_phase(distinct: Declaration, function: Declaration) -> Arc<Signature>;
     type_parameters = type_parameters_or_phase(declaration: Declaration) -> Arc<TypeParameters>;
     template_table = template_table_or_phase(file: SourceFile) -> Arc<TemplateTable>;
     body_check = body_check_or_phase(instance: Instance) -> Arc<CheckedBody>;
@@ -1834,6 +1835,17 @@ fn declaration_signature_cyclic(db: &dyn salsa::Database, _: salsa::Id, _: Decla
 fn type_parameters_or_phase(db: &dyn salsa::Database, declaration: Declaration) -> Kept<Arc<TypeParameters>> {
     let _span = harness::probe!("type_parameters");
     answer_or_phase(Owner::Check, || Arc::new(check::type_parameters_build(db, declaration)))
+}
+
+/// The signature with which the distinct type `distinct` inherits `function` of its base, R-033.
+#[salsa::tracked(returns(clone))]
+fn inherited_signature_or_phase(
+    db: &dyn salsa::Database,
+    distinct: Declaration,
+    function: Declaration,
+) -> Kept<Arc<Signature>> {
+    let _span = harness::probe!("inherited_signature");
+    answer_or_phase(Owner::Check, || Arc::new(check::inherited_signature_build(db, distinct, function)))
 }
 
 /// The attached functions and free operators of one file read whole by their names, from syntax alone, R-185; the edit

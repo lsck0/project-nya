@@ -230,7 +230,8 @@ impl BodyChecker<'_> {
     // --------------------------------------------------------------------------------------------------- with a type
 
     /// `value symbol count` through the shift `language/core` declares for the value's type, or, over a vector, for its
-    /// lane type, R-045, lane by lane.
+    /// lane type, R-045, lane by lane. A distinct number shifts and counts as its base does, and the shifted one is again
+    /// of its type, R-033.
     pub(super) fn shift_check(&mut self, operands: [u32; 2], symbol: &str, operator: NodeIndex) -> u32 {
         let [value, count] = operands;
         let (value_type, count_type) = (self.type_of(value), self.type_of(count));
@@ -243,9 +244,25 @@ impl BodyChecker<'_> {
         };
         let Some(function) = signature.function() else { return self.error_expression() };
         let Implementation::Intrinsic(intrinsic) = function.implementation else { harness::not_supported("P2") };
-        self.body.converted[value as usize] = value_read;
-        self.body.converted[count as usize] = count_read;
-        self.lanes_intrinsic(intrinsic, &operands, value_read, self.view.start(operator))
+        let shifted_type = self.number_base(value_read);
+        let operands = [self.number_read(value, value_read, operator), self.number_read(count, count_read, operator)];
+        let site = self.view.start(operator);
+        let shifted = self.lanes_intrinsic(intrinsic, &operands, shifted_type, site);
+        if shifted_type == value_read { shifted } else { self.same_bytes_push(shifted, value_read, site) }
+    }
+
+    /// An operand that stands as `read`, as a value of the number that `read` is.
+    fn number_read(&mut self, operand: u32, read: Type, operator: NodeIndex) -> u32 {
+        let base = self.number_base(read);
+        let is_pointed = base != read && self.type_of(operand) != read;
+        let operand = if is_pointed { self.pointee_of(operand, operator) } else { operand };
+        self.body.converted[operand as usize] = base;
+        operand
+    }
+
+    /// The number type that a distinct one is, R-033, any other type itself.
+    fn number_base(&self, written: Type) -> Type {
+        written.distinct_base(self.db).unwrap_or(written)
     }
 
     /// Whether `language/core` has a shift of `symbol` over a value of one type by a count of the other, over lanes
@@ -259,7 +276,7 @@ impl BodyChecker<'_> {
     fn shift_find(&self, symbol: &str, value_type: Type) -> Option<(Type, Declaration)> {
         let any_count = Type::parameter(self.db, 0);
         self.operand_stands(value_type).find_map(|read| {
-            let (found, _) = operators_find(self.db, symbol, self.lane_type(read), any_count);
+            let (found, _) = operators_find(self.db, symbol, self.lane_type(self.number_base(read)), any_count);
             found.first.map(|(declaration, _)| (read, declaration))
         })
     }
@@ -276,7 +293,7 @@ impl BodyChecker<'_> {
                 (Some(counts), Some(values)) => counts.count == values.count && !counts.is_matrix(),
                 (Some(_), None) => false,
             };
-            let counted = self.lane_type(read);
+            let counted = self.lane_type(self.number_base(read));
             let is_unsigned = counted.as_scalar().is_some_and(|scalar| scalar.is_integer() && !scalar.is_signed());
             is_shaped
                 && is_unsigned

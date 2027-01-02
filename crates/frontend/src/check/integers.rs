@@ -1132,9 +1132,6 @@ impl<'checker> BodyChecker<'checker> {
             return self.ended_value(&[left, right]);
         }
         if is_shift(symbol) {
-            if left_type.distinct_base(self.db).or(right_type.distinct_base(self.db)).is_some() {
-                harness::not_supported("P2");
-            }
             return self.shift_check([left, right], symbol, operator);
         }
         if let Some(checked) = self.lanes_operator(symbol, [left, right], operator) {

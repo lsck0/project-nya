@@ -6,13 +6,15 @@
 use super::clauses::{Asks, Requirement, TypeRule, requirements_read};
 use super::enums::EnumSignature;
 use super::function_values::has_adapter_argument;
-use super::names::{Found, PathName, Scope, name_declared, names_type_of_types, path_names, path_texts, path_walk};
+use super::names::{
+    Found, Named, PathName, Scope, name_declared, names_type_of_types, path_names, path_texts, path_walk,
+};
 use super::operators::{operator_name_key, type_operators};
 use super::scopes::local_shadow_error;
 use super::signatures::SignatureReader;
 use super::{
-    Db, FieldSignature, FunctionSignature, Implementation, SignatureKind, Type, TypeKey, TypeList, VariantSignature,
-    View, declaration_kind, is_constant, prelude, type_name,
+    Db, FieldSignature, FunctionSignature, Implementation, Owner, Signature, SignatureKind, Type, TypeKey, TypeList,
+    VariantSignature, View, declaration_kind, is_constant, prelude, type_name,
 };
 use crate::database::{
     self as queries, Declaration, DeclarationKind, Instance, declaration_name, name_intern, name_text,
@@ -143,6 +145,49 @@ pub(super) fn function_substitute(db: Db<'_>, function: &FunctionSignature, argu
         result: of(&function.result),
         implementation: function.implementation.clone(),
     }
+}
+
+/// `inherited_signature`'s body: the distinct type stands where a whole parameter or result was its base or a pointer to
+/// it, R-033, but for a result that `Integer` writes as `u64` for each of its members. The payload of an option or a
+/// `Result` that is returned is another type to the backend, and waits for P2.
+pub(crate) fn inherited_signature_build(db: Db<'_>, distinct: Declaration, function: Declaration) -> Signature {
+    let mut signature = queries::declaration_signature(db, function).as_ref().clone();
+    let own = Type::named(db, distinct);
+    let (Some(base), SignatureKind::Attached(attached)) = (own.distinct_base(db), &mut signature.kind) else {
+        return signature;
+    };
+    let whole = |written: Type| match written.pointee(db) {
+        _ if written == base => own,
+        Some((pointee, mutable)) if pointee == base => own.pointer_to(db, mutable),
+        _ => written,
+    };
+    let name = name_text(db, attached.name).to_owned();
+    attached.owner = Owner::Declared(distinct);
+    let function = &mut attached.function;
+    function.parameters.iter_mut().for_each(|parameter| *parameter = whole(*parameter));
+    let wraps = |wrapper: Declaration| {
+        ["option", "result"].into_iter().any(|item| queries::language_item(db, item) == Some(wrapper))
+    };
+    if let Some((wrapper, parts)) = function.result.as_declared(db)
+        && wraps(wrapper)
+        && let payload = parts.to_vec(db)[0]
+        && whole(payload) != payload
+    {
+        harness::not_supported("P2");
+    }
+    if !is_result_of_integer(db, &name, function.result) {
+        function.result = whole(function.result);
+    }
+    signature
+}
+
+/// Whether the shape `Integer` requires an attached function `name` whose result it writes as the type `result`.
+fn is_result_of_integer(db: Db<'_>, name: &str, result: Type) -> bool {
+    let required = prelude(db).and_then(|core| Named::find(db, core, &format!("Integer.{name}"), false));
+    required.is_some_and(|required| {
+        let signature = queries::declaration_signature(db, required.first());
+        signature.function().is_some_and(|required| required.result == result)
+    })
 }
 
 /// The signature of a function's instance, `None` for a declaration that is no function.

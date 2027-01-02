@@ -12753,6 +12753,13 @@ Requirement ids point to where the rule lives now.
   use may mean, decided by the agent, under R-192 and R-222. Each use of `Index(T)` reports its phase, so no operand is
   of it, and `0 .. 4` beside an import of `std` no longer stops at `index.nl`. A program that names the type is told of
   the phase as before. Rejected: the default of a type's parameter, which P5 builds.
+- 2027-01-02, a distinct number has the attached functions of its base, decided by the agent, under R-033, R-116 and
+  R-278: an index and the end of a range ask `offset` of it, so `values[count]` over a `c_uint` needs them. The distinct
+  type stands where R-033 says, and its own function or operator of a name comes before the inherited one, for a call
+  and for a shape alike, so a type whose own `(_ + _)` gives a `b8` is not `Addable`. What a shift moves keeps its
+  distinct type and a count of a distinct unsigned integer counts as its base. A function that returns its base in an
+  option or a `Result` stays refused, now with its phase, since the backend tells `?K` from `?u32`. Rejected: an index
+  that converts to its base by itself, a rule for indices alone.
 - 2027-01-02, `component.type_checker` raised from 28,300 to 28,760 lines, `component.overload_resolution` from 4,130 to
   4,212, `component.queries` from 4,320 to 4,335 and `component.linking` lowered from 4,737 to 4,180, the total
   unchanged, decided by the agent as COMPILER_SPEC, Line budgets, allows. The type checker grows by 466 lines to 28,755,

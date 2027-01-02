@@ -390,9 +390,7 @@ drawing.flags_use(.{ flags = .{ flag, true, false, flag } });";
 
 /// What a later phase brings to a binding is named with it, and never called something the program did wrong.
 #[test]
-fn a_range_over_a_c_number_and_a_bit_field_wait_for_their_phase() {
-    let range = "let count: c_ulong = drawing.canvas_size(.none, 1, 65); for index in 0..count { }";
-    assert_eq!(phase_awaited(BINDING, range), "nya check: not supported yet: P2\n");
+fn a_bit_field_waits_for_its_phase() {
     let bits = "scope drawing;\n\n@c_layout pub const Packed := struct { low: bits(3) = 0; high: bits(5) = 0; };\n";
     let held = "let packed := meta.zero(drawing.Packed);";
     assert_eq!(phase_awaited(bits, held), "nya check: not supported yet: P8\n");

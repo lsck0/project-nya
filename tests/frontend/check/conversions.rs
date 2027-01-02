@@ -6,8 +6,8 @@ use std::path::Path;
 use harness::sim::{Platform, Seed};
 
 use super::super::check::{
-    PROJECT_DIRECTORY, assert_errors_at_marks, check_beside, check_run, expected, no_diagnostic, one_error_at,
-    platform_with_std, primary_line,
+    PROJECT_DIRECTORY, assert_errors_at_marks, check_beside, check_error_text, check_run, check_text, codes_and_lines,
+    expected, no_diagnostic, one_error_at, platform_with_std, primary_line, program_run,
 };
 
 #[test]
@@ -474,4 +474,136 @@ fn a_conversion_is_found_from_the_scope_of_either_type() {
     );
     let found = check_beside(&lost, main);
     assert!(found.iter().all(|(code, _)| code == "N0003"), "a conversion a syntax error lost is silent: {found:?}");
+}
+
+/// A distinct integer, `c_uint` among them, shifts, counts, indexes and bounds a range as its base does, R-033, R-044:
+/// what it shifts keeps its type, and what it counts has the type of the value.
+#[test]
+fn a_distinct_integer_shifts_counts_indexes_and_bounds_a_range() {
+    let source = r#"scope main;
+const io := scope "std/io";
+const K := distinct u32;
+const B := distinct u8;
+const S := distinct s32;
+const W := distinct u64;
+const main := fn() {
+    let k: K = 1;
+    let b: B = 255;
+    let p := &k;
+    let s: S = 2;
+    let xs: u32[4] = .{ 5, 6, 7, 8 };
+    let mut ys: u32[4] = .{ 5, 6, 7, 8 };
+    ys[k] = 9;
+    let c: c_uint = 2;
+    let shifted: K = k << 3;
+    let counted: u32 = u32.(3) << k;
+    let both: K = shifted >> k;
+    let wide: u64 = u64.(1) << c;
+    let pointed: K = p << p;
+    let untyped: u32 = 1 << k;
+    let byte: B = b << k;
+    let mut compound: K = 1;
+    compound <<= 2;
+    compound <<= c;
+    let mut sum: u32 = 0;
+    for i in 0 .. c { sum += u32.(i); }
+    for i in k ..= 3 { sum += u32.(i); }
+    for x in xs[k .. 3] { sum += x; }
+    for x in xs[..c] { sum += x; }
+    for x in xs[c..] { sum += x; }
+    for i in s .. 4 { if i < s { io.println("WRONG"); } }
+    if xs[k] == 6 and ys[1] == 9 and xs[c] == 7 and xs[s] == 7 and xs[k + 1] == 7 { io.println("indexed"); }
+    if shifted == 8 and counted == 6 and both == 4 and wide == 4 and pointed == 2 and untyped == 2 { io.println("shifted"); }
+    if byte == 254 and compound == 16 { io.println("kept"); }
+    if sum == 1 + 6 + 13 + 11 + 15 { io.println("ranged"); }
+    if k.offset() == 1 { io.println("offset"); }
+    let w: W = 3;
+    let size: c_ulong = 2;
+    let mut total: u64 = w.offset();
+    for i in 0 .. w { total += u64.(i); }
+    for i in 0 ..= size { total += u64.(i); }
+    for x in xs[size .. 3] { total += x; }
+    if total == 3 + 3 + 3 + 7 and xs[w] == 8 { io.println("wide"); }
+};
+"#;
+    let run = program_run("distinct_integers", source);
+    let expected = "indexed\nshifted\nkept\nranged\noffset\nwide\n";
+    assert_eq!((run.code, run.stdout.as_str()), (0, expected), "{}", run.stderr);
+    for (body, code) in [
+        ("let a := signed >> raw;", "N0015"),
+        ("let a := raw >> signed;", "N0015"),
+        ("let a: K = raw << count;", "N0009"),
+        ("let a: u32 = count << 1;", "N0009"),
+        ("let a := 0 .. count; let b: Range(u32) = a;", "N0009"),
+        ("for i in 0 .. count { let a: u32 = i; }", "N0009"),
+        ("for i in raw .. count { }", "N0009"),
+    ] {
+        let source = format!(
+            "scope main;\n\nconst K := distinct u32;\nconst S := distinct s32;\n\
+             const f := fn(count: K, signed: S, raw: u32) {{ {body} }};\n"
+        );
+        let (_, found) = check_text(&source);
+        assert_eq!(codes_and_lines(&found), [(code.to_owned(), 5)], "{body}: {found:?}");
+    }
+}
+
+/// A distinct type meets a shape by what it inherits, R-033, R-223, and not by what its own attachment stands before.
+#[test]
+fn a_distinct_type_meets_a_shape_by_what_it_inherits() {
+    const SHAPED: &str = "scope main;\n\nconst K := distinct u32;\nconst F := distinct f32;\nconst O := distinct u32;\n\
+                          const O.(_ + _) := fn(a: O, b: O) -> b8 { return true; };\n\
+                          const O.offset := fn(a: O) -> b8 { return true; };\n\
+                          const add := fn(a: $T, b: T) -> T requires T: Addable { return a + b; };\n\
+                          const at := fn(a: $T) -> u64 requires T: Integer { return a.offset(); };\n\
+                          const over := fn(a: $T, b: T) -> T requires T: Unsigned { return a / b; };\n";
+    for (parameter, used, missing) in [
+        ("K", "let a: K = add(x, x); let b: u64 = at(x); let c: K = over(x, x);", None),
+        ("F", "let a: F = add(x, x);", None),
+        ("F", "let a := at(x);", Some("offset")),
+        ("F", "let a := over(x, x);", Some("(_%_)")),
+        ("O", "let a := add(x, x);", Some("(_+_)")),
+        ("O", "let a := at(x);", Some("offset")),
+    ] {
+        let source = format!("{SHAPED}const f := fn(x: {parameter}) {{ {used} }};\n");
+        let (_, found) = check_text(&source);
+        assert_eq!(found.len(), usize::from(missing.is_some()), "{parameter}, {used}: {found:?}");
+        if let Some(missing) = missing {
+            let message = found[0]["message"].as_str().unwrap_or_default();
+            assert!(message.ends_with(&format!("missing `{missing}`")), "{parameter}, {used}: {message}");
+        }
+    }
+}
+
+/// A distinct number has the functions attached to its base with itself in the place of it, R-033, and its own before
+/// those.
+#[test]
+fn a_distinct_number_inherits_the_functions_of_its_base() {
+    const ATTACHED: &str = "const u32.twice := fn(v: u32) -> u32 { return v * 2; };\n\
+                            const u32.more := fn(v: u32, by: u32) -> u32 { return v + by; };\n\
+                            const u32.read := fn(v: *u32) -> u64 { return v.offset(); };\n\
+                            const u32.listed := fn(v: u32, list: Slice(*u32)) -> u64 { return list.count; };\n\
+                            const u32.maybe := fn(v: u32) -> ?u32 { return v; };\n\
+                            const K := distinct u32;\nconst L := distinct u32;\n\
+                            const L.more := fn(v: L) -> b8 { return true; };\n";
+    let source = format!(
+        "scope main;\nconst io := scope \"std/io\";\n{ATTACHED}const main := fn() {{\n    let k: K = 4;\n    let l: L = 1;\n    \
+         let twice: K = k.twice();\n    let more: K = k.more(twice);\n    let list: u32[2] = .{{ 1, 2 }};\n    \
+         if more == 12 and k.read() == 4 and k.listed(list[..]) == 2 and l.more() {{ io.println(\"inherited\"); }}\n}};\n"
+    );
+    let run = program_run("distinct_functions", &source);
+    assert_eq!((run.code, run.stdout.as_str()), (0, "inherited\n"), "{}", run.stderr);
+    for (body, code) in [
+        ("let x: u32 = k.twice();", "N0009"),
+        ("let x := k.more(raw);", "N0009"),
+        ("let x := l.more(l);", "N0012"),
+        ("let x := k.nothing();", "N0008"),
+    ] {
+        let source = format!("scope main;\n{ATTACHED}const f := fn(k: K, l: L, raw: u32) {{ {body} }};\n");
+        let (_, found) = check_text(&source);
+        assert_eq!(codes_and_lines(&found), [(code.to_owned(), 10)], "{body}: {found:?}");
+    }
+    let source = format!("scope main;\n{ATTACHED}const f := fn(k: K) {{ let x := k.maybe(); }};\n");
+    let (code, error) = check_error_text(&platform_with_std(Seed(0)), source.as_bytes());
+    assert_eq!(code, 2, "{error}");
+    assert!(error.contains("not supported yet: P2"), "{error}");
 }

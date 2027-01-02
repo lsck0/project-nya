@@ -1416,8 +1416,19 @@ impl BodyChecker<'_> {
 
     /// The functions a type has attached under a name.
     pub(super) fn type_candidates(&self, written: Type, name: &str) -> Scratch<Candidate> {
-        let owner = Owner::of(self.db, written);
-        owner.map(|owner| self.attached_candidates(owner, name)).unwrap_or_default()
+        let attached_to = |owner: Type| {
+            let owner = Owner::of(self.db, owner);
+            owner.map(|owner| self.attached_candidates(owner, name)).unwrap_or_default()
+        };
+        let own = attached_to(written);
+        // The operators it inherits are `inherited_operator_find`'s.
+        let base = written.distinct_base(self.db).filter(|_| own.is_empty() && !is_operator_name(name));
+        let (Some(base), Some(distinct)) = (base, written.as_named(self.db)) else { return own };
+        let mut inherited = attached_to(base);
+        for candidate in &mut *inherited {
+            candidate.signature = queries::inherited_signature(self.db, distinct, candidate.declaration);
+        }
+        inherited
     }
 
     /// Whether an argument is checked after the candidate is chosen: one that takes its type from its place, and a

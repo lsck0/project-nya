@@ -141,17 +141,17 @@ impl<'database> Membership<'database> {
         if !signature.parameters.is_empty() {
             harness::not_supported("P6");
         }
-        let missing = self
-            .field_missing(member, shape)
-            .or_else(|| self.constant_missing(member, shape))
-            .or_else(|| self.function_missing(member, shape))?;
-        // A distinct type has its base's functions, R-033, of which only the operators are read before P2.
-        if let Some(base) = member.distinct_base(self.db)
-            && self.own_part_missing(base, shape).is_none()
-        {
-            harness::not_supported("P2");
+        if let Some(missing) = self.field_missing(member, shape) {
+            return Some(missing);
         }
-        Some(missing)
+        if let Some(missing) = self.constant_missing(member, shape) {
+            // The constants that a distinct type has of its base, R-033, are not read before P2.
+            if member.distinct_base(self.db).is_some_and(|base| self.constant_missing(base, shape).is_none()) {
+                harness::not_supported("P2");
+            }
+            return Some(missing);
+        }
+        self.function_missing(member, shape)
     }
 
     fn field_missing(&self, member: Type, shape: Declaration) -> Option<String> {
@@ -247,19 +247,34 @@ impl<'database> Membership<'database> {
     /// counts it. A mistaken one counts, since its own error is the report, R-380.
     fn has_function(&mut self, member: Type, shape: Declaration, name: &str, wanted: &FunctionSignature) -> bool {
         if let Some(symbol) = operator_symbol(name) {
-            return self.has_operator(member, shape, symbol, wanted);
+            return self.has_operator(member, shape, symbol, wanted)
+                || self.has_inherited_operator(member, shape, symbol, wanted);
         }
         let files = self.member_files(member, shape);
         let own = Owner::of(self.db, member).map(|owner| attached_in(self.db, &files, AttachedKey { owner, name }));
         let own = own.unwrap_or_default();
         if own.is_empty() {
-            return self.is_induced(shape, wanted);
+            return self.is_inherited(member, shape, name, wanted) || self.is_induced(shape, wanted);
         }
         own.into_iter().any(|attached| {
             let signature = queries::declaration_signature(self.db, attached.declaration);
             signature.is_mistaken()
                 || self.is_seen(attached.declaration, attached.public)
                     && self.serves_as(attached.declaration, &signature, wanted)
+        })
+    }
+
+    /// Whether a distinct type has of its base a function that serves as `wanted`, R-033.
+    fn is_inherited(&mut self, member: Type, shape: Declaration, name: &str, wanted: &FunctionSignature) -> bool {
+        let (Some(base), Some(distinct)) = (member.distinct_base(self.db), member.as_named(self.db)) else {
+            return false;
+        };
+        let Some(owner) = Owner::of(self.db, base) else { return false };
+        let inherited = attached_in(self.db, &self.member_files(base, shape), AttachedKey { owner, name });
+        inherited.into_iter().any(|attached| {
+            let signature = queries::inherited_signature(self.db, distinct, attached.declaration);
+            self.is_seen(attached.declaration, attached.public)
+                && self.serves_as(attached.declaration, &signature, wanted)
         })
     }
 
@@ -295,6 +310,27 @@ impl<'database> Membership<'database> {
             }
             _ => false,
         }
+    }
+
+    /// Whether a distinct type has the operator of its base, R-033, where each operand is of the type itself.
+    fn has_inherited_operator(
+        &self,
+        member: Type,
+        shape: Declaration,
+        symbol: &str,
+        wanted: &FunctionSignature,
+    ) -> bool {
+        let Some(base) = member.distinct_base(self.db) else { return false };
+        let own = operators_in(self.db, &self.member_files(member, shape), symbol, member, member);
+        let of_base = FunctionSignature {
+            names: wanted.names.clone(),
+            parameters: vec![base; wanted.parameters.len()],
+            result: if wanted.result == member { base } else { wanted.result },
+            implementation: wanted.implementation.clone(),
+        };
+        own.operators.is_empty()
+            && wanted.parameters.iter().all(|&parameter| parameter == member)
+            && self.has_operator(base, shape, symbol, &of_base)
     }
 
     /// Whether one of the files that ask sees an attachment.

@@ -1495,17 +1495,18 @@ const Velocity.weight := fn(velocity: *Velocity) -> u32 {
       and operators attached to `T`, R-185, R-192, with the distinct type standing where a whole parameter or result
       type was `T`, `*T` or `*mut T`, or the payload `T` of a returned `?T` or `Result(T, E)`, and never inside any
       other type constructor, so two `Meters` add to `Meters`, a `Meters` never adds to a `Seconds`, and `String.bytes`
-      on a `distinct String` still returns `Slice(*u8)`. A distinct made to carry a new order attaches its own `(_ ==
-      _)` consistent with it, as `Ordered.total(f32)` does, R-223. Every operator attached to the base is inherited,
-      `Money * Money` included, and never a free one over the base, R-192: whether a product of units means anything is
-      the programmer's choice, not a compile error. A constant attached to the base becomes one of the distinct type by
-      the same substitution, so `Meters.maximum` is a `Meters`. Its own scope attaches more, and a function attached
-      under an inherited name replaces the inherited one. A `distinct` is how a scope gives a type it did not declare a
-      shape membership, R-222. `distinct(...)` takes parameters as `struct(...)` does, R-051, and a `type` parameter
-      nothing uses is a phantom, R-048: `const Money := distinct(Currency: type) s64;` makes `Money(Euro)` and
-      `Money(Dollar)` two types, so adding one to the other is a type error. An untyped literal takes a distinct type
-      wherever its base would take it, in any module, R-261, so `total * 2` over a `Money(Euro)` is a `Money(Euro)`, and
-      the type's `requires` clause is checked on the literal while compiling, R-154.
+      on a `distinct String` still returns `Slice(*u8)`. `offset`, which `Integer` requires, R-223, gives its `u64` for
+      a distinct `u64` too. A distinct made to carry a new order attaches its own `(_ == _)` consistent with it, as
+      `Ordered.total(f32)` does, R-223. Every operator attached to the base is inherited, `Money * Money` included, and
+      never a free one over the base, R-192: whether a product of units means anything is the programmer's choice, not a
+      compile error. A constant attached to the base becomes one of the distinct type by the same substitution, so
+      `Meters.maximum` is a `Meters`. Its own scope attaches more, and a function attached under an inherited name
+      replaces the inherited one. A `distinct` is how a scope gives a type it did not declare a shape membership, R-222.
+      `distinct(...)` takes parameters as `struct(...)` does, R-051, and a `type` parameter nothing uses is a phantom,
+      R-048: `const Money := distinct(Currency: type) s64;` makes `Money(Euro)` and `Money(Dollar)` two types, so adding
+      one to the other is a type error. An untyped literal takes a distinct type wherever its base would take it, in any
+      module, R-261, so `total * 2` over a `Money(Euro)` is a `Money(Euro)`, and the type's `requires` clause is checked
+      on the literal while compiling, R-154.
 - [ ] **R-044** `T.(x)` calls the operator `T.(_)`, R-192, the explicit conversion written with a type. A distinct type
       has one to and from its base: a run time value converts into it only in the module that declares the type, or that
       declares the type constructor that made it, unless the type has a `requires` clause, R-154, which then checks it,
