@@ -244,7 +244,7 @@ pub const physics_step: fn(body: ?*mut Body, seconds: c_float);
       and a file names its own scope with `meta.module()`, R-160. A stated name differing from the file's name is an
       error of the `std/check` check of R-246, not a warning, with a fix writing the file's name, so a search for the
       name finds the file.
-- [ ] **R-026** A file is a scope, R-238, and a path names it without the extension: `scope "std/io"` reads
+- [x] **R-026** A file is a scope, R-238, and a path names it without the extension: `scope "std/io"` reads
       `lib/std/io.nl`. A module is a scope that is a file; the word means nothing else in the language. A package is a
       directory of files, a git repository under `vendor/`, R-286.
 - [ ] **R-306** The name of every `.nl`, `.ni`, `.nc` and `.ns` file and of every directory holding one, in a project,
@@ -453,7 +453,7 @@ pub const Item.fits := fn(item: *Item) -> b8 {
 };
 ```
 
-- [ ] **R-022** A top level declaration stays inside its module unless marked `pub`, which exports it.
+- [x] **R-022** A top level declaration stays inside its module unless marked `pub`, which exports it.
 - [x] **R-028** Struct and union fields have no visibility. Every field of every struct is readable wherever the
       struct's layout is visible, all of it but an `@opaque` struct outside its declaring scope, R-133, and writable
       there wherever the struct is reached through something `mut`, R-047. A visibility word before a field or a
@@ -2415,7 +2415,7 @@ requires T: Addable
       *meta.storage(b1, $count), index: u64) -> b1` and `meta.storage_bit_set(storage: *mut meta.storage(b1, $count),
       index: u64, value: b1)`, called as `meta.storage_start` is, `meta.storage_bit(&flags.items, 3)`, so `Array(b1, N)`
       attaches a reading `(_[_])` returning `b1` and the assignment `(_[_] = _)`, R-278, and has no `Slice`, R-239.
-- [ ] **R-278** Indexing is a place, as a field is, wherever `(_[_])` returns a pointer: `xs[i]` is the place
+- [x] **R-278** Indexing is a place, as a field is, wherever `(_[_])` returns a pointer: `xs[i]` is the place
       `*(_[_])(xs, i)`, of type `T`, so `let x := xs[i];` copies the element, `&xs[i]` and `&mut xs[i]` give the
       pointer, and writing needs a `mut` place, `grid[row][column] = tile`. `language/core`'s `(_[_])` returns `*T` or
       `*mut T`, so `std` writes indexing as any other operator, and the bindings of `for` stay pointers, R-194. An index
@@ -2765,7 +2765,7 @@ let query := sql"select t.id, g.name from todos t left join tags g on g.todo_id 
       `T.{ ... }` does, R-102. A variant with a payload is also a function value, `Shape.circle: fn(payload: Circle) ->
       Shape`, so `Json.array <$> items` and `iter.map(Shape.circle)` need no wrapper; a variant without payload stays a
       constant. An attachment named like a variant is an error, as one named like a field is, R-185.
-- [ ] **R-049** A struct literal names every field that has no default, unless it ends in `..value`, R-118, which gives
+- [x] **R-049** A struct literal names every field that has no default, unless it ends in `..value`, R-118, which gives
       the rest. Adding a field without a default breaks every literal that builds the struct. The fields of a bound C
       struct have zeros as defaults, R-304.
 - [ ] **R-105** `file.embed(path)` returns a file's bytes as a compile time `Slice(*u8)`, the path relative to the
@@ -2954,7 +2954,7 @@ let bound: ?u32 = 3;
 let name: ?String = .none;
 ```
 
-- [ ] **R-113** `&name` takes a read-only pointer `*T` to a local, a field or an indexed element, and `&mut name` the
+- [x] **R-113** `&name` takes a read-only pointer `*T` to a local, a field or an indexed element, and `&mut name` the
       writable `*mut T`, allowed only when the local is `let mut` or the field or element is reached through something
       `mut`, R-047. `&CONSTANT` takes a `*T` into read-only memory. `.` reads a field through one pointer level, prefix
       `*pointer` reads or writes the whole pointee, `*total += 1;`, a `*T` read where a `T` is wanted reads the value,
@@ -2968,7 +2968,7 @@ let name: ?String = .none;
       R-117's table of zeros, except a type with a declared `@niche`, R-330. On `none` too, where address zero may be
       real memory, zero stays `.none`, so a `?*T` never points there and address zero is reached only through
       `std/mmio`, R-181.
-- [ ] **R-117** Every variable is initialized where it is declared. `.{}` is the expected type's declared default,
+- [x] **R-117** Every variable is initialized where it is declared. `.{}` is the expected type's declared default,
       R-237: a struct's only when every field has a written default, whatever its fields' types, an array's element
       default repeated, R-280, and a slice's empty slice; except where a `?T` is expected: there it builds `.some` of
       `T`'s default, never `.none`, R-120. `meta.zero(T)` is `T`'s zero value, all its bytes zero, and the one way to
@@ -3620,7 +3620,7 @@ let ready := (count > 0 and open) or forced;
       `math.shift_right_arithmetic(x: $S, n: $U)` keeps the sign, `S` signed and `U` `Unsigned` as a shift's count is,
       its result of `x`'s type and a count at or past the width trapping with kind `shift`, R-121, so `s32` at a count
       of 31 gives -1 for a negative `x`.
-- [ ] **R-101** `and`, `or` and `not` are the boolean operators. They take `b8` only, and `and` and `or` short-circuit:
+- [x] **R-101** `and`, `or` and `not` are the boolean operators. They take `b8` only, and `and` and `or` short-circuit:
       they are `language/core` templates whose left operand is eager and right lazy, `$right: meta.Code`, R-268, R-275,
       and still never redefined, R-192. `and` and `or` sit in unrelated groups, so mixing them needs parentheses, R-269.
 - [ ] **R-268** An operator's pattern may take blocks and patterns: `{_}` marks a block operand and an operand typed
@@ -3782,7 +3782,7 @@ x = -1;
 | `and`, `or`  | `and`, `or`                                                                            |
 | no group     | prefix `-` and `~`, postfix `?` and `!`, binding tighter than every group, R-036       |
 
-- [ ] **R-257** Spacing decides an operator's fixity, as in Swift. A run of symbol characters is one token, resolved by
+- [x] **R-257** Spacing decides an operator's fixity, as in Swift. A run of symbol characters is one token, resolved by
       its whole name. An operator touching only its left operand, or followed by `.`, is postfix; one touching only its
       right operand is prefix; one spaced on both sides or on neither is infix. So `x!.bytes()` is the postfix `!` and
       `x = -1` is `=` and a prefix `-`. A run that names no operator in scope is an error, `x=-1` reading as `=-`, whose
@@ -4180,28 +4180,27 @@ pub const version_get := fn() -> Version {
       `c_int`, `c_long` and `c_longlong`, their unsigned twins to `c_ushort`, `c_uint`, `c_ulong` and `c_ulonglong`,
       `float` and `double` to `c_float` and `c_double`, and `long double` to `c_longdouble`. Their width, alignment and
       signedness are the target's, one row of one table for each target, which a test holds to clang: `c_long` is 32-bit
-      on Windows and where a pointer is, `c_char` is unsigned on `aarch64` and `riscv64` Linux and Android, never a
-      fixed `s64` or `u8`. Each but `c_longdouble` is `pub distinct` over the nya number it is there, R-044, so it takes
-      a literal and converts by name. `long double` has 80 bits on `x86_64` but for Android, 64 on `aarch64` Windows and
-      128 elsewhere, formats nya has no number for, R-030, so `c_longdouble` is a type of C's size and alignment that
-      crosses to C and back by value, R-303, lies in a `@c_layout` struct, a `@c_union` and an array, and is zero by
-      `meta.zero`, R-117. It has no operator, no literal and no conversion, each an error, on every target alike. An
-      enum's names stay whole,
-      `.SDL_GPU_FILLMODE_FILL`, never cut by a common prefix, so C's documentation and a search find them; one that is a
-      word of nya's or `from_value`, R-037, gets a trailing `_`, and one that is then taken gets another. A variadic
-      function binds with `variadic = true`, R-057; one that takes a `va_list`, and a parameter or a field that points
-      to a variadic function, is skipped with the `warning` below. Where C gives one value of an enum a second name, the
-      enum keeps the first in C's order, and the other stands behind it as a constant, `pub const Kind.OTHER: Kind =
-      .FIRST;`: `.OTHER` is a value wherever a `Kind` is expected, and as a `case` of a `switch` an error that names
-      `.FIRST`, since the two are one arm. An object-like macro binds as a constant when clang evaluates it; a
-      function-like macro is not bound, and the binder reports each one it skipped as a `warning` diagnostic on standard
-      error, R-336. Each field of a struct it writes has its zero as its default, so `.{ target_unit_meters = 1.0 }`
-      builds a struct of sixty fields as C's designated initializers do, and `.{}` is C's `= {0}`, R-117. The default is
-      a literal: `0` for an integer or a bit-field, `0.0`, `false`, `.none` for an optional pointer, the name an enum
-      gives zero, and `.{}` for a struct and for an array of any length, R-280. A field whose zero has no such literal
-      has no default, so a literal names it, R-049: a `@c_union`, an enum that names no zero, a `c_longdouble`, and a
-      struct or an array that holds one of these; `meta.zero(T)` gives such a struct whole, R-117. The fields of a
-      `@c_union` have no defaults.
+      on Windows and where a pointer is, `c_char` is unsigned on `aarch64` and `riscv64` Linux and Android and on the
+      `none` targets of `aarch64`, `riscv64` and `riscv32`, never a fixed `s64` or `u8`. Each but `c_longdouble` is `pub
+      distinct` over the nya number it is there, R-044, so it takes a literal and converts by name. `long double` has 80
+      bits on `x86_64` but for Android, 64 on `aarch64` Windows and 128 elsewhere, formats nya has no number for, R-030,
+      so `c_longdouble` is a type of C's size and alignment that crosses to C and back by value, R-303, lies in a
+      `@c_layout` struct, a `@c_union` and an array, and is zero by `meta.zero`, R-117. It has no operator, no literal
+      and no conversion, each an error, on every target alike. An enum's names stay whole, `.SDL_GPU_FILLMODE_FILL`,
+      never cut by a common prefix, so C's documentation and a search find them; one that is a word of nya's or
+      `from_value`, R-037, gets a trailing `_`, and one that is then taken gets another. A variadic function binds with
+      `variadic = true`, R-057; one that takes a `va_list`, and a parameter or a field that points to a variadic
+      function, is skipped with the `warning` below. Where C gives one value of an enum a second name, the enum keeps
+      the first in C's order, and the other stands behind it as a constant, `pub const Kind.OTHER: Kind = .FIRST;`:
+      `.OTHER` is a value wherever a `Kind` is expected, and as a `case` of a `switch` an error that names `.FIRST`,
+      since the two are one arm. An object-like macro binds as a constant when clang evaluates it; a function-like macro
+      is not bound, and the binder reports each one it skipped as a `warning` diagnostic on standard error, R-336. Each
+      field of a struct it writes has its zero as its default, so `.{ target_unit_meters = 1.0 }` builds a struct of
+      sixty fields as C's designated initializers do, and `.{}` is C's `= {0}`, R-117. The default is a literal: `0` for
+      an integer or a bit-field, `0.0`, `false`, `.none` for an optional pointer, the name an enum gives zero, and `.{}`
+      for a struct and for an array of any length, R-280. A field whose zero has no such literal has no default, so a
+      literal names it, R-049: a `@c_union`, an enum that names no zero, a `c_longdouble`, and a struct or an array that
+      holds one of these; `meta.zero(T)` gives such a struct whole, R-117. The fields of a `@c_union` have no defaults.
 
       The files are written under `vendor/`, R-227, named by the header's file stem in lowercase, R-306, so `SDL.h`
       gives `vendor/sdl.ni`. `nya bind my-lib.h -name my_lib` gives `vendor/my_lib.ni`, since a stem with a `-` or a

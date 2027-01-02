@@ -12366,8 +12366,9 @@ Requirement ids point to where the rule lives now.
   - C's number types read the target's row, 2027-01-01, in place of `frontend::lang::C_NUMBERS`, the table of the entry
     on them above: `long` is as wide as a pointer but on Windows, `long double` has 8 bytes on `aarch64-windows` and 16
     elsewhere. So `c_long` has 4 bytes on `riscv32-none`. The test `every_target_row_has_its_own_c_numbers` went with
-    the table, since it held the pairs of two tables to each other. Clang still holds every row, through `nya bind` and,
-    for `riscv32-none`, a test of its own. Rejected: a second table with a row for each target.
+    the table, since it held the pairs of two tables to each other. Clang still holds the widths of every row, through
+    `nya bind`, and the sign of `char` for `riscv32-none` alone, in a test of its own, since `nya bind` tells clang the
+    sign it reads from the same row. Rejected: a second table with a row for each target.
   - 2027-01-01, `component.nya_native` raised from 6,665 to 6,840 lines and `component.linking` lowered from 6,441 to
     6,266, the total unchanged, as COMPILER_SPEC, Line budgets, allows. The table of targets stands in `nya_native`, the
     lowest crate that reads it, and brings it to 6,838. Rejected: a raise of the total.
