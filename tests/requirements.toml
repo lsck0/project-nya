@@ -378,7 +378,7 @@ tests = [
     { test = "tests/frontend/check/coverage.rs::r046_switch_over_thirty_boolean_columns_checks_inside_the_coverage_budget", phase = "P6", hash = "ca1a0435494b70e1d54659e2fa246d9a" },
     { test = "tests/frontend/check/coverage.rs::r046_a_switch_past_the_coverage_budget_is_an_error_at_the_switch_naming_the_budget", phase = "P6", hash = "c8b156a4b5199ca00d875908da2ebe5c" },
     { test = "tests/frontend/check/coverage.rs::r046_an_arm_unreachable_in_a_copy_checked_per_instance_never_errors", phase = "P6", hash = "5100e6800e9da239ad0b31453abad929" },
-    { test = "tests/frontend/check/coverage.rs::r046_coverage_leaves_out_built_noreturn_payloads_and_judges_reachability_at_the_definition", phase = "P6", hash = "beed190bba1e6620f06dd4305d43c2b1" },
+    { test = "tests/frontend/check/coverage.rs::r046_coverage_leaves_out_built_noreturn_payloads_and_judges_reachability_at_the_definition", phase = "P6", hash = "beed190bba1e6620f06dd4305d43c2b1", passed = true },
     { test = "tests/frontend/check/coverage.rs::r046_coverage_verdict_equals_a_brute_force_enumeration_over_generated_switches", phase = "P6", hash = "5cfdd1256a169486ef649904c2575933" },
     { test = "tests/fuzz/oracle.rs::r046_enumerator_answers_hand_written_switches", phase = "P6", hash = "c9dd2194946fc44d700241d96ad345e1", passed = true },
     { test = "tests/fuzz/oracle.rs::r046_checker_agrees_with_enumerator_on_hand_written_switches", phase = "P6", hash = "71a8b5722c89fa1fa50e38ed6617452e" },
