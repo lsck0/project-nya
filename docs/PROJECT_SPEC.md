@@ -12694,28 +12694,29 @@ Requirement ids point to where the rule lives now.
   the checker takes at P8. Rejected: a trap on a thread that nya did not start, since C calls back from its own.
 - 2027-01-02, `component.type_checker` raised from 28,640 to 29,060 lines, `component.queries` from 4,380 to 4,430 and
   `component.linking` lowered from 4,327 to 3,857, the total unchanged, decided by the agent as COMPILER_SPEC, Line
-  budgets, allows. The name `context` grows the type checker by 412 lines to 28,701: the structs that a tag makes its
+  budgets, allows. The name `context` grows the type checker by 418 lines to 29,054: the structs that a tag makes its
   fields, what the context starts as, and the fields that are read one by one. The rows that the program holds of its
-  tagged fields and one query grow the queries by 54 lines to 4,362. Rejected: a raise of the total.
+  tagged fields and one query grow the queries by 51 lines to 4,423. Rejected: a raise of the total.
 - 2027-01-02, `scaling.salsa` set to what it measures, decided by the agent, under R-378: `captures` raised from 24,460
-  to 24,475, `files` from 68,260 to 68,280, `instances` from 87,745 to 87,755, `nested_counts` from 80,765 to 80,775 and
-  `shaders` from 19,620 to 19,640, and `errors`, `functions` and `signature_constants` lowered by 5 to 15. The rows
-  count the allocator's calls for 1,000 more items. With the prelude of before, which lacks `with`, other rows move: two
-  rise by 5 and four fall by 5 to 10. So no item makes a call more, and the cause is that of the entry on seven rows of
-  this date, how often salsa's tables double. Rejected: the same as there.
+  to 24,475, `files` from 68,260 to 68,280, `instances` from 87,745 to 87,755, `nested_counts` from 80,765 to 80,775,
+  `shaders` from 19,620 to 19,640 and `described_types` from 89,745 to 89,750, and `errors`, `functions`,
+  `signature_constants` and `tagged` lowered by 5 to 20. The rows count the allocator's calls for 1,000 more items. With
+  the prelude of before, which lacks `with`, other rows move: two rise by 5 and four fall by 5 to 10. So no item makes a
+  call more, and the cause is that of the entry on seven rows of this date, how often salsa's tables double. Rejected:
+  the same as there.
 - 2027-01-02, the axis `context_fields` of the scaling gate, decided by the agent, under R-378: each item is a struct
-  that `#context.Field` makes a field, which `main` reads. 1,000 of them cost 330,230 calls of the allocator, in
+  that `#context.Field` makes a field, which `main` reads. 1,000 of them cost 331,230 calls of the allocator, in
   `scaling.check` 115,250, for the struct's own check, in `scaling.constants` 74,740, for its tag and its default, in
-  `scaling.salsa` 58,910, `scaling.names` 29,020, `scaling.load` 28,190, `scaling.layout` 7,010, `scaling.fold` 6,000,
+  `scaling.salsa` 58,910, `scaling.names` 29,020, `scaling.load` 29,190, `scaling.layout` 7,010, `scaling.fold` 6,000,
   `scaling.assertion` 5,020, `scaling.lower` 2,060, `scaling.expand` and `scaling.harness` 2,000 each, `scaling.syntax`
-  20 and `scaling.codegen` 10. On the commit before the name `context`, the same structs with the same tag, as fields
+  20 and `scaling.codegen` 10. On cb584819f, before the name `context`, the same structs with the same tag, as fields
   that one struct declares, cost 397,225. The axis brings a `std/context` without declared fields, since the real one
   reads 150 files of `std`, 98,813 calls that no item adds, 97,366 of them on that commit too. Rejected: those calls
   under a raised `calls_fixed_max`, which would hide as many in every other axis.
 - 2027-01-02, the axis `tags` of the scaling gate, decided by the agent, under R-378: each item is a struct under a tag
-  of the program's own type, in a program that never names `context`. 1,000 of them cost 327,790 calls of the allocator,
+  of the program's own type, in a program that never names `context`. 1,000 of them cost 328,790 calls of the allocator,
   in `scaling.check` 120,500, `scaling.constants` 68,010, `scaling.salsa` 58,910, `scaling.names` 29,020,
-  `scaling.load` 28,180, `scaling.layout` 7,000, `scaling.fold` 6,000, `scaling.assertion` 5,020, `scaling.lower` 2,060,
+  `scaling.load` 29,180, `scaling.layout` 7,000, `scaling.fold` 6,000, `scaling.assertion` 5,020, `scaling.lower` 2,060,
   `scaling.expand` 2,000, `scaling.harness` 1,060, `scaling.syntax` 20 and `scaling.codegen` 10. The commit before the
-  name `context` costs 327,810, 20 more in `scaling.salsa`, so such a program pays nothing for the context. Rejected:
+  name `context` costs 328,810, 20 more in `scaling.salsa`, so such a program pays nothing for the context. Rejected:
   the axis `context_fields` alone, which names `context` and so cannot say that.

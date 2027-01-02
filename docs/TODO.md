@@ -186,8 +186,8 @@ The designer's answers stand in the specs, PROJECT_SPEC, Decisions. What each as
 
 ### Open branches
 
-Seven of the ten from 39b222485, by the designer, 2027-01-02, three of them for what `hello_engine` waits for, the others
-for bugs:
+Seven of the ten from 39b222485, by the designer, 2027-01-02, three of them for what `hello_engine` waits for, the
+others for bugs:
 
 - `feat/parameter-defaults`: parameter defaults, `meta.caller()` and `Location`, R-063.
 - `feat/number-shapes`: `Float`, `Vector` and the other shapes of R-258, and the constants of the numbers, R-185.

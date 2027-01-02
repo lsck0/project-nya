@@ -568,8 +568,8 @@ errors = 16465
 requests = 48000
 references = 41540
 renames = 41530
-described_types = 89745
-tagged = 60655
+described_types = 89750
+tagged = 60635
 
 [scaling.exempt]
 requests = 80000
@@ -599,8 +599,8 @@ files = 76810
 instances = 48495
 held_types = 12180
 captures = 24175
-context_fields = 28190
-tags = 28180
+context_fields = 29190
+tags = 29180
 signature_constants = 36325
 nested_counts = 48490
 held_generics = 12165
