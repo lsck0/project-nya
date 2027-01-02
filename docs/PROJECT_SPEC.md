@@ -12733,8 +12733,9 @@ Requirement ids point to where the rule lives now.
   interpreter gives it, and a String at the top of a `case`. A String constant inside another pattern waits for P6 as
   its literal does, where it was a name that shadows. A bare name as an arm takes every value of any type, as it did of
   a closed enum, so a `case _` behind it is N0036: the program of
-  `a_body_constant_s_type_signature_and_value_see_the_locals_of_the_block` lost its one. Rejected: N0030 there, which
-  tells a reader to rename what R-212 has them write.
+  `a_body_constant_s_type_signature_and_value_see_the_locals_of_the_block` lost its one, and
+  `a_switch_covers_every_value_and_each_arm_is_reached`, which wanted N0035 for a lone `case n` over a `u32`, now wants
+  it only behind a guard. Rejected: N0030 there, which tells a reader to rename what R-212 has them write.
 - 2027-01-02, how the variable of a `for` over untyped integers finds its type, decided by the agent, under R-261. Its
   first use stands behind the range, so the body is checked with an `s32`, and again with the types found where a
   variable became another one: one check more for a body that has such a use, none for any other. A use whose place
@@ -12755,14 +12756,23 @@ Requirement ids point to where the rule lives now.
   the phase as before. Rejected: the default of a type's parameter, which P5 builds.
 - 2027-01-02, a distinct number has the attached functions of its base, decided by the agent, under R-033, R-116 and
   R-278: an index and the end of a range ask `offset` of it, so `values[count]` over a `c_uint` needs them. The distinct
-  type stands where R-033 says, and its own function or operator of a name comes before the inherited one, for a call
+  type stands where R-033 says, but in the result of `offset`, which `Integer` writes as a `u64` for each of its members
+  and which would make a `c_ulong` no `Integer`; the test that held a range over one back for P2,
+  `a_range_over_a_c_number_and_a_bit_field_wait_for_their_phase`, keeps its bit field as
+  `a_bit_field_waits_for_its_phase`. Its own function or operator of a name comes before the inherited one, for a call
   and for a shape alike, so a type whose own `(_ + _)` gives a `b8` is not `Addable`. What a shift moves keeps its
   distinct type and a count of a distinct unsigned integer counts as its base. A function that returns its base in an
   option or a `Result` stays refused, now with its phase, since the backend tells `?K` from `?u32`. Rejected: an index
   that converts to its base by itself, a rule for indices alone.
-- 2027-01-02, `component.type_checker` raised from 28,300 to 28,760 lines, `component.overload_resolution` from 4,130 to
-  4,212, `component.queries` from 4,320 to 4,335 and `component.linking` lowered from 4,737 to 4,180, the total
-  unchanged, decided by the agent as COMPILER_SPEC, Line budgets, allows. The type checker grows by 466 lines to 28,755,
-  of which the variable of an untyped range takes 300, a distinct number 90 and the parameter that takes a name again at
-  a generic declaration 80. Overload resolution grows by 71 to 4,200, the open value that such a variable is, and the
+- 2027-01-02, `component.type_checker` raised from 28,300 to 28,800 lines, `component.overload_resolution` from 4,130 to
+  4,212, `component.queries` from 4,320 to 4,335 and `component.linking` lowered from 4,737 to 4,140, the total
+  unchanged, decided by the agent as COMPILER_SPEC, Line budgets, allows. The type checker grows by 494 lines to 28,783,
+  of which the variable of an untyped range takes 300, a distinct number 105 and the parameter that takes a name again
+  at a generic declaration 80. Overload resolution grows by 75 to 4,204, the open value that such a variable is, and the
   queries by 21 to 4,329. Rejected: a raise of the total.
+- 2027-01-02, `scaling.salsa` set to what it measures after the correct programs refused, decided by the agent, under
+  R-378: `signature_constants` raised from 54,670 to 54,680 and `instances` from 87,745 to 87,750, and `captures`,
+  `errors` and `nested_counts` lowered by 5 each. The rows count the allocator's calls for 1,000 more items, so no item
+  makes a call more. The two rise with the commit that follows an alias of `type`, whose queries look up one more name.
+  `shaders` of `scaling.check` falls from 253,000 to 247,000, since a list of variants is copied only where one of them
+  fits. Rejected: no search for the alias, which R-210 asks for.

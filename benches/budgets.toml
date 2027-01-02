@@ -308,7 +308,7 @@ paths = ["crates/frontend/src/loader.rs", "crates/frontend/src/project.rs", "cra
          "crates/frontend/src/checkout.rs", "crates/frontend/src/summary.rs", "crates/frontend/src/interface.rs",
          "crates/frontend/src/laws.rs"]
 [component.type_checker]        # Line budgets: type checker
-lines = 29520
+lines = 29560
 paths = ["crates/frontend/src/check.rs", "crates/frontend/src/check_ahead.rs", "crates/frontend/src/check_lowered.rs",
          "crates/frontend/src/lang.rs", "crates/frontend/src/layout.rs", "crates/frontend/src/exact.rs",
          "crates/frontend/src/check/**"]
@@ -343,7 +343,7 @@ paths = ["crates/backend/src/codegen_llvm.rs", "crates/backend/src/codegen_llvm/
 lines = 5000
 paths = ["crates/backend/src/codegen_spirv.rs", "crates/backend/src/codegen_spirv/**"]
 [component.linking]             # Line budgets: linking, targets, C import, packaging, runners
-lines = 3300
+lines = 3260
 paths = ["crates/backend/src/link.rs", "crates/backend/src/package.rs", "crates/backend/src/asm.rs",
          "crates/backend/src/c_import.rs", "crates/cli/src/runner.rs"]
 [component.bind]                # Line budgets: nya bind
@@ -555,16 +555,16 @@ salsa_calls_per_deep_handle_max = 64
 [scaling.salsa]
 functions = 46645
 files = 68280
-instances = 87755
+instances = 87760
 held_types = 26950
-captures = 24475
+captures = 24470
 context_fields = 58910
 tags = 58910
-signature_constants = 54655
-nested_counts = 80775
+signature_constants = 54665
+nested_counts = 80770
 held_generics = 22425
 shaders = 19640
-errors = 16465
+errors = 16460
 requests = 48000
 references = 41540
 renames = 41530
@@ -693,7 +693,7 @@ tags = 120500
 signature_constants = 301230
 nested_counts = 235240
 held_generics = 30050
-shaders = 243000
+shaders = 237000
 errors = 63005
 requests = 13000
 references = 10000
