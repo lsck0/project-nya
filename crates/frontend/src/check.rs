@@ -129,7 +129,7 @@ pub use niches::{Niche, NicheBits};
 pub use operators::{Attached, Attachments, OperatorEntry, OperatorMatches, Operators};
 pub(crate) use operators::{
     attached_anywhere, attached_named, attachments_build, form_unreached, operator_name_key, operators_build,
-    outlined_attached_build, shape_functions_build,
+    outlined_attached_build, shape_functions_build, takes_waiting_type,
 };
 pub(crate) use patterns::variant_order_build;
 pub use scope_parameters::{

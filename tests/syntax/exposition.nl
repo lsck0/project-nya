@@ -982,7 +982,7 @@ const operators_membership := fn(value: u32) {
     let outside := not (value in 1 .. 5);
 };
 
-// not checked yet: P6, P5 first
+// not checked yet: P6
 const operators_test := fn(value: u32, found: ?u32) {
     let present := found is .some(_);
     let small := value is 0 ..= 9;
@@ -1000,7 +1000,6 @@ const doubled_twice := fn(value: u32) -> u32 {
 };
 
 // Ranges, each open form: R-278.
-// not checked yet: P5
 const operators_range := fn(values: Slice(*u32), start: u64, end: u64) {
     let between := values[start .. end];
     let including := values[start ..= end];

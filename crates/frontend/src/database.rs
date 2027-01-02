@@ -1765,6 +1765,11 @@ fn language_item_or_phase(
     })
 }
 
+/// Whether the parameters of the type `declaration` wait for a later phase, so that no value is of it yet.
+pub(crate) fn type_parameters_wait(db: &dyn salsa::Database, declaration: Declaration) -> bool {
+    query_read(|| type_parameters_or_phase(db, declaration)).is_err()
+}
+
 /// `language_item_or_phase` as other code asks it.
 pub(crate) fn language_item(db: &dyn salsa::Database, name: &'static str) -> Option<Declaration> {
     language_item_of(db, Program::get(db), name)
@@ -3227,6 +3232,17 @@ impl Database {
         found.keys.range((file, 0)..=(file, u64::MAX)).map(|&(_, key)| key).collect()
     }
 
+    /// What an outlined file declares under a name that the program reads, but for a free operator that no use can mean.
+    fn outline_read<'outline>(
+        &'outline self,
+        file: SourceFile,
+        outline: &'outline Outline,
+        key: u64,
+    ) -> impl Iterator<Item = (&'outline OutlineEntry, Declaration)> {
+        let declared = outline.named(key).map(move |entry| (entry, outline_declaration(self, file, entry)));
+        declared.filter(|&(entry, operator)| !(entry.is_free_operator() && check::takes_waiting_type(self, operator)))
+    }
+
     /// The names found in every outlined file, once all the program reads has been asked for: what its queries looked up
     /// and what the signatures, their clauses, the constants and the types of that name in turn; then their mistakes.
     fn names_find(&self) -> NamesFound {
@@ -3246,8 +3262,7 @@ impl Database {
                 let file = file_of_index(self, id);
                 let outline = self.file_outline(file);
                 let is_kept = names_noted(self).clean.contains(&(id, key));
-                for entry in outline.iter().flat_map(|outline| outline.named(key)) {
-                    let declaration = outline_declaration(self, file, entry);
+                for (entry, declaration) in outline.iter().flat_map(|outline| self.outline_read(file, outline, key)) {
                     let signature = self.answer_ask(|| self.declaration_signature_or_phase(declaration));
                     let Some(signature) = signature else { continue };
                     if entry.kind == DeclarationKind::Constant && signature.kind == SignatureKind::Error {
@@ -3405,8 +3420,7 @@ impl Database {
         let mut is_whole = true;
         for name @ &(_, key) in names {
             let is_kept = names_noted(self).clean.contains(name);
-            for entry in outline.named(key) {
-                let declaration = outline_declaration(self, file, entry);
+            for (entry, declaration) in self.outline_read(file, outline, key) {
                 if self.declaration_syntax(declaration).is_none() {
                     return NamesChecked { diagnostics: file_parse(self, file).tree.diagnostics.clone(), is_whole };
                 }
@@ -3492,8 +3506,9 @@ impl Database {
                 continue;
             };
             for key in self.names_found(file) {
-                let functions = outline.named(key).filter(|entry| entry.kind == DeclarationKind::Function);
-                found.extend(functions.map(|entry| outline_declaration(self, file, entry)));
+                let read = self.outline_read(file, &outline, key);
+                let functions = read.filter(|(entry, _)| entry.kind == DeclarationKind::Function);
+                found.extend(functions.map(|(_, declaration)| declaration));
             }
         }
         for &(_, instance) in self.instances_found().reached.iter() {

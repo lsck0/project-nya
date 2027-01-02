@@ -12749,6 +12749,10 @@ Requirement ids point to where the rule lives now.
   it, so `row` is the `u64` that R-261 names for an index and `-1` out of its range: its two outer ranges are typed,
   `s32.(0)..3`, and its hash in `tests/golden/passing.txt` is new. Rejected: the types looked for in the syntax before
   the check, a second resolver.
+- 2027-01-02, a free operator of `std` over a type whose parameters wait for a later phase is none of the operators a
+  use may mean, decided by the agent, under R-192 and R-222. Each use of `Index(T)` reports its phase, so no operand is
+  of it, and `0 .. 4` beside an import of `std` no longer stops at `index.nl`. A program that names the type is told of
+  the phase as before. Rejected: the default of a type's parameter, which P5 builds.
 - 2027-01-02, `component.type_checker` raised from 28,300 to 28,760 lines, `component.overload_resolution` from 4,130 to
   4,212, `component.queries` from 4,320 to 4,335 and `component.linking` lowered from 4,737 to 4,180, the total
   unchanged, decided by the agent as COMPILER_SPEC, Line budgets, allows. The type checker grows by 466 lines to 28,755,

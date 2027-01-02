@@ -14,6 +14,7 @@ use super::{
 };
 use crate::database::{
     self as queries, Declaration, DeclarationKind, Expands, NameEntry, Program, SourceFile, name_text,
+    outline_declaration,
 };
 use crate::diagnostic::{Code, Diagnostic, Span};
 use crate::outline::{Outline, OutlineEntry, name_key};
@@ -423,11 +424,36 @@ pub(crate) fn outlined_attached_build(db: Db<'_>, key: u64) -> Vec<Attached> {
     let tables = files.map(|&file| queries::outline_named(db, file, key));
     let functions = tables.flat_map(|table| {
         let functions = table.entries.iter().filter(|entry| entry.kind == DeclarationKind::Function);
-        let attached = functions
-            .filter(|entry| !(entry.expands == Expands::Operator && queries::is_template(db, entry.declaration)));
+        let attached = functions.filter(|entry| {
+            let is_hidden = |operator| queries::is_template(db, operator) || takes_waiting_type(db, operator);
+            !(entry.expands == Expands::Operator && is_hidden(entry.declaration))
+        });
         attached.map(|entry| Attached { declaration: entry.declaration, public: entry.public }).collect::<Vec<_>>()
     });
     functions.collect()
+}
+
+/// Whether a free operator of an outlined file takes an instance of a type of that file whose parameters wait for a
+/// later phase. Each use of such a type reports the phase, so no operand is of it and no use means the operator. The
+/// type is looked up in the outline, which notes no name as read.
+pub(crate) fn takes_waiting_type(db: Db<'_>, operator: Declaration) -> bool {
+    let file = operator.file(db);
+    let Some(syntax) = queries::signature_syntax(db, operator) else { return false };
+    let view = View::new(&syntax);
+    let Some(function) = view.declaration().and_then(|node| view.slot(node, 2)) else { return false };
+    if view.kind(function) != NodeKind::Function {
+        return false;
+    }
+    let parameters = view.slot(function, 1).map(|list| view.children(list)).unwrap_or_default();
+    let applied = parameters.iter().filter_map(|&parameter| {
+        let written = view.slot(parameter, 1).filter(|&written| view.kind(written) == NodeKind::Call)?;
+        view.slot(written, 0).filter(|&callee| view.kind(callee) == NodeKind::Identifier)
+    });
+    let Some(outline) = queries::file_outline(db, file) else { return false };
+    applied.map(|callee| name_key([view.token_bytes(callee)])).any(|key| {
+        let types = outline.named(key).filter(|entry| entry.kind == DeclarationKind::Type);
+        types.map(|entry| outline_declaration(db, file, entry)).any(|named| queries::type_parameters_wait(db, named))
+    })
 }
 
 /// The entries of an outlined file for what it attaches to the type spelled `owner`, in source order.

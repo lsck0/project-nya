@@ -6,8 +6,8 @@ use harness::sim::Seed;
 use crate::lines::line_of;
 
 use super::super::check::{
-    assert_checks, assert_one_error_at, assert_one_error_naming, checked, container_check, errors_checks_clean,
-    errors_one_error_at, errors_run_prints, platform_with_std, severity_lines, source_line_of,
+    assert_checks, assert_one_error_at, assert_one_error_naming, check_error_text, checked, container_check,
+    errors_checks_clean, errors_one_error_at, errors_run_prints, platform_with_std, severity_lines, source_line_of,
 };
 
 #[test]
@@ -535,4 +535,23 @@ fn r217_every_walk_and_adapter_attaches_its_item() {
         Some(line_of(mistyped.as_bytes(), "let wrong: String")),
         "the error is at the binding: {diagnostics:?}"
     );
+}
+
+/// An operator of `std` over a type that waits for a later phase is none of a range's, so the import refuses no range.
+#[test]
+fn a_range_stands_in_a_file_that_imports_an_operator_over_a_type_of_a_later_phase() {
+    for scope in ["std", "std/iter", "std/sql", "std/gpu", "std/text", "std/index"] {
+        let source = format!(
+            "scope main;\n\nconst imported := scope \"{scope}\";\n\n\
+             const f := fn() -> u32 {{\n    let mut sum: u32 = 0;\n    for i in 0 .. 4 {{ sum += i; }}\n    \
+             for i in 0 ..= 4 {{ sum += i; }}\n    return sum;\n}};\n"
+        );
+        assert_checks(&platform_with_std(Seed(0)), source.as_bytes(), scope);
+    }
+    for used in ["fn(a: index.Index(u32, u32)) { let r := a .. a; }", "index.Index"] {
+        let source = format!("scope main;\n\nconst index := scope \"std/index\";\nconst f := {used};\n");
+        let (code, error) = check_error_text(&platform_with_std(Seed(0)), source.as_bytes());
+        assert_eq!(code, 2, "{used}: {error}");
+        assert!(error.contains("not supported yet: P5"), "{used}: {error}");
+    }
 }

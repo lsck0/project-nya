@@ -329,8 +329,6 @@ Missing and in no list until now:
 
 Found by writing `tests/syntax/exposition.nl`, LANGUAGE-1, section 7:
 
-- [ ] A range `a .. b` or `a ..= b` in a file that imports `std`, `std/sql`, `std/iter`, `std/gpu` or `std/text` is
-  refused with "not supported yet: P5" at `Index` of `lib/std/index/index.nl`, and works without the import.
 - [ ] The checker refuses overloads of `T.(_)` and `(_ in _)`; and a scope's own precedence groups, R-269. Each is
   built or told as a form of its phase.
 - [ ] Characters and strings, what waits for library code, since the work was on the compiler alone:
