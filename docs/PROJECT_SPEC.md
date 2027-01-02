@@ -12648,8 +12648,8 @@ Requirement ids point to where the rule lives now.
   files it imports into every program.
 - 2027-01-02, a program holds `std/context` once a file of it names `context`, decided by the agent, under the
   principles of R-001 and R-200: the loader looks for the word only after the last import is followed, and only where no
-  import has led to the file, so a program that never names it pays nothing. Rejected: an import that the author has to
-  write, which R-200 does not ask for.
+  import has led to the file, so a program that never names it pays for that search alone. Rejected: an import that
+  the author has to write, which R-200 does not ask for.
 - 2027-01-02, which structs are fields of the context is read from syntax, decided by the agent, under R-175 and R-200:
   a struct at the top of a file, without compile time parameters, whose tag is written `#context.Field.{ name = "ui" }`
   or `#context.State`, by that name and with its text as a literal. The fields stand behind those that `std.Context`
@@ -12718,5 +12718,11 @@ Requirement ids point to where the rule lives now.
   in `scaling.check` 120,500, `scaling.constants` 68,010, `scaling.salsa` 58,910, `scaling.names` 29,020,
   `scaling.load` 29,180, `scaling.layout` 7,000, `scaling.fold` 6,000, `scaling.assertion` 5,020, `scaling.lower` 2,060,
   `scaling.expand` 2,000, `scaling.harness` 1,060, `scaling.syntax` 20 and `scaling.codegen` 10. The commit before the
-  name `context` costs 328,810, 20 more in `scaling.salsa`, so such a program pays nothing for the context. Rejected:
-  the axis `context_fields` alone, which names `context` and so cannot say that.
+  name `context` costs 328,810, 20 more in `scaling.salsa`, so the context costs such a program no call. Rejected: the
+  axis `context_fields` alone, which names `context` and so cannot say that.
+- 2027-01-02, `stage.editor` `instructions` raised from 8,887,095 to 9,794,212, what it measures, decided by the agent,
+  under R-378. On 93276cf7d, before the name `context`, it already took 9,628,155, 8.3% over its row and so within the
+  10% that the gate allows, and the name adds 166,057, 1.7%. Of these 59,714 are the template `with` in
+  `language/core`, which every program reads: with the prelude of before, the same compiler takes 9,734,498.
+  `stage.load` grows by 61,191 in the same change, where each file's text is searched for the word `context`, and the
+  editor loads its program too. Rejected: the row as it was, which this change fails.

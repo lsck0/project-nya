@@ -190,7 +190,7 @@ sources = ["crates/frontend/src/completion.rs", "crates/frontend/src/editor.rs",
            "crates/frontend/src/rename.rs"]
 bench = "compile_frontend::editor"
 gate = "compile_frontend::editor"
-instructions = 8887095
+instructions = 9794212
 fuzz = "language_server"
 tests = { unit = "crates/frontend/src/completion.rs", property = "tests/properties.rs::hint_edits_write_the_types_the_checker_found", simulation = "tests/simulation/main.rs::language_server_schedules" }
 probes = ["editor.describe", "editor.hints", "completion.complete", "completion.call_help", "query.members", "query.placeholder"]
