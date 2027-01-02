@@ -9,8 +9,11 @@
 //! 5. `range_statement_repeat` has the statement around such a loop checked again at once where the variable was read as
 //!    another type before that use and the statement gives something on, so that what follows sees the right types.
 
+use super::integers::Operand;
 use super::names::Binding;
-use super::open_values::OpenGroup;
+use super::open_values::{OpenBranches, OpenGroup, OpenPart};
+use super::operator_uses::OperandRead;
+use super::shifts::is_shift;
 use super::uses::{Argument, Scratch, is_integer, row_count};
 use super::{BodyChecker, BodyRead, CheckedBody, Expression, Place, Seen, Type};
 use crate::diagnostic::Applicability;
@@ -60,12 +63,15 @@ struct Closing {
 }
 
 /// A local of a body that is such a variable, or that `follows` one before it in the list, whose type it took while that
-/// one was open: `held` of `let held := i`, and a variable whose first use stands beside `held`. `retyped` is the event
-/// that gave it its last type.
+/// one was open, `held` of `let held := i`. `retyped` is the event that gave it its last type. Variables that stand
+/// beside each other are a group: `beside` leads towards its first, which is beside itself and knows which of them was
+/// `used_first`.
 #[derive(Clone, Copy)]
 pub(super) struct RangeLocal {
     local: u32,
     follows: Option<u32>,
+    beside: u32,
+    used_first: Option<u32>,
     retyped: u32,
     variable: Option<RangeVariable>,
 }
@@ -134,6 +140,61 @@ impl RangeVariables {
         self.is_outdated
     }
 
+    /// Takes another local into the list, in a group of its own.
+    fn local_push(&mut self, local: u32, follows: Option<u32>, variable: Option<RangeVariable>) {
+        let beside = row_count(self.locals.len());
+        self.locals.started().push(RangeLocal { local, follows, beside, used_first: None, retyped: 0, variable });
+    }
+
+    /// The first variable of the group that `index` is of.
+    fn group_first(&mut self, mut index: u32) -> u32 {
+        loop {
+            let beside = self.locals[index as usize].beside;
+            if beside == index {
+                return index;
+            }
+            let farther = self.locals[beside as usize].beside;
+            self.locals[index as usize].beside = farther;
+            index = farther;
+        }
+    }
+
+    /// Makes the groups of two variables one. That neither is known by another type is found once the body is checked.
+    fn groups_join(&mut self, left: u32, right: u32) {
+        let [left, right] = [self.group_first(left), self.group_first(right)];
+        self.locals[left.max(right) as usize].beside = left.min(right);
+    }
+
+    /// Gives each variable that no use gave a type that of the first use in its group, at the end of a check.
+    fn groups_settle(&mut self) {
+        let count = row_count(self.locals.len());
+        for index in 0..count {
+            let Some(number) = self.closed_number(index) else { continue };
+            let first = self.group_first(index) as usize;
+            let used_first = self.locals[first].used_first.and_then(|index| self.closed_number(index));
+            if used_first.is_none_or(|first| number < first) {
+                self.locals[first].used_first = Some(index);
+            }
+        }
+        for index in 0..count {
+            let Some(variable) = self.variable(index).copied().filter(|variable| variable.is_open) else { continue };
+            let first = self.group_first(index);
+            let used_first = self.locals[first as usize].used_first.and_then(|index| self.variable(index));
+            let Some(found) = used_first.and_then(|used| self.type_of(used.range)) else { continue };
+            let known = self.type_of(variable.range);
+            if known.map_or(Type::scalar(Scalar::S32), |known| known.written) != found.written {
+                let changes = known.map_or(0, |known| known.changes) + 1;
+                self.types[variable.range as usize] = Some(RangeType { written: found.written, changes });
+                self.is_outdated = true;
+            }
+        }
+    }
+
+    /// The event that closed a variable, if a use did.
+    fn closed_number(&self, index: u32) -> Option<u32> {
+        Some(self.variable(index)?.closing?.number)
+    }
+
     /// The number of something that a repeated statement takes back.
     pub(super) fn event_number(&mut self) -> u32 {
         self.events += 1;
@@ -186,10 +247,12 @@ where
         return check(RangeVariables::new(), seen).0;
     }
     let (mut body, mut found) = check(RangeVariables::new(), Seen::NOTHING);
+    found.groups_settle();
     while found.is_outdated {
         // What the outdated body asked for is no question of the body.
         refusal_take();
         (body, found) = check(found.next(), Seen::NOTHING);
+        found.groups_settle();
     }
     if seen.is_recording() {
         return check(found.next(), seen).0;
@@ -240,7 +303,7 @@ impl BodyChecker<'_> {
         if self.view.expanded.is_some_and(|expanded| expanded.is_variable(mark, name)) {
             self.ranges.bound_next = None;
             let variable = Some(RangeVariable { range, names_from, is_open, first_read: None, closing: None });
-            self.ranges.locals.started().push(RangeLocal { local, follows: None, retyped: 0, variable });
+            self.ranges.local_push(local, None, variable);
         }
     }
 
@@ -265,9 +328,69 @@ impl BodyChecker<'_> {
 
     /// Whether an argument is an open value that reads such a variable.
     pub(super) fn reads_range_variable(&self, argument: Argument) -> bool {
-        let Argument::Group(group) = argument else { return false };
-        matches!(self.open_values.groups[group as usize], OpenGroup::RangeVariable { .. })
-            || self.group_parts(group).iter().any(|part| self.reads_range_variable(part.argument))
+        self.range_variable_in(argument).is_some()
+    }
+
+    /// The local of the first such variable that an open value reads.
+    pub(super) fn range_variable_in(&self, argument: Argument) -> Option<u32> {
+        let Argument::Group(group) = argument else { return None };
+        match self.open_values.groups[group as usize] {
+            OpenGroup::RangeVariable { local, .. } => Some(local),
+            OpenGroup::Operator { variable, .. } | OpenGroup::Branches(OpenBranches { variable, .. }) => variable,
+            OpenGroup::Tuple { parts } => {
+                self.parts(parts).iter().find_map(|part| self.range_variable_in(part.argument))
+            }
+        }
+    }
+
+    /// Puts the variables that the operands of an operator or branches read, which have one type, in one group.
+    pub(super) fn range_variables_join(&mut self, parts: &[OpenPart]) {
+        let mut first: Option<u32> = None;
+        for part in parts {
+            let local = self.range_variable_in(part.argument);
+            let Some(index) = local.and_then(|local| self.ranges.open_variable_followed(local)) else { continue };
+            self.ranges.groups_join(*first.get_or_insert(index), index);
+        }
+    }
+
+    /// Reads an operand with a variable in it as the type that the variable has where the operand beside it is a value of
+    /// another open variable, or of the same: `a == j` and `same(i) == j` behind `let a := i`. That gives no type, so it is
+    /// no use, and puts the two in one group.
+    pub(super) fn range_operand_close(&mut self, operands: &mut [OperandRead; 2], symbol: &str) {
+        for position in 0..2 {
+            let [OperandRead { operand, side }, beside] = [operands[position], operands[1 - position]];
+            let Operand::Group { node, group } = operand else { continue };
+            let part = OpenPart::group(node, group);
+            let is_number = matches!(
+                self.open_values.groups[group as usize],
+                OpenGroup::RangeVariable { .. } | OpenGroup::Operator { .. }
+            );
+            let local = self.range_variable_in(part.argument).filter(|_| is_number && !is_shift(symbol));
+            let Some(index) = local.and_then(|local| self.ranges.open_variable_followed(local)) else { continue };
+            let Some(other) = self.range_variable_valued(beside.operand) else { continue };
+            self.ranges.groups_join(index, other);
+            let value = self.open_value(part, None);
+            operands[position] = OperandRead { operand: Operand::Checked(value), side };
+        }
+    }
+
+    /// The open variable that likely gives an operand its type: one that it reads itself, or else the one read last, whose
+    /// type it has.
+    fn range_variable_valued(&self, operand: Operand) -> Option<u32> {
+        if let Operand::Checked(row) = operand {
+            return self.range_variable_typed(self.range_variable_given(row), self.type_of(row));
+        }
+        let Operand::Use(waiting) = operand else { return None };
+        let waiting = &self.uses[waiting as usize];
+        let [result] = waiting.results()[..] else { return None };
+        let local = waiting.arguments.iter().find_map(|&argument| self.range_variable_in(argument));
+        self.range_variable_typed(local.and_then(|local| self.ranges.open_variable_followed(local)), result)
+    }
+
+    /// The variable `found`, or the one read last, where it is open and of the type `written`.
+    fn range_variable_typed(&self, found: Option<u32>, written: Type) -> Option<u32> {
+        let index = found.or(self.ranges.read_last)?;
+        (self.ranges.is_open(index) && self.range_local_type(index) == written).then_some(index)
     }
 
     /// Whether a read of the variable `local` takes the type `wanted`: any integer's until a use told its own.
@@ -294,8 +417,7 @@ impl BodyChecker<'_> {
     }
 
     /// Gives an open variable the type of its first use whose place wants one. Where it was read as another type before,
-    /// other than by the locals that follow it, what comes of that read is of the wrong type. A type that an open variable
-    /// has, read beside it, is not yet known, so it follows that one.
+    /// other than by the locals that follow it, what comes of that read is of the wrong type.
     fn range_variable_type(&mut self, local: u32, written: Type) {
         let Some(index) = self.ranges.place_find(local) else { return };
         let Some(variable) = self.ranges.variable(index).copied().filter(|variable| variable.is_open) else { return };
@@ -303,8 +425,6 @@ impl BodyChecker<'_> {
         let known = self.ranges.type_of(variable.range);
         let number = self.ranges.event_number();
         let closing = Closing { number, before: self.ranges.closed_last.replace(index), read_as, known };
-        self.ranges.locals[index as usize].follows =
-            self.ranges.read_last.filter(|&beside| beside < index && self.range_local_type(beside) == written);
         self.ranges.locals[index as usize].variable =
             Some(RangeVariable { is_open: false, closing: Some(closing), ..variable });
         let is_changed = written != read_as;
@@ -331,17 +451,13 @@ impl BodyChecker<'_> {
     fn range_local_retype(&mut self, index: u32, written: Type) {
         let number = self.ranges.event_number();
         for place in index as usize..self.ranges.locals.len() {
-            let RangeLocal { local, follows, variable, .. } = self.ranges.locals[place];
+            let RangeLocal { local, follows, .. } = self.ranges.locals[place];
             let is_following = follows.is_some_and(|followed| self.ranges.locals[followed as usize].retyped == number);
             if place != index as usize && !is_following {
                 continue;
             }
             self.ranges.locals[place].retyped = number;
             self.body.locals[local as usize].local_type = written;
-            let range = variable.filter(|_| is_following).map(|variable| variable.range as usize);
-            if let Some(found) = range.and_then(|range| self.ranges.types.get_mut(range)?.as_mut()) {
-                found.written = written;
-            }
         }
     }
 
@@ -378,7 +494,7 @@ impl BodyChecker<'_> {
         if let Some(variable) = self.ranges.variable_mut(index) {
             variable.first_read = variable.first_read.filter(|&number| number <= start);
         }
-        self.ranges.locals.push(RangeLocal { local, follows: Some(index), retyped: 0, variable: None });
+        self.ranges.local_push(local, Some(index), None);
     }
 
     /// The open variable whose value a row reads, itself or by a local that follows it.
@@ -460,7 +576,6 @@ impl BodyChecker<'_> {
     /// Takes back what closed a variable.
     fn range_variable_reopen(&mut self, index: u32, closing: Closing) {
         self.range_local_retype(index, closing.read_as);
-        self.ranges.locals[index as usize].follows = None;
         if let Some(variable) = self.ranges.variable_mut(index) {
             variable.is_open = true;
             let range = variable.range as usize;

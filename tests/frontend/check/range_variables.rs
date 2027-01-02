@@ -227,6 +227,110 @@ const main := fn() {
     assert_eq!((run.code, run.stdout.as_str()), (0, "late\ncounted\ninner\nthree\nblock\nearly\n"), "{}", run.stderr);
 }
 
+/// Two open variables beside each other each take their own first use, wherever it stands, and one without a use takes
+/// that of the other. A variable beside a local of its own value is not used by that.
+#[test]
+fn two_variables_beside_each_other_take_the_type_of_either() {
+    let source = r#"scope main;
+const io := scope "std/io";
+const narrow := fn(x: u8) -> u32 { return x; };
+const wide := fn(x: u32) -> u32 { return x; };
+const size_of := fn(x: u8) -> u32 { return 1; };
+const size_of := fn(x: s32) -> u32 { return 4; };
+const same := fn(x: $T) -> T { return x; };
+const right := fn() -> u32 {
+    let mut t: u32 = 0;
+    for i in 0 .. 3 { for j in 0 .. 3 { let kept := i; if i == j { t += narrow(j) + narrow(kept); } } }
+    return t;
+};
+const left := fn() -> u32 {
+    let mut t: u32 = 0;
+    for i in 0 .. 3 { for j in 0 .. 3 { let kept := j; if i == j { t += narrow(i) + narrow(kept); } } }
+    return t;
+};
+const turned := fn() -> u32 {
+    let mut t: u32 = 0;
+    for i in 0 .. 3 { for j in 0 .. 3 { if j == i { t += narrow(j); } } }
+    return t;
+};
+const behind := fn() -> u32 {
+    let mut t: u32 = 0;
+    for i in 0 .. 3 { for j in 0 .. 3 { if i + 1 == j { t += narrow(j); } } }
+    return t;
+};
+const added := fn() -> u32 {
+    let mut t: u32 = 0;
+    for i in 0 .. 3 { for j in 0 .. 3 { let s := i + j; t += wide(j) + wide(s); } }
+    return t;
+};
+/// An `i` of the type `u8` and a `j` of the type `u32`, which compare as `u32`, R-031.
+const both := fn() -> u32 {
+    let mut t: u32 = 0;
+    for i in 0 .. 3 {
+        for j in 0 .. 3 { if i == j { t += wide(j); } }
+        t += narrow(i) + size_of(i);
+    }
+    return t;
+};
+const chained := fn() -> u32 {
+    let mut t: u32 = 0;
+    for a in 0 .. 2 {
+        let kept := a;
+        for b in 0 .. 2 {
+            if a == b { t += 1; }
+            for c in 0 .. 2 {
+                if b == c { t += 1; }
+                for d in 0 .. 2 { if c == d { t += narrow(d) + narrow(kept); } }
+            }
+        }
+    }
+    return t;
+};
+const own := fn() -> u32 {
+    let mut t: u32 = 0;
+    for i in 0 .. 3 {
+        let a := i;
+        if i == a { t += 1; }
+        if same(a) == i { t += 1; }
+        t += wide(i);
+    }
+    return t;
+};
+const held := fn() -> u32 {
+    let mut t: u32 = 0;
+    for i in 0 .. 3 {
+        let a := i;
+        for j in 0 .. 3 {
+            let b := j;
+            if a == b { t += 1; }
+            if a == j { t += wide(j); }
+        }
+    }
+    return t;
+};
+const unused := fn() -> u32 {
+    let mut t: u32 = 0;
+    for i in 0 .. 3 { for j in 0 .. 3 { if i == j { t += size_of(i); } } }
+    return t;
+};
+const main := fn() {
+    if right() == 6 { io.println("right"); }
+    if left() == 6 { io.println("left"); }
+    if turned() == 3 { io.println("turned"); }
+    if behind() == 3 { io.println("behind"); }
+    if added() == 27 { io.println("added"); }
+    if both() == 9 { io.println("both"); }
+    if chained() == 14 { io.println("chained"); }
+    if own() == 9 { io.println("own"); }
+    if held() == 6 { io.println("held"); }
+    if unused() == 12 { io.println("unused"); }
+};
+"#;
+    let run = program_run("paired_range_variables", source);
+    let expected = "right\nleft\nturned\nbehind\nadded\nboth\nchained\nown\nheld\nunused\n";
+    assert_eq!((run.code, run.stdout.as_str()), (0, expected), "{}", run.stderr);
+}
+
 /// What a variable of an untyped range is refused, each one error, and the range that its help writes.
 #[test]
 fn a_mistake_with_a_variable_of_an_untyped_range_is_one_error() {

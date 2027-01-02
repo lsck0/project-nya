@@ -211,12 +211,12 @@ impl BodyChecker<'_> {
                         if attached.is_empty() && self.names_variant(callee) {
                             return self.variant_callee_check(callee, object);
                         }
-                        if attached.is_empty() && self.is_meta_function_later(callee, name) {
-                            return Callees::Later("P5");
-                        }
                         let inherited = self.type_inherited(object, name);
                         if attached.is_empty() && !inherited.is_empty() {
                             return Callees::Inherited(inherited);
+                        }
+                        if attached.is_empty() && self.is_meta_function_later(callee, name) {
+                            return Callees::Later("P5");
                         }
                         if attached.is_empty() {
                             let message = format!("nothing named `{name}` is attached to `{}`", self.view.text(object));

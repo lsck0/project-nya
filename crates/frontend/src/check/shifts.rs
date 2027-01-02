@@ -75,9 +75,17 @@ impl BodyChecker<'_> {
             let count = self.operand_value(operands[1].operand, None);
             parts.push(OpenPart { node: operands[1].side, argument: Argument::Value(count) });
         }
-        let is_told = !is_shift(symbol) && parts.iter().all(|&part| self.open_default(part).is_some());
+        let is_told = parts.iter().all(|&part| self.open_default(part).is_some());
         let of_characters = numbers.is_empty().then_some(Type::scalar(Scalar::S32));
-        let default = self.defaults_join(numbers.iter().copied()).or(of_characters).filter(|_| is_told);
+        let variable = numbers.iter().find_map(|part| self.range_variable_in(part.argument));
+        self.range_variables_join(&numbers);
+        let default = if is_shift(symbol) {
+            // That of the number it moves, where a use told the type of a variable in it.
+            let moved = parts.first().filter(|moved| self.reads_range_variable(moved.argument));
+            moved.and_then(|&moved| self.open_default(moved)).filter(|&moved| self.is_shift_count(moved))
+        } else {
+            self.operands_default(&numbers).or(of_characters).filter(|_| is_told)
+        };
         let is_whole = |part: OpenPart| self.open_default(part).is_some_and(is_integer);
         if !default.is_none_or(is_integer)
             && parts.iter().any(|&part| is_whole(part) && self.divides_whole(part.argument))
@@ -85,7 +93,7 @@ impl BodyChecker<'_> {
             return None;
         }
         let operands = self.parts_push(&parts);
-        let group = self.group_push(OpenGroup::Operator { operator, operands, default });
+        let group = self.group_push(OpenGroup::Operator { operator, operands, default, variable });
         if COMPARISONS.contains(&symbol) {
             let around = std::mem::replace(&mut self.ranges.is_default, true);
             let compared = self.operator_build(group, default);
@@ -93,6 +101,17 @@ impl BodyChecker<'_> {
             return Some(Operand::Checked(compared));
         }
         Some(Operand::Group { node: root, group })
+    }
+
+    /// The type that untyped operands take where nothing else says one: the variables of untyped ranges among them the one
+    /// that theirs join in, R-031, and without one that of their defaults. Where neither of two widens to the other it is
+    /// the first, and the operator is the mistake.
+    fn operands_default(&self, operands: &[OpenPart]) -> Option<Type> {
+        let of_variables = operands.iter().filter(|part| self.reads_range_variable(part.argument));
+        let joined = of_variables
+            .filter_map(|&part| self.open_default(part))
+            .reduce(|found, other| if found.widens_to(other) { other } else { found });
+        joined.or_else(|| self.defaults_join(operands.iter().copied()))
     }
 
     /// Whether an open value of the type `default`, if it has one, is a number.
@@ -154,11 +173,37 @@ impl BodyChecker<'_> {
         tree
     }
 
+    /// The type of each operator of a tree whose root is of the type `written`: the same, or by default its own where it
+    /// reads the variable of an untyped range.
+    fn operator_types(&self, tree: &[u32], written: Option<Type>) -> Scratch<Option<Type>> {
+        let mut types: Scratch<Option<Type>> = tree.iter().map(|_| written).collect();
+        if !self.ranges.is_default {
+            return types;
+        }
+        for index in (0..tree.len()).rev() {
+            if let OpenGroup::Operator { default: Some(default), variable: Some(_), .. } =
+                self.open_values.groups[tree[index] as usize]
+            {
+                types[index] = Some(default);
+            }
+            for part in self.parts(self.operator_operands(tree[index])) {
+                if let Argument::Group(below) = part.argument
+                    && let Ok(below) = tree.binary_search(&below)
+                {
+                    types[below] = types[index];
+                }
+            }
+        }
+        types
+    }
+
     /// An open operator and those below it, each operand as a value of the type `written`, but a count that has a type.
+    /// By default the variable of an untyped range keeps its own type and the numbers beside it take that, R-261.
     pub(super) fn operator_build(&mut self, root: u32, written: Option<Type>) -> u32 {
         let tree = self.operator_tree(root);
+        let wanted = self.operator_types(&tree, written);
         let mut built: Scratch<u32> = Scratch::new();
-        for &group in &tree {
+        for (&group, &written) in tree.iter().zip(wanted.iter()) {
             let OpenGroup::Operator { operator, operands, .. } = self.open_values.groups[group as usize] else {
                 panic!("a tree of operators holds no other group")
             };
@@ -177,7 +222,8 @@ impl BodyChecker<'_> {
                     self.body.diagnostics.push(error);
                     return self.error_expression();
                 } else {
-                    self.open_value(part, written)
+                    let is_own = self.ranges.is_default && self.reads_range_variable(part.argument);
+                    self.open_value(part, written.filter(|_| !is_own))
                 });
             }
             let value = match values[..] {

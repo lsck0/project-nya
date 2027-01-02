@@ -244,7 +244,7 @@ impl BodyChecker<'_> {
         let joined = self.push_at(row, joined.unwrap_or(Type::ERROR), self.view.start(node));
         if let Some(values) = open {
             let is_logic = self.view.expanded.is_some_and(|expanded| expanded.is_logic(node));
-            self.branches_push(OpenBranches { joined, held: joined, values, found: typed, is_logic });
+            self.branches_push(OpenBranches { joined, held: joined, values, found: typed, is_logic, variable: None });
         }
         joined
     }

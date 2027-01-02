@@ -999,8 +999,9 @@ impl<'checker> BodyChecker<'checker> {
         }
         let Folded::Operator(index) = root.get() else { panic!("an operator's tree is one") };
         let folded = self.folded.nodes[index as usize];
-        let read = [(left, folded.left), (right, folded.right)]
+        let mut read = [(left, folded.left), (right, folded.right)]
             .map(|(operand, side)| OperandRead { operand: self.operand_reach(operand), side });
+        self.range_operand_close(&mut read, symbol);
         let written = OperatorWritten { name: symbol, operator };
         let open = self.untyped_operator_open(&read, root, written);
         open.unwrap_or_else(|| self.binary_symbol_operand(read, written))
@@ -1138,6 +1139,14 @@ impl<'checker> BodyChecker<'checker> {
         }
         if let Some(checked) = self.lanes_operator(symbol, [left, right], operator) {
             return checked;
+        }
+        // Two variables of untyped ranges, each of its own type, join as operands of known types do, R-031.
+        if left_type.widens_to(right_type) {
+            self.body.converted[left as usize] = right_type;
+            left_type = right_type;
+        } else if right_type.widens_to(left_type) {
+            self.body.converted[right as usize] = left_type;
+            right_type = left_type;
         }
         let (mut found, lost) = self.operators_seen(symbol, left_type, right_type);
         if found.count == 0

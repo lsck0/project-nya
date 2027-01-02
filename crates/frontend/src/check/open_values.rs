@@ -46,11 +46,11 @@ pub(super) struct BranchValue {
 
 /// Several values that are open as one, by a range of `OpenValues::parts` or of `OpenValues::branches`: a tuple, the
 /// operands of the token `operator` of the language, or branches. An operator keeps its `default`, `None` for a shift
-/// and an operator over one, R-116.
+/// and an operator over one, R-116, and the local of the first `variable` of an untyped range that it reads.
 #[derive(Clone, Copy)]
 pub(super) enum OpenGroup {
     Tuple { parts: [u32; 2] },
-    Operator { operator: NodeIndex, operands: [u32; 2], default: Option<Type> },
+    Operator { operator: NodeIndex, operands: [u32; 2], default: Option<Type>, variable: Option<u32> },
     Branches(OpenBranches),
     RangeVariable { node: NodeIndex, local: u32 },
 }
@@ -58,7 +58,7 @@ pub(super) enum OpenGroup {
 /// Branches whose `values` meet in the row `joined`, those of an `and` or an `or` where it `is_logic`. `held` is the
 /// `switch` over a string that the block `joined` holds as its value, and `joined` itself for any other, and both rows
 /// have one type. `found` is the type of the first typed one, which waits only as the value of another branch, for a
-/// `.name` beside it, R-120.
+/// `.name` beside it, R-120, and `variable` the local of the first variable of an untyped range in them, R-261.
 #[derive(Clone, Copy)]
 pub(super) struct OpenBranches {
     pub(super) joined: u32,
@@ -66,6 +66,7 @@ pub(super) struct OpenBranches {
     pub(super) values: [u32; 2],
     pub(super) found: Option<BranchFound>,
     pub(super) is_logic: bool,
+    pub(super) variable: Option<u32>,
 }
 
 /// The values of a body that wait for a type: the tuples, the operators and the branches as `groups`, the `parts` of
@@ -90,7 +91,10 @@ impl OpenValues {
 
 impl BodyChecker<'_> {
     /// Keeps branches that wait as one.
-    pub(super) fn branches_push(&mut self, branches: OpenBranches) {
+    pub(super) fn branches_push(&mut self, mut branches: OpenBranches) {
+        let parts: Scratch<OpenPart> = self.branches(branches.values).iter().map(|value| value.part).collect();
+        self.range_variables_join(&parts);
+        branches.variable = parts.iter().find_map(|part| self.range_variable_in(part.argument));
         self.open_values.groups.started().push(OpenGroup::Branches(branches));
     }
 
@@ -412,11 +416,15 @@ impl BodyChecker<'_> {
     }
 
     /// The type of untyped values of which one is wanted: `f64` for whole numbers beside one that is not, else the first
-    /// that a value has, where another differs and is the mistake.
+    /// that a value has, where another differs and is the mistake. The variable of an untyped range has the type of its
+    /// first use, which the numbers beside it take.
     pub(super) fn defaults_join<Parts>(&self, parts: Parts) -> Option<Type>
     where
-        Parts: Iterator<Item = OpenPart>,
+        Parts: Iterator<Item = OpenPart> + Clone,
     {
+        if let Some(variable) = parts.clone().find(|part| self.reads_range_variable(part.argument)) {
+            return self.open_default(variable);
+        }
         let [whole, broken] = [Scalar::S32, Scalar::F64].map(Type::scalar);
         let mut found: Option<Type> = None;
         for default in parts.filter_map(|part| self.open_default(part)) {
