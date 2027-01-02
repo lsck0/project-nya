@@ -1,6 +1,7 @@
 # The disallowed lists of COMPILER_SPEC, Deterministic simulation with seeds and faults: every source of
 # nondeterminism goes through a trait of crates/harness.
 allow-unwrap-in-tests = true
+too-many-arguments-threshold = 8
 
 disallowed-methods = [
     "std::fs::read",

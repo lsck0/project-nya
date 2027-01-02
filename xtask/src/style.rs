@@ -44,7 +44,7 @@ const INLINE_BOUNDS: &str = "inline_bounds";
 const MEMBER_COMMENTS: &str = "member_comments";
 const NARROWING_CASTS: &str = "narrowing_casts";
 const NON_ASCII: &str = "non_ascii";
-const PARAMETERS_OVER_THREE: &str = "parameters_over_three";
+const PARAMETERS_OVER_EIGHT: &str = "parameters_over_eight";
 const POINTER_SIZES: &str = "pointer_sizes";
 const REQUIREMENT_IDS: &str = "requirement_ids";
 const VAGUE_NAMES: &str = "vague_names";
@@ -56,7 +56,7 @@ const RULES: &[Rule] = &[
     Rule { name: MEMBER_COMMENTS, instead: "say it in the member's name, or once at the type" },
     Rule { name: NARROWING_CASTS, instead: "convert with `from` or `try_from`" },
     Rule { name: NON_ASCII, instead: "write ASCII, and an escape in a string" },
-    Rule { name: PARAMETERS_OVER_THREE, instead: "take a struct with named fields" },
+    Rule { name: PARAMETERS_OVER_EIGHT, instead: "take a struct with named fields" },
     Rule {
         name: POINTER_SIZES,
         instead: "ask the target, `Target::pointer_bytes`, since some have pointers of 4 bytes",
@@ -65,7 +65,7 @@ const RULES: &[Rule] = &[
     Rule { name: VAGUE_NAMES, instead: "say what happens to what" },
 ];
 
-const PARAMETERS_MAX: usize = 3;
+const PARAMETERS_MAX: usize = 8;
 /// The targets of an `as` that can drop bits of a wider number.
 const NARROW_TYPES: &[&str] = &["u8", "i8", "u16", "i16", "u32", "i32", "f16", "f32"];
 /// AGENTS.md, Conventions.
@@ -255,7 +255,7 @@ impl<'ast> Visit<'ast> for PlaceFinder {
             self.function_name_check(&signature.ident);
             let parameters = signature.inputs.iter().filter(|input| matches!(input, syn::FnArg::Typed(_)));
             if parameters.count() > PARAMETERS_MAX {
-                self.place_add(PARAMETERS_OVER_THREE, signature.ident.span().start());
+                self.place_add(PARAMETERS_OVER_EIGHT, signature.ident.span().start());
             }
         }
         self.visit_generics(&signature.generics);
@@ -479,9 +479,6 @@ fn names_requirement(text: &str) -> bool {
 fn table_parse(text: &str) -> Result<StyleTable, Failures> {
     let mut table = StyleTable::new();
     for (rule, rows) in toml_parse(TABLE_PATH, text)? {
-        if !RULES.iter().any(|known| known.name == rule) {
-            return Err(Failures::one(STEP, TABLE_PATH, format!("[{rule}] is no rule of cargo xtask style")));
-        }
         for (path, count) in rows.as_table().into_iter().flatten() {
             let count = count.as_integer().and_then(|count| usize::try_from(count).ok());
             let count = count.ok_or_else(|| Failures::one(STEP, TABLE_PATH, format!("{path:?} has no count")))?;
@@ -513,6 +510,10 @@ fn table_counted(sources: &[SourcePlaces]) -> StyleTable {
 
 fn table_check(table: &StyleTable, sources: &[SourcePlaces]) -> Failures {
     let mut failures = Failures::default();
+    // Only here: the parent's table may hold a rule that the change takes out.
+    for rule in table.keys().filter(|rule| !RULES.iter().any(|known| known.name == **rule)) {
+        failures.push(STEP, TABLE_PATH, format!("[{rule}] is no rule of cargo xtask style"));
+    }
     for source in sources {
         for rule in RULES {
             let Some(lines) = source.places.get(rule.name) else { continue };
@@ -607,7 +608,10 @@ mod tests {
             (NARROWING_CASTS, "fn hold() { assert_eq!(wide as i32, 1); }"),
             (NON_ASCII, "// caf\u{e9}\nfn hold() {}"),
             (NON_ASCII, "const NAME: &str = \"caf\u{e9}\";"),
-            (PARAMETERS_OVER_THREE, "impl List { fn hold(&self, a: u32, b: u32, c: u32, d: u32) {} }"),
+            (
+                PARAMETERS_OVER_EIGHT,
+                "impl List { fn hold(&self, a: T, b: T, c: T, d: T, e: T, f: T, g: T, h: T, i: T) {} }",
+            ),
             (POINTER_SIZES, "const POINTER_BYTES: u32 = 8;"),
             (POINTER_SIZES, "const FUNCTION_POINTER_ALIGN: u32 = 8;"),
             (POINTER_SIZES, "fn hold() { match class { Class::Pointer => 64, Class::U8 => 8 } }"),
@@ -640,9 +644,15 @@ mod tests {
             ("crates/cli/src/a.rs", "fn hold() { match class { Class::Pointer => 0, Class::U64 => 8 } }"),
             ("crates/cli/src/a.rs", "#[cfg(test)]\nmod tests {\n    const POINTER_BYTES: u32 = 8;\n}"),
             (TARGETS_PATH, "const POINTER_BYTES_MAX: usize = 8;"),
-            ("crates/cli/src/a.rs", "impl List { fn hold(&self, a: u32, b: u32, c: u32) {} }"),
-            ("crates/cli/src/a.rs", "impl Reader for List { fn first(a: u32, b: u32, c: u32, d: u32) {} }"),
-            ("crates/cli/src/a.rs", "unsafe extern \"C\" { fn step(a: u32, b: u32, c: u32, d: u32); }"),
+            ("crates/cli/src/a.rs", "impl List { fn hold(&self, a: T, b: T, c: T, d: T, e: T, f: T, g: T, h: T) {} }"),
+            (
+                "crates/cli/src/a.rs",
+                "impl Reader for List { fn first(a: T, b: T, c: T, d: T, e: T, f: T, g: T, h: T, i: T) {} }",
+            ),
+            (
+                "crates/cli/src/a.rs",
+                "unsafe extern \"C\" { fn step(a: T, b: T, c: T, d: T, e: T, f: T, g: T, h: T, i: T); }",
+            ),
             ("crates/cli/src/a.rs", "#[cfg(test)]\nmod tests {\n    const NAME: &str = \"caf\u{e9}, R-123\";\n}"),
             ("tests/cli/a.rs", "const NAME: &str = \"\nR-123 caf\u{e9}\";"),
             ("crates/fuzz/src/a.rs", "const NAME: &str = \"R-123\";"),
@@ -695,7 +705,8 @@ mod tests {
 
     #[test]
     fn the_table_holds_known_rules_alone_and_agents_names_the_vague_words() {
-        assert!(table_parse("[no_such_rule]\n\"a.rs\" = 1\n").is_err());
+        let unknown = "ci: FAIL style benches/style.toml [no_such_rule] is no rule of cargo xtask style";
+        assert_eq!(table_check(&table(&[("no_such_rule", "a.rs", 1)]), &[]).lines, [unknown]);
         assert!(table_parse("[non_ascii]\n\"a.rs\" = -1\n").is_err());
         let agents = include_str!("../../AGENTS.md");
         for word in VAGUE_FUNCTION_NAMES.iter().chain([&VAGUE_TYPE_NAME]) {

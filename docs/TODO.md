@@ -867,9 +867,6 @@ parentheses, a 50 MB string and 5,000 imports in a row. The whole table with pla
 
 ### Style, structure and what to streamline
 
-- [ ] `cargo xtask style` counts functions of more than three parameters, `PARAMETERS_OVER_THREE` in
-  `xtask/src/style.rs` and its rows in `benches/style.toml`. The limit of `l-style` is eight since 2027-01-02, so the
-  count, its name and its rows follow.
 - [ ] Line budgets: `harness`, queries and `type_checker` stand near their limit at P0 with most of their phases ahead,
   and `linking`, which gave the room so far, is down from 7,701 to 4,737 lines. The total is right and the split is
   wrong. An agent may move room and raise a row by 2%, COMPILER_SPEC, Line budgets (COMPILER-SPEC-1).
@@ -975,8 +972,6 @@ Coherence, the compiler's spec against crates and tools, `coherence-compiler.md`
   `not supported yet` until then (COMPILER-1).
 - [ ] The P2 gate test of the mutants searches `ci.rs` for a call that does not exist, so a right step would fail it
   (COMPILER-2, beside GATES-12).
-- [ ] PROJECT_SPEC says "at most three parameters", where the limit is eight, and "at most 5 open feature branches",
-  where AGENTS.md has the rule of 2026-12-31 (COMPILER-3, 4; RUST-1).
 - [ ] Text that describes what the code does not have: the query `file_syntax`, one binary with the counting allocator
   where two have it, a second description of the target table, `FxHashMap` in the stages (COMPILER-5 to 7, 9).
 - [ ] The steps of `cargo xtask ci fast` in PROJECT_SPEC lack five that run (COMPILER-8).
@@ -1051,8 +1046,8 @@ Coherence, the style of tests, tools and nya code, `coherence-around.md`, 41 fin
 - [ ] The test of the format covers `std`, `language` and `examples` alone: 7 of 23 programs of
   `benches/runtime_release` and files of `tests/semantics` and `tests/shipped` are unformatted (AROUND-3).
 - [ ] 62 tests named by an R-id are not listed, so they do not count for their requirement (AROUND-4).
-- [ ] Stale commands: "fast before every commit" in `xtask/src/commands.rs`, the gate's old script in four places of
-  `tests/`; the editor's plugin falls back to `target/debug/nya` (AROUND-5, 6, 20).
+- [ ] Stale commands: the gate's old script in four places of `tests/`; the editor's plugin falls back to
+  `target/debug/nya` (AROUND-5, 6, 20).
 - [ ] Helpers of tests written again: a run of `nya` with its events 74 times, a client of the language server 8 times,
   13 file systems, `NYA_BIN` 16 times, positions that count from 0 or from 1. `tests/process.rs` says that all start
   programs through it, and six targets do not (AROUND-9 to 15, 18). Bound by Questions, 5.

@@ -1644,7 +1644,7 @@ The gate also holds the project to the designer's skills, by commands that build
   same way with `hook.nya-commit-msg`, whose command is `cargo xtask commits --message`. No server runs any of it: every
   check runs on the developer's machine.
 - `cargo xtask style` counts in each Rust file outside `vendor/` the places that break a rule of code style, and holds
-  them to `benches/style.toml`, a row for each file and rule. The rules are bounds in a `where` clause, at most three
+  them to `benches/style.toml`, a row for each file and rule. The rules are bounds in a `where` clause, at most eight
   parameters, no doc comment on a field or a variant, no `_` at the end of a `match` over an enum, no `as` to a type of
   32 bits or fewer, one fact per assertion, none of the vague names of `AGENTS.md`, ASCII but for the data of a test, no
   requirement id in the compiler's messages, and no size of a pointer written as a number, R-012. A file over its row
@@ -1770,7 +1770,7 @@ one version the language will have is the edition of R-293, at v1.
 
 Agents write most of the code, and an agent team regresses on every change once its suite is loose. So an agent task is
 well-formed only when it carries a mechanical verifier: a failing test, a seed, a golden file or an oracle comparison,
-stated in `AGENTS.md`. Agents run in any number, on at most 5 open feature branches; every heavy build or test runs
+stated in `AGENTS.md`, which also limits the open branches. Agents run in any number; every heavy build or test runs
 through `fence`. The oracle works per file, R-191, so ports parallelise as a C compiler's agents did under GCC's
 per-file oracle. CI prints one grep-able line per failure, runs fast before every landing on `master` and in full, in
 release, at each finished feature, and reports each change's line budget diff, so a reimplementation of existing code
@@ -12569,3 +12569,10 @@ Requirement ids point to where the rule lives now.
   `cargo xtask hash --check` knows the new form alone, so for that one commit it compares phases and marks with the
   parent and no hash. Rejected: a reader of the old form for one landing (it is no temporary that the Plan orders, and
   the script proves more), and a file of the hashes alone (a second list again).
+- 2027-01-02, two limits that the rules had moved past, decided by the agent, under the rule that one thing is said in
+  one place. A function takes at most eight parameters, where `cargo xtask style` counted more than three: the skill
+  `l-style`, which the check follows, says eight since today. No function has more, so the rule `parameters_over_eight`
+  has no row, and the 624 places under `parameters_over_three` leave `benches/style.toml`. Clippy's own limit, 7 by
+  default, is 8 too. A rule that only the parent's table names is no error, so that a rule can go. How many branches may
+  be open stands in `AGENTS.md` alone, ten by the designer, 2026-12-31, where Development still had the 5 of 2026-12-26.
+  Rejected: the old name with the new limit.
