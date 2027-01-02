@@ -281,7 +281,7 @@ Accepted without a word:
   A47, A68, A76, A89 to A91, A93, A95, A99 to A106, A108 to A110, A124, A135, A137 to A139. Not run again: A12, A50 to
   A53, A82, A97, A107, A125, A127, A136, A140.
 - [ ] A payload of `noreturn` can be built, R-215: over `union { done: u32; never: noreturn; }` and a `stop` that never
-  returns, `return .never(stop());` checks. It is to be an error.
+  returns, `return .never(stop());` checks, and so does one over a payload `union {}`. It is to be an error.
 - [ ] A generic body may use an operator that its clause does not grant, R-084: `fn(a: $T, b: T) -> T requires T: Same {
   return a + b; }`, where `Same` has `==` alone, checks at its definition.
 - [ ] An `end` of a walk with a wrong signature, R-194, and two imports that bring one form, R-270, are accepted without
@@ -557,7 +557,7 @@ has a p99 of 56 to 95. 2,000 edits in a row leak nothing.
 
 ### Tests and gates
 
-Do we have enough tests? In number yes: 4,272 test functions on 2027-01-02, 1,324 named for a requirement and 139,000
+Do we have enough tests? In number yes: 4,275 test functions on 2027-01-02, 1,324 named for a requirement and 139,000
 lines of tests on 2026-12-26, over 137,000 of compiler and tooling. In kind and in what the gate asks of them, no.
 Present: unit, golden, fuzz, seeded simulation, differential, property, determinism, scaling of allocator calls,
 mutation, benches, Miri for `memory.rs`. What is wrong with them, then what is missing.
@@ -632,7 +632,7 @@ The gate says less than it seems:
 - [ ] No scan of emitted IR for `nsw`, `nuw`, `exact`, `inbounds` and `noundef` (GATES-13).
 - [ ] Rules without a check: `.0` and `.1` of the project's own tuples, 578; a `match` over a tuple, 111; functions past
   100 lines, 31, of 24 before; comments of three lines and more, 616; 179 `bool` parameters; comments wider than 120
-  columns, 305. `cargo xtask style` counts them in rows that only fall (STYLE-1).
+  columns, 534. `cargo xtask style` counts them in rows that only fall (STYLE-1).
 
 Kinds that are missing, by worth:
 
@@ -1140,7 +1140,7 @@ From the sweep of 2027-01-02, four lists over the whole language:
   - `const X := 1 requires ...` says P1a, `check/signatures.rs:2297`, R-240, P5; `m.Price.twice`, an attachment that
     names its type through a scope, says P1b, `check/signatures.rs:2822`, where R-222, P2, wants it to attach nothing
     and be no error.
-  - P1a stands at `check.rs:2186`, `check/control.rs:518` and `check/signatures.rs:815`, `:1013`, `:1023`, `:1029`,
+  - P1a stands at `check.rs:2184`, `check/control.rs:518` and `check/signatures.rs:815`, `:1013`, `:1023`, `:1029`,
     `:1756`, `:2503`, `:2652`, `:2671`, `:2888` and `:2899`, and P1b at `check/signatures.rs:2921`, `:2924` and
     `expand.rs:1974`. No program was found that reaches one: each is an internal error, or a form that gets its phase.
   - The depth limit of an expression in the interpreter, `interpret/bytecode.rs:1270`, reads as P3. It is a limit and
@@ -1330,7 +1330,7 @@ writes its new hash.
   checks in `release`: each one that costs a row more than 1% moves to the debug and fuzz builds and to `nya-sim`.
 - Nine comments that say "TODO.md, Questions" point to nothing: two in `tests/session.rs`, and one each in
   `tests/lsp/language_server.rs`, `tests/incremental.rs`, `tests/fuzz/executors.rs`, `tests/frontend/loader.rs`,
-  `tests/frontend/interpret.rs`, `tests/frontend/check.rs` and `tests/cli/commands.rs`.
+  `tests/frontend/interpret.rs`, `tests/frontend/check/generics.rs` and `tests/cli/commands.rs`.
 
 New public syntax, which is the designer's to set. Each waits for the refactor's end and then for the designer's word;
 until then the specs stay as they are:
