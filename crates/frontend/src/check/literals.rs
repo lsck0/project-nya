@@ -948,10 +948,12 @@ impl BodyChecker<'_> {
 
 /// The value that a literal's syntax gives the field `name`.
 pub(super) fn literal_field(view: &View<'_>, literal: NodeIndex, name: &str) -> Option<NodeIndex> {
-    let items = view.slot(literal, 1).map(|list| view.children(list))?;
-    items.into_iter().filter(|&item| view.kind(item) == NodeKind::Chain).find_map(|item| {
-        let [key, operator, value] = view.children(item)[..] else { return None };
-        (view.token_text(key) == name && view.token_text(operator) == "=").then_some(value)
+    let items = view.slot(literal, 1).map(|list| view.tree.children(list))?;
+    items.filter(|&item| view.kind(item) == NodeKind::Chain).find_map(|item| {
+        let mut parts = view.tree.children(item);
+        let (key, operator, value) = (parts.next()?, parts.next()?, parts.next()?);
+        let is_wanted = view.token_text(key) == name && view.token_text(operator) == "=";
+        (is_wanted && parts.next().is_none()).then_some(value)
     })
 }
 

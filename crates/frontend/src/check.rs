@@ -94,7 +94,7 @@ mod vectors;
 pub use clauses::Requirement;
 pub(crate) use clauses::clause_diagnostics;
 pub(crate) use contexts::{
-    TaggedField, context_fields_build, field_type_of, tagged_field_declaration, tagged_fields_find,
+    TaggedField, field_type_of, tagged_field_copy, tagged_field_declaration, tagged_fields_find, tagged_fields_order,
 };
 use contexts::{context_start_body, is_context};
 pub(crate) use dead_arms::live_body_build;
@@ -1479,6 +1479,10 @@ pub(crate) fn constant_or_type_diagnostics(
     declaration: Declaration,
     signature: &Signature,
 ) -> Vec<Diagnostic> {
+    // Each default of the context's start is a struct's own, whose check has its errors.
+    if is_context(signature) && is_laid_out(db, declaration) {
+        return Vec::new();
+    }
     let instance = Instance::of(db, declaration);
     let Some(checked) = constant_or_type_check(db, instance, signature) else { return Vec::new() };
     let mut diagnostics = checked.diagnostics;
@@ -1486,6 +1490,12 @@ pub(crate) fn constant_or_type_diagnostics(
         diagnostics.extend(instance_cycle_diagnostic(db, instance));
     }
     diagnostics
+}
+
+/// Whether the bytes of a declared type have an end and fit the machine.
+fn is_laid_out(db: Db<'_>, declaration: Declaration) -> bool {
+    let layout = layout::type_layout(db, Type::named(db, declaration));
+    !matches!(layout.kind, LayoutKind::Cyclic | LayoutKind::TooLarge)
 }
 
 /// The check of a declared type, of any other or a constant or an alias that needs too much, itself among it, R-198, or
@@ -1500,11 +1510,7 @@ fn constant_or_type_check(db: Db<'_>, instance: Instance, signature: &Signature)
             | SignatureKind::CUnion(_)
             | SignatureKind::Distinct { .. }
     ) {
-        let has_layout = || {
-            let layout = layout::type_layout(db, Type::named(db, declaration));
-            !matches!(layout.kind, LayoutKind::Cyclic | LayoutKind::TooLarge)
-        };
-        return Some(match is_context(signature) && has_layout() {
+        return Some(match is_context(signature) && is_laid_out(db, declaration) {
             true => context_start_body(db, instance),
             false => type_body_build(db, instance),
         });

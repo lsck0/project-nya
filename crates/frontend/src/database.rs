@@ -30,10 +30,9 @@ use salsa::{Durability, Setter as _};
 use serde_json::{Map, Value};
 
 use crate::check::{
-    self, Attached, Attachments, CheckedBody, Cycles, Entry, FieldSignature, Found, FunctionInput, ImportInstance,
-    ImportedFile, LanguageItems, MacroNames, Needs, Operators, ProgramScopes, ScopeHead, ScopePaths, ScopeTable,
-    ShaderInput, Signature, SignatureKind, SingleBroken, StatedConstant, TaggedField, TestFunction, Type, TypeKey,
-    TypeParameters,
+    self, Attached, Attachments, CheckedBody, Cycles, Entry, Found, FunctionInput, ImportInstance, ImportedFile,
+    LanguageItems, MacroNames, Needs, Operators, ProgramScopes, ScopeHead, ScopePaths, ScopeTable, ShaderInput,
+    Signature, SignatureKind, SingleBroken, StatedConstant, TaggedField, TestFunction, Type, TypeKey, TypeParameters,
 };
 use crate::constant::ConstantData;
 use crate::constant_order::{self, ConstantFailures};
@@ -246,15 +245,17 @@ pub struct ParameterFile {
 
 const _: () = assert!(size_of::<ParameterFile>() == 12);
 
-/// The program's files and those among them that use the parameters of scope lines, each sorted by path. Both stand in
-/// one field, so that what reads the files knows without a second question that no scope line has parameters.
+/// The program's files and those among them that use the parameters of scope lines, each sorted by path, and the structs
+/// that tags make fields of the context, R-175, in the order of its fields. All stand in one field, so that what reads
+/// the files knows without a second question that no scope line has parameters.
 #[derive(Clone, PartialEq, Eq, Debug)]
 pub struct ProgramFiles {
     files: Vec<SourceFile>,
     parameter_files: Vec<ParameterFile>,
+    tagged_fields: Vec<TaggedField>,
 }
 
-const _: () = assert!(size_of::<ProgramFiles>() == 48);
+const _: () = assert!(size_of::<ProgramFiles>() == 72);
 
 /// The program's file set and the directories its imports read, each sorted by path, the one input whole-program
 /// queries read, and the layout its imports resolve under, set once and so of `NEVER_CHANGE` durability. The rest but
@@ -861,7 +862,6 @@ queries_asked! {
     file_summary = file_summary_or_phase(file: SourceFile) -> Arc<FileSummary>;
     file_outline = file_outline_or_phase(file: SourceFile) -> Option<Arc<Outline>>;
     is_outlined = is_outlined_or_phase(file: SourceFile) -> bool;
-    tagged_fields = tagged_fields_or_phase(file: SourceFile) -> Arc<Vec<TaggedField>>;
     context_field_type = context_field_type_or_phase(context: Declaration, index: u32) -> Type;
     outline_named = outline_named_or_phase(file: SourceFile, key: u64) -> Arc<DeclarationTable>;
     body_summary = body_summary_or_phase(function: Declaration) -> Arc<BodySummary>;
@@ -1003,7 +1003,6 @@ program_queries_asked! {
     program_instances = program_instances_or_phase -> Arc<ProgramInstances>;
     cycles = cycles_or_phase -> Arc<Cycles>;
     scope_paths = scope_paths_or_phase -> Arc<ScopePaths>;
-    context_fields = context_fields_or_phase -> Arc<Vec<FieldSignature>>;
     prelude = prelude_or_phase -> Option<SourceFile>;
     program_scopes = program_scopes_or_phase -> Arc<ProgramScopes>;
     singles_broken = singles_broken_or_phase -> Arc<Vec<SingleBroken>>;
@@ -1017,6 +1016,11 @@ program_queries_asked! {
 /// The files that use the parameters of scope lines, which all else about them asks first.
 pub(crate) fn parameter_files(db: &dyn salsa::Database) -> &[ParameterFile] {
     &salsa_ask(|| Program::get(db).held(db)).parameter_files
+}
+
+/// The structs that tags of the program make fields of the context, in the order of its fields.
+pub(crate) fn tagged_fields(db: &dyn salsa::Database) -> &[TaggedField] {
+    &salsa_ask(|| Program::get(db).held(db)).tagged_fields
 }
 
 /// Whether any import of the program sets parameters of a scope line.
@@ -1729,13 +1733,6 @@ fn language_items_or_phase(db: &dyn salsa::Database, _program: Program) -> Kept<
     answer_or_phase(Owner::Names, || Arc::new(check::language_items_build(db)))
 }
 
-/// The structs of a file whose tags make them fields of the context, R-200, from syntax alone.
-#[salsa::tracked(returns(clone))]
-fn tagged_fields_or_phase(db: &dyn salsa::Database, file: SourceFile) -> Kept<Arc<Vec<TaggedField>>> {
-    let _span = harness::probe!("tagged_fields");
-    answer_or_phase(Owner::Names, || Arc::new(check::tagged_fields_find(db, file)))
-}
-
 /// The type of one field that `std.Context` declares, so a program reads of `std` what stands behind the fields it names.
 #[salsa::tracked(returns(clone), cycle_result = context_field_type_cyclic)]
 fn context_field_type_or_phase(db: &dyn salsa::Database, context: Declaration, index: u32) -> Kept<Type> {
@@ -1746,14 +1743,6 @@ fn context_field_type_or_phase(db: &dyn salsa::Database, context: Declaration, i
 fn context_field_type_cyclic(db: &dyn salsa::Database, _: salsa::Id, _: Declaration, _: u32) -> Kept<Type> {
     interpret::circle_give_up(db);
     cycle_member_answer(db, Type::ERROR)
-}
-
-/// The fields that the whole program adds to the context, R-175, which the signature of `std.Context` alone asks, so a
-/// program that never names `context` has neither this nor the query above.
-#[salsa::tracked(returns(clone))]
-fn context_fields_or_phase(db: &dyn salsa::Database, _program: Program) -> Kept<Arc<Vec<FieldSignature>>> {
-    let _span = harness::probe!("context_fields");
-    answer_or_phase(Owner::Names, || Arc::new(check::context_fields_build(db)))
 }
 
 /// The declaration of one language item, a query of its own per name, so a file of `std` that joins the program or
@@ -2808,7 +2797,7 @@ impl Database {
             outlined: Arc::default(),
             form_passed: Cell::new(None),
         };
-        let files = ProgramFiles { files: Vec::new(), parameter_files: Vec::new() };
+        let files = ProgramFiles { files: Vec::new(), parameter_files: Vec::new(), tagged_fields: Vec::new() };
         let _program = Program::builder(files, Vec::new(), Vec::new(), layout, Vec::new())
             .durability(Durability::HIGH)
             .layout_durability(Durability::NEVER_CHANGE)
@@ -4210,7 +4199,7 @@ impl Database {
                 let path = file.path(self).clone();
                 Arc::make_mut(&mut self.files_left).insert(path, file);
             }
-            self.files_set(ProgramFiles { files, parameter_files: parameter_files(self).to_vec() });
+            self.files_set(ProgramFiles { files, ..self.files_held() });
             self.precedence_trim();
         }
         let known: BTreeMap<PathBuf, SourceDirectory> =
@@ -4424,6 +4413,7 @@ impl Database {
             |&file: &SourceFile| ParameterFile { file, used: ScopeParameterUse::of_text(file.text(self).bytes()) };
         let changed = self.parameter_files_changed(edit.added.iter().map(of_text));
         self.parameter_files_set(changed);
+        self.tagged_fields_read(&edit.added);
         edit
     }
 
@@ -4476,11 +4466,12 @@ impl Database {
             let mut files = self.files().to_vec();
             files.extend_from_slice(&added);
             files.sort_by(|left, right| left.path(self).cmp(right.path(self)));
-            self.files_set(ProgramFiles { files, parameter_files: parameter_files(self).to_vec() });
+            self.files_set(ProgramFiles { files, ..self.files_held() });
         }
         let written: Vec<SourceFile> = changed_files.iter().map(|&(file, ..)| file).collect();
         let changed = self.parameter_files_changed(written.iter().map(|&file| self.parameter_file(file)));
         self.parameter_files_set(changed);
+        self.tagged_fields_read(&written);
         self.precedence_refresh(&written);
         // An edit may take the last use of a noted name, which matters once that name has a mistake.
         let mut edited = written.iter().chain(&added).peekable();
@@ -4522,8 +4513,46 @@ impl Database {
 
     fn parameter_files_set(&mut self, changed: Option<Vec<ParameterFile>>) {
         if let Some(parameter_files) = changed {
-            self.files_set(ProgramFiles { files: self.files().to_vec(), parameter_files });
+            self.files_set(ProgramFiles { parameter_files, ..self.files_held() });
         }
+    }
+
+    /// Holds `found`, each struct of some files that a tag makes a field of the context, in place of what is held of those
+    /// files. A program without such a struct writes nothing.
+    pub(crate) fn tagged_fields_update(&mut self, found: Vec<TaggedField>) {
+        let files: Vec<SourceFile> = found.iter().map(|field| field.declaration.file(self)).collect();
+        self.tagged_fields_replace(&files, found);
+    }
+
+    /// `tagged_fields_update` of files that an edit wrote.
+    fn tagged_fields_read(&mut self, edited: &[SourceFile]) {
+        let mut found = Vec::new();
+        edited.iter().for_each(|&file| check::tagged_fields_find(self, file, |field| found.push(field)));
+        self.tagged_fields_replace(edited, found);
+    }
+
+    /// Holds `found` in place of what is held of `read`.
+    fn tagged_fields_replace(&mut self, read: &[SourceFile], mut found: Vec<TaggedField>) {
+        let held = tagged_fields(self);
+        if held.is_empty() && found.is_empty() {
+            return;
+        }
+        let mut read = read.to_vec();
+        read.sort_unstable_by(|left, right| left.path(self).cmp(right.path(self)));
+        let is_kept = |field: &&TaggedField| {
+            let file = field.declaration.file(self);
+            let is_read = read.binary_search_by(|other| other.path(self).cmp(file.path(self))).is_ok();
+            !is_read && self.file(file.path(self)) == Some(file)
+        };
+        found.extend(held.iter().filter(is_kept));
+        check::tagged_fields_order(self, &mut found);
+        if found != held {
+            self.files_set(ProgramFiles { tagged_fields: found, ..self.files_held() });
+        }
+    }
+
+    fn files_held(&self) -> ProgramFiles {
+        ProgramFiles::clone(Program::get(self).held(self))
     }
 
     fn files_set(&mut self, held: ProgramFiles) {

@@ -12639,13 +12639,13 @@ Requirement ids point to where the rule lives now.
   list of salsa now grows between 100 and 200 files and no longer before them. Rejected: an axis of another size, which
   would write every row of it anew.
 - 2027-01-02, `context` is a name of the language that no file imports, decided by the agent, under the principles of
-  R-200 and R-258: R-200 says that every function sees it, and 35 files of `lib/` use it without an import of
-  `std/context`. In a function's body it is a `*mut std.Context`, one pointer that the function holds from its start. In
-  a tag it is the scope `std/context`, so `#context.Field.{ name = "ui" }` needs no import either. Anywhere else, a
-  constant's value and a field's default among them, it is `N0017`, since a constant is computed at compile time, R-070.
-  A constant named `context` is the error of R-210, and a local or a parameter may take the name as it may take any
-  other. Rejected: a name of `language/core`, which would load `std/context` and the 150 files it imports into every
-  program.
+  R-200 and R-258: R-200 says that every function sees it, and 263 files of `lib/` read a field of it, 3,269 times,
+  without an import that names it `context`. In a function's body it is a `*mut std.Context`, one pointer that the
+  function holds from its start. In a tag it is the scope `std/context`, so `#context.Field.{ name = "ui" }` needs no
+  import either. Anywhere else, a constant's value and a field's default among them, it is `N0017`, since a constant is
+  computed at compile time, R-070. A constant named `context` is the error of R-210, and a local or a parameter may take
+  the name as it may take any other. Rejected: a name of `language/core`, which would load `std/context` and the 150
+  files it imports into every program.
 - 2027-01-02, a program holds `std/context` once a file of it names `context`, decided by the agent, under the
   principles of R-001 and R-200: the loader looks for the word only after the last import is followed, and only where no
   import has led to the file, so a program that never names it pays nothing. Rejected: an import that the author has to
@@ -12656,17 +12656,25 @@ Requirement ids point to where the rule lives now.
   declares, by the path of the scope and then by name. A tag of one of the two types that makes no field is an error at
   it: on another declaration, under another name of the scope, with a name that is taken, `state` for `#context.State`,
   or on a struct with neither a default nor a zero. So `context.ui` never depends on a value that compile time code
-  computes. Rejected: the field's name from the evaluated tag, since the layout of the context would then wait for the
+  computes. The job of each file in a load finds them, and the program holds them as rows in that order, so nothing asks
+  a file without such a tag. A tagged struct that holds the context by value, at any depth, needs itself, `N0041`.
+  Rejected: the field's name from the evaluated tag, since the layout of the context would then wait for the
   interpreter, which reads the context itself.
 - 2027-01-02, `with` replaces what any mutable place holds, decided by the agent, under R-200, R-275 and R-400: it is a
   template of `language/core` over `defer`, `with place = value { ... }`, which takes the address of the place once, so
-  nothing in it can tell a field of the context from another place. Its value is its block's, built before the old value
-  is back. Rejected: a form for the fields of the context alone, which the compiler would have to know by name.
+  nothing in it can tell a field of the context from another place. It evaluates the new value first, then saves the old
+  one: what that evaluation writes to the place is there again after the block, and an evaluation that leaves the
+  function has nothing to restore. Its value is its block's, built before the old value is back. Rejected: a form for
+  the fields of the context alone, which the compiler would have to know by name.
 - 2027-01-02, the context runs before the start of `std` fills it, decided by the agent, under the principles of R-200,
   R-248 and R-378, since the designer pulls `context` ahead of P5: "prioritize exactly those gaps." A program's own
   tagged fields have their bytes and start from their defaults. A field that `std.Context` declares, or that a struct of
-  the toolchain's `lib/` tags, checks with its type and takes no room, and a program whose body names one is refused
-  with "not supported yet: P5" and runs nothing. So no program reads an arena or a logger that nothing made. Rejected:
+  the toolchain's `lib/` tags, takes no room, and `nya check` refuses a program with a body that names one, called or
+  not. For `environment`, `random` and `hash_key`, and for the tagged `test`, `tracing` and `simulated`, whose types
+  check, it says "not supported yet: P5" and the function. For any other it gives what its type meets first, a form of
+  a later phase or a mistake of `lib/`, and says where: an error of `std/allocation.nl` for `allocator` and `temporary`
+  and of `std/error.nl` for `errors`, both for the missing `meta.Location` and behind it P3, and P9 for the rest that
+  `std.Context` declares. So no program reads an arena or a logger that nothing made. Rejected:
   zero bytes in those fields, null behind pointers that are never null.
 - 2027-01-02, the type of a field that `std.Context` declares is read once a body names the field, decided by the agent,
   under R-381 and "one million loc/s is just the MINIMUM": a program that names `context` for a field of its own would
@@ -12681,14 +12689,23 @@ Requirement ids point to where the rule lives now.
   gets a new one for that call alone, decided by the agent, under R-227 and R-315, until a started thread has its own at
   P9. The slot holds again after the call what it held before. The backend does this for every `@c_export`, a mark that
   the checker takes at P8. Rejected: a trap on a thread that nya did not start, since C calls back from its own.
-- 2027-01-02, `component.type_checker` raised from 28,640 to 29,040 lines, `component.queries` from 4,380 to 4,420 and
-  `component.linking` lowered from 4,327 to 3,887, the total unchanged, decided by the agent as COMPILER_SPEC, Line
-  budgets, allows. The name `context` grows the type checker by 349 lines to 28,638: the structs that a tag makes its
-  fields, what the context starts as, and the fields that are read one by one. Its three queries grow the queries by 31
-  lines to 4,339. Rejected: a raise of the total.
+- 2027-01-02, `component.type_checker` raised from 28,640 to 29,060 lines, `component.queries` from 4,380 to 4,430 and
+  `component.linking` lowered from 4,327 to 3,857, the total unchanged, decided by the agent as COMPILER_SPEC, Line
+  budgets, allows. The name `context` grows the type checker by 412 lines to 28,701: the structs that a tag makes its
+  fields, what the context starts as, and the fields that are read one by one. The rows that the program holds of its
+  tagged fields and one query grow the queries by 54 lines to 4,362. Rejected: a raise of the total.
 - 2027-01-02, `scaling.salsa` set to what it measures, decided by the agent, under R-378: `captures` raised from 24,460
   to 24,475, `files` from 68,260 to 68,280, `instances` from 87,745 to 87,755, `nested_counts` from 80,765 to 80,775 and
-  `shaders` from 19,620 to 19,640, and `errors`, `functions`, `references`, `renames` and `signature_constants` lowered
-  by 5 to 15. The rows count the allocator's calls for 1,000 more items. With the prelude of before, which lacks `with`,
-  other rows move: two rise by 5 and four fall by 5 to 10. So no item makes a call more, and the cause is that of the
-  entry on seven rows of this date, how often salsa's tables double. Rejected: the same as there.
+  `shaders` from 19,620 to 19,640, and `errors`, `functions` and `signature_constants` lowered by 5 to 15. The rows
+  count the allocator's calls for 1,000 more items. With the prelude of before, which lacks `with`, other rows move: two
+  rise by 5 and four fall by 5 to 10. So no item makes a call more, and the cause is that of the entry on seven rows of
+  this date, how often salsa's tables double. Rejected: the same as there.
+- 2027-01-02, the axis `context_fields` of the scaling gate, decided by the agent, under R-378: each item is a struct
+  that `#context.Field` makes a field, which `main` reads. 1,000 of them cost 331,230 calls of the allocator, in
+  `scaling.check` 115,250, for the struct's own check, in `scaling.constants` 74,740, for its tag and its default, in
+  `scaling.salsa` 58,910, `scaling.names` 30,020, `scaling.load` 28,190, `scaling.layout` 7,010, `scaling.fold` 6,000,
+  `scaling.assertion` 5,020, `scaling.lower` 2,060, `scaling.expand` and `scaling.harness` 2,000 each, `scaling.syntax`
+  20 and `scaling.codegen` 10. On the commit before the name `context`, the same structs with the same tag, as fields
+  that one struct declares, cost 397,225. The axis brings a `std/context` without declared fields, since the real one
+  reads 150 files of `std`, 98,813 calls that no item adds, 97,366 of them on that commit too. Rejected: those calls
+  under a raised `calls_fixed_max`, which would hide as many in every other axis.

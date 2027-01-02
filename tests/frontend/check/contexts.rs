@@ -196,7 +196,7 @@ fn a_function_sees_the_context_as_a_mutable_pointer_to_its_type_without_an_impor
     let source = "scope main;
 
 const main := fn() {
-    let allocator: u64 = context.allocator;
+    let environment: u64 = context.environment;
     let whole: u64 = context;
     let nothing := context.nothing;
     context.hash_key = (1, 2);
@@ -204,7 +204,7 @@ const main := fn() {
 ";
     let errors = errors_of(source);
     let expected = [("N0009", 4), ("N0009", 5), ("N0020", 6)].map(|(code, line)| (code.to_owned(), line));
-    assert_eq!(errors, expected, "the allocator, the whole context and a field it lacks");
+    assert_eq!(errors, expected, "the environment, the whole context and a field it lacks");
 }
 
 #[test]
@@ -377,12 +377,176 @@ const SECOND := level_raise(500);
     cases_hold("context_of_an_evaluation", declarations, "", &cases);
 }
 
+/// What `nya check` says of a program whose function, which nothing calls, names a field of the context.
+fn field_answer(field: &str) -> String {
+    let source = format!("scope main;\n\nconst unused := fn() {{ let field := context.{field}; }};\n");
+    let console = Arc::new(SimulatedConsole::new());
+    let platform = Platform { console: console.clone(), ..platform_with_std(Seed(0)) };
+    platform.files.write(Path::new(SOURCE_PATH), source.as_bytes()).expect("the simulated file system writes");
+    let code = cli::run(&["check", SOURCE_PATH, "-format", "short"].map(str::to_owned), &platform);
+    assert_ne!(code, 0, "{field} is refused");
+    let said = [console.error(), console.output()].concat();
+    String::from_utf8_lossy(&said).trim_end().to_owned()
+}
+
 #[test]
 fn a_body_that_names_a_field_which_only_the_start_of_std_fills_waits_for_its_phase() {
-    for named in ["context.allocator", "context.hash_key", "context.errors"] {
-        let source = format!("scope main;\n\nconst main := fn() {{\n    let field := {named};\n}};\n");
-        assert_eq!(errors_of(&source), [], "{named} checks");
-        let run = super::super::check::program_run("context_field_of_std", &source);
-        assert_ne!(run.code, 0, "{named} does not run yet");
+    for field in ["environment", "random", "hash_key"] {
+        let answer = field_answer(field);
+        assert!(answer.contains("not supported yet: P5, `unused`"), "{field}, whose type checks: {answer}");
     }
+    let refused_types = [("files", "P9, `struct", "file.nl"), ("threads", "P9, `struct", "thread.nl")];
+    for (field, later_form, file) in refused_types {
+        let answer = field_answer(field);
+        let is_told = answer.contains(&format!("not supported yet: {later_form}")) && answer.contains(file);
+        assert!(is_told, "{field}, whose type waits for {later_form} in {file}: {answer}");
+    }
+    for (field, file) in [("allocator", "allocation.nl"), ("temporary", "allocation.nl"), ("errors", "error.nl")] {
+        let answer = field_answer(field);
+        assert!(
+            answer.contains(&format!("std/{file}:")),
+            "{field} is refused for what stands behind its type: {answer}"
+        );
+    }
+}
+
+#[test]
+fn a_tagged_struct_that_holds_the_context_by_value_is_an_error_that_it_needs_itself() {
+    let field_tag = "#context.Field.{ name = \"me\" }";
+    let held = [
+        (field_tag, "c: contexts.Context;"),
+        (field_tag, "c: contexts.Context[2];"),
+        (field_tag, "h: Holder;"),
+        (field_tag, "h: (u8, Holder);"),
+        ("#context.State", "c: ?contexts.Context = .none;"),
+        ("#context.State", "c: contexts.Context = .{};"),
+    ];
+    for (tag, member) in held {
+        let source = format!(
+            "scope main;\n\nconst contexts := scope \"std/context\";\n\n{tag}\nconst Me := struct {{ {member} }};\n\n\
+             const Holder := struct {{ c: contexts.Context; }};\n\nconst main := fn() {{ let a := 1; }};\n"
+        );
+        assert_eq!(errors_of(&source), [("N0041".to_owned(), 5)], "{tag} {member}");
+        let used = source.replace("let a := 1;", "let whole := *context;");
+        assert_eq!(errors_of(&used), [("N0041".to_owned(), 5)], "{tag} {member}, in a program that copies it");
+    }
+}
+
+#[test]
+fn a_tagged_struct_that_holds_itself_or_a_pointer_to_the_context_has_no_error_of_the_context() {
+    let source = "scope main;
+
+const contexts := scope \"std/context\";
+
+#context.Field.{ name = \"ring\" }
+const Ring := struct { ring: Ring; };
+
+#context.Field.{ name = \"around\" }
+const Around := struct { ring: Ring; };
+
+#context.State
+const Game := struct { around: ?*contexts.Context = .none; };
+";
+    assert_eq!(errors_of(source), [("N0041".to_owned(), 6)]);
+}
+
+#[test]
+fn a_with_keeps_what_its_new_value_writes_to_the_place() {
+    let declarations = "const Counters := struct { frames: u64 = 5; };
+
+const raise := fn(counters: *mut Counters) -> u64 {
+    counters.frames += 2;
+    return 40;
+};
+
+const refused := fn(counters: *mut Counters) -> u64 {
+    with counters.frames = (block:value { counters.frames = 8; return 1; }) { }
+    return 0;
+};
+
+";
+    let locals = "    let mut counters := Counters.{};
+    let inside := with counters.frames = raise(&mut counters) { counters.frames };
+    let after := counters.frames;
+    let left := refused(&mut counters);
+";
+    let cases = [
+        ("inside == 40", "the new value inside"),
+        ("after == 7", "what the new value wrote is back"),
+        ("left == 1", "left before the block"),
+        ("counters.frames == 8", "nothing to restore"),
+    ];
+    cases_hold("with_whose_value_writes", declarations, locals, &cases);
+}
+
+#[test]
+fn a_with_restores_its_place_when_break_continue_a_label_or_an_error_leaves_it() {
+    let declarations = "const Counters := struct { frames: u64 = 5; };
+
+const Failure := union { code: u8; };
+
+const fail := fn() -> Result(u64, Failure) { return .error(.code(3)); };
+
+const failing := fn(counters: *mut Counters) -> Result(u64, Failure) {
+    with counters.frames = 90 {
+        let value := fail()!;
+        return value;
+    }
+};
+
+";
+    let locals = "    let mut counters := Counters.{};
+    let mut rounds: u64 = 0;
+    let mut seen: u64 = 0;
+    loop limit iterations 10 {
+        rounds += 1;
+        if rounds == 4 { break; }
+        with counters.frames = 10 * rounds {
+            seen += counters.frames;
+            if rounds == 1 { continue; }
+            if rounds == 3 { break; }
+        }
+        seen += counters.frames;
+    }
+    let after_loop := counters.frames;
+    let labelled := block:outer {
+        with counters.frames = 70 {
+            with counters.frames = counters.frames + 1 {
+                seen += counters.frames;
+                break outer counters.frames;
+            }
+        }
+        0
+    };
+    let after_label := counters.frames;
+    let nested := with counters.frames = 2 {
+        let inner := with counters.frames = 3 { counters.frames };
+        inner * 10 + counters.frames
+    };
+    let failed := switch failing(&mut counters) { case .value(_): { false }; case .error(_): { true }; };
+";
+    let cases = [
+        ("rounds == 3", "left by a break"),
+        ("seen == 136", "what each block saw"),
+        ("after_loop == 5", "restored by continue and break"),
+        ("labelled == 71", "the value of the labelled block"),
+        ("after_label == 5", "both restored by a break out of two"),
+        ("nested == 32", "the outer value is back after the inner block"),
+        ("failed", "left by an error"),
+        ("counters.frames == 5", "restored by an error"),
+    ];
+    cases_hold("with_left_early", declarations, locals, &cases);
+}
+
+#[test]
+fn a_trap_within_a_with_ends_the_program_there() {
+    let (source, _) = super::super::check::report_program(
+        "#context.State\nconst Game := struct { level: u64 = 1; };\n\n",
+        "    let zero := context.state.level - 1;\n    report(true, \"before\\n\", 7);\n    \
+         with context.state.level = 2 { context.state.level = context.state.level / zero; }\n",
+        &[("true", "after")],
+    );
+    let run = super::super::check::program_run("with_left_by_a_trap", &source);
+    assert_ne!(run.code, 0, "the division traps");
+    assert_eq!(run.stdout, "before\n", "{}", run.stderr);
 }

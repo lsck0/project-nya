@@ -913,3 +913,58 @@ fn an_import_written_otherwise_with_equal_arguments_checks_no_body_of_the_scope(
     let [parsed, _, _, bodies] = ring_edit(MAIN_PATH, &edited);
     assert_eq!((parsed, bodies), (1, 1), "the argument's own body alone");
 }
+
+/// A context that declares no field, with the two tags of `std/context`.
+const EMPTY_CONTEXT: &str = "scope context;
+
+@lang(.context) pub const Context := struct {};
+pub const Field := struct { name: String; };
+pub const State := struct {};
+";
+
+#[test]
+fn an_edit_of_a_tag_gives_and_takes_the_field_of_the_context_in_the_files_that_name_it() {
+    let main = "scope main;
+
+const counts := scope \"counts\";
+
+const frames := fn() -> u64 { return context.counters.frames; };
+";
+    let tagged = "scope counts;
+
+#context.Field.{ name = \"counters\" }
+pub const Counters := struct { frames: u64; };
+";
+    let untagged = tagged.replace("#context.Field.{ name = \"counters\" }\n", "");
+    let renamed = tagged.replace("\"counters\"", "\"ticks\"");
+    let counts_path = "/project/counts.nl";
+    let mut loaded =
+        files_load(&[(MAIN_PATH, main), (counts_path, tagged), ("/toolchain/std/context.nl", EMPTY_CONTEXT)]);
+    let missing = |lines: &[String]| lines.iter().filter(|line| line.contains("`counters`")).count();
+    assert_eq!(missing(&check_diagnostics(&loaded.database)), 0, "the field stands");
+    for (text, missing_count) in [(untagged.as_str(), 1), (tagged, 0), (renamed.as_str(), 1), (tagged, 0)] {
+        let text = SourceText::read(text.as_bytes().to_vec());
+        loaded.database.apply_edit(&[PathBuf::from(counts_path)], vec![text]);
+        let lines = check_diagnostics(&loaded.database);
+        assert_eq!(missing(&lines), missing_count, "{lines:?}");
+    }
+    // A second struct of a name has the error while the first stands, and is the field once that is gone.
+    let first = tagged.replace("#context.Field.{ name = \"counters\" }", "#context.State");
+    let second = "scope main;
+
+const counts := scope \"counts\";
+
+#context.State
+const Game := struct { level: u64; };
+
+const level := fn() -> u64 { return context.state.level; };
+";
+    for (counts_text, is_taken) in [(first.as_str(), true), (untagged.as_str(), false)] {
+        let texts = [counts_text, second].map(|text| SourceText::read(text.as_bytes().to_vec()));
+        loaded.database.apply_edit(&[counts_path, MAIN_PATH].map(PathBuf::from), texts.to_vec());
+        let lines = check_diagnostics(&loaded.database);
+        let holds = |said: &str| lines.iter().any(|line| line.contains(said));
+        assert_eq!(holds("the context has a field `state` already"), is_taken, "{lines:?}");
+        assert_eq!(holds("`level`"), is_taken, "{lines:?}");
+    }
+}

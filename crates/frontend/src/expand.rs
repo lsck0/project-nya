@@ -4212,6 +4212,7 @@ mod tests {
             "(while:_ let _ := _ and _ {_})",
             "(while:_ let _ := _ limit _ {_})",
             "(while:_ let _ := _ {_})",
+            "(with _ = _ {_})",
         ];
         assert_eq!(written, expected);
     }

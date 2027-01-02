@@ -1,27 +1,27 @@
 //! The fields of `context`, R-200, that the program's files add to `std.Context`, R-175:
 //!
 //! 1. `tagged_fields_find` finds the structs of one file that a `#context.Field` or a `#context.State` stands on, from
-//!    syntax alone, a query per file.
-//! 2. `context_fields_build` puts those of the whole program into one order, which the signature of `std.Context` takes
-//!    behind the fields it declares.
-//! 3. `context_start_body` is the constant that the context starts as, the default of each of those structs: what
+//!    syntax alone, as part of the file's job of a load and after each edit of the file.
+//! 2. `tagged_fields_order` puts those of the whole program into the one order that the program holds them in.
+//! 3. `tagged_fields_append` puts them behind the fields that `std.Context` declares, in its signature.
+//! 4. `context_start_body` is the constant that the context starts as, the default of each of those structs: what
 //!    compile time code sees, and the bytes that a program's first thread copies.
-//! 4. `context_tag_check` refuses a tag that can make no field, as part of the tag's own check.
+//! 5. `context_tag_check` refuses a tag that can make no field, as part of the tag's own check.
+
+use std::collections::BTreeSet;
 
 use super::generics::{Members, members_of};
 use super::literals::literal_field;
 use super::names::Scope;
-use super::signatures::{ContextField, FieldSignature, Signature, SignatureKind, string_value};
-use super::tags::declaration_tags;
-use super::values::zero_refusal;
-use super::{
-    Block, BodyChecker, CONTEXT_NAME, CheckedBody, Db, Expression, Mark, Type, View, marks, program_files, scope_path,
-};
+use super::signatures::{ContextField, FieldSignature, Signature, SignatureKind};
+use super::values::{is_cyclic, zero_refusal};
+use super::{Block, BodyChecker, CONTEXT_NAME, CheckedBody, Db, Expression, Mark, Type, View, marks, scope_path};
 use crate::database::{
     self as queries, Declaration, DeclarationKind, Instance, SourceFile, declaration_name, name_intern, name_text,
 };
-use crate::diagnostic::Code;
+use crate::diagnostic::{Code, Diagnostic};
 use crate::expand;
+use crate::layout;
 use crate::precedence;
 use crate::query::Seen;
 use crate::syntax::{NodeIndex, NodeKind, SyntaxTree};
@@ -33,38 +33,44 @@ const STATE_TAG: &str = "State";
 /// The field of the struct that the program itself carries in its context.
 const STATE_FIELD: &str = "state";
 
-/// A struct that a tag makes a field of the context.
+/// A struct whose tag makes a field of the context, unless its name `is_taken` by an earlier one's.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
-pub(crate) struct TaggedField {
+pub struct TaggedField {
     name: NameId,
-    declaration: Declaration,
+    pub(crate) declaration: Declaration,
+    is_taken: bool,
 }
-const _: () = assert!(size_of::<TaggedField>() == 8);
+const _: () = assert!(size_of::<TaggedField>() == 12);
 
 fn count_u32(count: usize) -> u32 {
     u32::try_from(count).expect("a file and a body have fewer than 2^32 of anything")
 }
 
-/// The structs of a file that a tag makes fields of the context, in source order.
-pub(crate) fn tagged_fields_find(db: Db<'_>, file: SourceFile) -> Vec<TaggedField> {
-    let Ok(source) = std::str::from_utf8(file.text(db).bytes()) else { return Vec::new() };
-    let mut found: Vec<TaggedField> = Vec::new();
-    for (offset, _) in source.match_indices(&format!("#{CONTEXT_NAME}.")) {
+/// Gives `take` each struct of a file that a tag makes a field of the context, in source order.
+pub(crate) fn tagged_fields_find<Take>(db: Db<'_>, file: SourceFile, mut take: Take)
+where
+    Take: FnMut(TaggedField),
+{
+    let Ok(source) = std::str::from_utf8(file.text(db).bytes()) else { return };
+    let mut last = None;
+    let named = source.match_indices(CONTEXT_NAME).map(|(offset, _)| offset);
+    for offset in named.filter(|&offset| source[..offset].ends_with('#')) {
         let Some(declaration) = declaration_around(db, file, count_u32(offset)) else { continue };
-        if found.last().is_some_and(|last| last.declaration == declaration) {
+        if last.replace(declaration) == Some(declaration) {
             continue;
         }
-        let name = declaration_tags(db, declaration).find_map(|tag| field_name_of_tag(db, tag));
-        found.extend(name.map(|name| TaggedField { name, declaration }));
+        if let Some(name) = field_name_of(db, declaration) {
+            take(TaggedField { name, declaration, is_taken: false });
+        }
     }
-    found
 }
 
 /// The declaration at the top of a file whose bytes hold `offset`.
 fn declaration_around(db: Db<'_>, file: SourceFile, offset: u32) -> Option<Declaration> {
     if let Some(outline) = queries::file_outline(db, file) {
         let holds = |span: [u32; 2]| span[0] <= offset && offset < span[1];
-        let entry = outline.entries.iter().find(|entry| holds(entry.span))?;
+        let index = outline.entries.partition_point(|entry| entry.span[0] <= offset).checked_sub(1)?;
+        let entry = outline.entries.get(index).filter(|entry| holds(entry.span))?;
         return (entry.kind == DeclarationKind::Type).then(|| queries::outline_declaration(db, file, entry));
     }
     let summary = queries::file_summary(db, file);
@@ -72,18 +78,28 @@ fn declaration_around(db: Db<'_>, file: SourceFile, offset: u32) -> Option<Decla
     (summary.entries[index].kind == DeclarationKind::Type).then(|| summary.declarations[index])
 }
 
-/// The field that a tag makes, by its syntax: `#context.Field.{ name = "ui" }` or `#context.State`.
-fn field_name_of_tag(db: Db<'_>, tag: Declaration) -> Option<NameId> {
-    let syntax = queries::declaration_syntax(db, tag)?;
+/// The field that the tags before a struct make, by their syntax.
+fn field_name_of(db: Db<'_>, tagged: Declaration) -> Option<NameId> {
+    let syntax = queries::declaration_syntax(db, tagged)?;
     let view = View::new(&syntax);
-    let value = view.tag_value_node()?;
+    if view.kind(SyntaxTree::ROOT) != NodeKind::Annotated {
+        return None;
+    }
+    let annotations = view.slot(SyntaxTree::ROOT, 0)?;
+    view.tree.children(annotations).find_map(|annotation| field_name_of_tag(db, &view, annotation))
+}
+
+/// The field that a tag makes: `#context.Field.{ name = "ui" }` or `#context.State`.
+fn field_name_of_tag(db: Db<'_>, view: &View<'_>, tag: NodeIndex) -> Option<NameId> {
+    let value = view.slot(tag, 0).filter(|_| view.kind(tag) == NodeKind::Tag)?;
     let is_literal = view.kind(value) == NodeKind::Literal;
     let path = if is_literal { view.slot(value, 0)? } else { value };
     let item = view.text(path).strip_prefix(CONTEXT_NAME)?.strip_prefix('.')?;
     match item {
         FIELD_TAG => {
-            let name = string_value(&view, literal_field(&view, value, "name")?)?;
-            is_field_name(&name).then(|| name_intern(db, &name))
+            let written = view.text(literal_field(view, value, "name")?);
+            let name = written.strip_prefix('"')?.strip_suffix('"')?;
+            is_field_name(name).then(|| name_intern(db, name))
         }
         STATE_TAG => Some(name_intern(db, STATE_FIELD)),
         _ => None,
@@ -95,37 +111,54 @@ fn is_field_name(name: &str) -> bool {
     name.chars().all(is_letter) && name.starts_with(|first: char| !first.is_ascii_digit())
 }
 
-/// The fields that the program's files add to the context, by the path of the scope that declares each, then by name.
-pub(crate) fn context_fields_build(db: Db<'_>) -> Vec<FieldSignature> {
-    let tagged = program_files(db).iter().flat_map(|&file| queries::tagged_fields(db, file).to_vec());
-    let mut tagged: Vec<TaggedField> = tagged.collect();
-    tagged.sort_by_cached_key(|field| {
-        let path = scope_path(db, field.declaration.file(db)).into_owned();
-        (path, name_text(db, field.name).to_owned(), declaration_name(db, field.declaration).to_owned())
-    });
-    let as_field = |field: TaggedField| {
+/// Puts the tagged structs of a program into the order of the context's fields, by the path of the scope that declares
+/// each, then by name. Of those of one name the first is the field, and the tag of any other has the error.
+pub(crate) fn tagged_fields_order(db: Db<'_>, tagged: &mut [TaggedField]) {
+    let path = |field: &TaggedField| scope_path(db, field.declaration.file(db));
+    let named = |field: &TaggedField| {
+        (name_text(db, field.name), declaration_name(db, field.declaration), field.declaration.ordinal(db))
+    };
+    let by_place = |left: &TaggedField, right: &TaggedField| {
+        path(left).cmp(&path(right)).then_with(|| named(left).cmp(&named(right)))
+    };
+    let by_name = |left: &TaggedField, right: &TaggedField| name_text(db, left.name).cmp(name_text(db, right.name));
+    tagged.sort_unstable_by(|left, right| by_name(left, right).then_with(|| by_place(left, right)));
+    for of_one_name in tagged.chunk_by_mut(|left, right| left.name == right.name) {
+        for (position, field) in of_one_name.iter_mut().enumerate() {
+            field.is_taken = position > 0;
+        }
+    }
+    tagged.sort_unstable_by(by_place);
+}
+
+/// A tagged struct of one database in another that holds the same file as `file`.
+pub(crate) fn tagged_field_copy(from: Db<'_>, to: Db<'_>, field: TaggedField, file: SourceFile) -> TaggedField {
+    let TaggedField { name, declaration, is_taken } = field;
+    let declared = name_intern(to, declaration_name(from, declaration));
+    let copied = Declaration::new(to, file, None, declared, declaration.signature(from), declaration.ordinal(from));
+    TaggedField { name: name_intern(to, name_text(from, name)), declaration: copied, is_taken }
+}
+
+/// Puts the tagged fields behind those that `std.Context` declares. A tag that names a declared one has the error.
+pub(super) fn tagged_fields_append(db: Db<'_>, fields: &mut Vec<FieldSignature>) {
+    for field in fields.iter_mut() {
+        field.of_context = Some(ContextField::Declared);
+    }
+    let declared_count = fields.len();
+    let tagged = queries::tagged_fields(db);
+    fields.reserve_exact(tagged.len());
+    for field in tagged {
+        if field.is_taken || fields[..declared_count].iter().any(|declared| declared.name == field.name) {
+            continue;
+        }
         let is_library = queries::is_outlined(db, field.declaration.file(db));
-        FieldSignature {
+        fields.push(FieldSignature {
             name: field.name,
             field_type: Type::named(db, field.declaration),
             has_default: true,
             of_context: Some(if is_library { ContextField::TaggedLater } else { ContextField::Tagged }),
             mark: None,
-        }
-    };
-    tagged.into_iter().map(as_field).collect()
-}
-
-/// Puts the tagged fields behind those that `std.Context` declares. Of two of one name the first stands, and the tag of
-/// the other has the error.
-pub(super) fn tagged_fields_append(db: Db<'_>, fields: &mut Vec<FieldSignature>) {
-    for field in fields.iter_mut() {
-        field.of_context = Some(ContextField::Declared);
-    }
-    for field in queries::context_fields(db).iter() {
-        if fields.iter().all(|held| held.name != field.name) {
-            fields.push(field.clone());
-        }
+        });
     }
 }
 
@@ -197,6 +230,28 @@ fn starts_from_default(db: Db<'_>, tagged: Type) -> bool {
     checked.is_clean() && checked.waits_for.is_none()
 }
 
+/// Whether a struct holds `wanted` by value, at any depth.
+fn holds_by_value(db: Db<'_>, holder: Type, wanted: Type) -> bool {
+    let mut met = BTreeSet::from([holder.index()]);
+    let mut open = vec![holder];
+    while let Some(held) = open.pop() {
+        if held == wanted {
+            return true;
+        }
+        open.extend(layout::types_held(db, held).into_iter().filter(|part| met.insert(part.index())));
+    }
+    false
+}
+
+/// The error of a struct that holds the context by value, whose field its tag makes it.
+fn context_held_error(db: Db<'_>, tagged: Declaration) -> Diagnostic {
+    let name = declaration_name(db, tagged);
+    let message =
+        format!("`{name}` needs itself to be computed: it holds the context, and its tag makes it a field there");
+    Diagnostic::error(Code::NeedsItself, message)
+        .with_note("a pointer, `*std.Context`, holds none of the context's bytes")
+}
+
 impl BodyChecker<'_> {
     /// Notes what a body needs of the context's field that it names: one without room waits for what fills it, and a
     /// tagged one for what its default waits for.
@@ -229,6 +284,14 @@ impl BodyChecker<'_> {
             return;
         }
         let tagged_type = Type::named(self.db, tagged);
+        // Its bytes have no end, and no walk over them either.
+        if is_cyclic(self.db, tagged_type) {
+            if holds_by_value(self.db, tagged_type, Type::named(self.db, context)) {
+                let error = context_held_error(self.db, tagged).with_primary(self.view.span(node), "makes the field");
+                self.body.diagnostics.push(error);
+            }
+            return;
+        }
         let refusal = zero_refusal(self.db, tagged_type).filter(|_| !self.is_default_declared(tagged_type));
         if let Some(refusal) = refusal {
             self.refuse(
@@ -249,7 +312,7 @@ impl BodyChecker<'_> {
         if !matches!(signature.kind, SignatureKind::Struct(_)) || !signature.parameters.is_empty() {
             return Some("a field of the context is a struct without compile time parameters".to_owned());
         }
-        let Some(field) = declaration_tags(self.db, tagged).find_map(|tag| field_name_of_tag(self.db, tag)) else {
+        let Some(field) = queries::tagged_fields(self.db).iter().find(|field| field.declaration == tagged) else {
             return Some(match item {
                 STATE_TAG => "the program's state is tagged `#context.State`, by that name".to_owned(),
                 _ => "a field of the context is tagged `#context.Field.{ name = \"ui\" }`, by that name and with a \
@@ -260,10 +323,10 @@ impl BodyChecker<'_> {
         let context = queries::language_item(self.db, CONTEXT_NAME)?;
         let signature = queries::declaration_signature(self.db, context);
         let SignatureKind::Struct(fields) = &signature.kind else { return None };
-        let held = fields.iter().find(|held| held.name == field)?;
-        if held.field_type.as_named(self.db) == Some(tagged) {
+        let mut declared = fields.iter().take_while(|held| held.of_context == Some(ContextField::Declared));
+        if !field.is_taken && !declared.any(|held| held.name == field.name) {
             return None;
         }
-        Some(format!("the context has a field `{}` already", name_text(self.db, field)))
+        Some(format!("the context has a field `{}` already", name_text(self.db, field.name)))
     }
 }

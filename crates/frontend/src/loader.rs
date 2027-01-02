@@ -14,20 +14,20 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::io;
 use std::path::{Component, Path, PathBuf};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 
 use harness::crash::{NotSupported, PanicRecord, panic_resume};
 use harness::invariant::MEMORY_LAWS;
-use harness::jobs::{Executor, map};
+use harness::jobs::{Executor, lock, map};
 use harness::log::Level;
 use harness::meter::{Owner, owner_enter};
 use harness::sim::{DirectoryEntry, EntryKind, FileSystem, Platform};
 use harness::target::Target;
 
-use crate::check::{CONTEXT_FILE, CONTEXT_NAME};
+use crate::check::{CONTEXT_FILE, CONTEXT_NAME, TaggedField, tagged_field_copy, tagged_fields_find};
 use crate::database::{
     CheckRun, Database, EmbedContent, EmbedKey, FileHead, ForeignFile, FormsMet, ParameterFile, ProjectRoot,
-    ScopeParameterUse, ShaderCompiler, SourceFile, SourceText, parameter_files, supported,
+    ScopeParameterUse, ShaderCompiler, SourceFile, SourceText, parameter_files, supported, tagged_fields,
 };
 use crate::diagnostic::{Code, Diagnostic, FileId, Span};
 use crate::laws::FrontendState;
@@ -599,8 +599,13 @@ impl Loaded {
         });
         let parameter_file = |known: &ParameterFile| ParameterFile { file: file_of(known.file), ..*known };
         let used: Vec<ParameterFile> = parameter_files(asked).iter().map(parameter_file).collect();
+        let tagged = tagged_fields(asked).iter();
+        let tagged =
+            tagged.map(|&field| tagged_field_copy(asked, &database, field, file_of(field.declaration.file(asked))));
+        let tagged = tagged.collect();
         database.program_set(files.iter().map(|loaded| loaded.file).collect(), asked.directories_listed());
         database.parameter_files_update(&used);
+        database.tagged_fields_update(tagged);
         database.embeds_apply(asked.embeds());
         Self { database, files, imports_refused, roots: self.roots.clone(), import_later }
     }
@@ -758,6 +763,7 @@ impl Loaded {
         let prelude = database.layout().library.language_file(crate::check::PRELUDE_FILE);
         let mut files: Vec<LoadedFile> = Vec::new();
         let mut parameter_files: Vec<ParameterFile> = Vec::new();
+        let tagged_fields: TaggedFields = Arc::default();
         let mut directories: BTreeMap<PathBuf, Vec<PathBuf>> = BTreeMap::new();
         // Why each path that names no file does not, by the path as written.
         let mut problems: BTreeMap<String, ImportProblem> = BTreeMap::new();
@@ -845,7 +851,7 @@ impl Loaded {
             }
             database.load_edit(&paths, texts);
             let read: Vec<SourceFile> = paths.iter().filter_map(|path| database.file(path)).collect();
-            let loads = files_read(&LoadRun { platform, executor }, database, &read);
+            let loads = files_read(&LoadRun { platform, executor, tagged_fields: &tagged_fields }, database, &read);
             let uses = read.iter().zip(&loads).map(|(&file, load)| ParameterFile { file, used: load.scope_parameters });
             parameter_files.extend(uses.filter(|known| known.used != ScopeParameterUse::NONE));
             let spelling = read.iter().zip(&loads).filter(|(_, load)| load.spells_context);
@@ -910,6 +916,8 @@ impl Loaded {
         }
         database.program_set(files.iter().map(|loaded| loaded.file).collect(), directories);
         database.parameter_files_update(&parameter_files);
+        let tagged_fields = std::mem::take(&mut *lock(&tagged_fields));
+        database.tagged_fields_update(tagged_fields);
         embeds_read(platform, executor, database, &calling_files);
         let peak = database.trees_peak();
         harness::counter!("load.rounds", u64::from(round));
@@ -1121,7 +1129,12 @@ pub(crate) fn embed_key(calling: &Path, path: &str) -> EmbedKey {
 struct LoadRun<'run> {
     platform: &'run Platform,
     executor: &'run dyn Executor,
+    tagged_fields: &'run TaggedFields,
 }
+
+/// What the jobs of a load find of `#context.Field` and `#context.State`, in the order in which the jobs ran:
+/// `tagged_fields_update` sorts them.
+type TaggedFields = Arc<Mutex<Vec<TaggedField>>>;
 
 /// What a file's job gives the load.
 #[derive(Clone)]
@@ -1146,7 +1159,9 @@ fn files_read(run: &LoadRun<'_>, database: &mut Database, files: &[SourceFile]) 
     let mut trees_before = database.trees_held().trees;
     for batch in order.chunks(thread_count) {
         let jobs: Vec<(Database, SourceFile)> = batch.iter().map(|&index| (database.clone(), files[index])).collect();
-        let batch_loads = results(map(run.executor, jobs, Arc::new(|(database, file)| file_load(&database, file))));
+        let tagged_fields = Arc::clone(run.tagged_fields);
+        let work = move |(database, file): (Database, SourceFile)| file_load(&database, file, &tagged_fields);
+        let batch_loads = results(map(run.executor, jobs, Arc::new(work)));
         for (&index, load) in batch.iter().zip(batch_loads) {
             loads[index] = Some(load);
         }
@@ -1164,7 +1179,7 @@ fn files_read(run: &LoadRun<'_>, database: &mut Database, files: &[SourceFile]) 
 /// One file's job: its head, its diagnostics and each declaration's copies, so its tree is read while it is the
 /// thread's one cached tree and evicting it later costs no second parse. An outlined file has no tree and its
 /// declarations wait for their first use.
-fn file_load(database: &Database, file: SourceFile) -> FileLoad {
+fn file_load(database: &Database, file: SourceFile, tagged_fields: &TaggedFields) -> FileLoad {
     let declarations = match database.file_outline(file) {
         Some(outline) => outline.entries.len(),
         None => {
@@ -1178,11 +1193,11 @@ fn file_load(database: &Database, file: SourceFile) -> FileLoad {
     database.file_diagnostics(file);
     harness::log!(Level::Debug, "load.file", database.text(file).bytes().len() as u64, declarations);
     harness::counter!("load.declarations", declarations);
-    FileLoad {
-        head: database.file_head(file),
-        scope_parameters: database.parameter_file(file).used,
-        spells_context: spells_context(database.text(file).bytes()),
+    let spells_context = spells_context(database.text(file).bytes());
+    if spells_context {
+        tagged_fields_find(database, file, |field| lock(tagged_fields).push(field));
     }
+    FileLoad { head: database.file_head(file), scope_parameters: database.parameter_file(file).used, spells_context }
 }
 
 /// A file to read. One that the program names may be a pipe, whose read may never end; a listing has left those out,

@@ -156,7 +156,7 @@ gate = "compile_frontend::names"
 instructions = 37802689
 fuzz = "check"
 tests = { unit = "crates/frontend/src/lang.rs", property = "tests/properties.rs::check_reports_each_cycle_of_constants_once", simulation = "tests/simulation/main.rs::check_schedules" }
-probes = ["scope_declarations", "body_summary", "body_declarations", "alias_target", "macro_names", "macro_at", "import_scope", "directory_scopes", "scope_paths", "tagged_fields", "context_fields", "context_field_type", "scope_diagnostics", "declaration_needs", "needs_past", "needs_too_long", "cycles", "outlined_attached", "variant_order", "shape_requirement"]
+probes = ["scope_declarations", "body_summary", "body_declarations", "alias_target", "macro_names", "macro_at", "import_scope", "directory_scopes", "scope_paths", "context_field_type", "scope_diagnostics", "declaration_needs", "needs_past", "needs_too_long", "cycles", "outlined_attached", "variant_order", "shape_requirement"]
 log = ["check.input"]
 counters = ["check.declarations", "check.cache_hits"]
 dump = "check"
@@ -308,7 +308,7 @@ paths = ["crates/frontend/src/loader.rs", "crates/frontend/src/project.rs", "cra
          "crates/frontend/src/checkout.rs", "crates/frontend/src/summary.rs", "crates/frontend/src/interface.rs",
          "crates/frontend/src/laws.rs"]
 [component.type_checker]        # Line budgets: type checker
-lines = 29040
+lines = 29060
 paths = ["crates/frontend/src/check.rs", "crates/frontend/src/check_ahead.rs", "crates/frontend/src/check_lowered.rs",
          "crates/frontend/src/lang.rs", "crates/frontend/src/layout.rs", "crates/frontend/src/exact.rs",
          "crates/frontend/src/check/**"]
@@ -325,7 +325,7 @@ paths = ["crates/frontend/src/interpret.rs", "crates/frontend/src/interpret/**",
          "crates/frontend/src/constant_order.rs", "crates/frontend/src/instances.rs", "crates/frontend/src/instances/**",
          "crates/frontend/src/meta.rs", "crates/frontend/src/build_loop.rs"]
 [component.queries]             # Line budgets: incremental queries, scheduler, on-disk cache
-lines = 4420
+lines = 4430
 paths = ["crates/frontend/src/database.rs", "crates/frontend/src/query.rs", "crates/frontend/src/schedule.rs",
          "crates/frontend/src/cache.rs"]
 [component.diagnostics]         # Line budgets: diagnostics
@@ -343,7 +343,7 @@ paths = ["crates/backend/src/codegen_llvm.rs", "crates/backend/src/codegen_llvm/
 lines = 5000
 paths = ["crates/backend/src/codegen_spirv.rs", "crates/backend/src/codegen_spirv/**"]
 [component.linking]             # Line budgets: linking, targets, C import, packaging, runners
-lines = 3887
+lines = 3857
 paths = ["crates/backend/src/link.rs", "crates/backend/src/package.rs", "crates/backend/src/asm.rs",
          "crates/backend/src/c_import.rs", "crates/cli/src/runner.rs"]
 [component.bind]                # Line budgets: nya bind
@@ -558,6 +558,7 @@ files = 68280
 instances = 87755
 held_types = 26950
 captures = 24475
+context_fields = 58910
 signature_constants = 54655
 nested_counts = 80775
 held_generics = 22425
@@ -578,6 +579,7 @@ files = 10580
 instances = 3115
 held_types = 1040
 captures = 1030
+context_fields = 2000
 signature_constants = 2030
 nested_counts = 3055
 held_generics = 1010
@@ -595,6 +597,7 @@ files = 76810
 instances = 48495
 held_types = 12180
 captures = 24175
+context_fields = 28190
 signature_constants = 36325
 nested_counts = 48490
 held_generics = 12165
@@ -612,6 +615,7 @@ files = 10020
 instances = 10
 held_types = 20
 captures = 10
+context_fields = 20
 signature_constants = 10
 nested_counts = 10
 held_generics = 10
@@ -630,6 +634,7 @@ files = 24190
 instances = 7010
 held_types = 123520
 captures = 1010
+context_fields = 30020
 signature_constants = 18010
 nested_counts = 11010
 held_generics = 120300
@@ -646,6 +651,7 @@ functions = 3000
 files = 9140
 instances = 3005
 captures = 3000
+context_fields = 6000
 signature_constants = 5
 nested_counts = 6005
 shaders = 3000
@@ -658,6 +664,7 @@ functions = 3000
 files = 1010
 instances = 7000
 captures = 1000
+context_fields = 2000
 signature_constants = 2000
 nested_counts = 10000
 held_generics = 3000
@@ -674,6 +681,7 @@ files = 88290
 instances = 645250
 held_types = 37330
 captures = 93230
+context_fields = 115250
 signature_constants = 301230
 nested_counts = 235240
 held_generics = 30050
@@ -688,6 +696,7 @@ tagged = 140060
 [scaling.constants]
 files = 3010
 instances = 24015
+context_fields = 74740
 signature_constants = 35005
 nested_counts = 195510
 errors = 5
@@ -699,6 +708,7 @@ tagged = 47085
 functions = 7000
 instances = 16000
 held_types = 37360
+context_fields = 7010
 signature_constants = 2000
 nested_counts = 14000
 held_generics = 7000
@@ -711,6 +721,7 @@ files = 49430
 instances = 149695
 held_types = 1220
 captures = 27230
+context_fields = 2060
 signature_constants = 81235
 nested_counts = 64720
 held_generics = 10
@@ -724,6 +735,7 @@ files = 49460
 instances = 44035
 held_types = 10
 captures = 3425
+context_fields = 10
 signature_constants = 4040
 nested_counts = 18925
 held_generics = 5
@@ -762,6 +774,7 @@ files = 16020
 instances = 59010
 held_types = 3020
 captures = 27010
+context_fields = 5020
 signature_constants = 17010
 nested_counts = 30010
 held_generics = 6010
