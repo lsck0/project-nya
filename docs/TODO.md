@@ -933,6 +933,167 @@ The code, `review-code-aesthetics.md`:
 - [ ] `cargo xtask style` counts neither functions named by one word nor slot numbers nor `as usize`, and misses a
   struct of 40 fields that every method writes.
 
+### The reviews of 2027-01-02
+
+Ten readers, by the designer: "run 5 agents across the codebase to review spec and style coherence" and "run another 5
+to judge archtiecture/api decisions with the goal of cleaning up and reducing complexity". "all of this is read only and
+goes into the TODO.md", so nothing of it is started. The reports, with places, designs and what was judged right, are in
+`.git/findings-2027-01-02/review/`. An id names the finding there. Line counts marked "about" are estimates.
+
+Coherence, the language's spec against the front end, `coherence-language.md`, 21 findings:
+
+- [ ] A `,` in place of the `;` in a struct, enum or union: the edit inserts where R-141 replaces, and writes
+  `a: u32;, b: u32` (LANGUAGE-1).
+- [ ] Marks: an unknown one is `N0013` before a declaration and `N0008` before a field, R-073 wants `N0008`; the errors
+  start after the `@` or `#`, R-143; a misplaced `@single` is told as unknown (LANGUAGE-2 to 4).
+- [ ] Messages that name the wrong thing: `while` told as a `loop`, R-272; `"ab"[0]` marked at the string and not at the
+  `[`, R-143; a write to a `let` helped as if it were a parameter (LANGUAGE-5 to 7).
+- [ ] An unknown value or variant has three codes and four wordings by how it is written: `N0020` in all (LANGUAGE-8).
+- [ ] A union takes `const U.x` beside its variant `x`, and the constant wins. Questions, 6 (LANGUAGE-9).
+- [ ] `ITEMS` in `lang.rs` against COMPILER_SPEC's table: five rows missing, five contracts out of date, which `N0014`
+  prints; R-401's list lacks `string_switch` and `c_longdouble`; `FAMILIES` lacks `shader.`; R-258's list lacks `c_fn`
+  and `PRECEDENCE` (LANGUAGE-10 to 13).
+- [ ] In no requirement: `size_hint` of a walk, which `std/iter` finds by name; four limits that end in an error, 256
+  declarations in a row, 256 levels of nesting, 16 operands of a template, 256 parts of a type (LANGUAGE-14, 15).
+- [ ] Small: six comments cite a wrong requirement; two codes for a path of two meanings; `N0033` has two meanings; a
+  message of the loader names too few folders (LANGUAGE-16 to 21).
+
+Coherence, the compiler's spec against crates and tools, `coherence-compiler.md`, 20 findings:
+
+- [ ] `nya develop cc` is described as standing in both specs, and the command answers with a usage error: a phase, and
+  `not supported yet` until then (COMPILER-1).
+- [ ] The P2 gate test of the mutants searches `ci.rs` for a call that does not exist, so a right step would fail it
+  (COMPILER-2, beside GATES-12).
+- [ ] PROJECT_SPEC says "at most three parameters", where the limit is eight, and "at most 5 open feature branches",
+  where AGENTS.md has the rule of 2026-12-31 (COMPILER-3, 4; RUST-1).
+- [ ] Text that describes what the code does not have: the query `file_syntax`, one binary with the counting allocator
+  where two have it, a second description of the target table, `FxHashMap` in the stages (COMPILER-5 to 7, 9).
+- [ ] The steps of `cargo xtask ci fast` in PROJECT_SPEC lack five that run (COMPILER-8).
+- [ ] `jobs::map` and `batch_run` are each called the one way to run work (COMPILER-10).
+- [ ] Two commands list the commands, `commands` and `help` (COMPILER-11). Smaller gaps of lists: COMPILER-12 to 20.
+
+Coherence, the style of the Rust code, `coherence-rust.md`, 20 findings, each rule with its share and its model file:
+
+- [ ] `shaders_generate` drops the record of a crash that its comment sends through the funnel (RUST-2).
+- [ ] "Not supported yet" in seven wordings at nine places, one of them a diagnostic: one function (RUST-3, DRIVER-1).
+- [ ] 19 of 71 numbered headers list functions in another order than the file, `jobs.rs` and `trace.rs` first (RUST-4).
+- [ ] One order of parameters: `from, to`, with the result last; a swapped pair compiles today (RUST-5).
+- [ ] Ids with types in `format.rs` and the back end, where 1,062 parameters are a bare `u32` (RUST-6).
+- [ ] 66 types for errors with 20 endings, and `Result<_, String>` in `rename.rs` and the SPIR-V writer: three endings,
+  each with a meaning (RUST-7, 8).
+- [ ] Values written twice in the product: exit codes, `"build.nl"`, `"nl"`, the trap's status, the operators of
+  comparison (RUST-9, 10). `jobs::lock` is passed by 11 times (RUST-11).
+- [ ] One rule for `db` and `database`; `cycle` in place of `circle`; `region_open` in both lowerings (RUST-12, 13, 15).
+- [ ] The order of a file, where `l-style` and AGENTS.md differ. Questions, 7 (RUST-14). Small: RUST-16 to 20.
+- [ ] `cargo xtask style` could count seven more rules, exactly and cheaply: the order of a numbered header, tuple
+  matches, slot numbers, constants and types defined twice, equal bodies, neighbours of one type, the width of banners.
+
+Architecture, how a program moves through the compiler, `architecture-driver.md`, 10 proposals, in their order:
+
+- [ ] A form of a later phase becomes a diagnostic with a phase. 177 panics stand for it today, and 300 lines beside
+  them recover place and order; about 40 replace those. Ends PROGRAMS-7 and QUERIES-5. Before wave 3. Questions, 8
+  (DRIVER-1).
+- [ ] One list of what a check asks, as data, where it stands four times with seven functions that check a file and five
+  sorts of its diagnostics: 290 lines to about 150 (DRIVER-2).
+- [ ] The dumps of the driver in a module behind one table of stages, the concrete form of STYLE-5 (DRIVER-6).
+- [ ] The loader keeps the paths it asked for, and the server asks it, in place of its own copy of the loader's rules:
+  about 75 lines to 35. In place of S9 and S18 of the server's plan (DRIVER-4).
+- [ ] Salsa stays. Five queries over a file's own names become one; nine with one caller are counted first (DRIVER-5).
+- [ ] What never changes is given to `Database::new`, as one `Toolchain` (DRIVER-3); `apply_edit` loses a list and a
+  scan that no product code needs, which COMPILER_SPEC, Salsa, states otherwise (DRIVER-7).
+- [ ] Circles from the syntax alone end the second database, about 150 lines; a trial (DRIVER-8, COMPILER-SPEC-11).
+- [ ] 382 `pub` items are named by nobody outside their crate: `pub(crate)`, after the files have moved, so that the
+  compiler reports what is dead (DRIVER-9). Small: DRIVER-10.
+
+Architecture, harness, tests and tools, `architecture-tooling.md`, 10 proposals:
+
+- [ ] The hash of a gate test stands in its row of `tests/requirements.toml`, which takes 1,390 of 2,171 lines out of
+  `benches/budgets.toml` and a cause of conflicts. First of all, and in place of WORKFLOW-3's file of hashes
+  (TOOLING-1).
+- [ ] `cargo xtask lines` counts the tokens of `syn`: 448 lines to about 70 (TOOLING-2).
+- [ ] Fuzz targets as one table and one binary, about 450 lines to 70, its memory measured first; with the move to
+  `crates/testing` (TOOLING-4).
+- [ ] Budgets in `budgets.toml` alone: COMPILER_SPEC repeats 24 rows that have drifted (TOOLING-5, COMPILER-14).
+- [ ] Machinery with one user or none: `slow_while_open`, `slow_passing`, the shuttle step, about 200 lines (TOOLING-6).
+- [ ] Helpers that stand in `xtask` and in `tests/`: the parser of golden cases, `glob_matches`, `test_mirror`
+  (TOOLING-10). Versions of tools from `devenv.nix` (TOOLING-7), one JSON form of an event, with HARNESS-7 (TOOLING-8),
+  `sim.rs` without what no product code reaches, with HARNESS-17 (TOOLING-9).
+- [ ] What `cargo xtask ci fast` runs: Questions, 9 (TOOLING-3).
+
+Coherence, the specs against each other, `coherence-specs.md`, 38 findings. SPECS-19 is mended:
+
+- [ ] R-014 lets any dated decision raise the gate of 1 s, beside the designer's minimum. Questions, 15 (SPECS-1).
+- [ ] `riscv32-none` of R-012 is unknown to R-232's `build.Arch`, tried, `N0020`, to R-180's `@interrupt` and to
+  `build.TARGETS` (SPECS-2).
+- [ ] Rules that two places state differently: the limit of nested instances, an error and no later phase; the type of a
+  constant in a `.ni`, R-086 and R-304; what a step is, R-345 and R-080; the target that the server checks for, R-081,
+  where the entry of this file has the old rule; the ceiling of `debug`, 13 programs held and six reported, which P0's
+  exit does not say; `fast` before each landing and not each commit; the fields of `String` and `size_t` on 32 bits
+  (SPECS-3 to 9, 17).
+- [ ] `cargo xtask ci full` "stays under 15 minutes", which it misses. Questions, 15 (SPECS-12).
+- [ ] About 60 entries of Decisions were reversed without their `Since` clause; the report lists the pairs. One pass,
+  each pair read first, since few were read twice, then a check in `cargo xtask documents` (SPECS-20).
+- [ ] The book's "whole" copy of `if` is not the prelude's; one example stands twice and differs (SPECS-15, 16). The
+  rest, references and stale words: SPECS-10, 11, 13, 14, 18, 21 to 38.
+
+Coherence, the style of tests, tools and nya code, `coherence-around.md`, 41 findings:
+
+- [ ] The old literal form stands on 1,032 lines of `tests/golden/language.md` and about 796 of the Rust tests, where
+  the entry on the old form says 28; 912 of its 3,207 cases are not as `nya format` writes them. Questions, 10
+  (AROUND-1, 2).
+- [ ] The test of the format covers `std`, `language` and `examples` alone: 7 of 23 programs of
+  `benches/runtime_release` and files of `tests/semantics` and `tests/shipped` are unformatted (AROUND-3).
+- [ ] 62 tests named by an R-id are not listed, so they do not count for their requirement (AROUND-4).
+- [ ] Stale commands: "fast before every commit" in `xtask/src/commands.rs`, the gate's old script in four places of
+  `tests/`; the editor's plugin falls back to `target/debug/nya` (AROUND-5, 6, 20).
+- [ ] Helpers of tests written again: a run of `nya` with its events 74 times, a client of the language server 8 times,
+  13 file systems, `NYA_BIN` 16 times, positions that count from 0 or from 1. `tests/process.rs` says that all start
+  programs through it, and six targets do not (AROUND-9 to 15, 18). Bound by Questions, 5.
+- [ ] Names of tests follow three schemes, and some name a phase or a week (AROUND-16, 17). In `xtask` seven helpers
+  stand twice and errors have two types (AROUND-21, 22). Small: AROUND-7, 8, 19, 23 to 31.
+- [ ] `lib/`, which waits: 23 `let _ := call;`, an error by R-064; names that differ for one thing, Questions, 11; the
+  rest in the report (AROUND-32 to 41).
+
+Architecture, the checker, `architecture-checker.md`, 8 proposals. A value without a type has two vocabularies,
+`Operand` and `Argument`, and many operators are decided twice; most special cases of 2026-12-31 stand on those seams.
+Lexer, parser, expansion and the mechanism of patterns were not judged. In the report's order:
+
+- [ ] One listing of a row's operands, where three stand, about 135 lines less (CHECKER-7); small duplicates
+  (CHECKER-8); a signature that waits for a phase as data, `SignatureKind::Waits`, against the 24% of the instructions
+  of `hello_engine` that go into caught panics; the gain is not measured (CHECKER-6, with DRIVER-1).
+- [ ] One signature kind and one index for attached functions and operators: about 100 lines and a query for each file
+  less, and likely the refused operator on a generic type (CHECKER-3).
+- [ ] An operator is decided once, and the answer carries what to build: 632 lines to about 350. Goes further than the
+  refactor's step for the entries (CHECKER-2).
+- [ ] One row for a value without a type, folded once: 461 lines to about 240, in place of a memo; after wave 3
+  (CHECKER-1). One answer to whether a literal fits a type, where two differ (CHECKER-5).
+- [ ] One rule for `noreturn`: it passes to every type, has no default and brings no owner. Aims at the first entry of
+  Correct programs refused, and is to be tried on the programs in `noreturn-operands/` (CHECKER-4). Questions, 12.
+
+Architecture, lowering and code generation, `architecture-backend.md`, 8 proposals. Their ids are the report's own and
+not the `BACKEND-n` of other entries here. In the report's order:
+
+- [ ] `debug` copies no function of `std` into other parts, since nothing inlines there: one walk over the whole program
+  and one wait less, for about 5 lines; the run time at `-O0` is to be measured (1).
+- [ ] A symbol carries its signature, in place of a guess from its calls that is repaired later and can fail on `wasm64`
+  (2), with constant data as rows in place of bytes that are parsed again (6).
+- [ ] Each worker keeps clang open, if the memory of its context allows (4).
+- [ ] One lowering, into parts cut before it: the serial second one, 66 to 98 ms at a million lines, goes, and so do
+  `modules_join` and `symbols_rewrite` of wave 5's plan, which this departs from (3).
+- [ ] The builder leaves the facts of a function in a row, in place of scans (5); predicates of opcodes as a column (7);
+  what tests alone use (8).
+- [ ] R-347 has the verifier in debug and fuzz builds alone, PROJECT_SPEC in every build, as the code does: R-347's text
+  follows, and the verifier's share is measured. lld in the process and inkwell: Questions, 13.
+
+Architecture, the language, the library and the command, `architecture-language-api.md`, 8 proposals:
+
+- [ ] Seven engine modules are `x.nl` beside `x/`, an error by R-021 that PROJECT_SPEC allows: seven moves to
+  `x/index.nl`, and no import changes (LANGUAGE-API-7, AROUND-33).
+- [ ] `meta.size_of` and `align_of` in place of 33 `type_info(T).size` (LANGUAGE-API-8).
+- [ ] The category theory leaves `std/types` for a module of its own, so that 1,200 lines leave the path of each program
+  (LANGUAGE-API-6).
+- [ ] Five changes of the language that end a mechanism: Questions, 14 (LANGUAGE-API-1 to 5).
+
 ### The specs
 
 What did not match was corrected on 2026-12-26, PROJECT_SPEC, Decisions. What is left:
@@ -2138,6 +2299,43 @@ For the designer. Each has a recommendation, and work that does not depend on on
    the budgets and one commit over every file. Recommended: yes, once no branch is open and a try on `expand.rs` shows
    what it costs. And may listed tests be rewritten to a common helper, each rehashed? Recommended: no, new tests alone
    use it.
+6. From the reviews of 2027-01-02, the language. Is a constant attached under the name of a union's variant refused, as
+   for an enum's value and a struct's field (LANGUAGE-9)? Recommended: yes. Are `size_hint` of a walk and the four
+   limits of LANGUAGE-15 part of the language? Recommended: yes, each in the requirement it belongs to. Does
+   `PRECEDENCE` stay `pub` in the prelude? Recommended: yes, and R-258 names it.
+7. From the same reviews, the style of a file (RUST-14): `l-style` says bottom-up, AGENTS.md says the order of the
+   steps, and of 124 files 35 keep the one, 24 run top-down and 65 neither. Recommended: constants and types, then the
+   steps in order, then the helpers. And is a comment on a field banned, as PROJECT_SPEC has it, or allowed where it
+   gives a reason, as `l-style` has it? Recommended: allowed.
+8. What a program sees of a form that waits for a later phase (DRIVER-1): LANGUAGE_SPEC has a text on standard error,
+   COMPILER_SPEC, Failure modes, a diagnostic at its place. Recommended: the diagnostic, with exit code 2 where nothing
+   else is wrong.
+9. What the gate runs, from the review of the tools. May `parent` judge added tests alone, since the marks of passes now
+   hold the others (TOOLING-3)? It takes 22% of a gate, and it changes a rule of honesty. Recommended: yes, after the
+   next `cargo xtask ci full` has written its marks. May the 874 open tests of later phases run in `ci full` alone?
+   Recommended: yes. Does `crates/fuzz` count as tooling under the ceiling of 1.5 times? With it the ratio is 1.75, and
+   without it 1.44. Recommended: build the check with today's reading first.
+10. Is `tests/golden/language.md` formatted in one commit, but for the cases about formatting (AROUND-2)? Its cases are
+    hashed gate tests in part. Recommended: yes, with no branch open.
+11. The library's words, before R-239 fixes some of them: `contains` or `has`, 23 and 9 uses; `remove`, `free` or
+    `delete`; `Error` alone or also `Problem`, `Refusal`, `Failure`, `Fault` and `Refused`; the place of the parameter
+    `memory`, last in 450 of 822 (AROUND-34 to 38). Recommended: `contains`, `remove`, `Error`, and last.
+12. The checker. Do CHECKER-1 to 4 go before any further fix of a single operator or of `noreturn`? Recommended: yes.
+    CHECKER-5 may change which programs are taken where its two judgements differ. Recommended: the argument's one, each
+    difference reported first.
+13. The back end. Does lld run inside the process for ELF before P8? The linker takes 194 ms of a debug build of a
+    million lines. Recommended: yes, once lld is measured on the same objects. Does inkwell go, which R-069 names and
+    one file uses? Recommended: yes, after the refactor's step to direct calls.
+14. The language, LANGUAGE-API-1 to 5, each with programs before and after in the report. One template for each form,
+    with or without label and `limit`, which ends 13 of 31 in the prelude. No composite index names, `(_[_][_])`, whose
+    only use is the prelude's for `u8[3][4]`, and with them three open gate tests of P2. No `limit calls`, which nobody
+    wrote. The compiler never runs the default build program, for which it has a table. No `@override_syntax` and no
+    `@single`, both unused. Recommended: yes to each, less strongly for `@single`, which works. The category vocabulary
+    of `std`, of which three names are used, stays for now and is asked again at P6.
+15. The specs. Is the gate of 1 s for a million lines yours alone to raise (SPECS-1)? Recommended: yes, and R-014 says
+    so. Does `cargo xtask ci full` keep its limit of 15 minutes, where a run takes over 35 (SPECS-12)? Recommended: it
+    stays as a stated miss until the night run exists. Does the limit of eight parameters hold for nya code too, where
+    R-138 says "as many parameters as it needs" (SPECS-23)? Recommended: no, for the compiler's Rust alone.
 
 ## Last stop
 
