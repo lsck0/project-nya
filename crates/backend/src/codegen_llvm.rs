@@ -71,6 +71,9 @@ pub const STD_COPIED_INSTRUCTIONS_MAX: u32 = 63;
 
 /// The word of the thread a `wasm64` call through a function value passes the environment in.
 const ENVIRONMENT_SYMBOL: &str = "__nya_environment";
+/// The word of each thread that points to its context once one runs on it, R-315: a function that C calls reads it, and
+/// every other one gets the pointer from its caller.
+const CONTEXT_SYMBOL: &str = "__nya_context";
 
 /// The rows of the target table a build generates code for, in its order.
 pub const TARGETS: &[Target] = &targets_built::<{ targets_built_count() }>();
@@ -1296,6 +1299,7 @@ impl<'part, 'writer, 'context> PartWriter<'part, 'writer, 'context> {
             Opcode::Bitcast => self.bitcast_write(function, instruction).map(Some),
             Opcode::Field => self.field_write(function, instruction).map(Some),
             Opcode::Local => self.frame_slot(function, index, Held::Own).map(Some),
+            Opcode::Context => Ok(Some(function.context_pointer)),
             Opcode::Element => self.element_write(function, instruction).map(Some),
             Opcode::Store => self.store_write(function, instruction).map(no_value),
             Opcode::Copy => self.copy_write(function, instruction).map(no_value),
@@ -2620,17 +2624,41 @@ impl<'part, 'writer, 'context> PartWriter<'part, 'writer, 'context> {
         Ok(())
     }
 
-    /// The C `main` until the `root` item lands: it builds the empty context, calls the root file's `main` with it
+    /// The context that the thread enters nya with, on the stack of the C function being written: a copy of what the
+    /// context starts as, or nothing in a program that names no `context`.
+    fn context_start(&mut self) -> Result<ValueId, NativeError> {
+        // temporary(empty_context): until P5
+        let Some(start) = self.module.symbols.context else { return self.writer.stack_slot(0, 8) };
+        let data = self.data_block(start)?;
+        let (size, align) = (data.bytes.len() as u64, data.align);
+        let global = self.data_global(start)?;
+        let bytes = self.writer.address(Address::Global(global))?;
+        let context = self.writer.stack_slot(size, align)?;
+        self.memory_copy(context, bytes, size, align)?;
+        self.thread_context_set(context)?;
+        Ok(context)
+    }
+
+    fn thread_context_set(&mut self, context: ValueId) -> Result<(), NativeError> {
+        let word = self.writer.thread_pointer(CONTEXT_SYMBOL);
+        self.writer.store(context, word, self.architecture.pointer_bytes())
+    }
+
+    fn thread_context(&mut self) -> Result<ValueId, NativeError> {
+        let word = self.writer.thread_pointer(CONTEXT_SYMBOL);
+        self.writer.load(ValueType::Pointer, word, self.architecture.pointer_bytes())
+    }
+
+    /// The C `main` until the `root` item lands: it makes the thread's context, calls the root file's `main` with it
     /// and returns 0.
     fn c_main_write(&mut self, entry: &IrFunction) -> Result<(), NativeError> {
-        // temporary(empty_context): until P5
         let root = self.definition_declared(entry)?;
         if !entry.parameters().is_empty() {
             return self.c_main_of_tests_write(root);
         }
         let main = self.writer.function_declare("main", &[], Some(ValueType::Integer(32)))?;
         self.writer.function_body_begin(main)?;
-        let context = self.writer.stack_slot(0, 8)?;
+        let context = self.context_start()?;
         self.writer.call(root, &[context])?;
         let zero = self.writer.integer_constant(32, 0)?;
         self.writer.return_value(Some(zero))
@@ -2645,7 +2673,7 @@ impl<'part, 'writer, 'context> PartWriter<'part, 'writer, 'context> {
         let integer = ValueType::Integer(32);
         let main = self.writer.function_declare("main", &[integer, ValueType::Pointer], Some(integer))?;
         self.writer.function_body_begin(main)?;
-        let context = self.writer.stack_slot(0, 8)?;
+        let context = self.context_start()?;
         let [with_test, without_test] = [self.writer.block_create()?, self.writer.block_create()?];
         let [in_own_process, in_forked_one] = [self.writer.block_create()?, self.writer.block_create()?];
         let [argument_count, arguments] = [self.writer.parameter(0)?, self.writer.parameter(1)?];

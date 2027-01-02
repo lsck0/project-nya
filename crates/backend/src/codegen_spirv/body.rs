@@ -1685,7 +1685,7 @@ impl<'shader> Emitter<'shader> {
             Opcode::Call => self.call_write(value, instruction)?,
             Opcode::CallValue => return Err("a shader calls no function through a value".to_owned()),
             Opcode::CallC => return Err("a shader calls no `@c_import`".to_owned()),
-            Opcode::TailCall | Opcode::Asm | Opcode::Yield | Opcode::Fence => {
+            Opcode::Context | Opcode::TailCall | Opcode::Asm | Opcode::Yield | Opcode::Fence => {
                 return Err(format!("a shader has no `{}`", instruction.opcode));
             }
             Opcode::AtomicLoad

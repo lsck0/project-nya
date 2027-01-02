@@ -105,7 +105,7 @@ impl Decoder<'_> {
         const NONE: u32 = Value::NONE.0;
         match opcode.name() {
             "const" => [self.constant(), NONE],
-            "local" => [NONE; 2],
+            "local" | "context" => [NONE; 2],
             "bit_not" | "reduce_and" | "reduce_or" | "float_negate" | "convert" | "convert_wrap" | "convert_round"
             | "convert_truncate" | "convert_saturate" | "bitcast" | "return" => [self.value(), NONE],
             "field" => [self.value(), self.word()],

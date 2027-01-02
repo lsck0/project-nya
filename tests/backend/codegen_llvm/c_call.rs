@@ -5,12 +5,13 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Write as _;
 use std::path::{Path, PathBuf};
 
+use backend::ir::opcode::Opcode;
 use backend::ir::{Class, FunctionBuilder, Module, SymbolKind, Symbols, Type, Value};
 use fuzz::differential::clang_version_check;
 use harness::sim::{Platform, ProcessCommand};
 
 use super::{fastisel_fallbacks, target_object};
-use crate::{BUILD_DIRECTORY, arguments};
+use crate::{BUILD_DIRECTORY, arguments, module_run};
 
 /// A triple of each target row of R-012.
 const C_TRIPLES: [&str; 9] = [
@@ -336,6 +337,56 @@ fn a_call_unlike_the_modules_own_c_function_is_refused_on_wasm64() {
     target_object("wasm64-unknown-unknown", module(Class::U32)).expect("the call and the definition agree");
     let refused = target_object("wasm64-unknown-unknown", module(Class::U64)).expect_err("they differ");
     assert!(refused.to_string().contains("`exported`"), "{refused}");
+}
+
+/// A function that C calls raises the number its context starts with, 5, and gives it. The program's thread calls it
+/// twice, another thread once, and the program's once more.
+#[test]
+fn a_function_c_calls_gets_the_context_of_its_thread_and_on_a_foreign_thread_one_of_its_own() {
+    let [pointer, number] = [Class::Pointer, Class::U64].map(Type::class);
+    let mut symbols = Symbols::default();
+    let start = symbols.data_record(8, &5u64.to_le_bytes(), &[]);
+    symbols.context = Some(symbols.add(SymbolKind::Data, &start));
+    let exported = symbols.add(SymbolKind::CFunction, b"exported");
+    let symbol = symbols.add(SymbolKind::Function, b"unit.exported");
+    let mut callee = FunctionBuilder::new(symbol, &[pointer], pointer);
+    callee.c_symbol_set(exported);
+    let context = callee.context();
+    let held = callee.load(number, context);
+    let one = callee.integer(Class::U64, 1);
+    let raised = callee.binary(Opcode::AddWrap, number, held, one);
+    callee.store(number, context, raised);
+    callee.store(number, callee.parameter(0), raised);
+    callee.return_value(Some(callee.parameter(0)));
+
+    let symbol = symbols.add(SymbolKind::Function, b"unit.main");
+    let mut caller = FunctionBuilder::new(symbol, &[], Type::VOID);
+    let mut c_function = |caller: &mut FunctionBuilder, name: &str| {
+        let symbol = symbols.add(SymbolKind::CFunction, name.as_bytes());
+        caller.address(symbol)
+    };
+    let [called, create, join] =
+        ["exported", "pthread_create", "pthread_join"].map(|name| c_function(&mut caller, name));
+    let slots = [(); 4].map(|()| caller.local(number));
+    for slot in &slots[..2] {
+        caller.call_c(called, pointer, &[*slot]);
+    }
+    let thread = caller.local(number);
+    let zero = caller.integer(Class::U64, 0);
+    let none = caller.unary(Opcode::Bitcast, pointer, zero);
+    caller.call_c(create, Type::class(Class::S32), &[thread, none, called, slots[2]]);
+    let thread = caller.load(number, thread);
+    caller.call_c(join, Type::class(Class::S32), &[thread, none]);
+    caller.call_c(called, pointer, &[slots[3]]);
+    let print = c_function(&mut caller, "printf");
+    let text = symbols.add(SymbolKind::Text, b"%lu %lu %lu %lu");
+    let mut printed = vec![caller.address(text)];
+    printed.extend(slots.map(|slot| caller.load(number, slot)));
+    caller.call_c_variadic(print, Type::class(Class::S32), 1, &printed);
+    caller.return_value(None);
+    let functions = vec![caller.finish(), callee.finish()];
+    let output = module_run(Module { name: "c_caller_context".to_owned(), symbols, functions, entry: Some(0) });
+    assert_eq!((output.code, String::from_utf8_lossy(&output.stdout).as_ref()), (Some(0), "6 7 6 8"));
 }
 
 /// `aarch64` aligns no vector over 16 bytes and nya an `f64x4` to 32. So what C passes by address is copied before nya

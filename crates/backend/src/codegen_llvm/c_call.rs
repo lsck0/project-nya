@@ -10,13 +10,14 @@
 //!
 //! C calls nya, R-058: `c_wrapper_write` writes a C function around the nya function.
 //!
-//! 1. `nya_result_address` picks where the nya function writes a result it returns through memory.
-//! 2. `nya_arguments_read` turns the C parameters into nya arguments, each by `value_from_c`.
-//! 3. The wrapper calls the nya function.
-//! 4. `nya_result_return` or `nya_result_in_memory_return` gives the result to C, in LLVM values by `value_to_c`.
+//! 1. `c_caller_context` finds the context of the thread.
+//! 2. `nya_result_address` picks where the nya function writes a result it returns through memory.
+//! 3. `nya_arguments_read` turns the C parameters into nya arguments, each by `value_from_c`.
+//! 4. The wrapper calls the nya function.
+//! 5. `nya_result_return` or `nya_result_in_memory_return` gives the result to C, in LLVM values by `value_to_c`.
 
 use nya_native::c_abi::{Part, Passing, PassingKind};
-use nya_native::{CCallee, NativeError, ValueId};
+use nya_native::{CCallee, NativeError, Predicate, ValueId};
 
 use super::{LlvmFunction, PartWriter, VectorTail, invalid, is_returned_by_address, value_type};
 use crate::c_import::{CSignatureView, part_type};
@@ -34,6 +35,13 @@ struct CValue<'part> {
     /// The LLVM values that carry it, none where C passes an address or nothing.
     parts: &'part [Part],
     slot: Option<FrameSlot>,
+}
+
+/// The context a function that C calls runs with, and what the thread's word held before it, which it holds again once
+/// the function returned; `None` in a program that names no `context`.
+struct CCallerContext {
+    passed: ValueId,
+    held: Option<ValueId>,
 }
 
 impl<'part> CValue<'part> {
@@ -267,20 +275,40 @@ impl<'part> PartWriter<'part, '_, '_> {
         let nya_function = self.definition_declared(function)?;
 
         self.writer.function_body_begin(wrapper)?;
-        // temporary(empty_context): until P5
-        let context = self.writer.stack_slot(0, 8)?;
+        let context = self.c_caller_context()?;
         let result_address = self.nya_result_address(&result)?;
         let mut nya_arguments = std::mem::take(&mut self.passed);
         nya_arguments.clear();
-        nya_arguments.push(context);
+        nya_arguments.push(context.passed);
         nya_arguments.extend(result_address);
         self.nya_arguments_read(function, &signature, &mut nya_arguments)?;
         let returned = self.writer.call(nya_function, &nya_arguments)?;
         self.passed = nya_arguments;
+        if let Some(held) = context.held {
+            self.thread_context_set(held)?;
+        }
         match result_address {
             Some(address) => self.nya_result_in_memory_return(&result, address),
             None => self.nya_result_return(&result, returned),
         }
+    }
+
+    /// The context of the thread that C calls nya on, R-227: its own, or on a thread that has none a new one for this
+    /// call alone.
+    fn c_caller_context(&mut self) -> Result<CCallerContext, NativeError> {
+        if self.module.symbols.context.is_none() {
+            return Ok(CCallerContext { passed: self.context_start()?, held: None });
+        }
+        let held = self.thread_context()?;
+        let none = self.writer.pointer_null()?;
+        let has_none = self.writer.compare(Predicate::Equal, held, none)?;
+        let [without_context, with_context] = [self.writer.block_create()?, self.writer.block_create()?];
+        self.writer.branch(has_none, without_context, with_context)?;
+        self.writer.block_begin(without_context)?;
+        self.context_start()?;
+        self.writer.jump(with_context)?;
+        self.writer.block_begin(with_context)?;
+        Ok(CCallerContext { passed: self.thread_context()?, held: Some(held) })
     }
 
     /// Where the nya function writes a result it returns through memory: the address C passed for it, where that is

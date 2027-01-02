@@ -267,8 +267,9 @@ fn part_reach(program: &Program, part: &ModulePart) -> Reach {
     let named_place =
         |module: u32, symbol: SymbolIndex| program.symbols[module as usize].get(symbol.0 as usize).copied().flatten();
     let symbols = &program.modules[module as usize].module.symbols;
-    for constant in part.constants() {
-        symbols.names_through_data(constant.data, blocks_met.entry(module).or_default(), |named| {
+    // The C functions of the part copy what the context starts as, which names functions too.
+    for data in part.constants().iter().map(|constant| constant.data).chain(symbols.context) {
+        symbols.names_through_data(data, blocks_met.entry(module).or_default(), |named| {
             place_reach(&mut waiting, named_place(module, named));
         });
     }

@@ -290,6 +290,7 @@ opcodes! {
         "the place of the field, a ptr with the place's provenance", [];
     Local = "local", "type: the class or layout the slot holds",
         "a stack slot, allocated once at function entry, its own provenance, uninitialized; a ptr to it", [Stack];
+    Context = "context", "type: ptr; no operands", "the function's own context pointer", [];
     Element = "element", "type: the element's class or layout; first: a ptr to the elements; second: a u64 index",
         "the place `index` whole elements on, a ptr with the place's provenance", [];
     Store = "store", "type: the class or vector written; first: the place; second: the value", "bytes written", [];

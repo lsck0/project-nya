@@ -1376,6 +1376,7 @@ untrapped beside the checked `add`; `and`, `or` and `not` are the logical operat
 | `convert_saturate`                      | a float or integer and an integer type | clamped to the target's range, NaN to zero           | none |
 | `bitcast`                               | a value and a type of equal size  | the same bits                                             | none |
 | `local`                                 | a layout                          | a stack slot, its own provenance, uninitialized           | `stack` at function entry |
+| `context`                               | nothing                           | the function's own context pointer, the hidden first parameter of R-315 | none |
 | `field`, `element`                      | a place and an index              | the place of a field or element, same provenance          | none: a step is address arithmetic, and a load or store outside the provenance is illegal behaviour, R-325, R-327 |
 | `load`                                  | a type, a layout included, and a place | the bytes read, an aggregate's a value no later write to the place reaches; a `validated` load checks the valid patterns of R-329: `b8`, enum, tag, `char` and a declared niche | `tag`; `uninitialized`, removable |
 | `store`, `copy`                         | a place and a value, or two places and a size | bytes written                                 | none |

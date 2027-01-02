@@ -12641,3 +12641,7 @@ Requirement ids point to where the rule lives now.
   template of `language/core` over `defer`, `with place = value { ... }`, which takes the address of the place once, so
   nothing in it can tell a field of the context from another place. Its value is its block's, built before the old value
   is back. Rejected: a form for the fields of the context alone, which the compiler would have to know by name.
+- 2027-01-02, a function that C calls gets the context of its thread from the thread's slot, and a thread without one
+  gets a new one for that call alone, decided by the agent, under R-227 and R-315, until a started thread has its own at
+  P9. The slot holds again after the call what it held before. The backend does this for every `@c_export`, a mark that
+  the checker takes at P8. Rejected: a trap on a thread that nya did not start, since C calls back from its own.

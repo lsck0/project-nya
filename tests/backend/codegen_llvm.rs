@@ -169,6 +169,11 @@ pub(crate) fn opcode_module(opcode: Opcode) -> Module {
             builder.store(u32_type, slot, left);
             builder.load(u32_type, slot)
         }
+        Opcode::Context => {
+            let [first, second] = [builder.context(), builder.context()];
+            let is_one = builder.binary(Opcode::Equal, Type::class(Class::B1), first, second);
+            builder.unary(Opcode::Convert, u32_type, is_one)
+        }
         Opcode::Element => {
             let text = symbols.add(SymbolKind::Text, b"elements");
             let start = builder.address(text);
@@ -722,6 +727,11 @@ fn scalar_rows_module() -> Module {
                         builder.store(class_type, slot, value);
                     }
                     slot
+                }),
+                Opcode::Context => rows.function(&row, &[], crossed_type, |builder, _| {
+                    let context = builder.context();
+                    let value = builder.load(class_type, context);
+                    crossing_value(builder, class, value)
                 }),
                 Opcode::Element => rows.function(&row, &[pointer, Type::class(Class::U64)], pointer, |builder, _| {
                     builder.element(class_type, builder.parameter(0), builder.parameter(1))

@@ -497,12 +497,14 @@ pub struct ConstantDefinition {
 
 const _: () = assert!(size_of::<ConstantDefinition>() == 8);
 
-/// The symbols a module's functions name, their bytes in one array, and the constants it defines.
+/// The symbols a module's functions name, their bytes in one array, and the constants it defines. `context` is the data
+/// that the program's context starts as, R-200, in a module that C enters, if the program names `context`.
 #[derive(Clone, PartialEq, Eq, Debug, Default)]
 pub struct Symbols {
     pub entries: Vec<Symbol>,
     pub bytes: Vec<u8>,
     pub constants: Vec<ConstantDefinition>,
+    pub context: Option<SymbolIndex>,
 }
 
 impl Symbols {
@@ -1542,6 +1544,11 @@ impl FunctionBuilder {
         self.instruction_push(Opcode::Local, slot_type, [Value::NONE.0; 2])
     }
 
+    /// The pointer to the calling thread's context, which every nya function gets, R-315.
+    pub fn context(&mut self) -> Value {
+        self.instruction_push(Opcode::Context, Type::class(Class::Pointer), [Value::NONE.0; 2])
+    }
+
     /// The value of `value_type`, a class or a layout, that a place holds now.
     pub fn load(&mut self, value_type: Type, place: Value) -> Value {
         self.unary(Opcode::Load, value_type, place)
@@ -2506,6 +2513,7 @@ impl<'module> InstructionVerifier<'_, 'module> {
             Opcode::Bitcast => self.bitcast_verify(),
             Opcode::Field => self.field_verify(),
             Opcode::Local => self.local_verify(),
+            Opcode::Context => self.context_verify(),
             Opcode::Element => self.element_verify(),
             Opcode::Load => self.load_verify(),
             Opcode::Store => self.store_verify(),
@@ -2840,6 +2848,14 @@ impl<'module> InstructionVerifier<'_, 'module> {
         let is_sized = self.function.size_align(self.instruction.type_word).is_some();
         if !is_sized || self.instruction.operands != [Value::NONE.0; 2] {
             return self.fail("a slot holds a type with a size and takes no operand");
+        }
+        Ok(())
+    }
+
+    fn context_verify(&self) -> Result<(), VerifyError> {
+        let is_pointer = self.instruction.type_word == Type::class(Class::Pointer);
+        if !is_pointer || self.instruction.operands != [Value::NONE.0; 2] {
+            return self.fail("the context pointer is a ptr and takes no operand");
         }
         Ok(())
     }
@@ -3522,7 +3538,7 @@ impl IrFunction {
             | Opcode::Bitcast
             | Opcode::Return => visit(value(first)),
             Opcode::Field => [value(first), Operand::Number(second)].into_iter().for_each(visit),
-            Opcode::Local | Opcode::Asm => {}
+            Opcode::Local | Opcode::Context | Opcode::Asm => {}
             Opcode::Load => {
                 visit(value(first));
                 visit(self.valid_ranges(instruction).map_or(Operand::Invalid, Operand::Ranges));
