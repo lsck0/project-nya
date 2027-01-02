@@ -90,15 +90,15 @@ const attached_size_hint := fn(walk: *$W) -> ?u64 {
     return walk.size_hint();
 };
 
-/// Skips up to `count` entries and returns how many it skipped, fewer where the walk ends first. A walk whose type
+/// Skips up to `skip_count` entries and returns how many it skipped, fewer where the walk ends first. A walk whose type
 /// attaches `advance` does it in one step, and another pulls one entry at a time.
 @trace(false)
-const walk_advance := fn(walk: *mut $W, count: u64) -> u64 {
+const walk_advance := fn(walk: *mut $W, skip_count: u64) -> u64 {
     if meta.is_attached(W, "advance") {
-        return attached_advance(walk, count);
+        return attached_advance(walk, skip_count);
     }
     let mut skipped: u64 = 0;
-    while skipped < count limit iterations count {
+    while skipped < skip_count limit iterations skip_count {
         if walk.next() is .none {
             break;
         }
@@ -109,8 +109,8 @@ const walk_advance := fn(walk: *mut $W, count: u64) -> u64 {
 
 /// Apart, so that no instance exists for a walk without `advance`.
 @trace(false)
-const attached_advance := fn(walk: *mut $W, count: u64) -> u64 {
-    return walk.advance(count);
+const attached_advance := fn(walk: *mut $W, skip_count: u64) -> u64 {
+    return walk.advance(skip_count);
 };
 
 // Adapters.
@@ -252,8 +252,8 @@ pub const Enumerate.size_hint := fn(walk: *Enumerate($W)) -> ?u64 {
     return walk_size_hint(&walk.source);
 };
 
-pub const Enumerate.advance := fn(walk: *mut Enumerate($W), count: u64) -> u64 {
-    let skipped := walk_advance(&mut walk.source, count);
+pub const Enumerate.advance := fn(walk: *mut Enumerate($W), skip_count: u64) -> u64 {
+    let skipped := walk_advance(&mut walk.source, skip_count);
     walk.position += skipped;
     return skipped;
 };
@@ -363,8 +363,8 @@ pub const Take.size_hint := fn(walk: *Take($W)) -> ?u64 {
     return .some(math.min(source, walk.left));
 };
 
-pub const Take.advance := fn(walk: *mut Take($W), count: u64) -> u64 {
-    let skipped := walk_advance(&mut walk.source, math.min(count, walk.left));
+pub const Take.advance := fn(walk: *mut Take($W), skip_count: u64) -> u64 {
+    let skipped := walk_advance(&mut walk.source, math.min(skip_count, walk.left));
     walk.left -= skipped;
     return skipped;
 };
