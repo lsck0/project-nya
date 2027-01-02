@@ -12758,12 +12758,12 @@ Requirement ids point to where the rule lives now.
   R-278: an index and the end of a range ask `offset` of it, so `values[count]` over a `c_uint` needs them. The distinct
   type stands where R-033 says, but in the result of `offset`, which `Integer` writes as a `u64` for each of its members
   and which would make a `c_ulong` no `Integer`; the test that held a range over one back for P2,
-  `a_range_over_a_c_number_and_a_bit_field_wait_for_their_phase`, keeps its bit field as
-  `a_bit_field_waits_for_its_phase`. Its own function or operator of a name comes before the inherited one, for a call
-  and for a shape alike, so a type whose own `(_ + _)` gives a `b8` is not `Addable`. What a shift moves keeps its
-  distinct type and a count of a distinct unsigned integer counts as its base. A function that returns its base in an
-  option or a `Result` stays refused, now with its phase, since the backend tells `?K` from `?u32`. Rejected: an index
-  that converts to its base by itself, a rule for indices alone.
+  `a_range_over_a_c_number_and_a_bit_field_wait_for_their_phase`, is now
+  `a_range_over_a_c_number_walks_and_a_bit_field_waits_for_its_phase`. Its own function or operator of a name comes
+  before the inherited one, for a call and for a shape alike, so a type whose own `(_ + _)` gives a `b8` is not
+  `Addable`. What a shift moves keeps its distinct type and a count of a distinct unsigned integer counts as its base. A
+  function that returns its base in an option or a `Result` stays refused, now with its phase, since the backend tells
+  `?K` from `?u32`. Rejected: an index that converts to its base by itself, a rule for indices alone.
 - 2027-01-02, `component.type_checker` raised from 28,300 to 28,800 lines, `component.overload_resolution` from 4,130 to
   4,212, `component.queries` from 4,320 to 4,335 and `component.linking` lowered from 4,737 to 4,140, the total
   unchanged, decided by the agent as COMPILER_SPEC, Line budgets, allows. The type checker grows by 494 lines to 28,783,

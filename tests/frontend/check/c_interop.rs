@@ -390,7 +390,10 @@ drawing.flags_use(.{ flags = .{ flag, true, false, flag } });";
 
 /// What a later phase brings to a binding is named with it, and never called something the program did wrong.
 #[test]
-fn a_bit_field_waits_for_its_phase() {
+fn a_range_over_a_c_number_walks_and_a_bit_field_waits_for_its_phase() {
+    let source = "scope main;\n\nconst drawing := scope \"drawing\";\n\nconst main := fn() {\n\
+                  let count: c_ulong = drawing.canvas_size(.none, 1, 65);\nfor index in 0..count { }\n};\n";
+    assert_eq!(program_check(&platform_with_binding(BINDING), source), Vec::new());
     let bits = "scope drawing;\n\n@c_layout pub const Packed := struct { low: bits(3) = 0; high: bits(5) = 0; };\n";
     let held = "let packed := meta.zero(drawing.Packed);";
     assert_eq!(phase_awaited(bits, held), "nya check: not supported yet: P8\n");
