@@ -2116,6 +2116,9 @@ their own, see the table above, most of them from what `std/` and the prelude la
 library's own prelude, which has to reach the trunk first. It waits as the library does. Nothing below holds a phase;
 each is a point a review left, by file and place.
 
+- `engine/ui/desktop/data_table.nl` binds `$State` four times over its own `State`, an error by R-210.
+- `engine/skeleton/index.nl` gives `hash.of` a `.{ ... }` whose values have no names, which no `$T` takes, R-102;
+  the tuple `( ... )` is meant.
 - All of it: no script has looked for an integer passed or assigned where a float is wanted, R-031.
 - All of it: no in-game console yet; nothing uses `std/console`, `std/control`, `std/mcp` or `std/share`.
 - To run once it compiles: a lost audio device on pipewire, `ui/page.nl` in a real browser, a composition of ibus and
@@ -2248,11 +2251,8 @@ Two mistakes known of these files:
 
 One of them is right and waits for what the compiler or `std` lacks: `u32.maximum` in `geometry/spatial/search.nl`.
 
-Three more, seen while reading, which no check reaches yet:
+One more, seen while reading, which no check reaches yet:
 
-- `engine/ui/desktop/data_table.nl` binds `$State` four times over its own `State`, an error by R-210.
-- `engine/skeleton/index.nl` gives `hash.of` a `.{ ... }` whose values have no names, which no `$T` takes, R-102; the
-  tuple `( ... )` is meant.
 - `bits.nl`, in the function that returns `member < set.capacity and set.view()[member]`, gives a `b1` where `and` takes
   a `b8`.
 
