@@ -821,6 +821,9 @@ parentheses, a 50 MB string and 5,000 imports in a row. The whole table with pla
 
 ### Style, structure and what to streamline
 
+- [ ] `cargo xtask style` counts functions of more than three parameters, `PARAMETERS_OVER_THREE` in
+  `xtask/src/style.rs` and its rows in `benches/style.toml`. The limit of `l-style` is eight since 2027-01-02, so the
+  count, its name and its rows follow.
 - [ ] Line budgets: `harness`, queries and `type_checker` stand near their limit at P0 with most of their phases ahead,
   and `linking`, which gave the room so far, is down from 7,701 to 4,737 lines. The total is right and the split is
   wrong. An agent may move room and raise a row by 2%, COMPILER_SPEC, Line budgets (COMPILER-SPEC-1).
