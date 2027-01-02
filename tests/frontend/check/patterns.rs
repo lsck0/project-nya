@@ -570,6 +570,43 @@ const main := fn() { if f(true) + f(false) + g(true) + h(false) + i(3) + j((true
     assert_eq!(found, (2, "nya check: not supported yet: P6\n".to_owned()));
 }
 
+/// A bare name without a guard takes every value as `_` does, R-046, over each type that has more than a pattern names.
+#[test]
+fn a_bare_name_ends_a_switch() {
+    let source = "scope main;
+const io := scope \"std/io\";
+const Level := enum open u8 { low = 1; high = 9; };
+const f := fn(n: u32) -> u32 { return switch n { case 0: 1; case other: other + 1; }; };
+const e := fn(n: Level) -> u32 { return switch n { case .low: 1; case other: if other == .high { 2 } else { 3 }; }; };
+const p := fn(n: *u32) -> u32 { return switch n { case 0: 1; case other: other + 2; }; };
+const s := fn(n: String) -> u32 { return switch n { case \"a\": 1; case other: 2; }; };
+const d := fn(n: f32) -> f32 { return switch n { case x if x == 1.0: 3.0; case other: other; }; };
+const t := fn(n: b8) -> u32 { return switch n { case true: 1; case other: 2; }; };
+const main := fn() {
+    let v: u32 = 5;
+    if f(0) + f(5) == 7 { io.println(\"number\"); }
+    if e(.low) + e(.high) == 3 { io.println(\"enum\"); }
+    if p(&v) == 7 { io.println(\"pointer\"); }
+    if s(\"a\") + s(\"b\") == 3 { io.println(\"string\"); }
+    if d(2.0) == 2.0 { io.println(\"float\"); }
+    if t(false) == 2 { io.println(\"truth\"); }
+};
+";
+    let run = program_run("bare_name_arms", source);
+    let expected = "number\nenum\npointer\nstring\nfloat\ntruth\n";
+    assert_eq!((run.code, run.stdout.as_str()), (0, expected), "{}", run.stderr);
+    for (arms, code) in [
+        ("case 0: {}; case other if other > 3: {};", "N0035"),
+        ("case 0: {}; case other: {}; case _: {};", "N0036"),
+        ("case other: {}; case 0: {};", "N0036"),
+        ("case f: {}; case _: {};", "N0030"),
+    ] {
+        let source = format!("scope main;\n\nconst f := fn(value: u32) {{ switch value {{ {arms} }} }};\n");
+        let (_, found) = check_text(&source);
+        assert_eq!(codes_and_lines(&found), [(code.to_owned(), 3)], "{arms}: {found:?}");
+    }
+}
+
 const CONSTANT_PATTERNS: &str = r#"scope main;
 
 const Direction := enum u8 {

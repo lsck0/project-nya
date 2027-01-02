@@ -38,8 +38,9 @@ fn a_switch_covers_every_value_and_each_arm_is_reached() {
     for (arms, scrutinee, line) in unreachable {
         body_error(&one(arms, scrutinee), "N0036", line);
     }
-    body_checks(&one("        case n if n > 3: {};\n        case n: {};\n        case _: {};\n", "count"));
-    body_error(&one("        case n: {};\n", "count"), "N0035", 1);
+    body_checks(&one("        case n if n > 3: {};\n        case n: {};\n", "count"));
+    body_checks(&one("        case n: {};\n", "count"));
+    body_error(&one("        case n if n > 3: {};\n", "count"), "N0035", 1);
     let every: String = (0..256).map(|value| format!("        case {value}: {{}};\n")).collect();
     body_error(&one(&every, "small"), "N0035", 1);
     body_checks(&one(&format!("{every}        case _: {{}};\n"), "small"));

@@ -426,10 +426,11 @@ impl BodyChecker<'_> {
         self.error(Code::PatternInvalid, message, self.view.token_span(case), "takes the variants it does not name");
     }
 
-    /// Whether an arm is a `case _` without a guard.
+    /// Whether an arm is a `case _` or a `case name` without a guard.
     fn is_wildcard(&self, arm: &Arm) -> bool {
         let patterns = &self.body.patterns[arm.patterns[0] as usize..arm.patterns[1] as usize];
-        arm.guards[0] == arm.guards[1] && patterns.contains(&Pattern::Any)
+        let takes_all = |pattern: &Pattern| matches!(pattern, Pattern::Any | Pattern::Bind(_));
+        arm.guards[0] == arm.guards[1] && patterns.iter().any(takes_all)
     }
 
     /// `b8` for the condition a template branches on, an operand of its `switch` over `true` and `false`: lazy code

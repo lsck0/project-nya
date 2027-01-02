@@ -136,7 +136,7 @@ fn a_body_constant_s_type_signature_and_value_see_the_locals_of_the_block() {
     }
     // A name of a pattern is a local of its `case` alone, and one bound after the constant is none it sees.
     let cases = "scope main;\nconst f := fn(value: u8) {\n    switch value {\n        case 1: { const c: String = \"x\"; };\n        \
-        case String: { const c: String = \"x\"; };\n        case _: { };\n    }\n    \
+        case String: { const c: String = \"x\"; };\n    }\n    \
         const d: String = \"x\";\n    let String: u8 = 1;\n};\n";
     assert_eq!(errors(cases), [("N0017".to_owned(), 5)]);
     // Out of the local's block, and in a file, the name is the prelude's.

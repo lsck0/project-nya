@@ -12729,8 +12729,10 @@ Requirement ids point to where the rule lives now.
 - 2027-01-02, the name of a constant is a pattern by value wherever its literal is one, decided by the agent, under
   R-046 and R-212: a `b8`, an integer, an enum and a character, whether the declaration holds the value or the
   interpreter gives it, and a String at the top of a `case`. A String constant inside another pattern waits for P6 as
-  its literal does, where it was a name that shadows. Rejected: N0030 there, which tells a reader to rename what R-212
-  has them write.
+  its literal does, where it was a name that shadows. A bare name as an arm takes every value of any type, as it did of
+  a closed enum, so a `case _` behind it is N0036: the program of
+  `a_body_constant_s_type_signature_and_value_see_the_locals_of_the_block` lost its one. Rejected: N0030 there, which
+  tells a reader to rename what R-212 has them write.
 - 2027-01-02, `component.type_checker` raised from 28,300 to 28,760 lines, `component.overload_resolution` from 4,130 to
   4,212, `component.queries` from 4,320 to 4,335 and `component.linking` lowered from 4,737 to 4,180, the total
   unchanged, decided by the agent as COMPILER_SPEC, Line budgets, allows. The type checker grows by 466 lines to 28,755,

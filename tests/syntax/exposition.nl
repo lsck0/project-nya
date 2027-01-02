@@ -1676,7 +1676,6 @@ const pattern_names := fn(value: u32) -> u32 {
     return switch value {
         case 0: 1;
         case bound: bound;
-        case _: 0;
     };
 };
 
