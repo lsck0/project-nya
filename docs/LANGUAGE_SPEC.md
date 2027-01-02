@@ -1337,14 +1337,15 @@ const Point.compare := Ordered.lexicographic(Point);
       `IntegerLiteral`, `FloatLiteral`, R-310, `Vector`, `Enumeration`, `Structure` and `Sized(bytes)` this way, each
       requiring what the table below lists: `Ordered` requires `compare: fn(left: *Self, right: *Self) -> Order` and
       supplies `(_ < _)`, `(_ <= _)`, `(_ > _)` and `(_ >= _)` as defaults, `language/core` attaches `compare` to every
-      integer, and `Integer` is the types `language/core` attaches the integer operations to. A float is neither
-      `Equatable`, `Ordered` nor `Hashable`, though it keeps the comparison operators, R-110: `f32.total_order` is IEEE
-      754's total order, and `Ordered.total(f32)` is the distinct `f32` ordered by it, declared `pub distinct`, R-044,
-      so any module converts a run time `f32` into it, which attaches its own `(_ == _)`, `(_ < _)`, `(_ <= _)`, `(_ >
-      _)` and `(_ >= _)` from `total_order`, R-033, never the IEEE ones of `f32` nor `Ordered`'s defaults, so `-0.0` and
-      `0.0` differ and a NaN equals itself. A program declares its own shapes the same way. A shape whose defaults reach
-      each other without a requirement between them is a compile error at the shape, naming the cycle, since every type
-      would meet it and recurse.
+      integer, and `Integer` is the types `language/core` attaches the integer operations to, and their distincts, whose
+      `offset` gives the `u64` and whose `bits` is the `u32` that the shape states, never the distinct type, R-033. A
+      float is neither `Equatable`, `Ordered` nor `Hashable`, though it keeps the comparison operators, R-110:
+      `f32.total_order` is IEEE 754's total order, and `Ordered.total(f32)` is the distinct `f32` ordered by it,
+      declared `pub distinct`, R-044, so any module converts a run time `f32` into it, which attaches its own `(_ ==
+      _)`, `(_ < _)`, `(_ <= _)`, `(_ > _)` and `(_ >= _)` from `total_order`, R-033, never the IEEE ones of `f32` nor
+      `Ordered`'s defaults, so `-0.0` and `0.0` differ and a NaN equals itself. A program declares its own shapes the
+      same way. A shape whose defaults reach each other without a requirement between them is a compile error at the
+      shape, naming the cycle, since every type would meet it and recurse.
 
 | shape                  | requires                                                                                           | members                                                                     |
 | :--------------------- | :------------------------------------------------------------------------------------------------- | :-------------------------------------------------------------------------- |
@@ -1499,13 +1500,15 @@ const Velocity.weight := fn(velocity: *Velocity) -> u32 {
       _)` consistent with it, as `Ordered.total(f32)` does, R-223. Every operator attached to the base is inherited,
       `Money * Money` included, and never a free one over the base, R-192: whether a product of units means anything is
       the programmer's choice, not a compile error. A constant attached to the base becomes one of the distinct type by
-      the same substitution, so `Meters.maximum` is a `Meters`. Its own scope attaches more, and a function attached
-      under an inherited name replaces the inherited one. A `distinct` is how a scope gives a type it did not declare a
-      shape membership, R-222. `distinct(...)` takes parameters as `struct(...)` does, R-051, and a `type` parameter
-      nothing uses is a phantom, R-048: `const Money := distinct(Currency: type) s64;` makes `Money(Euro)` and
-      `Money(Dollar)` two types, so adding one to the other is a type error. An untyped literal takes a distinct type
-      wherever its base would take it, in any module, R-261, so `total * 2` over a `Money(Euro)` is a `Money(Euro)`, and
-      the type's `requires` clause is checked on the literal while compiling, R-154.
+      the same substitution, so `Meters.maximum` is a `Meters`. What `Integer` states with a type of its own, its
+      `offset` and its `bits`, keeps that type over a distinct integer, whatever the base: `offset` of a `distinct u64`
+      gives a `u64` and its `bits` is a `u32`, R-223. Its own scope attaches more, and a function attached under an
+      inherited name replaces the inherited one. A `distinct` is how a scope gives a type it did not declare a shape
+      membership, R-222. `distinct(...)` takes parameters as `struct(...)` does, R-051, and a `type` parameter nothing
+      uses is a phantom, R-048: `const Money := distinct(Currency: type) s64;` makes `Money(Euro)` and `Money(Dollar)`
+      two types, so adding one to the other is a type error. An untyped literal takes a distinct type wherever its base
+      would take it, in any module, R-261, so `total * 2` over a `Money(Euro)` is a `Money(Euro)`, and the type's
+      `requires` clause is checked on the literal while compiling, R-154.
 - [ ] **R-044** `T.(x)` calls the operator `T.(_)`, R-192, the explicit conversion written with a type. A distinct type
       has one to and from its base: a run time value converts into it only in the module that declares the type, or that
       declares the type constructor that made it, unless the type has a `requires` clause, R-154, which then checks it,
@@ -2668,16 +2671,18 @@ let query := sql"select t.id, g.name from todos t left join tags g on g.todo_id 
       variable of a `for` over a range of untyped integers takes the type of its first use in the body, in source order,
       whose place expects an integer type, an index, an argument, an operand or an assignment, so in `for i in 0 .. 4 {
       sum += values[i]; }` it is a `u64`, and `s32` where no use states one, `for _ in 0 .. 4`. A bound that type cannot
-      hold is an error at the bound, and where a later use wants another integer type, the error's `certain` help types
-      the range, `for value in u32.(0) .. 100`, R-141. A count or an index states its type where it is declared, `let
-      count: u64 = 0;`, or takes it from its place, and a `let mut` initialized only from untyped literals must state
-      it, but for a bare `true` or `false`, R-210. An untyped float is an exact rational or negative zero, and a fold
-      with a float operand whose exact result is zero takes the sign IEEE 754 gives it rounding to nearest: prefix `-`
-      flips it, so `-0.0` is negative zero and `-(-0.0)` is `0.0`; a product or quotient is negative zero when exactly
-      one operand is negative, `0.0 * -2` and `-0.0 * 2` alike; a sum or difference only when both terms are negative
-      zero, `-0.0 + -0.0` and `-0.0 - 0.0`, so `-0.0 + 0.0` and `1.0 - 1.0` are `0.0`. Negative zero takes a float type
-      as `-0.0` and an integer type as `0`. A comparison folds as IEEE 754 compares, so `-0.0 == 0.0` is `true` and
-      `-0.0 < 0.0` is `false`. An untyped integer has no sign at zero: `-0` is `0`, and `0.0` in a float type.
+      hold is an error at the bound, and where a later use wants another integer type, the error's help types the range,
+      `for value in u32.(0) .. 100`, `certain` where that edit leaves no new error and `suggested` where it would, since
+      the type cannot take the earlier use's or hold a bound, `u8.(0) .. 300`, R-141. A count or an index states its
+      type where it is declared, `let count: u64 = 0;`, or takes it from its place, and a `let mut` initialized only
+      from untyped literals must state it, but for a bare `true` or `false`, R-210. An untyped float is an exact
+      rational or negative zero, and a fold with a float operand whose exact result is zero takes the sign IEEE 754
+      gives it rounding to nearest: prefix `-` flips it, so `-0.0` is negative zero and `-(-0.0)` is `0.0`; a product or
+      quotient is negative zero when exactly one operand is negative, `0.0 * -2` and `-0.0 * 2` alike; a sum or
+      difference only when both terms are negative zero, `-0.0 + -0.0` and `-0.0 - 0.0`, so `-0.0 + 0.0` and `1.0 - 1.0`
+      are `0.0`. Negative zero takes a float type as `-0.0` and an integer type as `0`. A comparison folds as IEEE 754
+      compares, so `-0.0 == 0.0` is `true` and `-0.0 < 0.0` is `false`. An untyped integer has no sign at zero: `-0` is
+      `0`, and `0.0` in a float type.
 - [ ] **R-262** A number literal is one token: a digit, then any run of digits, letters and `_`, a `.` when the token
       holds no `.` yet and a digit follows it, or in a `0x` token hexadecimal digits, `_` only between two of them,
       ending in `p` or `P`, and a `+` or `-` right after the exponent letter, `e` in a decimal token and `p` in a

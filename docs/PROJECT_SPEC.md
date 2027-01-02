@@ -12756,15 +12756,19 @@ Requirement ids point to where the rule lives now.
   open: an operand beside a literal, the argument of a `$T`, `let k := i`. Operators pass on what their place wants,
   `values[i + 1]` makes it a `u64`. The help that types the range is `certain` where the first type takes every value of
   the one it writes and that one both ends of the range, `u8.(0)` in `0 .. 4` behind a use as a `u32`, and `suggested`
-  where the edit would end in another error, `s32` and `u32`, or `u8.(0) .. 300`, since R-141 has `nya fix` apply what
-  is certain and R-261 says `certain` for both; the designer may lift either. The listed test
-  `tests/frontend/check/folding.rs::r261_range_of_untyped_literals_walks_s32_and_the_help_types_it` wanted an error for
-  a range whose one use is a `u8`, against the requirement, and is now
+  where the edit would end in another error, `s32` and `u32`, or `u8.(0) .. 300`, as the entry behind this one decides.
+  The listed test `tests/frontend/check/folding.rs::r261_range_of_untyped_literals_walks_s32_and_the_help_types_it`
+  wanted an error for a range whose one use is a `u8`, against the requirement, and is now
   `r261_range_of_untyped_literals_takes_its_first_use_and_the_help_types_it`, over a use as a `u32` and a later one as a
   `u8`, hashed again. The golden case `s12_use_grid_neighbours` indexes with `row` before it adds `dy` from `-1..=1` to
   it, so `row` is the `u64` that R-261 names for an index and `-1` out of its range: its two outer ranges are typed,
   `s32.(0)..3`, and its hash in `tests/golden/passing.txt` is new. Rejected: the types looked for in the syntax before
   the check, a second resolver.
+- 2027-01-02, the help that types an untyped range is `certain` only where its edit leaves no new error, and `suggested`
+  where the later use takes a type that does not hold the first one's, `s32` and `u32`, or that does not hold a bound,
+  `u8` and `0 .. 300`, by the designer, who answered the question with its recommendation: "Pick sane defaults". R-261
+  called every such help `certain`, where R-141 has `nya fix` apply what is certain, and now says so itself. Rejected:
+  `certain` for all of them, with which `nya fix` would trade one error for another.
 - 2027-01-02, a free operator of `std` over a type whose parameters wait for a later phase is none of the operators a
   use may mean, decided by the agent, under R-192 and R-222. Each use of `Index(T)` reports its phase, so no operand is
   of it, and `0 .. 4` beside an import of `std` no longer stops at `index.nl`. A program that names the type is told of
@@ -12774,13 +12778,19 @@ Requirement ids point to where the rule lives now.
   type stands where R-033 says, in a call through a value, `k.twice()`, through the name of the type, `K.twice(k)` and
   `K.make()`, and through a parameter whose shape asks for it, `T.twice(x)`. `offset` of a distinct `u64` meets two
   rules: R-033 would give the distinct type, and R-223 has every distinct integer a member of `Integer`, whose `offset`
-  gives a `u64`. R-223 is followed, as the one that names the function, and neither text is changed; the test that held
-  a range over one back for P2, `a_range_over_a_c_number_and_a_bit_field_wait_for_their_phase`, is now
+  gives a `u64`. R-223 is followed, as the entry behind this one decides. The test that held a range over one back for
+  P2, `a_range_over_a_c_number_and_a_bit_field_wait_for_their_phase`, is now
   `a_range_over_a_c_number_walks_and_a_bit_field_waits_for_its_phase`. Its own function or operator of a name comes
   before the inherited one, for a call and for a shape alike, so a type whose own `(_ + _)` gives a `b8` is not
   `Addable`. What a shift moves keeps its distinct type and a count of a distinct unsigned integer counts as its base. A
   function that returns its base in an option or a `Result` stays refused, now with its phase, since the backend tells
   `?K` from `?u32`. Rejected: an index that converts to its base by itself, a rule for indices alone.
+- 2027-01-02, `offset` of a distinct integer gives a plain `u64` and its `bits` is a plain `u32`, whatever the base, by
+  the designer, who answered the question with its recommendation: "Pick sane defaults". R-033 put the distinct type in
+  the place of its base there, so that a `distinct u64` would have given itself and been no `Integer`, against the table
+  of R-223; both requirements now say that what `Integer` states with a type of its own keeps it. `bits` is built with
+  the constants of a distinct type. Rejected: the distinct type in both, with which a `c_ulong` is no `Integer` and no
+  index.
 - 2027-01-02, `component.type_checker` raised from 29,060 to 29,950 lines, `component.overload_resolution` from 4,140 to
   4,222, `component.queries` from 4,430 to 4,445 and `component.linking` lowered from 3,857 to 2,870, the total
   unchanged, decided by the agent as COMPILER_SPEC, Line budgets, allows. The type checker grows by 874 lines to 29,928,

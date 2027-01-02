@@ -358,9 +358,10 @@ Limits met, each a dead end that names a phase which will not lift it:
 - [ ] 1,024 bindings of a generic candidate, `check/candidates.rs`: stated in COMPILER_SPEC with an error of its own
   (RESOLUTION-10). Stops in the checker still say "P2" for work that the resolver was to bring: build each or name its
   phase (RESOLUTION-17).
-- [ ] A distinct type has no constant of its base yet, `Meters.maximum`, R-033, so a shape that requires one stops with
-  "not supported yet: P2" over it, as does a call of an inherited function that returns its base in an option or a
-  `Result`; and an integer of a distinct type, a function and a type as the value an enum states stop with P3.
+- [ ] A distinct type has no constant of its base yet, `Meters.maximum` and `Meters.bits`, which stays a `u32`, R-033,
+  so a shape that requires one stops with "not supported yet: P2" over it, as does a call of an inherited function that
+  returns its base in an option or a `Result`; and an integer of a distinct type, a function and a type as the value an
+  enum states stop with P3.
 - [ ] The name of an inherited function is no value, R-033: with `const u32.twice := fn(v: u32) -> u32`, `K.twice` over
   `K := distinct u32` is N0008 where a function is wanted, and is called only. Its type is `fn(K) -> K`, which no
   instance has yet.
@@ -2361,13 +2362,6 @@ For the designer. Each has a recommendation, and work that does not depend on on
     so. Does `cargo xtask ci full` keep its limit of 15 minutes, where a run takes over 35 (SPECS-12)? Recommended: it
     stays as a stated miss until the night run exists. Does the limit of eight parameters hold for nya code too, where
     R-138 says "as many parameters as it needs" (SPECS-23)? Recommended: no, for the compiler's Rust alone.
-17. Two places where requirements contradict, `offset` and the help built as recommended, `bits` not yet. What a
-    distinct integer has as a member of `Integer`, R-223: the shape states a `u64` for its `offset` and a `u32` for its
-    `bits`, where R-033 puts the distinct type in the place of its base, so `offset` of a distinct `u64` and `K.bits` of
-    `K := distinct u32` would each be a `K`. Recommended: what the shape states, or a `c_ulong` is no `Integer`. And the
-    help that types an untyped range, `certain` by R-261: where the later use takes a type that does not hold the first
-    one's, `s32` and `u32`, or an end of the range, `u8` and `0 .. 300`, the edit ends in another error, which R-141
-    rules out for `nya fix`. Recommended: `suggested` there.
 
 ## Last stop
 
