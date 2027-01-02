@@ -5,17 +5,19 @@ use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::sync::Arc;
 
 use super::c_interop::is_long_double;
+use super::function_values::has_adapter_argument;
 use super::function_values::is_adapter_instance;
 use super::generics::{Members, environment_parameter, instance_function, members_of};
 use super::operators::{is_operator_name, operator_form, operator_key, operator_word};
 use super::signatures::{name_written, prelude_operator_read};
 use super::tail_calls::self_tail_calls_find;
 use super::{
-    CheckedBody, Db, Expression, FunctionSignature, Implementation, Owner, SampledTexture, ShaderMark, ShaderSignature,
-    ShaderStage, Signature, SignatureKind, Statement, Type, TypeKey, TypeList, constant_type, file_broken, file_is_std,
-    is_constant, path_within, prelude_find, scope_path, texture_of, type_symbol,
+    CheckedBody, Db, Expression, FunctionSignature, Implementation, Owner, SYMBOL_BYTES, SampledTexture, ShaderMark,
+    ShaderSignature, ShaderStage, Signature, SignatureKind, Statement, Type, TypeKey, TypeList, constant_type,
+    file_broken, file_is_std, is_constant, is_named_constant, is_written_constant, path_within, path_write,
+    prelude_find, scope_path, texture_of, type_symbol,
 };
-use crate::constant::ConstantData;
+use crate::constant::{ConstantData, NamedKind};
 use crate::database::{
     self as queries, Declaration, Instance, SourceFile, declaration_index, declaration_name, name_text,
 };
@@ -143,9 +145,10 @@ pub struct FunctionInput {
     pub pointees: Vec<(u32, Shape)>,
     pub callees: Vec<CalleeInput>,
     pub self_tail_calls: Vec<u32>,
-    /// The value of each callee that is a constant with bytes, by its index among them, in order; empty in the
-    /// interpreter's input, which asks for a constant's value where it reads it.
-    pub constants: Vec<(u32, Arc<ConstantData>)>,
+    /// The value of each callee that is a constant, by its index among them, in order; `None` of one whose value the
+    /// compiler writes, which the code names by its symbol as it does a function. Empty in the interpreter's input,
+    /// which asks for a constant's value where it reads it.
+    pub constants: Vec<(u32, Option<Arc<ConstantData>>)>,
     /// The input of each callee the lowering puts in the place of its call, R-121, as `constants` holds theirs.
     pub inlined: Vec<(u32, Arc<FunctionInput>)>,
     pub aggregates: Vec<AggregateLayout>,
@@ -162,10 +165,10 @@ impl FunctionInput {
         &self.text[callee.symbol[0] as usize..callee.symbol[1] as usize]
     }
 
-    /// The value of the constant that is the callee at this index.
-    pub fn constant(&self, callee: u32) -> &ConstantData {
+    /// The value of the constant that is the callee at this index, `None` of one that the code names by its symbol.
+    pub fn constant(&self, callee: u32) -> Option<&ConstantData> {
         match self.constants.binary_search_by_key(&callee, |&(index, _)| index) {
-            Ok(at) => &self.constants[at].1,
+            Ok(at) => self.constants[at].1.as_deref(),
             Err(_) => panic!("a lowered function has the value of every constant it names"),
         }
     }
@@ -221,23 +224,65 @@ pub fn instance_symbol(db: Db<'_>, instance: Instance) -> String {
     instance_symbol_within(db, &scope_path(db, instance.declaration(db).file(db)), instance)
 }
 
-/// `instance_symbol` for a caller that has the scope path of the declaration's file at hand.
+/// Adds to `text` the symbol of what a value refers to, a function or a named constant, and says which it is.
+pub(crate) fn named_symbol_write(db: Db<'_>, named: Instance, text: &mut String) -> NamedKind {
+    let declaration = named.declaration(db);
+    instance_symbol_write(db, &scope_path(db, declaration.file(db)), named, text);
+    if is_named_constant(db, declaration) { NamedKind::Constant } else { NamedKind::Function }
+}
+
 fn instance_symbol_within(db: Db<'_>, scope: &str, instance: Instance) -> String {
+    let mut symbol = String::with_capacity(SYMBOL_BYTES);
+    instance_symbol_write(db, scope, instance, &mut symbol);
+    symbol
+}
+
+/// Adds `instance_symbol` to `text`, for a caller that has the scope path of the declaration's file at hand.
+pub(crate) fn instance_symbol_write(db: Db<'_>, scope: &str, instance: Instance, text: &mut String) {
     let declaration = instance.declaration(db);
-    let mut path = declaration_path_whole(db, scope, declaration);
+    let signature = queries::declaration_signature(db, declaration);
+    let implementation = signature.function().map(|function| &function.implementation);
+    if let Some(Implementation::CImport { symbol, .. }) = implementation
+        && !has_adapter_argument(&signature, instance.arguments(db))
+    {
+        text.push_str(name_text(db, *symbol));
+        return;
+    }
+    let name = declaration_name(db, declaration);
+    if name.is_empty() || is_attached_elsewhere(db, declaration) {
+        text.push_str(&signature_path(db, scope, declaration));
+    } else {
+        path_write(db, scope, declaration, name, text);
+    }
     let arguments = instance.arguments(db);
     if !arguments.is_empty() {
-        let written: Vec<String> = arguments.iter().map(|&argument| type_symbol(db, argument)).collect();
-        path.push_str(&format!("[{}]", written.join(", ")));
+        text.push('[');
+        types_write(db, arguments.iter().copied(), text);
+        text.push(']');
     }
-    let Some(function) = instance_function(db, instance) else { return path };
-    if let Implementation::CImport { symbol, .. } = &function.implementation {
-        return name_text(db, *symbol).to_owned();
-    }
+    let Some(function) = signature.function() else { return };
+    let given = |written: &Type| written.substitute(db, arguments);
     // The name's arguments say which function a `$` parameter has, so the parameter is written as its type.
-    let written = |&parameter: &Type| type_symbol(db, parameter.at_run_time(db));
-    let parameters: Vec<String> = function.parameters.iter().map(written).collect();
-    format!("{path}({}) -> {}", parameters.join(", "), type_symbol(db, function.result))
+    text.push('(');
+    types_write(db, function.parameters.iter().map(|parameter| given(parameter).at_run_time(db)), text);
+    text.push_str(") -> ");
+    types_write(db, std::iter::once(given(&function.result)), text);
+}
+
+/// The symbols of types, one after another.
+fn types_write<Types>(db: Db<'_>, types: Types, text: &mut String)
+where
+    Types: Iterator<Item = Type>,
+{
+    for (index, written) in types.enumerate() {
+        if index > 0 {
+            text.push_str(", ");
+        }
+        match written.as_scalar() {
+            Some(scalar) => text.push_str(scalar.name()),
+            None => text.push_str(&type_symbol(db, written)),
+        }
+    }
 }
 
 /// A declaration's symbol up to its parameter types, `<scope path>.<name>`, an operator's signature alone read for the
@@ -510,8 +555,9 @@ fn input_lowered_within(
     let body = Arc::clone(&input.body);
     for (index, &callee) in body.callees.iter().enumerate() {
         if is_constant(db, callee.declaration(db)) {
-            let data = queries::constant_data(db, callee);
-            input.constants.push((index as u32, data.ok_or(InputMissing::Constant(callee.declaration(db)))?));
+            let data = queries::constant_data(db, callee).ok_or(InputMissing::Constant(callee.declaration(db)))?;
+            let is_named = is_written_constant(db, callee.declaration(db));
+            input.constants.push((index as u32, (!is_named).then_some(data)));
         } else if !around.is_empty() {
             if around.contains(&callee) || !is_inlined_within(db, callee) {
                 continue;

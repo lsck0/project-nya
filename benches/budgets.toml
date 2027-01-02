@@ -116,7 +116,7 @@ dump = "check"
 sources = ["crates/backend/src/lower.rs", "crates/backend/src/lower/**"]
 bench = "compile_frontend::lower"
 gate = "compile_frontend::lower"
-instructions = 33041628
+instructions = 30958841
 speedup_8 = 0
 fuzz = "check"
 tests = { unit = "crates/backend/src/lower.rs", property = "tests/fuzz/generate_body.rs::a_program_lowers_to_ir_that_verifies_and_to_the_hash_of_its_twin", simulation = "tests/simulation/main.rs::lower_schedules" }
@@ -144,7 +144,7 @@ gate = "compile_frontend::check_ahead"
 instructions = 185882849
 fuzz = "check"
 tests = { unit = "crates/frontend/src/lang.rs", property = "tests/properties.rs::check_literals_take_their_type_or_one_error", simulation = "tests/simulation/main.rs::check_schedules" }
-probes = ["check_ahead", "check_ahead.declarations", "check_ahead.instances", "check_ahead.constants", "check_ahead.walk"]
+probes = ["check_ahead", "check_ahead.declarations", "check_ahead.instances", "check_ahead.tagged", "check_ahead.constants", "check_ahead.walk"]
 log = ["check_ahead"]
 counters = ["check.expressions"]
 dump = "check"
@@ -218,7 +218,7 @@ gate = "compile_frontend::constants"
 instructions = 52391010
 fuzz = "serialize_constant"
 tests = { unit = "crates/frontend/src/constant.rs", property = "tests/fuzz/targets.rs::r290_constant_serializer_round_trips_byte_equal_across_thread_counts", simulation = "tests/simulation/main.rs::check_schedules" }
-probes = ["constant_body", "constant_value", "constant_count_value", "constant_data", "constants_failed", "file_constants_failed", "entries_evaluate", "scope_tagged"]
+probes = ["constant_body", "constant_value", "constant_count_value", "constant_data", "constants_failed", "file_constants_failed", "entries_evaluate", "scope_tagged", "tag_types", "file_tagged", "reflected_types"]
 log = ["interpret"]
 counters = ["check.constants", "interpret.constants", "interpret.constant_bytes", "interpret.entries_looked_at", "interpret.entries_evaluated", "interpret.entries_refused", "meta.tagged_declarations"]
 dump = "check"
@@ -308,7 +308,7 @@ paths = ["crates/frontend/src/loader.rs", "crates/frontend/src/project.rs", "cra
          "crates/frontend/src/checkout.rs", "crates/frontend/src/summary.rs", "crates/frontend/src/interface.rs",
          "crates/frontend/src/laws.rs"]
 [component.type_checker]        # Line budgets: type checker
-lines = 28600
+lines = 28640
 paths = ["crates/frontend/src/check.rs", "crates/frontend/src/check_ahead.rs", "crates/frontend/src/check_lowered.rs",
          "crates/frontend/src/lang.rs", "crates/frontend/src/layout.rs", "crates/frontend/src/exact.rs",
          "crates/frontend/src/check/**"]
@@ -325,7 +325,7 @@ paths = ["crates/frontend/src/interpret.rs", "crates/frontend/src/interpret/**",
          "crates/frontend/src/constant_order.rs", "crates/frontend/src/instances.rs", "crates/frontend/src/instances/**",
          "crates/frontend/src/meta.rs", "crates/frontend/src/build_loop.rs"]
 [component.queries]             # Line budgets: incremental queries, scheduler, on-disk cache
-lines = 4360
+lines = 4380
 paths = ["crates/frontend/src/database.rs", "crates/frontend/src/query.rs", "crates/frontend/src/schedule.rs",
          "crates/frontend/src/cache.rs"]
 [component.diagnostics]         # Line budgets: diagnostics
@@ -343,7 +343,7 @@ paths = ["crates/backend/src/codegen_llvm.rs", "crates/backend/src/codegen_llvm/
 lines = 5000
 paths = ["crates/backend/src/codegen_spirv.rs", "crates/backend/src/codegen_spirv/**"]
 [component.linking]             # Line budgets: linking, targets, C import, packaging, runners
-lines = 4387
+lines = 4327
 paths = ["crates/backend/src/link.rs", "crates/backend/src/package.rs", "crates/backend/src/asm.rs",
          "crates/backend/src/c_import.rs", "crates/cli/src/runner.rs"]
 [component.bind]                # Line budgets: nya bind
@@ -467,7 +467,7 @@ instructions = 3264521696
 # The lowering that hashes each function, beside the `lower` row, over ten files of that program.
 [bench.lower_hash]
 bench = "compile_frontend::lower_hash"
-instructions = 48535809
+instructions = 46074878
 speedup_8 = 0
 
 [bench.shader]
@@ -566,6 +566,8 @@ errors = 16470
 requests = 48000
 references = 41540
 renames = 41530
+described_types = 89745
+tagged = 60655
 
 [scaling.exempt]
 requests = 80000
@@ -584,6 +586,8 @@ errors = 1010
 requests = 7000
 references = 10160
 renames = 16340
+described_types = 2045
+tagged = 1010
 
 [scaling.load]
 functions = 36350
@@ -599,6 +603,8 @@ errors = 24170
 requests = 37000
 references = 76530
 renames = 76650
+described_types = 36335
+tagged = 42170
 
 [scaling.syntax]
 functions = 10
@@ -615,6 +621,8 @@ headers = 30
 requests = 10000
 references = 10000
 renames = 10000
+described_types = 10
+tagged = 10
 
 [scaling.names]
 functions = 9010
@@ -630,6 +638,8 @@ errors = 1010
 requests = 18000
 references = 42000
 renames = 42000
+described_types = 16010
+tagged = 28015
 
 [scaling.fold]
 functions = 3000
@@ -640,6 +650,8 @@ signature_constants = 5
 nested_counts = 6005
 shaders = 3000
 requests = 4000
+described_types = 3000
+tagged = 6000
 
 [scaling.expand]
 functions = 3000
@@ -653,21 +665,25 @@ shaders = 4000
 errors = 1000
 references = 2000
 renames = 2000
+described_types = 7000
+tagged = 2000
 
 [scaling.check]
-functions = 382590
-files = 132290
-instances = 869250
+functions = 322590
+files = 88290
+instances = 645250
 held_types = 37330
-captures = 137230
-signature_constants = 385230
-nested_counts = 247240
+captures = 93230
+signature_constants = 301230
+nested_counts = 235240
 held_generics = 30050
-shaders = 253000
+shaders = 243000
 errors = 63005
 requests = 13000
 references = 10000
 renames = 10000
+described_types = 234255
+tagged = 140060
 
 [scaling.constants]
 files = 3010
@@ -676,6 +692,8 @@ signature_constants = 35005
 nested_counts = 195510
 errors = 5
 requests = 12000
+described_types = 265030
+tagged = 47085
 
 [scaling.layout]
 functions = 7000
@@ -685,6 +703,7 @@ signature_constants = 2000
 nested_counts = 14000
 held_generics = 7000
 shaders = 9000
+described_types = 10000
 
 [scaling.lower]
 functions = 112270
@@ -696,6 +715,8 @@ signature_constants = 81235
 nested_counts = 64720
 held_generics = 10
 shaders = 43000
+described_types = 101245
+tagged = 41425
 
 [scaling.codegen]
 functions = 32795
@@ -707,6 +728,8 @@ signature_constants = 4040
 nested_counts = 18925
 held_generics = 5
 shaders = 1668000
+described_types = 39550
+tagged = 4705
 
 [scaling.link]
 functions = 20
@@ -715,6 +738,7 @@ instances = 40
 captures = 20
 signature_constants = 20
 nested_counts = 20
+described_types = 20
 
 [scaling.bind]
 headers = 1207020
@@ -725,6 +749,7 @@ errors = 2010
 requests = 10065
 references = 10
 renames = 10
+described_types = 5
 
 [scaling.language_server]
 requests = 148060
@@ -743,6 +768,8 @@ held_generics = 6010
 shaders = 29000
 references = 9000
 renames = 9000
+described_types = 15010
+tagged = 13010
 
 [gate.P0]
 cpu_hours = 2

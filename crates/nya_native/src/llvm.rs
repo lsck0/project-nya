@@ -43,9 +43,9 @@ use llvm_sys::comdat::{LLVMGetOrInsertComdat, LLVMSetComdat};
 use llvm_sys::core::{
     LLVMAddFunction, LLVMAddGlobal, LLVMAddIncoming, LLVMBuildCall2, LLVMBuildGEP2, LLVMConstGEP2,
     LLVMConstStructInContext, LLVMConstVector, LLVMContextSetDiagnosticHandler, LLVMContextSetDiscardValueNames,
-    LLVMDisposeMessage, LLVMFunctionType, LLVMGetDiagInfoDescription, LLVMGetDiagInfoSeverity, LLVMGetInlineAsm,
-    LLVMGetNamedFunction, LLVMGetNamedGlobal, LLVMGlobalSetMetadata, LLVMMDNodeInContext2, LLVMSetSection,
-    LLVMSetValueName2, LLVMStructTypeInContext, LLVMValueAsMetadata,
+    LLVMDeleteGlobal, LLVMDisposeMessage, LLVMFunctionType, LLVMGetDiagInfoDescription, LLVMGetDiagInfoSeverity,
+    LLVMGetInlineAsm, LLVMGetNamedFunction, LLVMGetNamedGlobal, LLVMGlobalSetMetadata, LLVMMDNodeInContext2,
+    LLVMReplaceAllUsesWith, LLVMSetSection, LLVMSetValueName2, LLVMStructTypeInContext, LLVMValueAsMetadata,
 };
 use llvm_sys::prelude::{LLVMDiagnosticInfoRef, LLVMTypeRef, LLVMValueRef};
 use llvm_sys::{LLVMAtomicRMWBinOp, LLVMDiagnosticSeverity, LLVMInlineAsmDialect};
@@ -817,6 +817,12 @@ fn length_for_c(length: usize) -> u32 {
     u32::try_from(length).expect("a list LLVM takes has fewer than 2^32 entries")
 }
 
+/// Names a global of the live module.
+fn global_name_set(global: &GlobalValue<'_>, name: &[u8]) {
+    // SAFETY: the global is live, and LLVM copies the bytes of `name` before the call returns.
+    unsafe { LLVMSetValueName2(global.as_value_ref(), name.as_ptr().cast::<c_char>(), name.len()) };
+}
+
 /// Adds `entry` to a writer's table and gives the index its handle holds.
 fn entry_push<Entry>(table: &mut Vec<Entry>, entry: Entry) -> u32 {
     table.push(entry);
@@ -1284,13 +1290,40 @@ impl<'context> ModuleWriter<'context> {
     /// its contents; no other library sees it.
     pub fn global_share(&mut self, global: GlobalId, name: &str) -> Result<(), NativeError> {
         let global = self.global(global)?;
-        // SAFETY: the global is the live module's, and LLVM copies the bytes of `name` before the call returns.
-        unsafe { LLVMSetValueName2(global.as_value_ref(), name.as_ptr().cast::<c_char>(), name.len()) };
+        global_name_set(&global, name.as_bytes());
         global.set_linkage(Linkage::LinkOnceODR);
         global.set_visibility(GlobalVisibility::Hidden);
         let name = self.name_for_c(name);
         // SAFETY: the module is live, the global its own, and `name` stands until the next one.
         unsafe { LLVMSetComdat(global.as_value_ref(), LLVMGetOrInsertComdat(self.module.as_mut_ptr(), name)) };
+        Ok(())
+    }
+
+    /// Declares a constant that `constant_define` or another object of the output defines under `name`.
+    pub fn constant_declare(&mut self, name: &[u8]) -> GlobalId {
+        let byte = self.context.i8_type().as_type_ref();
+        // SAFETY: the module is live, the type its context's, and the empty name ends in its zero byte.
+        let global = unsafe { GlobalValue::new(LLVMAddGlobal(self.module.as_mut_ptr(), byte, c"".as_ptr())) };
+        global_name_set(&global, name);
+        global.set_linkage(Linkage::External);
+        global.set_visibility(GlobalVisibility::Hidden);
+        GlobalId(entry_push(&mut self.globals, global))
+    }
+
+    /// Makes `made`, a constant global, the definition of the one declared as `name`: what named the declaration, other
+    /// constants alone since no function is written yet, names the definition, under both ids.
+    pub fn constant_define(&mut self, declared: GlobalId, made: GlobalId, name: &[u8]) -> Result<(), NativeError> {
+        let (declaration, definition) = (self.global(declared)?, self.global(made)?);
+        // SAFETY: both are globals of the live module and of one pointer type, nothing holds the declaration once its
+        // uses are replaced, and its id names the definition from here on.
+        unsafe {
+            LLVMReplaceAllUsesWith(declaration.as_value_ref(), definition.as_value_ref());
+            LLVMDeleteGlobal(declaration.as_value_ref());
+        }
+        self.globals[declared.0 as usize] = definition;
+        global_name_set(&definition, name);
+        definition.set_linkage(Linkage::External);
+        definition.set_visibility(GlobalVisibility::Hidden);
         Ok(())
     }
 

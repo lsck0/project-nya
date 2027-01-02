@@ -873,7 +873,7 @@ parentheses, a 50 MB string and 5,000 imports in a row. The whole table with pla
 ### Style, structure and what to streamline
 
 - [ ] Line budgets: `harness`, queries and `type_checker` stand near their limit at P0 with most of their phases ahead,
-  and `linking`, which gave the room so far, is down from 7,701 to 4,387 lines. The total is right and the split is
+  and `linking`, which gave the room so far, is down from 7,701 to 4,327 lines. The total is right and the split is
   wrong. An agent may move room and raise a row by 2%, COMPILER_SPEC, Line budgets (COMPILER-SPEC-1).
 - [ ] One table in place of several copies: `TrapKind`, `Operation` and `Opcode`, `Scalar` and its class, the constants,
   the diagnostic codes, the assignment operators, the tree's declarations. 132 JSON inserts by hand become one derived

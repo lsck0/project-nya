@@ -255,24 +255,32 @@ fn part_reach(program: &Program, part: &ModulePart) -> Reach {
     // A block of data is a symbol of the module that names it.
     let mut blocks_met: BTreeMap<u32, BTreeSet<SymbolIndex>> = BTreeMap::new();
     let mut waiting: Vec<FunctionPlace> = own.iter().map(|&function| FunctionPlace { module, function }).collect();
+    let mut place_reach = |waiting: &mut Vec<FunctionPlace>, place: Option<FunctionPlace>| {
+        let is_own = |place: &FunctionPlace| place.module == module && own.contains(&place.function);
+        let Some(place) = place.filter(|place| !is_own(place)) else { return };
+        if !program.is_copied(place) {
+            reach.called.insert(place);
+        } else if reach.copied.insert(place) {
+            waiting.push(place);
+        }
+    };
+    let named_place =
+        |module: u32, symbol: SymbolIndex| program.symbols[module as usize].get(symbol.0 as usize).copied().flatten();
+    let symbols = &program.modules[module as usize].module.symbols;
+    for constant in part.constants() {
+        symbols.names_through_data(constant.data, blocks_met.entry(module).or_default(), |named| {
+            place_reach(&mut waiting, named_place(module, named));
+        });
+    }
     while let Some(naming) = waiting.pop() {
         let Some(function) = program.function(naming) else { continue };
         let symbols = &program.modules[naming.module as usize].module.symbols;
-        let places = &program.symbols[naming.module as usize];
         function_names(function, symbols, blocks_met.entry(naming.module).or_default(), |named| {
             let place = match named {
-                Named::Symbol(symbol) => places.get(symbol.0 as usize).copied().flatten(),
+                Named::Symbol(symbol) => named_place(naming.module, symbol),
                 Named::Yield => program.yield_function,
             };
-            let Some(place) = place else { return };
-            if place.module == module && own.contains(&place.function) {
-                return;
-            }
-            if !program.is_copied(place) {
-                reach.called.insert(place);
-            } else if reach.copied.insert(place) {
-                waiting.push(place);
-            }
+            place_reach(&mut waiting, place);
         });
     }
     reach

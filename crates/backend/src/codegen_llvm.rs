@@ -54,8 +54,8 @@ use crate::c_import::{CSignatureTable, ModuleSignatures, c_abi_error};
 use crate::ir::frame::{Frame, FrameScratch, FrameSlot, Held};
 use crate::ir::opcode::{AtomicOperation, MemoryOrdering, Opcode, TrapKind};
 use crate::ir::{
-    Class, Constant, Data, DataRelocation, Edge, Field, Instruction, IrFunction, Layout, Module, SymbolIndex,
-    SymbolKind, Type, Value, VerifyError, YIELD_SYMBOL, module_verify,
+    Class, Constant, ConstantDefinition, Data, DataRelocation, Edge, Field, Instruction, IrFunction, Layout, Module,
+    SymbolIndex, SymbolKind, Type, Value, VerifyError, YIELD_SYMBOL, module_verify,
 };
 pub use crate::trap_report::REPORT_OBJECT;
 use crate::trap_report::{HANDLER_FUNCTIONS, TrapPlace, TrapReport, Traps};
@@ -434,18 +434,22 @@ fn import_signature_record<Signature, IsSame>(
 /// The names of the nya functions a module's constants and their data hold the address of.
 fn functions_addressed(module: &Module) -> BTreeSet<&[u8]> {
     let symbols = &module.symbols;
+    let name_add = |names: &mut BTreeSet<_>, named| {
+        let named = symbols.get(named).filter(|named| named.kind == SymbolKind::Function);
+        names.extend(named.map(|named| symbols.symbol_bytes(named)));
+    };
     let mut names = BTreeSet::new();
     let mut blocks_met = BTreeSet::new();
     for function in &module.functions {
         let constants = function.instructions.iter().filter(|instruction| instruction.opcode == Opcode::Const);
         for constant in constants.filter_map(|instruction| function.constant(instruction.operands[0])) {
             for (_, symbol) in constant.relocation_pairs() {
-                symbols.names_through_data(symbol, &mut blocks_met, |named| {
-                    let named = symbols.get(named).filter(|named| named.kind == SymbolKind::Function);
-                    names.extend(named.map(|named| symbols.symbol_bytes(named)));
-                });
+                symbols.names_through_data(symbol, &mut blocks_met, |named| name_add(&mut names, named));
             }
         }
+    }
+    for constant in &symbols.constants {
+        symbols.names_through_data(constant.data, &mut blocks_met, |named| name_add(&mut names, named));
     }
     names
 }
@@ -630,6 +634,11 @@ impl ModulePart {
     /// The indices of the part's functions, in symbol order.
     fn functions(&self) -> &[u32] {
         self.module.order.get(self.start as usize..self.end as usize).unwrap_or_default()
+    }
+
+    /// The constants the part defines: the first part of a module has all of the module's.
+    fn constants(&self) -> &[ConstantDefinition] {
+        if self.start == 0 { &self.module.module.symbols.constants } else { &[] }
     }
 
     /// The module's entry when this part holds it, and C's `main` beside it.
@@ -881,6 +890,7 @@ struct PartWriter<'part, 'writer, 'context> {
     texts: BTreeMap<&'part [u8], GlobalId>,
     /// Each block of data's global by its hash, since a copied function's module has indices of its own.
     data: BTreeMap<[u8; 16], GlobalId>,
+    constants_by_symbol: BTreeMap<&'part [u8], GlobalId>,
     /// The module's own fused multiply-add of `f32` and of `f64`, where the target has none.
     multiply_adds: BTreeMap<Class, FunctionId>,
     traps: Traps<'part>,
@@ -958,6 +968,7 @@ impl<'part, 'writer, 'context> PartWriter<'part, 'writer, 'context> {
             functions: BTreeMap::new(),
             texts: BTreeMap::new(),
             data: BTreeMap::new(),
+            constants_by_symbol: BTreeMap::new(),
             multiply_adds: BTreeMap::new(),
             traps: Traps::new(options.target.architecture()?, report),
             relocations: Vec::new(),
@@ -971,9 +982,10 @@ impl<'part, 'writer, 'context> PartWriter<'part, 'writer, 'context> {
         })
     }
 
-    /// Writes the part's module: its functions and the ones it copies, then those no nya source holds.
+    /// Writes the part's module: its constants, its functions and the ones it copies, then those no nya source holds.
     fn part_write(mut self) -> Result<(), NativeError> {
         self.functions_declare()?;
+        self.constants_define()?;
         self.functions_write()?;
         self.multiply_adds_define()?;
         if let Some(entry) = self.part.entry() {
@@ -999,6 +1011,29 @@ impl<'part, 'writer, 'context> PartWriter<'part, 'writer, 'context> {
             let declared = writer.definition_declare(function)?;
             writer.writer.function_copied(declared)
         })
+    }
+
+    /// Defines the part's constants, which name each other in any order.
+    fn constants_define(&mut self) -> Result<(), NativeError> {
+        for constant in self.part.constants() {
+            let name = self.symbol_name(constant.name)?;
+            let data = self.data_block(constant.data)?;
+            let declared = self.constant_named(name)?;
+            self.data_targets_write(data)?;
+            let made = self.data_global_make(data)?;
+            self.writer.constant_define(declared, made, name)?;
+        }
+        Ok(())
+    }
+
+    /// The constant of a name, declared at its first use.
+    fn constant_named(&mut self, name: &'part [u8]) -> Result<GlobalId, NativeError> {
+        if let Some(&declared) = self.constants_by_symbol.get(name) {
+            return Ok(declared);
+        }
+        let declared = self.writer.constant_declare(name);
+        self.constants_by_symbol.insert(name, declared);
+        Ok(declared)
     }
 
     fn functions_write(&mut self) -> Result<(), NativeError> {
@@ -1357,6 +1392,7 @@ impl<'part, 'writer, 'context> PartWriter<'part, 'writer, 'context> {
         match entry.kind {
             SymbolKind::Text => self.string_global(bytes).map(Address::Global),
             SymbolKind::Data => self.data_global(symbol).map(Address::Global),
+            SymbolKind::Constant => self.constant_named(bytes).map(Address::Global),
             SymbolKind::CFunction => {
                 let row = self.import_signature(&self.ordered.c_prototype_rows, bytes)?;
                 let prototype = row.and_then(|row| self.ordered.c_signatures.prototype(*row));
@@ -1409,13 +1445,29 @@ impl<'part, 'writer, 'context> PartWriter<'part, 'writer, 'context> {
         self.module.symbols.data(symbol).ok_or_else(|| invalid("a block of data without its record"))
     }
 
-    /// The block a relocation points into; `None` for the relocation's own block and for a function.
+    /// The block a relocation points into; `None` for the relocation's own block, a function and a named constant.
     fn data_target(&self, relocation: DataRelocation) -> Option<Data<'part>> {
         self.module.symbols.data(relocation.symbol?)
     }
 
-    /// Writes the global of a block whose targets have theirs.
+    /// Writes the globals of the blocks that a block points into.
+    fn data_targets_write(&mut self, data: Data<'part>) -> Result<(), NativeError> {
+        for relocation in data.relocations() {
+            if let Some(symbol) = relocation.symbol.filter(|_| self.data_target(relocation).is_some()) {
+                self.data_global(symbol)?;
+            }
+        }
+        Ok(())
+    }
+
+    /// Writes the global of a block whose targets have theirs, one for the whole program.
     fn data_global_write(&mut self, data: Data<'part>) -> Result<GlobalId, NativeError> {
+        let global = self.data_global_make(data)?;
+        self.writer.global_share(global, &data.symbol_name())?;
+        Ok(global)
+    }
+
+    fn data_global_make(&mut self, data: Data<'part>) -> Result<GlobalId, NativeError> {
         let relocations_start = self.relocations.len();
         for relocation in data.relocations() {
             let address = self.data_address(relocation)?;
@@ -1424,7 +1476,6 @@ impl<'part, 'writer, 'context> PartWriter<'part, 'writer, 'context> {
         let relocations = &self.relocations[relocations_start..];
         let global = self.writer.constant_global(data.bytes, relocations, data.align)?;
         self.relocations.truncate(relocations_start);
-        self.writer.global_share(global, &data.symbol_name())?;
         Ok(global)
     }
 
@@ -1433,7 +1484,10 @@ impl<'part, 'writer, 'context> PartWriter<'part, 'writer, 'context> {
         let Some(symbol) = relocation.symbol else { return Ok(Address::Within(None, relocation.addend)) };
         match self.data_target(relocation) {
             Some(block) => Ok(Address::Within(Some(self.data[&block.hash]), relocation.addend)),
-            None => self.symbol_address(symbol),
+            None => match self.symbol_address(symbol)? {
+                Address::Global(constant) => Ok(Address::Within(Some(constant), relocation.addend)),
+                address @ (Address::Function(_) | Address::Block(_) | Address::Within(..)) => Ok(address),
+            },
         }
     }
 

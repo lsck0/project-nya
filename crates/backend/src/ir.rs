@@ -388,6 +388,8 @@ pub const NYA_RESERVED_PREFIX: &[u8] = lang::NYA_RESERVED_PREFIX.as_bytes();
 #[derive(Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord, Debug)]
 pub struct SymbolIndex(pub u32);
 
+/// What a symbol names. A `Constant` is one that a single module of the program defines, `Symbols::constants`, by its
+/// stable symbol, R-225.
 #[repr(u8)]
 #[derive(Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord, Debug)]
 pub enum SymbolKind {
@@ -399,6 +401,7 @@ pub enum SymbolKind {
     Text,
     /// A block of a constant's read-only data, R-070, its symbol's bytes a `Data` record.
     Data,
+    Constant,
 }
 
 impl SymbolKind {
@@ -408,6 +411,7 @@ impl SymbolKind {
             Self::CFunction => "c_function",
             Self::Text => "text",
             Self::Data => "data",
+            Self::Constant => "constant",
         }
     }
 }
@@ -424,7 +428,7 @@ pub struct Symbol {
 const DATA_ITSELF: u32 = u32::MAX;
 
 /// An address in a block of data: the zero bytes at `offset` that hold it, as many as a pointer has, and `addend` bytes
-/// past the start of what it names, an earlier block or a function, or the block itself where `symbol` is `None`. The
+/// past the start of what it names, an earlier block, a constant or a function, or the block itself where `symbol` is `None`. The
 /// address may lie outside its block, R-327.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub struct DataRelocation {
@@ -484,11 +488,21 @@ impl<'symbols> Data<'symbols> {
     }
 }
 
-/// The symbols a module's functions name, their bytes in one array.
+/// A constant that the module defines for the whole program: its `Constant` symbol and the block of its own bytes.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub struct ConstantDefinition {
+    pub name: SymbolIndex,
+    pub data: SymbolIndex,
+}
+
+const _: () = assert!(size_of::<ConstantDefinition>() == 8);
+
+/// The symbols a module's functions name, their bytes in one array, and the constants it defines.
 #[derive(Clone, PartialEq, Eq, Debug, Default)]
 pub struct Symbols {
     pub entries: Vec<Symbol>,
     pub bytes: Vec<u8>,
+    pub constants: Vec<ConstantDefinition>,
 }
 
 impl Symbols {
@@ -579,8 +593,8 @@ impl Symbols {
     }
 
     /// Whether a data symbol's record is one `data_record` writes: its relocations fill zeroed pointers of its bytes,
-    /// of `pointer_bytes` each, in order, each naming the start of a function, or any distance from this block or an
-    /// earlier one.
+    /// of `pointer_bytes` each, in order, each naming the start of a function, or any distance from this block, an
+    /// earlier one or a constant.
     fn data_is_valid(&self, index: SymbolIndex, pointer_bytes: u32) -> bool {
         let Some(data) = self.data(index) else { return false };
         let mut end = 0;
@@ -596,6 +610,7 @@ impl Symbols {
             let names_target = match self.get(symbol).map(|symbol| symbol.kind) {
                 Some(SymbolKind::Data) => self.data(symbol).is_some(),
                 Some(SymbolKind::Function) => relocation.addend == 0,
+                Some(SymbolKind::Constant) => true,
                 _ => false,
             };
             follows && names_target
@@ -1810,6 +1825,7 @@ pub fn module_verify(module: &Module) -> Result<(), VerifyError> {
         symbol_verify(module, SymbolIndex(index as u32))?;
     }
     symbol_kinds_verify(module)?;
+    constants_verify(module)?;
     let defined = functions_by_name(module)?;
     entry_verify(module)?;
     c_symbols_verify(module)?;
@@ -1893,6 +1909,22 @@ fn symbol_verify(module: &Module, index: SymbolIndex) -> Result<(), VerifyError>
     }
     if module.entry.is_some() && bytes == C_MAIN_SYMBOL {
         return fail("a function takes the symbol `main` of the emitted C main");
+    }
+    Ok(())
+}
+
+/// Each constant that a module defines has a `Constant` symbol and a block of data, and is defined once.
+fn constants_verify(module: &Module) -> Result<(), VerifyError> {
+    let mut defined = BTreeSet::new();
+    let is_kind = |symbol, kind| module.symbols.get(symbol).is_some_and(|symbol| symbol.kind == kind);
+    for constant in &module.symbols.constants {
+        if !is_kind(constant.name, SymbolKind::Constant) || !is_kind(constant.data, SymbolKind::Data) {
+            return Err(module_error(module, "a constant is defined by its name and a block of data"));
+        }
+        if !defined.insert(constant.name) {
+            let name = module.symbols.text(constant.name);
+            return Err(module_error(module, format!("the constant `{name}` is defined twice")));
+        }
     }
     Ok(())
 }
@@ -3832,6 +3864,39 @@ impl Module {
             }
         }
         items
+    }
+
+    /// One line for each constant the module defines: its symbol and its data.
+    pub fn constant_items(&self) -> Vec<ConstantItem> {
+        let item = |constant: &ConstantDefinition| ConstantItem {
+            constant: self.symbols.text(constant.name),
+            text: self.symbols.text(constant.data),
+        };
+        self.symbols.constants.iter().map(item).collect()
+    }
+}
+
+/// A constant that a module defines as `-compiler_dump codegen` shows it, R-378, R-336: its symbol, and its alignment,
+/// its bytes and what its addresses name, `Symbols::text`.
+#[derive(Clone, PartialEq, Eq, Debug)]
+pub struct ConstantItem {
+    pub constant: String,
+    pub text: String,
+}
+
+const _: () = assert!(size_of::<ConstantItem>() == 48);
+
+impl ConstantItem {
+    /// The fields of the item's `dump` event.
+    pub fn fields(&self) -> serde_json::Map<String, serde_json::Value> {
+        let mut fields = serde_json::Map::new();
+        fields.insert("constant".to_owned(), self.constant.clone().into());
+        fields.insert("text".to_owned(), self.text.clone().into());
+        fields
+    }
+
+    pub fn line(&self) -> String {
+        format!("{} = {}", self.constant, self.text)
     }
 }
 

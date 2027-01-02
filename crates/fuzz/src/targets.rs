@@ -720,7 +720,7 @@ pub fn serialize_constant(bytes: &[u8]) {
 }
 
 fn value_serialize(value: &Value) -> ConstantData {
-    ConstantData::new(value, 16, |_| panic!("the graph holds no function"))
+    ConstantData::new(value, 16, |_, _| panic!("the graph names nothing"))
 }
 
 /// Where an allocation of a value lies in its data.
@@ -776,7 +776,7 @@ fn relocation_target(data: &ConstantData, holder: DataPlace, slot: usize, pointe
     let block = match relocation.target {
         DataTarget::Block(block) => block as usize,
         DataTarget::Itself => holder.block,
-        DataTarget::Function(_) => panic!("the graph holds no function"),
+        DataTarget::Named(_) => panic!("the graph names nothing"),
     };
     DataPlace { block, offset: relocation.addend.wrapping_sub(pointer.target as i64) as usize }
 }

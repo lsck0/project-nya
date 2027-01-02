@@ -15,9 +15,10 @@ use std::sync::Arc;
 use harness::intern::NameId;
 use harness::log::Level;
 
-use crate::check::{Db, Members, Type, TypeKey, is_type_info, members_of};
+use crate::check::{Db, Members, Type, TypeKey, constant_type, is_named_constant, members_of};
 use crate::database::{self as queries, Instance, declaration_name, instance_index};
 use crate::lang::{Intrinsic, Scalar, TrapKind};
+use crate::layout::type_layout;
 
 mod bytecode;
 mod entries;
@@ -34,7 +35,7 @@ pub(crate) use entries::{
 };
 pub use entries::{EntryRefusal, EntryTable};
 pub use interning::value_intern;
-use memory::{Arena, FRAME_COST, Frame, REGISTER_COST, Register, is_beside_others};
+use memory::{Arena, FRAME_COST, Frame, REGISTER_COST, Register, Storage, is_beside_others};
 pub use memory::{Class, EvaluationGivenUp, LargePermit, Object, PermitScope, Pointer, Value};
 pub use report::{FileDiagnostic, cycle_diagnostic, failure_diagnostic};
 use scalar::{integer_operate, lane_index, operate};
@@ -66,7 +67,8 @@ impl Limits {
     pub const BUILD: Limits = Limits { steps: 1_000_000_000, bytes: 1_000_000_000 };
 }
 
-/// Why an evaluation has no value.
+/// Why an evaluation has no value, or stops for one: `Unwritten` is an access to the storage of a named constant, by its
+/// index in the interpreter's table, which may have no bytes yet, and `Interpreter::constant_write` gives them.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Cause {
     Trap(TrapKind),
@@ -89,6 +91,7 @@ pub enum Cause {
     NeedsItself,
     /// It read this constant, which has no value yet: no end, `ConstantRun` goes on from there.
     Unevaluated(Instance),
+    Unwritten(u32),
 }
 
 /// A call or an operation being run: the byte of the declaration's copy it is at, and how many frames were there.
@@ -145,7 +148,7 @@ pub trait Functions {
     fn code(&self, instance: Instance) -> Code;
 }
 
-/// A function of the evaluation.
+/// A function of the evaluation, or a constant it refers to, `is_unwritten` while its storage has no bytes.
 struct Loaded {
     instance: Instance,
     code: Code,
@@ -155,6 +158,7 @@ struct Loaded {
     texts: u32,
     /// Its address, a constant's storage, once it is taken.
     address: Option<Register>,
+    is_unwritten: bool,
     memo: Memo,
 }
 
@@ -195,15 +199,6 @@ const CANCELLATION_STEPS: u64 = 4096;
 
 const LINK_NONE: u32 = u32::MAX;
 
-/// A constant whose storage lacks its pointers, which wait for the addresses of what its value refers to, each object of
-/// its value at its own register.
-struct Unlinked {
-    evaluation: Arc<Evaluation>,
-    objects: Vec<Register>,
-}
-
-const _: () = assert!(size_of::<Unlinked>() == 32);
-
 struct Interpreter<'run> {
     db: Db<'run>,
     functions: &'run dyn Functions,
@@ -215,7 +210,6 @@ struct Interpreter<'run> {
     links: Vec<u32>,
     /// Each constant's storage, once it is read.
     texts: Vec<Option<Register>>,
-    unlinked: Vec<Unlinked>,
     reads_tagged: bool,
     arena: Arena,
     steps: u64,
@@ -314,8 +308,7 @@ impl<'run> ConstantRun<'run> {
         // What an import gives a parameter of a scope line is a value already, R-229.
         if let Code::Constant(given) = &self.interpreter.loaded[self.body as usize].code {
             self.interpreter.reads_tagged = given.reads_tagged;
-            let value = given.outcome.as_ref().expect("a constant without a value is `Broken`");
-            return Ok(value.clone());
+            return Ok(evaluation_value(given).clone());
         }
         if !self.has_begun {
             self.has_begun = true;
@@ -332,9 +325,13 @@ impl<'run> ConstantRun<'run> {
     pub fn needed_give(&mut self, needed: Instance, code: Code) {
         let function = self.interpreter.load(needed);
         self.interpreter.code_set(function, code);
-        let frame = self.interpreter.arena.frames.last_mut().expect("a read stands in a call");
-        frame.cursor -= 1;
+        self.interpreter.instruction_repeat();
     }
+}
+
+/// The value of an evaluation that a reader was given.
+fn evaluation_value(evaluation: &Evaluation) -> &Value {
+    evaluation.outcome.as_ref().expect("a constant without a value is `Broken`")
 }
 
 /// The offset of each of a call's arguments in the value that holds them all.
@@ -381,7 +378,6 @@ impl<'run> Interpreter<'run> {
             indices: BTreeMap::new(),
             links: Vec::new(),
             texts: Vec::new(),
-            unlinked: Vec::new(),
             reads_tagged: false,
             arena: Arena::new(limits.bytes, queries::target(db)),
             steps: 0,
@@ -423,7 +419,7 @@ impl<'run> Interpreter<'run> {
         }
         // A parameter without bytes reads nothing of the value.
         let root = match arguments {
-            Some(arguments) if size > 0 => self.value_write(arguments)?,
+            Some(arguments) if size > 0 => self.value_write(arguments, Storage::Call)?,
             _ => Register::default(),
         };
         let offsets = argument_offsets(&bytecode.parameters);
@@ -451,39 +447,51 @@ impl<'run> Interpreter<'run> {
         Ok(value.expect("a value of any size is read"))
     }
 
-    /// Writes a value of the running call into the arena.
-    fn value_write(&mut self, value: &Value) -> Result<Register, Cause> {
-        let mut objects = self.arena.objects_write(value, false)?;
-        self.objects_link(value, &mut objects)?;
-        self.constants_link()?;
+    /// Writes a value into the arena, loading the functions it names. A constant it names gets its storage alone.
+    fn value_write(&mut self, value: &Value, storage: Storage) -> Result<Register, Cause> {
+        let mut objects = self.arena.objects_write(value, storage)?;
+        for (object, register) in value.objects().iter().zip(&mut objects) {
+            if let Some(instance) = object.function {
+                let named = self.load(instance);
+                *register = self.address_of(named)?;
+            }
+        }
+        self.arena.pointers_write(value, &objects)?;
         Ok(objects[0])
     }
 
-    /// Writes the pointers of a value whose objects stand in the arena, loading the functions and the constants that it
-    /// refers to. A constant met for the first time stands there without its own pointers yet.
-    fn objects_link(&mut self, value: &Value, objects: &mut [Register]) -> Result<(), Cause> {
-        for (object, register) in value.objects().iter().zip(&mut *objects) {
-            if let Some(instance) = object.function {
-                let function = self.load(instance);
-                *register = self.storage_of(function)?;
-            }
+    /// Gives a named constant its bytes at the first access to them, a `memory` trap where it has them or where the
+    /// storage is a function's: the access was outside it. What its value refers to gets none yet, so a description is
+    /// read without those of the types it names, and one in a circle as any other.
+    #[cold]
+    fn constant_write(&mut self, constant: u32) -> Result<(), Cause> {
+        let loaded = &self.loaded[constant as usize];
+        let Some(address) = loaded.address.filter(|_| loaded.is_unwritten) else {
+            return Err(Cause::Trap(TrapKind::Memory));
+        };
+        if loaded.code == Code::Unevaluated {
+            let code = self.functions.code(loaded.instance);
+            self.code_set(constant, code);
         }
-        self.arena.pointers_write(value, objects)
+        let evaluation = self.constant_evaluation(constant)?;
+        self.loaded[constant as usize].is_unwritten = false;
+        self.value_write(evaluation_value(&evaluation), Storage::Constant(address))?;
+        Ok(())
     }
 
-    /// Writes the pointers of every constant that lacks them. Constants may refer to each other in a circle and in
-    /// chains of any length, so each waits in a list. A read of one without a value suspends the evaluation here, and it
-    /// goes on with the constant it was at.
-    fn constants_link(&mut self) -> Result<(), Cause> {
-        while let Some(mut constant) = self.unlinked.pop() {
-            let evaluation = Arc::clone(&constant.evaluation);
-            let value = evaluation.outcome.as_ref().expect("a constant without a value is `Broken`");
-            if let Err(cause) = self.objects_link(value, &mut constant.objects) {
-                self.unlinked.push(constant);
-                return Err(cause);
+    /// The evaluation of a constant that is to be read, or why it has no value.
+    fn constant_evaluation(&mut self, constant: u32) -> Result<Arc<Evaluation>, Cause> {
+        let loaded = &self.loaded[constant as usize];
+        match &loaded.code {
+            Code::Constant(evaluation) => {
+                self.reads_tagged |= evaluation.reads_tagged;
+                Ok(Arc::clone(evaluation))
             }
+            Code::Broken => Err(Cause::Broken(loaded.instance)),
+            Code::Unevaluated => Err(Cause::Unevaluated(loaded.instance)),
+            Code::Awaits(phase) => Err(Cause::Awaits(phase)),
+            Code::Bytecode(_) | Code::Foreign => panic!("a function is called, never read"),
         }
-        Ok(())
     }
 
     fn value_read(&self, parts: &[(Class, Register)], bytes_max: u64, ended: bool) -> Result<Option<Value>, Cause> {
@@ -492,13 +500,16 @@ impl<'run> Interpreter<'run> {
 
     // --------------------------------------------------------------------------------------------------- functions
 
-    /// The function's place in `loaded`.
+    /// The function's place in `loaded`. The value of a named constant is asked for once it is read.
     fn load(&mut self, instance: Instance) -> u32 {
         let index = instance_index(instance);
         if let Some(&function) = self.indices.get(&index) {
             return function;
         }
-        let function = self.load_code(instance, self.functions.code(instance));
+        let is_named = is_named_constant(self.db, instance.declaration(self.db));
+        let code = if is_named { Code::Unevaluated } else { self.functions.code(instance) };
+        let function = self.load_code(instance, code);
+        self.loaded[function as usize].is_unwritten = is_named;
         self.indices.insert(index, function);
         function
     }
@@ -512,6 +523,7 @@ impl<'run> Interpreter<'run> {
             links: 0,
             texts: 0,
             address: None,
+            is_unwritten: false,
             memo: Memo::default(),
         });
         self.code_set(function, code);
@@ -553,36 +565,18 @@ impl<'run> Interpreter<'run> {
 
     /// The address of a function, or of a constant's storage, one for the whole evaluation.
     fn address_of(&mut self, function: u32) -> Result<Register, Cause> {
-        let address = self.storage_of(function)?;
-        self.constants_link()?;
-        Ok(address)
-    }
-
-    /// `address_of` before the constant's pointers are written, which `constants_link` does.
-    fn storage_of(&mut self, function: u32) -> Result<Register, Cause> {
-        if let Some(address) = self.loaded[function as usize].address {
+        let loaded = &self.loaded[function as usize];
+        if let Some(address) = loaded.address {
             return Ok(address);
         }
-        let loaded = &self.loaded[function as usize];
-        let address = match &loaded.code {
-            Code::Constant(evaluated) => {
-                let (evaluation, instance) = (Arc::clone(evaluated), loaded.instance);
-                let value = evaluation.outcome.as_ref().expect("a constant without a value is `Broken`");
-                self.reads_tagged |= evaluation.reads_tagged;
-                let objects = self.arena.objects_write(value, true)?;
-                let address = objects[0];
-                if is_type_info(self.db, instance.declaration(self.db)) {
-                    self.arena.constant_name(address, function);
-                }
-                if value.refers() {
-                    self.unlinked.push(Unlinked { evaluation, objects });
-                }
-                address
-            }
-            Code::Broken => return Err(Cause::Broken(loaded.instance)),
-            Code::Unevaluated => return Err(Cause::Unevaluated(loaded.instance)),
-            Code::Awaits(phase) => return Err(Cause::Awaits(phase)),
-            Code::Bytecode(_) | Code::Foreign => self.arena.allocate_function(function)?,
+        let address = if loaded.is_unwritten {
+            let written = constant_type(self.db, loaded.instance).expect("a named constant has a type");
+            self.arena.allocate_constant(type_layout(self.db, written).size, function)?
+        } else if matches!(loaded.code, Code::Bytecode(_) | Code::Foreign) {
+            self.arena.allocate_function(function)?
+        } else {
+            let evaluation = self.constant_evaluation(function)?;
+            self.value_write(evaluation_value(&evaluation), Storage::Program)?
         };
         self.loaded[function as usize].address = Some(address);
         Ok(address)
@@ -767,13 +761,27 @@ impl<'run> Interpreter<'run> {
             if let Some(frame) = self.arena.frames.last_mut() {
                 frame.cursor = cursor as u32;
             }
-            match left? {
+            let left = match left {
+                Err(Cause::Unwritten(constant)) => {
+                    self.constant_write(constant)?;
+                    self.instruction_repeat();
+                    continue;
+                }
+                left => left?,
+            };
+            match left {
                 Transfer::Call { function, window } => self.call(function, frame.window + window)?,
                 Transfer::Tail { window, owned } => self.tail_call(&bytecode, window, owned)?,
                 Transfer::Return => self.call_return(&bytecode)?,
             }
         }
         Ok(())
+    }
+
+    /// Has the running frame run its last instruction again, which stopped at a constant and changed nothing.
+    fn instruction_repeat(&mut self) {
+        let frame = self.arena.frames.last_mut().expect("a read stands in a call");
+        frame.cursor -= 1;
     }
 
     /// Runs a frame's instructions from `cursor` until it calls, returns or fails, `cursor` one past the last.
@@ -848,8 +856,8 @@ impl<'run> Interpreter<'run> {
                 }
                 Opcode::Lanes => {
                     let operation = bytecode.instructions[*cursor];
-                    *cursor += 1;
                     self.lanes_run(first, operation, scalar, a, [b == 1, c == 1])?;
+                    *cursor += 1;
                 }
                 Opcode::LaneIndex => {
                     let index = lane_index(scalar, register!(b).0, constant(c)).map_err(Cause::Trap)?;

@@ -1580,20 +1580,34 @@ has: the description, one text with every name, and the rows of the members, the
 another type is a reference to that type's constant, and a tag's value one to the constant of the tag, R-073, so the
 value of each depends on its own type alone and a struct that points to itself is a reference and no circle of queries.
 
-The interpreter places a constant's objects when it first meets it and writes its pointers after, from a list of those
-that still lack them, so descriptions that refer to each other end, and a description read back into a value is the
-reference again and no copy. The data of a constant that refers to others is laid out over all of them, sorted by their
-stable symbols, R-025, so the same circle is the same block whichever function reads it, and `ConstantData::start` says
-where in it the constant read begins.
+A constant that the compiler writes, and a tag, is a named constant, `check::is_named_constant`: whatever refers to one
+holds its stable symbol, R-025, and never its value. The interpreter reserves the storage of one where it first meets a
+reference and writes the bytes there when something reads them, so descriptions that refer to each other end, and a
+constant that nobody reads costs its address alone. `constant_data` lays out the objects of one constant and no other,
+with a relocation by symbol for each reference, so the work is one layout for each constant in the program, in a circle
+of types too.
+
+In nya IR such a reference is a symbol of the kind `SymbolKind::Constant`. The first LLVM module of the file whose
+function reads a constant first, in the order of the program, defines it and all that it refers to, and every other
+module declares it. A function's hash, R-017, names a constant that the compiler writes and does not hold its value,
+since a value that changes is written anew in the module that defines it. The dump of `codegen` lists the constants that
+a module defines.
 
 ### Tagged declarations
 
 `meta.tagged(Tag)`, R-175, reads a constant that `meta.Tagged` holds, one for each tag type, as *Descriptions of types*
 has it for types. Its type is `Slice(*meta.Tagged(Tag))` whatever the set holds, so the check of a body that reads it
-asks for no list. `scope_tagged(file)` lists the declarations of a file with a tag before them, which a body edit leaves
-equal, and the constant's value is the one query over those lists: it reads the type of each tag, sorts the targets by
-their stable symbols and refers to each tag's own constant. An edit that tags a function makes that value again, and
-then what a body or a constant read from it, and no signature but the new one.
+asks for no list. The set comes in three steps, each a query over flat rows:
+
+1. `scope_tagged(file)` lists the tags of a file, each with its type and the declaration it stands before, which a body
+   edit leaves equal.
+2. `tag_types` sorts the files by the types of their tags, one search for all sets, and `file_tagged(file, Tag)` gives
+   the declarations of one file with such a tag, in the order of their stable symbols, which lie in one text.
+3. The constant's value merges the files' rows and refers to each tag's own constant.
+
+The check ahead asks for `scope_tagged` and `file_tagged` in batches over the files, on all threads, once the bodies
+have named the sets that the program reads. An edit that tags a function makes the rows of its file and that value
+again, and then what a body or a constant read from it, and no signature but the new one.
 
 `Evaluation::reads_tagged` says whether an evaluation loaded such a constant, itself or through a constant that did. A
 count of a type and an argument of an import, R-229, that read one with it set are errors where they stand.
@@ -3159,8 +3173,8 @@ queries, 4,320. C's number types took 220: 160 for the type checker, 27,380, 10 
 and a program's own operator beside an inherited one 10 for overload resolution, 4,020, which left linking 5,356. The
 tables of control forms and places took 449 for the generator, 12,800, the forms behind an operator 40 for the syntax,
 6,940, and operands of `noreturn` 110 for overload resolution, 4,130, and 20 for the type checker, 28,300, which
-leaves linking 4,737. Reflection took 350: 300 for the type checker, 28,600, 40 for the queries, 4,360, and 10 for
-overload resolution, 4,140, which leaves linking 4,387.
+leaves linking 4,737. Reflection took 410: 340 for the type checker, 28,640, 60 for the queries, 4,380, and 10 for
+overload resolution, 4,140, which leaves linking 4,327.
 
 Each row is calibrated against the prototypes' code lines per component, counted by `tokei` over `src/`, code only,
 set against how much of that component's v1 scope they cover, then the v1 scope bottom-up (design repo:

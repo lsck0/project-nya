@@ -76,6 +76,27 @@ fn libraries_linked(main: &str) -> Vec<String> {
 }
 
 #[test]
+fn a_description_that_two_files_read_is_defined_once() {
+    let node = "scope node;\n\nconst meta := scope \"std/meta\";\n\n\
+        pub const Left := struct {\n    right: ?*Right;\n};\n\n\
+        pub const Right := struct {\n    left: ?*Left;\n};\n\n\
+        pub const size := fn() -> u64 {\n    return meta.type_info(Left).size;\n};\n";
+    let main = "scope main;\n\nconst meta := scope \"std/meta\";\nconst node := scope \"node\";\n\n\
+        const main := fn() {\n    let sum := node.size() + meta.type_info(node.Right).size;\n};\n";
+    let loaded = program_load(&[(ROOT_PATH, main), ("/project/node.nl", node)]);
+    let modules = executable_modules(&loaded);
+    for module in &modules {
+        assert_eq!(module_verify(module), Ok(()), "{}", module.name);
+    }
+    let defined: Vec<String> =
+        modules.iter().flat_map(|module| module.constant_items()).map(|item| item.constant).collect();
+    for name in ["node.Left", "node.Right"] {
+        let of_type = defined.iter().filter(|constant| constant.ends_with(&format!("type_info(...)[{name}]")));
+        assert_eq!(of_type.count(), 1, "{name}: {defined:?}");
+    }
+}
+
+#[test]
 fn a_library_only_an_instance_of_a_generic_function_calls_is_linked() {
     let program = "scope main;\n\n@c_import(.{ library = \"c\" }) const abs: fn(value: s32) -> s32;\n\n\
         const size := fn(value: $T) -> s32 {\n    return abs(3);\n};\n\nconst main := fn() {\n    CALL\n};\n";

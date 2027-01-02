@@ -10,7 +10,7 @@ use frontend::database::{Database, Declaration, DeclarationKind, Instance, Sourc
 use frontend::loader::{self, Layout, Loaded};
 use harness::meter::{Owner, owner_enter};
 
-use super::{SiteFiles, module_lower};
+use super::{NamedConstant, NamedConstants, SiteFiles, module_lower_with_constants};
 use crate::ir::Module;
 
 /// The root file's declaration the program enters, `main := fn()` with a body, whatever its body holds.
@@ -70,20 +70,44 @@ pub fn modules_lower(
             continue;
         }
         let name = scope_module_name(database, file);
-        let mut module = module_lower(&name, &inputs, entry);
+        let constants = reached.constants.iter().filter(|placed| placed.file == file).map(|placed| placed.instance);
+        let constants = constants_read(database, constants);
+        let mut module = module_lower_with_constants(&name, &inputs, &constants, entry);
         site_files.sites_place(&mut module, &declarations);
         modules.push(Arc::new(module));
     }
     modules
 }
 
+/// The constants that a module defines, whose values the check has given: one without is a mistake of `std`.
+fn constants_read<Constants>(database: &Database, constants: Constants) -> NamedConstants
+where
+    Constants: Iterator<Item = Instance>,
+{
+    let mut read = NamedConstants::default();
+    for constant in constants {
+        let start = text_offset(&read.text);
+        database.instance_symbol_write(constant, &mut read.text);
+        let data = database.constant_data(constant);
+        let data = data.unwrap_or_else(|| panic!("`{}` has no value", &read.text[start as usize..]));
+        read.rows.push(NamedConstant { symbol: [start, text_offset(&read.text)], data });
+    }
+    read
+}
+
+fn text_offset(text: &str) -> u32 {
+    u32::try_from(text.len()).expect("the symbols of a module's constants take under 4 GiB")
+}
+
 /// What the bodies that run reach, without the sides that never run, R-197, and the function the root file's module
-/// enters, `None` where the program is entered elsewhere.
+/// enters, `None` where the program is entered elsewhere. `constants` are those that code or the value of another
+/// constant names by its symbol, each once, in the module of the function from which the walk met it first.
 pub struct InstancesReached {
     /// The instances with arguments and the functions of outlined files, in the order the walk reached them. An
     /// instance with arguments stands with the function that reached it first, so a function the walk never meets moves
     /// none of them to another module.
     placed: Vec<PlacedInstance>,
+    constants: Vec<PlacedInstance>,
     /// Every instance a body that runs names and the functions the walk started from, by `instance_index`.
     reached: BTreeSet<u32>,
     entry: Option<Declaration>,
@@ -140,9 +164,11 @@ pub fn entry_reach(loaded: &Loaded, root: &Path) -> InstancesReached {
 }
 
 /// Follows the bodies that run from `functions`, one function's whole reach before the next one's. A constant is
-/// followed where a body names it, since its value may hold a function.
+/// followed where a body names it, since its value may hold a function, and so is each constant its value names.
 pub(super) fn instances_reach(database: &Database, functions: Vec<Instance>) -> InstancesReached {
     let mut placed = Vec::new();
+    let mut constants = Vec::new();
+    let mut named = BTreeSet::new();
     let mut reached = BTreeSet::new();
     let mut waiting = Vec::new();
     for function in functions {
@@ -156,22 +182,29 @@ pub(super) fn instances_reach(database: &Database, functions: Vec<Instance>) -> 
         }
         waiting.push(start);
         while let Some(caller) = waiting.pop() {
-            for &callee in &database.instance_live(caller.instance).callees {
+            let constants_named = database.constants_named(caller.instance);
+            for &constant in constants_named.iter().filter(|&&constant| named.insert(instance_index(constant))) {
+                constants.push(PlacedInstance { instance: constant, file: caller.file });
+            }
+            let live = database.instance_live(caller.instance);
+            for &callee in live.callees.iter().chain(&constants_named) {
                 if !reached.insert(instance_index(callee)) {
                     continue;
                 }
                 let is_generic = !callee.arguments(database).is_empty();
                 let declared_in = callee.declaration(database).file(database);
-                let file = if is_generic { caller.file } else { declared_in };
+                let is_constant = database.is_constant(callee);
+                // A constant has no code, so what its value holds stands with the function that reads it.
+                let file = if is_generic || is_constant { caller.file } else { declared_in };
                 let instance = PlacedInstance { instance: callee, file };
-                if is_generic || database.is_outlined(declared_in) {
+                if !is_constant && (is_generic || database.is_outlined(declared_in)) {
                     placed.push(instance);
                 }
                 waiting.push(instance);
             }
         }
     }
-    InstancesReached { placed, reached, entry: None }
+    InstancesReached { placed, constants, reached, entry: None }
 }
 
 /// What the module of `file` lowers, those that lower to nothing among them: the functions of the file that are

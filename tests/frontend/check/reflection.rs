@@ -1,13 +1,23 @@
 //! What `std/meta` tells about a program: a pointer's address, R-327, the description of a type and values whose type
 //! is learned at run time, R-225, R-072, and the declarations that carry a tag, R-175.
 
+use std::path::Path;
+
 use harness::sim::Seed;
 
 use super::super::check::{
-    SOURCE_PATH, check_error_text, no_diagnostic, one_error_at, platform_with_std, program_built_run, with_meta,
+    SOURCE_PATH, check_error_text, check_run_with, no_diagnostic, one_error_at, platform_with_std, program_built_run,
+    with_meta,
 };
 use super::super::meta::{platform_with_files, run_stdout};
 use super::super::session::{executions_added, lsp_session};
+
+/// Fails the check at a constant that calls it with a fact which is false.
+const HOLDS: &str = "const holds := fn(fact: b8) -> b8 {
+    if fact == false { meta.trap(.unreachable, \"a fact is false\"); }
+    return fact;
+};
+";
 
 /// Builds and runs a program that `declarations` begin and whose `main` traps at the first of `facts` that is false.
 fn run_holds(case: &str, declarations: &str, facts: &[String]) {
@@ -147,6 +157,49 @@ fn a_type_is_described_alike_in_a_constant_and_at_run_time() {
     let asked: Vec<String> = DESCRIBED_FACTS.iter().map(|&fact| fact.to_owned()).collect();
     run_holds("reflection_constants", &format!("{declarations}{constants}"), &held);
     run_holds("reflection_run_time", &declarations, &asked);
+}
+
+#[test]
+fn a_type_is_described_for_pointers_of_four_bytes() {
+    let held = [
+        "meta.type_info(Parent).size == 8",
+        "meta.type_info(Parent).fields[1].offset == 4",
+        "meta.type_info(Slice(*u16)).size == 8",
+        "meta.type_info(Reading).size == 16",
+        "grandchild(meta.type_info(Parent)) == \"main.Parent\"",
+        "maximum_of(meta.type_info(Reading).fields[0].tags[0]) == 9",
+        "meta.tagged(Bounds).count == 1",
+        "meta.tagged(Bounds)[0].tag.maximum == 2",
+    ];
+    let facts: String =
+        held.iter().enumerate().map(|(index, fact)| format!("const FACT_{index} := holds({fact});\n")).collect();
+    let source = with_meta(&format!("{DESCRIBED}{DESCRIBED_READERS}{HOLDS}{facts}"));
+    let (_, code, diagnostics) =
+        check_run_with(&platform_with_std(Seed(0)), source.as_bytes(), &["-target", "riscv32-none"]);
+    assert_eq!((code, diagnostics.len()), (0, 0), "{diagnostics:?}");
+}
+
+/// What a tag holds refers to the description of the very type it stands before.
+#[test]
+fn a_tag_describes_the_type_it_stands_before() {
+    let declarations = "const Described := struct { info: *meta.TypeInfo; order: u32; };
+
+#Described.{ info = meta.type_info(Own), order = 3 }
+const Own := struct { held: u32; };
+
+const OWN := meta.type_info(Own);
+
+const described_of := fn(info: *meta.TypeInfo) -> ?*Described {
+    return meta.cast(Described, info.tags[0]);
+};
+
+const name_within := fn(info: *meta.TypeInfo) -> String {
+    return if let .some(described) := described_of(info) { described.info.name } else { \"none\" };
+};
+
+const NAME := name_within(OWN);";
+    let facts = ["NAME == \"main.Own\"", "name_within(meta.type_info(Own)) == \"main.Own\"", "OWN.tags.count == 1"];
+    run_holds("reflection_own_tag", declarations, &facts.map(str::to_owned));
 }
 
 #[test]
@@ -290,6 +343,29 @@ fn a_tag_added_to_a_program_runs_no_signature_but_its_own() {
     let tagged = edited("\n#tags.Command.{ name = \"pause\" } const pause := fn() {};\n");
     let added = executions_added(&untagged, &tagged, &["declaration_signature"]);
     assert_eq!(added["declaration_signature"], 1, "the tag is a declaration, and nothing that stood before runs again");
+}
+
+/// The constants of a program see the tags as the last edit left them.
+#[test]
+fn an_edit_of_a_tag_gives_the_set_anew() {
+    let program = |tags: [&str; 2]| {
+        let [first, second] = tags;
+        with_meta(&format!(
+            "const Command := struct {{ order: u32; }};\nconst COMMANDS := meta.tagged(Command);\n\
+             const first_order := fn() -> u32 {{\n    return if COMMANDS.count > 0 {{ COMMANDS[0].tag.order }} else {{ 0 }};\n}};\n\
+             {first}\nconst alpha := fn() {{}};\n{second}\nconst beta := fn() {{}};\n{HOLDS}\
+             const FACT := holds(COMMANDS.count == 2 and first_order() == 2);\n"
+        ))
+    };
+    let (held, other) = (["#Command.{ order = 2 }", "#Command.{ order = 5 }"], "#Command.{ order = 1 }");
+    let whole = program(held);
+    let platform = platform_with_std(Seed(0));
+    platform.files.write(Path::new(SOURCE_PATH), whole.as_bytes()).expect("the simulated file system writes");
+    for (case, edited) in [("changed", program([other, held[1]])), ("removed", program([held[0], ""]))] {
+        let session = lsp_session(&platform, &whole, &[edited.clone(), whole.clone()], &[]);
+        let errors = |version: u64| session.published.get(&version).map(Vec::len);
+        assert_eq!([errors(1), errors(2), errors(3)], [Some(0), Some(1), Some(0)], "{case}: {:?}", session.published);
+    }
 }
 
 /// What the lowering alone refuses has no form that a check stops at, so each function and constant that the program

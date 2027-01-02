@@ -1512,7 +1512,8 @@ const BOARD_FILE_FUNCTIONS: u64 = board_program::FILE_FUNCTIONS as u64;
 /// The files of it that a count of one stage takes: each costs as much as the next.
 const LOWERED_FILES: u32 = 10;
 
-/// What a file of it lacks for the check ahead: a constant, and an instance that nothing but a call asks for.
+/// What a file of it lacks for the check ahead: a constant, an instance that nothing but a call asks for, and a tag that
+/// a constant lists.
 const BOARD_INSTANCE: &str = "
 const SCALE: u32 = 2;
 
@@ -1522,6 +1523,17 @@ const scaled := fn(value: $T) -> T {
 
 pub const scaled_twice := fn(value: u32) -> u32 {
     return scaled(value * SCALE) * SCALE;
+};
+
+const meta := scope \"std/meta\";
+
+const Scaling := struct {
+    factor: u32;
+};
+
+#Scaling.{ factor = 2 }
+const scaled_tagged := fn() -> u64 {
+    return meta.tagged(Scaling).count;
 };
 ";
 
@@ -1856,12 +1868,12 @@ const NESTED_COUNTS: u64 = 12;
 /// A round calls a function, builds a struct with a default of its own, an array, a pointer into it and a list for a
 /// slice, and a function reads them. One array's count is a constant that a function gives, evaluated uncounted with
 /// the signature it stands in, and `NESTED_COUNTS` need one another, more than evaluate within each other. One function
-/// reads the list of the declarations that carry a tag.
+/// reads the list of the declarations that carry a tag, and the description of its type.
 static CONSTANTS: LazyLock<String> = LazyLock::new(|| {
     let mut source = "scope main;\n\nconst meta := scope \"std/meta\";\n\n\
         const Listed := struct {\n    order: u32;\n};\n\n\
         #Listed.{ order = 1 }\nconst listed_first := fn() {};\n\n#Listed.{ order = 2 }\nconst listed_second := fn() {};\n\n\
-        const listed_count := fn() -> u64 {\n    return meta.tagged(Listed).count;\n};\n\n\
+        const listed_count := fn() -> u64 {\n    return meta.tagged(Listed).count + meta.type_info(Listed).size;\n};\n\n\
         const twice := fn(value: u32) -> u32 {\n    return value * 2;\n};\n\n\
         const Row := struct {\n    size: u32 = twice(4);\n    name: String = \"row\";\n};\n\n\
         const LAST_0: *Row = &ROW_0;\nconst ROW_0: Row = .{};\n\n\

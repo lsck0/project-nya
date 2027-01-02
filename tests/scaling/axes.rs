@@ -55,6 +55,8 @@ pub const AXES: &[Axis] = &[
     Axis { kind: "signature_constants", count: 200, on_workers: true, is_deep: false, run: signature_constants_build },
     Axis { kind: "nested_counts", count: 200, on_workers: false, is_deep: true, run: nested_counts_build },
     Axis { kind: "held_generics", count: 200, on_workers: true, is_deep: false, run: held_generics_build },
+    Axis { kind: "described_types", count: 200, on_workers: true, is_deep: false, run: described_types_build },
+    Axis { kind: "tagged", count: 200, on_workers: true, is_deep: false, run: tagged_build },
     Axis { kind: "shaders", count: 50, on_workers: false, is_deep: false, run: shaders_generate },
     Axis { kind: "errors", count: 200, on_workers: true, is_deep: false, run: errors_check },
     Axis { kind: "headers", count: 200, on_workers: true, is_deep: false, run: header_bind },
@@ -213,6 +215,51 @@ const Row_{index} := struct {{
     let last = size.items;
     main.push_str(&format!("\nconst COUNT_{last}: u64 = 1;\n\nconst Row_{last} := struct {{\n    value: u8;\n}};\n"));
     main.push_str(&main_text(size, |index| format!("COUNT_{index}")).replace("sum: u32", "sum: u64"));
+    build_prepare(size, vec![("main.nl".to_owned(), main)])
+}
+
+/// Per item a struct in one circle of all of them, and a function that reads the description of its own and so refers
+/// to all the others.
+fn described_types_build(size: RunSize) -> Prepared {
+    let mut main = "scope main;\n\nconst meta := scope \"std/meta\";\n".to_owned();
+    for index in 0..size.items {
+        let next = (index + 1) % size.items;
+        main.push_str(&format!(
+            "
+const Row_{index} := struct {{
+    next: ?*Row_{next};
+    value: u32;
+}};
+
+const size_{index} := fn() -> u64 {{
+    return meta.type_info(Row_{index}).size;
+}};
+"
+        ));
+    }
+    main.push_str(&main_text(size, |index| format!("size_{index}()")).replace("sum: u32", "sum: u64"));
+    build_prepare(size, vec![("main.nl".to_owned(), main)])
+}
+
+/// Per item a function with a tag, listed by one constant.
+fn tagged_build(size: RunSize) -> Prepared {
+    let mut main = "scope main;
+
+const meta := scope \"std/meta\";
+
+const Command := struct {
+    order: u32;
+};
+
+const COMMANDS := meta.tagged(Command);
+"
+    .to_owned();
+    for index in 0..size.items {
+        main.push_str(&format!(
+            "\n#Command.{{ order = {index} }}\nconst command_{index} := fn(count: u32) -> u32 {{\n    return count;\n}};\n"
+        ));
+    }
+    main.push_str(&main_text(size, |index| format!("COMMANDS[{index}].tag.order")));
     build_prepare(size, vec![("main.nl".to_owned(), main)])
 }
 

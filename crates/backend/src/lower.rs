@@ -12,9 +12,10 @@
 
 use std::collections::BTreeMap;
 use std::path::Path;
+use std::sync::Arc;
 
 use frontend::check::{Conversion, Expression, FunctionInput, Shape};
-use frontend::constant::{ConstantData, DataTarget};
+use frontend::constant::{ConstantData, DataTarget, NamedKind};
 use frontend::database::{Database, Declaration, FunctionCode, SourceFile, file_id};
 use frontend::diagnostic::{FileId, LineIndex};
 use frontend::lang::{self, Scalar};
@@ -26,8 +27,8 @@ use xxhash_rust::xxh3::xxh3_64_with_seed;
 use crate::codegen_spirv::{BLOCK_NONE, Region, RegionKind};
 use crate::ir::opcode::{Opcode, TrapKind};
 use crate::ir::{
-    Class, CleanupScope, DataRelocation, Field, FunctionBuilder, IrFunction, Module, SymbolIndex, SymbolKind, Symbols,
-    Type, Value,
+    Class, CleanupScope, ConstantDefinition, DataRelocation, Field, FunctionBuilder, IrFunction, Module, SymbolIndex,
+    SymbolKind, Symbols, Type, Value,
 };
 
 mod calls;
@@ -125,8 +126,13 @@ impl SymbolTable {
             for relocation in data.block_relocations(block) {
                 let symbol = match relocation.target {
                     DataTarget::Block(index) => Some(blocks[index as usize]),
-                    DataTarget::Function(index) => {
-                        Some(self.add(SymbolKind::Function, data.functions[index as usize].as_bytes()))
+                    DataTarget::Named(index) => {
+                        let named = data.named[index as usize];
+                        let kind = match named.kind {
+                            NamedKind::Function => SymbolKind::Function,
+                            NamedKind::Constant => SymbolKind::Constant,
+                        };
+                        Some(self.add(kind, data.symbol_of(named).as_bytes()))
                     }
                     DataTarget::Itself => None,
                 };
@@ -137,14 +143,50 @@ impl SymbolTable {
         }
         *blocks.last().expect("a constant has its own bytes")
     }
+
+    /// Has the module define the constant `name`, which the modules of the program name by its symbol.
+    fn define_constant(&mut self, name: &str, data: &ConstantData) {
+        let data = self.add_constant(data);
+        let name = self.add(SymbolKind::Constant, name.as_bytes());
+        self.symbols.constants.push(ConstantDefinition { name, data });
+    }
 }
 
 /// One module of `name` from its functions' inputs, in their order; `entry` the index of the root file's `main`.
 pub fn module_lower(name: &str, inputs: &[FunctionInput], entry: Option<u32>) -> Module {
+    module_lower_with_constants(name, inputs, &NamedConstants::default(), entry)
+}
+
+/// The constants that one module of the program defines and every module names, R-225: each its stable symbol, a range
+/// of `text`, and its value.
+#[derive(Default)]
+struct NamedConstants {
+    rows: Vec<NamedConstant>,
+    text: String,
+}
+
+struct NamedConstant {
+    symbol: [u32; 2],
+    data: Arc<ConstantData>,
+}
+
+const _: () = assert!(size_of::<NamedConstant>() == 16);
+
+/// `module_lower` of a module that defines `constants` too.
+fn module_lower_with_constants(
+    name: &str,
+    inputs: &[FunctionInput],
+    constants: &NamedConstants,
+    entry: Option<u32>,
+) -> Module {
     let _owner = owner_enter(Owner::Lower);
     let _span = harness::probe!("lower.module", inputs.len() as u64);
     let mut table = SymbolTable::default();
     let functions: Vec<IrFunction> = inputs.iter().map(|input| function_lower(input, &mut table)).collect();
+    for constant in &constants.rows {
+        let [start, end] = constant.symbol;
+        table.define_constant(&constants.text[start as usize..end as usize], &constant.data);
+    }
     Module { name: name.to_owned(), symbols: table.symbols, functions, entry }
 }
 

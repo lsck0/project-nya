@@ -987,6 +987,9 @@ fn check(
                 for item in module.items() {
                     output.event(&dump_event("codegen", item.fields(), &item.line()));
                 }
+                for item in module.constant_items() {
+                    output.event(&dump_event("codegen", item.fields(), &item.line()));
+                }
             }
         }
     }

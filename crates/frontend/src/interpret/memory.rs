@@ -110,11 +110,20 @@ struct Allocation {
     relocations: Vec<Relocation>,
     /// Which of its slot's allocations this is, or, once it ended, the next will be; 0 when there is none left.
     id: u32,
-    /// The function whose address this is, or the constant a value refers to, or `FUNCTION_NONE`.
+    /// The function whose address this is, or the named constant whose storage it is, or `FUNCTION_NONE`.
     function: u32,
 }
 
 const _: () = assert!(size_of::<Allocation>() == 80);
+
+/// Where a value's objects are written: to new storage, of the running call or of the whole program, or the first of them
+/// to a named constant's own, which `allocate_constant` gave.
+#[derive(Clone, Copy)]
+pub(super) enum Storage {
+    Call,
+    Program,
+    Constant(Register),
+}
 
 /// A call being run.
 #[derive(Clone, Copy, Debug)]
@@ -292,6 +301,18 @@ impl Arena {
         Ok(pointer)
     }
 
+    /// The storage of a named constant of `size` bytes, by its index in the interpreter's table. It holds none until a
+    /// value is written to it, so that `locate` finds the first access, and never moves. A pointer into it is read back as
+    /// one to that constant and never as a copy.
+    pub(super) fn allocate_constant(&mut self, size: u64, constant: u32) -> Result<Register, Cause> {
+        let pointer = self.allocate_interned(size)?;
+        let allocation = &mut self.allocations[pointer.handle().slot()];
+        allocation.bytes.clear();
+        allocation.initialized.clear();
+        allocation.function = constant;
+        Ok(pointer)
+    }
+
     /// The function a pointer is the address of.
     pub(super) fn function_at(&self, pointer: Register) -> Result<u32, Cause> {
         let (slot, start) = self.locate(pointer, 0, 0)?;
@@ -330,7 +351,8 @@ impl Arena {
     // --------------------------------------------------------------------------------------------------- accesses
 
     /// The slot and the offset an access of `size` bytes `offset` past `pointer` reaches, a `memory` trap when its
-    /// allocation ended or the access leaves it, R-325.
+    /// allocation ended or the access leaves it, R-325. A function or a named constant is named instead, since a constant
+    /// has no bytes before its first access.
     fn locate(&self, pointer: Register, offset: u64, size: u64) -> Result<(usize, usize), Cause> {
         let handle = pointer.handle();
         let found = self.allocations.get(handle.slot()).filter(|allocation| allocation.id == handle.id());
@@ -338,7 +360,10 @@ impl Arena {
         let start = pointer.distance_from(allocation).wrapping_add(offset) & self.distance_mask();
         let length = allocation.bytes.len() as u64;
         if start > length || size > length - start {
-            return Err(Cause::Trap(TrapKind::Memory));
+            return Err(match allocation.function {
+                FUNCTION_NONE => Cause::Trap(TrapKind::Memory),
+                named => Cause::Unwritten(named),
+            });
         }
         Ok((handle.slot(), start as usize))
     }
@@ -589,15 +614,21 @@ impl Arena {
         }
     }
 
-    /// Writes a value's objects without their pointers, each an allocation, `shared` by the whole program or the running
-    /// call's: one register for each, null for what another function or constant is.
-    pub(super) fn objects_write(&mut self, value: &Value, shared: bool) -> Result<Vec<Register>, Cause> {
+    /// Writes a value's objects without their pointers: one register for each, null for what a function or another
+    /// constant is.
+    pub(super) fn objects_write(&mut self, value: &Value, storage: Storage) -> Result<Vec<Register>, Cause> {
         let mut placed = Vec::with_capacity(value.objects.len());
         for object in &value.objects {
-            placed.push(match object.function {
-                Some(_) => Register::NULL,
-                None => self.object_write(object, shared)?,
+            let size = object.bytes.len() as u64;
+            placed.push(match storage {
+                _ if object.function.is_some() => Register::NULL,
+                Storage::Constant(own) if placed.is_empty() => own,
+                Storage::Call => self.allocate(size)?,
+                Storage::Program | Storage::Constant(_) => self.allocate_interned(size)?,
             });
+            if object.function.is_none() {
+                self.object_write(placed[placed.len() - 1], object);
+            }
         }
         Ok(placed)
     }
@@ -612,20 +643,17 @@ impl Arena {
         Ok(())
     }
 
-    /// Has a pointer into a constant's storage read back as one to that constant, by its index in the interpreter's
-    /// table, and never as a copy of it.
-    pub(super) fn constant_name(&mut self, storage: Register, constant: u32) {
-        self.allocations[storage.handle().slot()].function = constant;
-    }
-
-    /// Writes an object without its pointers.
-    fn object_write(&mut self, object: &Object, shared: bool) -> Result<Register, Cause> {
-        let size = object.bytes.len() as u64;
-        let register = if shared { self.allocate_interned(size)? } else { self.allocate(size)? };
-        let allocation = &mut self.allocations[register.handle().slot()];
-        allocation.bytes.copy_from_slice(&object.bytes);
-        allocation.initialized.copy_from_slice(&object.initialized);
-        Ok(register)
+    /// Writes an object without its pointers to storage made for its size.
+    fn object_write(&mut self, storage: Register, object: &Object) {
+        let allocation = &mut self.allocations[storage.handle().slot()];
+        assert!(
+            object.bytes.len() <= allocation.bytes.capacity(),
+            "the storage would move, and pointers hold its address"
+        );
+        allocation.bytes.clear();
+        allocation.bytes.extend_from_slice(&object.bytes);
+        allocation.initialized.clear();
+        allocation.initialized.extend_from_slice(&object.initialized);
     }
 
     /// Writes the bytes of a value without pointers to storage of its size.
@@ -818,7 +846,7 @@ pub struct Object {
     pub initialized: Vec<u64>,
     /// Sorted by offset.
     pub pointers: Vec<Pointer>,
-    /// The function this is the address of, or the constant that describes a type, R-225, its other fields empty.
+    /// The function this is the address of, or the named constant whose own bytes this is, its other fields empty.
     pub function: Option<Instance>,
 }
 
@@ -937,11 +965,6 @@ impl Value {
 
     pub fn objects(&self) -> &[Object] {
         &self.objects
-    }
-
-    /// Whether any part of it is a pointer.
-    pub(super) fn refers(&self) -> bool {
-        self.objects.len() > 1 || !self.objects[0].pointers.is_empty()
     }
 
     /// The value's own bytes, an unwritten one and a pointer's zero.
@@ -1375,7 +1398,7 @@ mod tests {
         assert_eq!(value.bytes()[16..18], [1, 2]);
         assert!(!value.objects()[1].is_written(1, 2), "padding stays unwritten");
         let mut arena = arena();
-        let placed = arena.objects_write(&value, false).expect("within the budget");
+        let placed = arena.objects_write(&value, Storage::Call).expect("within the budget");
         arena.pointers_write(&value, &placed).expect("inside");
         let written = placed[0];
         let parts = [(Class::Aggregate(value.bytes().len() as u64), written)];

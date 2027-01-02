@@ -8,7 +8,8 @@
 //!    that the bodies call.
 //! 3. `instances_ask` asks each of those for its body, wave after wave, until a wave calls none that is new or its
 //!    instances multiply, so that they may have no end.
-//! 4. `constants_ask` asks the constants met for their values, level after level, each constant after those it reads.
+//! 4. `tagged_ask` asks the files for the tags that the constants met list, and `constants_ask` asks those constants for
+//!    their values, level after level, each constant after those it reads.
 //!    `given_up_ask` asks this thread alone for those given up, since one evaluation at most may be large at a time.
 //! 5. The walk: `Database::outlined_reads_find` reads the whole program on this thread, in the order of its files, and
 //!    finds the answers ready.
@@ -27,13 +28,14 @@ use harness::jobs::{BatchItems, Claims, Executor, batch_run, item_count, lock};
 use harness::log::Level;
 use harness::meter::{Owner, owner_enter};
 
-use crate::check::{self, INSTANCE_DEPTH_MAX};
+use crate::check::{self, INSTANCE_DEPTH_MAX, Type};
 use crate::constant_order::{ConstantLevels, constants_by_level};
 use crate::database::{
     self as queries, Database, Instance, SourceFile, instance_index, panic_is_echo, salsa_ask, supported,
 };
 use crate::instances::arguments_index;
 use crate::interpret::{EvaluationGivenUp, LargePermit};
+use crate::meta::TagTypeRow;
 use crate::summary::{DeclarationKind, FilePart, declarations_visit};
 
 /// The declarations or instances a worker claims at once: a body takes tens of microseconds to check, a claim one
@@ -188,6 +190,7 @@ impl<'run> AskedAhead<'run> {
             wave = self.instances_ask(wave);
             depth += 1;
         }
+        self.tagged_ask();
         self.constants_ask();
         harness::log!(Level::Debug, "check_ahead", declaration_count, self.known.len() as u64);
         self.unanswered
@@ -247,6 +250,33 @@ impl<'run> AskedAhead<'run> {
         // Two runs in order, which this sort merges in one pass.
         self.known.sort_by_key(|&instance| instance_index(instance));
         wave
+    }
+
+    /// Asks each file for its tags, and each that has one of a type whose set the program reads for the declarations
+    /// with it, `meta.tagged`, R-175.
+    fn tagged_ask(&mut self) {
+        let sets =
+            self.constants.iter().filter(|set| check::is_tagged_set(self.database, set.declaration(self.database)));
+        let listed: Vec<Type> = sets.map(|set| set.arguments(self.database)[0]).collect();
+        if listed.is_empty() {
+            return;
+        }
+        let _span = harness::probe!("check_ahead.tagged", listed.len() as u64);
+        let files: Arc<[SourceFile]> = check::scopes_all(self.database).into();
+        self.each_ask(BatchItems::stateless(item_count(&files), RANGE_FILES), move |worker, index| {
+            let _ = supported(|| queries::scope_tagged(&worker.database, files[index as usize]));
+        });
+        let asked = catch_unwind(AssertUnwindSafe(|| supported(|| queries::tag_types(self.database))));
+        let Ok(tag_types) = asked else {
+            self.unanswered.has_crashed = true;
+            return;
+        };
+        let Ok(tag_types) = tag_types else { return };
+        let rows: Vec<TagTypeRow> = tag_types.iter().copied().filter(|row| listed.contains(&row.tag_type)).collect();
+        self.each_ask(BatchItems::stateless(item_count(&rows), RANGE_FILES), move |worker, index| {
+            let TagTypeRow { tag_type, file } = rows[index as usize];
+            let _ = supported(|| queries::file_tagged(&worker.database, file, tag_type));
+        });
     }
 
     /// Asks the constants of each level for their values, once those of the level before have theirs. The search for the

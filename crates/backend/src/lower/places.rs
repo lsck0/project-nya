@@ -6,7 +6,7 @@ use frontend::lang::Scalar;
 
 use super::{Arithmetic, Lowerer, Storage, class_of};
 use crate::ir::opcode::{Opcode, TrapKind};
-use crate::ir::{Class, Type, Value};
+use crate::ir::{Class, SymbolKind, Type, Value};
 
 /// The largest zero that is a constant; storing a larger one takes less room than its bytes.
 const ZERO_CONSTANT_BYTES_MAX: u64 = 256;
@@ -73,16 +73,17 @@ impl Lowerer<'_, '_> {
         Some(address)
     }
 
-    /// The address of a constant's own bytes in its data.
+    /// The address of a constant's own bytes, in the data the function holds of it or under its symbol.
     fn named_address(&mut self, callee: u32) -> Value {
-        let data = self.input.constant(callee);
-        let symbol = *self.constant_symbols.entry(callee).or_insert_with(|| self.table.add_constant(data));
-        let block = self.builder.address(symbol);
-        if data.start == 0 {
-            return block;
-        }
-        let start = self.builder.integer(Class::U64, u128::from(data.start));
-        self.builder.element(Type::class(Class::U8), block, start)
+        let input = self.input;
+        let symbol = *self.constant_symbols.entry(callee).or_insert_with(|| match input.constant(callee) {
+            Some(data) => self.table.add_constant(data),
+            None => {
+                let name = input.callee_symbol(&input.callees[callee as usize]);
+                self.table.add(SymbolKind::Constant, name.as_bytes())
+            }
+        });
+        self.builder.address(symbol)
     }
 
     /// Whether what `place_address` gives of a place is its value: that of an expression, or of a local nothing writes.

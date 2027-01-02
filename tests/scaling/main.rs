@@ -261,6 +261,16 @@ fn calls_of_signature_constants_stay_in_their_rows() {
 }
 
 #[test]
+fn calls_of_described_types_stay_in_their_rows() {
+    axis_hold("described_types");
+}
+
+#[test]
+fn calls_of_tagged_stay_in_their_rows() {
+    axis_hold("tagged");
+}
+
+#[test]
 fn calls_of_shaders_stay_in_their_rows() {
     axis_hold("shaders");
 }

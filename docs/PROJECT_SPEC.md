@@ -12591,6 +12591,13 @@ Requirement ids point to where the rule lives now.
   of any mark. `meta.cast` compares stable symbols, which say what a type is in every build. Rejected: descriptions
   inside each other, which a `*Node` in a `Node` never ends; and one table of every type, which each new type would
   write anew.
+- 2027-01-02, a constant that the compiler writes, and a tag, is referred to by its stable symbol and defined once in
+  the program, decided by the agent, under R-378 and R-225. The interpreter writes the bytes of one when something reads
+  them, nya IR names it by `SymbolKind::Constant`, and the first LLVM module of the file that reads it defines it and
+  what it refers to. So a tag may describe the type it stands before, and a circle of 1,000 types is laid out 1,000
+  times and not a million. Rejected: to lay out with each constant all that it refers to, sorted by symbol, as it was
+  for a day, whose work grows with the square of a circle; and `linkonce_odr` copies in each module that reads one,
+  which LLVM writes as often as there are modules.
 - 2027-01-02, a literal of `meta.Any` and a write to its fields are errors outside `std/meta`, and reading them is not,
   decided by the agent, under R-225: "built only by `meta.any(&value)`". `@opaque`, R-133, would bar the walk of its
   `type_info` too, which R-225 allows. Rejected: that mark, and a handle, which no program could hold at run time.
@@ -12610,12 +12617,21 @@ Requirement ids point to where the rule lives now.
   agent, under R-175. Each evaluation says whether it read a set, so a count through any number of constants and calls
   is caught, and one that a body alone reads is free. Rejected: a search of the constant's callees, which would refuse
   a constant whose function reads a set on a path not taken.
-- 2027-01-02, `component.type_checker` raised from 28,300 to 28,600 lines, `component.queries` from 4,320 to 4,360,
-  `component.overload_resolution` from 4,130 to 4,140 and `component.linking` lowered from 4,737 to 4,387, the total
-  unchanged, decided by the agent as COMPILER_SPEC, Line budgets, allows. The type checker grows by 272 lines to 28,561
-  for the checks of `meta.type_info`, `meta.tagged`, `meta.address`, `meta.Any` and the members that wait for P5, the
-  queries by 45 to 4,353 for the constants the compiler writes and `scope_tagged`, and the resolver by 4 to 4,133. What
-  writes the values, 373 lines of `meta.rs`, and links them counts for the interpreter. Rejected: a raise of the total.
+- 2027-01-02, `component.type_checker` raised from 28,300 to 28,640 lines, `component.queries` from 4,320 to 4,380,
+  `component.overload_resolution` from 4,130 to 4,140 and `component.linking` lowered from 4,737 to 4,327, the total
+  unchanged, decided by the agent as COMPILER_SPEC, Line budgets, allows. The type checker grows by 347 lines to 28,636
+  for the checks of `meta.type_info`, `meta.tagged`, `meta.address`, `meta.Any` and the members that wait for P5 and for
+  the questions ahead for tags, the queries by 64 to 4,372 for the constants the compiler writes and the tags of files,
+  and the resolver by 4 to 4,133. What writes the values and reads them lazily counts for the interpreter. Rejected: a
+  raise of the total.
+- 2027-01-02, `tests/scaling` has two axes more, `described_types`, types in one circle that are each described once,
+  and `tagged`, functions with a tag that one constant lists, decided by the agent, under R-378, so that the gate sees
+  work of either that grows faster than the program. Their rows are new and hold what was measured, in `scaling.salsa`,
+  `scaling.harness`, `scaling.load`, `scaling.syntax`, `scaling.names`, `scaling.fold`, `scaling.expand`,
+  `scaling.check`, `scaling.constants`, `scaling.layout`, `scaling.lower`, `scaling.codegen`, `scaling.link`,
+  `scaling.driver` and `scaling.assertion`. Over the circle `scaling.constants` was 53,114,565 for 1,000 types and is
+  265,030. A thread's cache of names has room for 224 from its first, since eight workers else added up to 116 calls of
+  the harness there, where 112 is the bound. Rejected: a higher bound.
 - 2027-01-02, `scaling.salsa` raised from 41,530 to 41,540 calls for `references` and from 41,520 to 41,530 for
   `renames`, decided by the agent. Each is one call more over the 100 files that the axis adds, and no growth: over 400
   files it makes 41,330 for 1,000, under both rows. `std/meta` declares more names, which every program interns, so one

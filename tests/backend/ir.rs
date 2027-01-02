@@ -7,8 +7,8 @@ mod stream;
 
 use backend::ir::opcode::{AtomicOperation, MemoryOrdering, Opcode, TrapKind};
 use backend::ir::{
-    Class, Constant, DataRelocation, Field, FunctionBuilder, Layout, Module, SymbolIndex, SymbolKind, Symbols, Type,
-    Value, module_verify,
+    Class, Constant, ConstantDefinition, DataRelocation, Field, FunctionBuilder, Layout, Module, SymbolIndex,
+    SymbolKind, Symbols, Type, Value, module_verify,
 };
 
 use frontend::layout::FRAME_BYTES_MAX;
@@ -1296,6 +1296,24 @@ fn verifier_holds_a_block_of_data_to_the_modules_pointer_size() {
     };
     assert_eq!(module_verify(&adjacent(4)), Ok(()));
     assert!(rule_broken(&adjacent(8)).contains("a block of data"));
+}
+
+#[test]
+fn verifier_takes_each_constant_defined_once_by_a_block_of_data() {
+    let mut module = pointer_module(8, |_, _| {});
+    let other = module.symbols.add(SymbolKind::Constant, b"unit.other");
+    let to_other = DataRelocation { offset: 0, addend: 0, symbol: Some(other) };
+    let record = module.symbols.data_record(8, &[0; 8], &[to_other]);
+    let data = module.symbols.add(SymbolKind::Data, &record);
+    let name = module.symbols.add(SymbolKind::Constant, b"unit.constant");
+    module.symbols.constants.push(ConstantDefinition { name, data });
+    assert_eq!(module_verify(&module), Ok(()), "a constant that refers to one of another module");
+
+    let mut without_data = module.clone();
+    without_data.symbols.constants[0].data = name;
+    assert!(rule_broken(&without_data).contains("a block of data"));
+    module.symbols.constants.push(ConstantDefinition { name, data });
+    assert!(rule_broken(&module).contains("`unit.constant` is defined twice"));
 }
 
 #[test]

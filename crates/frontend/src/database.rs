@@ -14,7 +14,7 @@
 
 use std::borrow::Cow;
 use std::cell::Cell;
-use std::collections::{BTreeMap, BTreeSet, VecDeque};
+use std::collections::{BTreeMap, BTreeSet};
 use std::convert::Infallible;
 use std::panic::{AssertUnwindSafe, catch_unwind, resume_unwind};
 use std::path::{Path, PathBuf};
@@ -34,7 +34,7 @@ use crate::check::{
     LanguageItems, MacroNames, Needs, Operators, ProgramScopes, ScopeHead, ScopePaths, ScopeTable, ShaderInput,
     Signature, SignatureKind, SingleBroken, StatedConstant, TestFunction, Type, TypeKey, TypeParameters,
 };
-use crate::constant::{ConstantData, ConstantPart};
+use crate::constant::ConstantData;
 use crate::constant_order::{self, ConstantFailures};
 use crate::diagnostic::{Code, Diagnostic, FileId, LineIndex, Position, Span};
 use crate::expand::{
@@ -46,6 +46,7 @@ use crate::interpret::{self, BodyAsks, Bytecode, ConstantRun, EntryTable, Evalua
 use crate::lang;
 use crate::layout::{self, TypeLayout};
 use crate::loader::{Layout, path_order};
+use crate::meta::{self, ReflectedTypes, TagRow, TagTypeRow, TaggedRows};
 use crate::outline::{self, Outline, OutlineEntry};
 use crate::precedence::{self, FilePrecedence, FoldedChains, PrecedenceTable};
 use crate::query::{self, DeclarationNames, Seen};
@@ -872,7 +873,8 @@ queries_asked! {
     outlined_cycles = outlined_cycles_or_phase(declaration: Declaration) -> Arc<Cycles>;
     import_scope = import_scope_or_phase(_program: Program, path: Arc<str>) -> Option<ScopeTarget>;
     directory_scopes = directory_scopes_or_phase(directory: SourceDirectory) -> Arc<DirectoryTable>;
-    scope_tagged = scope_tagged_or_phase(file: SourceFile) -> Arc<Vec<Declaration>>;
+    scope_tagged = scope_tagged_or_phase(file: SourceFile) -> Arc<[TagRow]>;
+    file_tagged = file_tagged_or_phase(file: SourceFile, tag_type: Type) -> Arc<TaggedRows>;
     scope_diagnostics = scope_diagnostics_or_phase(file: SourceFile) -> Arc<Vec<Diagnostic>>;
     names_lost = names_lost_or_phase(file: SourceFile) -> Arc<NamesLost>;
     arguments_symbol = arguments_symbol_or_phase(file: SourceFile) -> Arc<str>;
@@ -1004,6 +1006,8 @@ program_queries_asked! {
     template_cycles = template_cycles_or_phase -> Arc<TemplateCycles>;
     prelude_templates = prelude_templates_or_phase -> Arc<TemplateTable>;
     precedence_table = precedence_table_or_phase -> Arc<PrecedenceTable>;
+    tag_types = tag_types_or_phase -> Arc<[TagTypeRow]>;
+    reflected_types = reflected_types_or_phase -> Option<Arc<ReflectedTypes>>;
 }
 
 /// The files that use the parameters of scope lines, which all else about them asks first.
@@ -1310,25 +1314,45 @@ fn body_declarations_or_phase(db: &dyn salsa::Database, function: Declaration) -
     answer_or_phase(Owner::Names, || Arc::new(BodyTable::new(&body_summary(db, function))))
 }
 
-/// The declarations of a scope that a tag stands before, R-175, which an edit of a body leaves equal: what
-/// `meta.tagged` reads of each file. A `#` before an outlined declaration's name may stand in a comment.
+/// The tags before the declarations of a scope, R-175, which an edit of a body leaves equal. A `#` before an outlined
+/// declaration's name may stand in a comment, and then no tag is found.
 #[salsa::tracked(returns(clone))]
-fn scope_tagged_or_phase(db: &dyn salsa::Database, file: SourceFile) -> Kept<Arc<Vec<Declaration>>> {
+fn scope_tagged_or_phase(db: &dyn salsa::Database, file: SourceFile) -> Kept<Arc<[TagRow]>> {
     let _span = harness::probe!("scope_tagged");
     answer_or_phase(Owner::Names, || {
         let Some(outline) = file_outline(db, file) else {
             let summary = file_summary(db, file);
             let declared = summary.entries.iter().zip(&summary.declarations);
-            return Arc::new(declared.filter(|(entry, _)| entry.is_tagged).map(|(_, &tagged)| tagged).collect());
+            return meta::tag_rows(db, declared.filter(|(entry, _)| entry.is_tagged).map(|(_, &tagged)| tagged));
         };
         let source = file.text(db).bytes();
         let may_be_tagged = outline.entries.iter().filter(|entry| {
             let before_name = &source[entry.span[0] as usize..entry.name[0] as usize];
             before_name.iter().any(|&byte| char::from(byte) == TAG_NAME_START)
         });
-        let declared = may_be_tagged.map(|entry| outline_declaration(db, file, entry));
-        Arc::new(declared.filter(|&tagged| check::declaration_tags(db, tagged).next().is_some()).collect())
+        meta::tag_rows(db, may_be_tagged.map(|entry| outline_declaration(db, file, entry)))
     })
+}
+
+/// Which files have a tag of which type, one search for all the sets of a program.
+#[salsa::tracked(returns(clone))]
+fn tag_types_or_phase(db: &dyn salsa::Database, _program: Program) -> Kept<Arc<[TagTypeRow]>> {
+    let _span = harness::probe!("tag_types");
+    answer_or_phase(Owner::Names, || meta::tag_types_find(db))
+}
+
+/// The declarations of a file with a tag of one type, by stable symbol.
+#[salsa::tracked(returns(clone))]
+fn file_tagged_or_phase(db: &dyn salsa::Database, file: SourceFile, tag_type: Type) -> Kept<Arc<TaggedRows>> {
+    let _span = harness::probe!("file_tagged");
+    answer_or_phase(Owner::Constants, || Arc::new(meta::tagged_rows(db, file, tag_type)))
+}
+
+/// The structs of `std/meta` that a description is made of, read once for all of them.
+#[salsa::tracked(returns(clone))]
+fn reflected_types_or_phase(db: &dyn salsa::Database, _program: Program) -> Kept<Option<Arc<ReflectedTypes>>> {
+    let _span = harness::probe!("reflected_types");
+    answer_or_phase(Owner::Constants, || ReflectedTypes::find(db).map(Arc::new))
 }
 
 #[salsa::tracked(returns(clone))]
@@ -2294,36 +2318,11 @@ fn constant_data_or_phase(db: &dyn salsa::Database, instance: Instance) -> Kept<
         let written = check::constant_type(db, instance)?;
         let evaluation = constant_value(db, instance);
         let value = evaluation.outcome.as_ref().ok()?;
-        let symbol = |function| check::instance_symbol(db, function);
-        let data = if constants_referred(db, value).next().is_none() {
-            ConstantData::new(value, layout::type_layout(db, written).align, symbol)
-        } else {
-            ConstantData::of_parts(constant_parts(db, instance)?, symbol)
-        };
+        let align = layout::type_layout(db, written).align;
+        let data = ConstantData::new(value, align, |named, text| check::named_symbol_write(db, named, text));
         harness::counter!("interpret.constant_bytes", data.bytes.len() as u64);
         Some(Arc::new(data))
     })
-}
-
-/// The constants that a value points at, each by its instance, R-225.
-fn constants_referred(db: &dyn salsa::Database, value: &interpret::Value) -> impl Iterator<Item = Instance> {
-    let named = value.objects().iter().filter_map(|object| object.function);
-    named.filter(|&named| check::is_constant(db, named.declaration(db)))
-}
-
-/// A constant and those that its value refers to, each once and it the first; `None` where one has no value.
-fn constant_parts(db: &dyn salsa::Database, constant: Instance) -> Option<Vec<ConstantPart>> {
-    let mut parts: Vec<ConstantPart> = Vec::new();
-    let mut met = BTreeSet::from([instance_index(constant)]);
-    let mut open = VecDeque::from([constant]);
-    while let Some(constant) = open.pop_front() {
-        let evaluation = constant_value(db, constant);
-        let referred = constants_referred(db, evaluation.outcome.as_ref().ok()?);
-        open.extend(referred.filter(|&referred| met.insert(instance_index(referred))));
-        let align = layout::type_layout(db, check::constant_type(db, constant)?).align;
-        parts.push(ConstantPart { constant, symbol: check::instance_symbol(db, constant), align, evaluation });
-    }
-    Some(parts)
 }
 
 /// Whether a function is an index operator of `std` that reaches a trap, whose body the lowering puts in the place of a
@@ -2936,6 +2935,29 @@ impl Database {
     /// What a constant's evaluation gave, R-070.
     pub fn constant_value(&self, instance: Instance) -> Arc<Evaluation> {
         self.asked(|database| program_constant_value(database, instance))
+    }
+
+    /// A constant's value as read-only data, `None` for one without a value.
+    pub fn constant_data(&self, constant: Instance) -> Option<Arc<ConstantData>> {
+        self.asked(|database| constant_data(database, constant))
+    }
+
+    /// The constants that the value of a constant names by their symbols, or the code of a function.
+    pub fn constants_named(&self, instance: Instance) -> Vec<Instance> {
+        self.asked(|database| {
+            if !self.is_constant(instance) {
+                let body = live_body(database, instance);
+                let written = |&callee: &Instance| check::is_written_constant(database, callee.declaration(database));
+                return body.callees.iter().copied().filter(written).collect();
+            }
+            let evaluation = constant_value(database, instance);
+            let objects = evaluation.outcome.as_ref().map_or(&[][..], interpret::Value::objects);
+            objects.iter().filter_map(|object| object.function).filter(|&named| self.is_constant(named)).collect()
+        })
+    }
+
+    pub fn is_constant(&self, instance: Instance) -> bool {
+        check::is_constant(self, instance.declaration(self))
     }
 
     /// Whether every constant that a body names has a value; a function that names one without has no input, R-070.
@@ -4074,6 +4096,12 @@ impl Database {
     /// The function's stable symbol, R-025.
     pub fn instance_symbol(&self, instance: Instance) -> String {
         check::instance_symbol(self, instance)
+    }
+
+    /// Adds `instance_symbol` to `text`.
+    pub fn instance_symbol_write(&self, instance: Instance, text: &mut String) {
+        let scope = check::scope_path(self, instance.declaration(self).file(self));
+        check::instance_symbol_write(self, &scope, instance, text);
     }
 
     pub fn function_symbol(&self, declaration: Declaration) -> String {

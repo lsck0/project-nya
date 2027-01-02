@@ -27,7 +27,7 @@ use harness::meter::{self, owner_enter};
 use self::names::{Binding, Scope};
 use crate::database::{
     self as queries, BodySummary, Declaration, DeclarationKind, DeclarationSyntax, DeclarationTable, Instance, Program,
-    SourceFile, SyntaxFault, declaration_name,
+    SourceFile, SyntaxFault, TAG_NAME_START, declaration_name,
 };
 use crate::diagnostic::{Code, Diagnostic, FileId, Span};
 use crate::expand::{self, Expanded, Expansion};
@@ -110,7 +110,8 @@ pub use input::{
 };
 pub(crate) use input::{
     attached_scope, error_origin, function_input_build, function_input_lowered, imports_shared, index_input_build,
-    index_reaches_trap, input_missing, name_last, shader_input_build, written_as,
+    index_reaches_trap, input_missing, instance_symbol_write, name_last, named_symbol_write, shader_input_build,
+    written_as,
 };
 pub(crate) use names::{
     Found, MacroNames, alias_as_written_build, alias_target_build, are_names_as_written, compile_time_names_build,
@@ -318,24 +319,34 @@ fn path_named(db: Db<'_>, declaration: Declaration, name: &str) -> String {
     path_within(db, &scope_path(db, declaration.file(db)), declaration, name)
 }
 
-/// `path_named` with the scope path of the declaration's file at hand. A function that waits for a later phase has no
-/// symbol yet, so what its body declares stands under its path.
+/// The bytes a symbol has room for before its text grows.
+const SYMBOL_BYTES: usize = 96;
+
+/// `path_named` with the scope path of the declaration's file at hand.
 fn path_within(db: Db<'_>, scope: &str, declaration: Declaration, name: &str) -> String {
+    let mut path = String::with_capacity(SYMBOL_BYTES);
+    path_write(db, scope, declaration, name, &mut path);
+    path
+}
+
+/// Adds `path_within` to `text`. A function that waits for a later phase has no symbol yet, so what its body declares
+/// stands under its path.
+fn path_write(db: Db<'_>, scope: &str, declaration: Declaration, name: &str, text: &mut String) {
     let member = names::member_name(db, declaration).filter(|_| name == declaration_name(db, declaration));
     let name = member.as_deref().unwrap_or(name);
     let Some(owner) = declaration.owner(db) else {
-        return format!("{scope}.{name}");
+        text.extend([scope, ".", name]);
+        return;
     };
-    let owner_path = match queries::signature_kept(db, owner) {
-        Ok(_) => function_symbol(db, owner),
-        Err(_) => declaration_path(db, owner),
-    };
-    let path = format!("{owner_path}.{name}");
+    match queries::signature_kept(db, owner) {
+        Ok(_) => instance_symbol_write(db, scope, Instance::of(db, owner), text),
+        Err(_) => text.push_str(&declaration_path(db, owner)),
+    }
+    text.extend([".", name]);
     let names = queries::body_declarations(db, owner).names.clone();
     let mut named = names.named(declaration_name(db, declaration));
-    match named.position(|position| names.ordered(position).declaration == declaration) {
-        None | Some(0) => path,
-        Some(place) => format!("{path}#{place}"),
+    if let Some(place @ 1..) = named.position(|position| names.ordered(position).declaration == declaration) {
+        text.push_str(&format!("#{place}"));
     }
 }
 
@@ -1339,10 +1350,17 @@ pub(crate) fn is_clause_entry(db: Db<'_>, declaration: Declaration) -> bool {
     matches!(held_constant_find(db, declaration), Some(HeldConstant::Entry))
 }
 
-/// Whether a declaration is the constant that describes a type, R-225. A value refers to one and never holds it, since
-/// the descriptions of types that point to each other are a circle.
-pub(crate) fn is_type_info(db: Db<'_>, declaration: Declaration) -> bool {
-    matches!(held_constant_find(db, declaration), Some(HeldConstant::TypeInfo))
+/// Whether a value refers to a constant by its stable symbol and never holds a copy of it: one the compiler writes,
+/// R-225, R-175, and a tag's, which descriptions and sets point to. Types that point to each other have descriptions that
+/// do, and a tag may describe the type it stands before.
+pub(crate) fn is_named_constant(db: Db<'_>, declaration: Declaration) -> bool {
+    is_written_constant(db, declaration) || declaration_name(db, declaration).starts_with(TAG_NAME_START)
+}
+
+/// Whether a declaration is a constant whose value the compiler writes: one that describes a type, R-225, or holds the
+/// declarations with a tag, R-175.
+pub(crate) fn is_written_constant(db: Db<'_>, declaration: Declaration) -> bool {
+    matches!(held_constant_find(db, declaration), Some(HeldConstant::TypeInfo | HeldConstant::Tagged))
 }
 
 /// Whether a declaration is the constant that holds the declarations with a tag, R-175.
@@ -1354,13 +1372,12 @@ pub(crate) fn is_tagged_set(db: Db<'_>, declaration: Declaration) -> bool {
 /// line, R-229, the description of a type, R-225, or the declarations with a tag, R-175. `None` for any other.
 pub(crate) fn given_value(db: Db<'_>, instance: Instance) -> Option<Result<Value, ()>> {
     let declaration = instance.declaration(db);
-    if is_type_info(db, declaration) {
-        return Some(meta::type_info_value(db, instance.arguments(db)[0]).ok_or(()));
+    match held_constant_find(db, declaration) {
+        Some(HeldConstant::TypeInfo) => Some(meta::type_info_value(db, instance.arguments(db)[0]).ok_or(())),
+        Some(HeldConstant::Tagged) => Some(meta::tagged_value(db, instance.arguments(db)[0]).ok_or(())),
+        Some(HeldConstant::List | HeldConstant::Entry | HeldConstant::ScopeArgument) => None,
+        None => argument_given(db, declaration).map(|given| Ok(given.clone())),
     }
-    if is_tagged_set(db, declaration) {
-        return Some(meta::tagged_value(db, instance.arguments(db)[0]).ok_or(()));
-    }
-    argument_given(db, declaration).map(|given| Ok(given.clone()))
 }
 
 /// Whether a declaration is what an import gives a parameter of a scope line.

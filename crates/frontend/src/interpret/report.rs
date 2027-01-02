@@ -101,7 +101,9 @@ pub fn failure_diagnostic(
 }
 
 fn failure_report(database: &Database, evaluated: Instance, failure: &Failure) -> Option<Report> {
-    if let Cause::Broken(_) | Cause::Awaits(_) | Cause::NeedsItself | Cause::Unevaluated(_) = failure.cause {
+    if let Cause::Broken(_) | Cause::Awaits(_) | Cause::NeedsItself | Cause::Unevaluated(_) | Cause::Unwritten(_) =
+        failure.cause
+    {
         return None;
     }
     let callers = callers_text(database, evaluated, &failure.calls);
@@ -167,7 +169,9 @@ fn failure_report(database: &Database, evaluated: Instance, failure: &Failure) -
                 label: "its value holds a `*mut`".to_owned(),
             }
         }
-        Cause::Broken(_) | Cause::Awaits(_) | Cause::NeedsItself | Cause::Unevaluated(_) => return None,
+        Cause::Broken(_) | Cause::Awaits(_) | Cause::NeedsItself | Cause::Unevaluated(_) | Cause::Unwritten(_) => {
+            return None;
+        }
     };
     Some(report)
 }

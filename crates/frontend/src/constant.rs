@@ -3,16 +3,12 @@
 //!
 //! A value of bytes alone is one block of them. Any other takes three steps:
 //!
-//! 1. `DataWriter::new` finds each allocation's alignment and the functions the value points at. Where the value refers
-//!    to other constants, `ConstantData::of_parts` puts the allocations of all of them side by side before.
+//! 1. `DataWriter::new` finds each allocation's alignment and the functions and named constants the value points at.
 //! 2. `objects_by_block` groups the allocations into blocks and orders those.
 //! 3. `DataWriter::block_write` writes each block's bytes, then `pointer_write` each of its relocations.
 
-use std::collections::BTreeMap;
-use std::sync::Arc;
-
-use crate::database::{Instance, instance_index};
-use crate::interpret::{Evaluation, Object, Pointer, Value};
+use crate::database::Instance;
+use crate::interpret::{Object, Pointer, Value};
 
 /// The alignment nothing asks more of, a page.
 const ALIGN_LOG_MAX: u32 = 12;
@@ -30,8 +26,22 @@ pub enum DataTarget {
     Block(u32),
     /// The block that holds the relocation.
     Itself,
-    /// A function, an index of `ConstantData::functions`.
-    Function(u32),
+    /// A function or a named constant, an index of `ConstantData::named`.
+    Named(u32),
+}
+
+/// What a value refers to by its stable symbol, R-025, and never holds: a function or a constant that the program holds
+/// once, `check::is_named_constant`, its symbol a range of `ConstantData::text`.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub struct NamedSymbol {
+    pub kind: NamedKind,
+    pub text: [u32; 2],
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum NamedKind {
+    Function,
+    Constant,
 }
 
 /// An address in a block: the zero bytes at `offset` that hold it, as many as the target's pointers take, and the
@@ -52,104 +62,49 @@ pub struct DataBlock {
     pub relocations: [u32; 2],
 }
 
+const _: () = assert!(size_of::<NamedSymbol>() == 12);
 const _: () = assert!(size_of::<DataRelocation>() == 24);
 const _: () = assert!(size_of::<DataBlock>() == 20);
 const _: () = assert!(size_of::<Placement>() == 12);
 
-/// A constant's value as data, its own bytes `start` bytes into the last block: those of one that stands in a circle with
-/// others lie where its symbol puts them, so that the circle is the same block whichever of them a function reads.
+/// A constant's value as data, its last block the value's own bytes. `named` are the functions and the constants it
+/// holds the addresses of.
 #[derive(Clone, PartialEq, Eq, Debug, Default)]
 pub struct ConstantData {
     pub blocks: Vec<DataBlock>,
     pub bytes: Vec<u8>,
     pub relocations: Vec<DataRelocation>,
-    /// The stable symbols of the functions it holds the addresses of, R-025.
-    pub functions: Vec<String>,
-    pub start: u32,
-}
-
-/// A constant by its stable symbol, R-025, and its value, for the data of one that refers to it, its type aligned to
-/// `align`.
-pub struct ConstantPart {
-    pub constant: Instance,
-    pub symbol: String,
-    pub align: u32,
-    pub evaluation: Arc<Evaluation>,
-}
-
-const _: () = assert!(size_of::<ConstantPart>() == 40);
-
-impl ConstantPart {
-    fn objects(&self) -> &[Object] {
-        self.evaluation.outcome.as_ref().map_or(&[], Value::objects)
-    }
+    pub named: Vec<NamedSymbol>,
+    pub text: String,
 }
 
 impl ConstantData {
-    /// The data of a value whose type is aligned to `align`, a function by the stable symbol `symbol` gives.
-    pub fn new(value: &Value, align: u32, symbol: impl Fn(Instance) -> String) -> Self {
+    /// The data of a value whose type is aligned to `align`, a function or a constant by the stable symbol that
+    /// `symbol_write` adds to the text.
+    pub fn new(value: &Value, align: u32, symbol_write: impl Fn(Instance, &mut String) -> NamedKind) -> Self {
         if let [object] = value.objects()
             && object.pointers.is_empty()
             && object.function.is_none()
         {
             return Self::of_bytes(&object.bytes, align);
         }
-        let mut aligns = vec![align];
-        aligns.extend(value.objects().iter().skip(1).map(object_align));
-        Self::of_objects(DataWriter::new(value.objects(), aligns, symbol), 0)
-    }
-
-    /// The data of the first of `parts`, which hold a value each and are all the constants that those refer to.
-    pub fn of_parts<Symbol>(mut parts: Vec<ConstantPart>, symbol: Symbol) -> Self
-    where
-        Symbol: Fn(Instance) -> String,
-    {
-        let root = instance_index(parts[0].constant);
-        parts.sort_by(|left, right| left.symbol.cmp(&right.symbol));
-        let mut starts: BTreeMap<u32, u32> = BTreeMap::new();
-        let mut count = 0;
-        for part in &parts {
-            let start = u32::try_from(count).expect("a constant's allocations are within its budget");
-            starts.insert(instance_index(part.constant), start);
-            count += part.objects().len();
-        }
-        let mut objects: Vec<Object> = Vec::with_capacity(count);
-        let mut aligns: Vec<u32> = Vec::with_capacity(count);
-        for part in &parts {
-            let start = starts[&instance_index(part.constant)];
-            let named = |object: &Object| starts.get(&instance_index(object.function?)).copied();
-            for (index, object) in part.objects().iter().enumerate() {
-                aligns.push(if index == 0 { part.align } else { object_align(object) });
-                // Every pointer to it leads to the constant's own bytes instead.
-                if named(object).is_some() {
-                    objects.push(Object::default());
-                    continue;
-                }
-                let mut object = object.clone();
-                for pointer in &mut object.pointers {
-                    pointer.object = named(&part.objects()[pointer.object as usize]).unwrap_or(start + pointer.object);
-                }
-                objects.push(object);
-            }
-        }
-        Self::of_objects(DataWriter::new(&objects, aligns, symbol), starts[&root])
-    }
-
-    /// The data of the object `root` and of all it points into.
-    fn of_objects(mut writer: DataWriter<'_>, root: u32) -> Self {
-        let blocks = objects_by_block(writer.objects, root);
+        let mut writer = DataWriter::new(value.objects(), align, symbol_write);
+        let blocks = objects_by_block(value.objects());
         let mut start = 0;
         for &end in &blocks.ends {
             writer.block_write(&blocks.members[start..end as usize]);
             start = end as usize;
         }
-        writer.data.start = writer.placements[root as usize].offset;
         writer.data
     }
 
     fn of_bytes(bytes: &[u8], align: u32) -> Self {
         let block = DataBlock { align, bytes: [0, data_offset(bytes.len() as u64)], relocations: [0, 0] };
         Self { blocks: vec![block], bytes: bytes.to_vec(), ..Self::default() }
+    }
+
+    pub fn symbol_of(&self, named: NamedSymbol) -> &str {
+        &self.text[named.text[0] as usize..named.text[1] as usize]
     }
 
     pub fn block_bytes(&self, block: &DataBlock) -> &[u8] {
@@ -179,15 +134,20 @@ struct DataWriter<'value> {
 }
 
 impl<'value> DataWriter<'value> {
-    fn new(objects: &'value [Object], aligns: Vec<u32>, symbol: impl Fn(Instance) -> String) -> Self {
+    fn new(objects: &'value [Object], align: u32, symbol_write: impl Fn(Instance, &mut String) -> NamedKind) -> Self {
         let mut data = ConstantData::default();
+        let mut aligns = vec![align];
+        aligns.extend(objects.iter().skip(1).map(object_align));
         let mut placements = Vec::with_capacity(objects.len());
         for object in objects {
             let mut target = (!object.bytes.is_empty()).then_some(DataTarget::Itself);
-            if let Some(function) = object.function {
-                let index = u32::try_from(data.functions.len()).expect("a program names under 2^32 functions");
-                target = Some(DataTarget::Function(index));
-                data.functions.push(symbol(function));
+            if let Some(named) = object.function {
+                let index =
+                    u32::try_from(data.named.len()).expect("a program names under 2^32 functions and constants");
+                target = Some(DataTarget::Named(index));
+                let start = data_offset(data.text.len() as u64);
+                let kind = symbol_write(named, &mut data.text);
+                data.named.push(NamedSymbol { kind, text: [start, data_offset(data.text.len() as u64)] });
             }
             placements.push(Placement { target, offset: 0 });
         }
@@ -246,9 +206,8 @@ struct ObjectBlocks {
 }
 
 /// The objects of each block, a block after those it points into. An object with bytes is a block of its own, so equal
-/// allocations of a program's constants are equal blocks; those that point into each other in a circle are one block, in
-/// the order of `objects`.
-fn objects_by_block(objects: &[Object], root: u32) -> ObjectBlocks {
+/// allocations of a program's constants are equal blocks; those that point into each other in a circle are one block.
+fn objects_by_block(objects: &[Object]) -> ObjectBlocks {
     let mut search = BlockSearch {
         objects,
         visits: vec![Visit::Unseen; objects.len()],
@@ -256,7 +215,7 @@ fn objects_by_block(objects: &[Object], root: u32) -> ObjectBlocks {
         circle_starts: Vec::new(),
         blocks: ObjectBlocks { members: Vec::with_capacity(objects.len()), ends: Vec::with_capacity(objects.len()) },
     };
-    search.objects_follow(root);
+    search.objects_follow(0);
     search.blocks
 }
 
@@ -332,12 +291,10 @@ impl BlockSearch<'_> {
             return;
         }
         self.circle_starts.pop();
-        let block_start = self.blocks.members.len();
         for member in self.ungrouped.drain(position as usize..) {
             self.visits[member as usize] = Visit::Grouped;
             self.blocks.members.push(member);
         }
-        self.blocks.members[block_start..].sort_unstable();
         self.blocks.ends.push(self.blocks.members.len() as u32);
     }
 }
@@ -373,7 +330,7 @@ mod tests {
     }
 
     fn data_of(objects: Vec<Object>) -> ConstantData {
-        ConstantData::new(&Value::new(objects), 8, |_| unreachable!("no function stands in the value"))
+        ConstantData::new(&Value::new(objects), 8, |_, _| unreachable!("no function stands in the value"))
     }
 
     #[test]
