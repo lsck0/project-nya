@@ -15,7 +15,7 @@ name is unique across the three. The conventions every change follows are How to
 The compiler is written in Rust over LLVM, and it is built the way a nya program is. It is fast, simulated with seeds
 and faults, traced, benchmarked against budgets and fuzzed from its first query on. Its data is laid out as arrays, not
 graphs; its memory is reserved up front and never asked for per item, R-378; and its work runs in batches over every
-core, R-015. The goal is one million lines per second for a whole debug build, R-014.
+core, R-015. One million lines per second for a whole debug build is the minimum, R-014.
 
 ## Which parts stand
 
@@ -1921,7 +1921,7 @@ lines/s; a bitcode hand-off adds 60% to codegen; one module per function costs 3
 10k functions, and 15 times the relink, about 90 us of fixed setup per module. A body edit in a 165k-line program
 recompiles its file's module in 9 ms and relinks 100 objects in 6.7 ms; a first-call storm of 10 000 one-function
 modules would take about 1 s on one thread, hence a file per first call. Projected at 1M lines on 8 cores: about 0.85 s
-of LLVM and 60 ms of link, inside R-014's 3 s target, the risk being LLVM instructions per line.
+of LLVM and 60 ms of link, just inside R-014's 1 s, the risk being LLVM instructions per line.
 
 Every other mode gives LLVM one `inkwell::context::Context` per codegen unit and thread. Units are call-graph clusters
 sized to about equal IR. In `release`, `bench` and `profile` the `-O2` pipeline runs per unit, then ThinLTO joins them,
@@ -3022,23 +3022,22 @@ ended by `SIGALRM`, whose handler writes one fixed line and exits 4.
 ## Speed and memory budgets
 
 The spec budgets are the table under Compile speed, in Toolchain and build. Its frontend and warm rows are fixed budgets
-and its cold debug row a 3 s target with a 6 s gate, R-014. The ceilings of R-014 against C and `clang` are gates of
-`cargo xtask ci full` from the refactor of R-378 on, Gates of memory and threads, that of a `debug` program reported
-alone, as said there; the rest are targets. The stage and memory budgets below are targets from P0 and gates from P4,
-where the speed phase's measurements on the corpus confirm or raise them by dated decisions. R-085's instance counts are
-reported from that phase on. Measured 2026-12-22 on a generated corpus with generics (design repo:
-`experiments/mini-d/`): 100k lines made 6 535 instances, 444 of generic declarations, and instantiated `language/core` 9
-times in all, since instances intern by declaration and arguments; 830 122 IR instructions, 765 041 bytecode operations,
-7.6 MB of `-O0` objects and a 5.9 MB executable. 1M lines made 65 620 instances, 8.2 M IR instructions, 76 MB of objects
-and a 59 MB executable.
+and its cold debug row a gate of 1 s, R-014. The ceilings of R-014 against C and `clang` are gates of `cargo xtask ci
+full` from the refactor of R-378 on, Gates of memory and threads, that of a `debug` program reported alone, as said
+there; the rest are targets. The stage and memory budgets below are targets from P0 and gates from P4, where the speed
+phase's measurements on the corpus confirm or raise them by dated decisions. R-085's instance counts are reported from
+that phase on. Measured 2026-12-22 on a generated corpus with generics (design repo: `experiments/mini-d/`): 100k lines
+made 6 535 instances, 444 of generic declarations, and instantiated `language/core` 9 times in all, since instances
+intern by declaration and arguments; 830 122 IR instructions, 765 041 bytecode operations, 7.6 MB of `-O0` objects and a
+5.9 MB executable. 1M lines made 65 620 instances, 8.2 M IR instructions, 76 MB of objects and a 59 MB executable.
 
 Stage budgets, from which the cold debug build lands between 3 and 6 s for a million lines on 8 cores under LLVM `-O0`,
-R-014's 3 s target as the best case and inside its 6 s gate. The goal of one million lines per second lies past them,
-and the memory of R-378 and parallel checks, R-015, are the way there, with TPDE once it passes its trial, R-294. Of a
-debug build of 84 100 lines in 288 ms, 199 ms ran on one thread, measured under load with 32 threads. The refactor is
+so they miss R-014's gate of 1 s, one million lines per second as the minimum, and are to be set anew with it. The
+memory of R-378 and parallel checks, R-015, are the way there, with TPDE once it passes its trial, R-294. Of a debug
+build of 84 100 lines in 288 ms, 199 ms ran on one thread, measured under load with 32 threads. The refactor is
 estimated to bring it to 130 to 190 ms at 8 threads by parallel checks and lowering, its memory to speed up one thread
 by less than 1.15 times, and to save 12,000 to 19,000 of a check's 38,670 instructions a line by doing equal work once,
-the weakest of the three estimates. It does not promise the goal. Measured 2026-12-24 on the reference machine, under
+the weakest of the three estimates. It does not promise the minimum. Measured 2026-12-24 on the reference machine, under
 load, with checking and lowering on one thread: a debug build of 843k generated lines took 2.71 s, 311k lines per
 second, with a peak of 1.18 GB. Comparable compilers spend 90 to 98 percent of a debug build in LLVM and the link, so
 the codegen and link rows decide it:

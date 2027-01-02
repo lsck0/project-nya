@@ -491,8 +491,8 @@ bench = "compile_frontend::check_literal"
 instructions = 104139976
 
 [speed.compile_cold]
-target_ms = 3000
-gate_ms = 6000
+target_ms = 1000
+gate_ms = 1000
 
 [speed.compile_warm]
 budget_ms = 1000

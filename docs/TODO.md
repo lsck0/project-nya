@@ -582,7 +582,8 @@ failed in a fresh clone, most likely for want of `cargo xtask archives`: a missi
 
 - [ ] The comment and the message of `r014_cold_debug_build_of_1m_lines_on_8_cores_under_6_s`, `tests/determinism.rs`,
   say that a first miss of the gate moves `debug` to TPDE. Since TPDE failed its trial on 2026-12-31, R-294, it does
-  not. The test is a gate test, so its text changes with a dated decision and a new hash.
+  not. Its name says 6 s, and the gate in `benches/budgets.toml`, which it reads, is 1 s since 2027-01-02. The test is
+  a gate test, so its text and name change with a dated decision and a new hash.
 - [ ] `r079_compile_time_code_reading_the_clock_is_an_error_at_the_constant` passes for the wrong reason: its program
   gets N0008, since no value is named `context` yet. Its mark goes, or it asks for the error that R-079 wants.
 - [ ] Six listed tests of P3 run programs with `assert`, which the Plan gives to P7, R-121, so they cannot pass in their
@@ -734,7 +735,9 @@ A corpus with functions of ten lines, 85,339 in a million, where the usual one h
 for a debug build at 8 threads. So "near a million lines a second" holds for the corpus and not for such code.
 
 The next optimisations, without TPDE, in the order of what they bring, by the designer, 2027-01-02: "just write it into
-todo for now", so each starts on the designer's word. Each has its entry with the numbers below or in the refactor:
+todo for now", so each starts on the designer's word. "one million loc/s is just the MINIMUM" for a whole debug build at
+8 cores, R-014, and beyond it "it should be as fast as possible." Each has its entry with the numbers below or in the
+refactor:
 
 1. The quadratic cases of the checker: one index for each file, by name, holder and member, ends four of them.
 2. `build release` at many threads: a bound on what the module of `main` copies, for which a patch exists.

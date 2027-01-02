@@ -6460,20 +6460,20 @@ help: a function with a similar name exists
 
 ### Compile speed
 
-The frontend is held to a million lines per second per core, a cold debug build has a target and a hard gate, and the
-warm build has a budget that only a dated decision raises. The three ceilings against C and `clang` are requirements
-too, gates from the refactor of R-378 on. The whole debug build's million lines per second is the goal, and every other
-row is a target, measured at the phase it names or else at P4. Files, bodies and functions are independent work, so they
-run in parallel, and only a few steps wait on the whole program. Debug builds generate code through LLVM, per file ahead
-of time and, under `nya run`, per file at the first call into it, and cache it; ahead of time on Linux, TPDE compiles
-the same LLVM IR once its trial passes, R-294; release builds go through LLVM in parallel units.
+The frontend is held to a million lines per second per core, and so is a whole cold debug build on 8 cores, as the
+minimum; the warm build has a budget that only a dated decision raises. The three ceilings against C and `clang` are
+requirements too, gates from the refactor of R-378 on, and every other row is a target, measured at the phase it names
+or else at P4. Files, bodies and functions are independent work, so they run in parallel, and only a few steps wait on
+the whole program. Debug builds generate code through LLVM, per file ahead of time and, under `nya run`, per file at the
+first call into it, and cache it; ahead of time on Linux, TPDE compiles the same LLVM IR once its trial passes, R-294;
+release builds go through LLVM in parallel units.
 
 | what                                              | budget              | measured by                    |
 | :------------------------------------------------ | :------------------ | :----------------------------- |
 | frontend: parse, fold, names, signatures, per core | over 1M lines/s   | `benches/compile_frontend`       |
 | body check, templates expanded, 1M lines, 1 core | under 0.7 s, from P2 | `benches/compile_body`         |
 | full check with compile time code, 1M lines       | target set at P4    | `benches/compile_check`          |
-| cold debug build, 1M lines, 8 cores               | target 3 s, gate 6 s | `benches/compile_cold`          |
+| cold debug build, 1M lines, 8 cores               | under 1 s, the minimum | `benches/compile_cold`          |
 | warm build, machine code and constants cached     | under 1 s           | `benches/compile_warm`           |
 | body edit keeping its summary, rebuilt            | under 8 ms          | `benches/compile_incremental`    |
 | completion and hover after an edit, p99           | under 50 ms         | `benches/language_server_edit`   |
@@ -6485,7 +6485,6 @@ the same LLVM IR once its trial passes, R-294; release builds go through LLVM in
 | constant edit, per regenerated function           | target set at P4    | `benches/hot_reload`             |
 | compile time code against the debug executable    | about 1/100, measured at P3 | `benches/compile_time_execution` |
 | nyangine compile time corpus, per item            | a budget per item, set at P3 | `benches/compile_time_execution` |
-| whole debug build                                 | goal 1M lines/s     | `benches/compile_cold`           |
 | build against `clang` on the C twin, same mode    | ceiling 1.5 times   | `benches/compile_twins`, wall time |
 | release executable against `clang -O2` C          | ceiling 1.5 times, each program | `benches/runtime_release`, wall time |
 | debug executable against a C debug build          | ceiling 2 times, each program | `benches/runtime_release`, wall time |
@@ -6499,18 +6498,19 @@ the same LLVM IR once its trial passes, R-294; release builds go through LLVM in
       through LLVM's ORC JIT, R-069, so a cold start compiles only the files it runs, and the compiler stays beside the
       program. Every other build, `nya build`, `nya run` in `release` and a cross-target one in every mode, generates
       ahead of time the functions the program reaches and no other, R-197, and writes the executable. A cold debug build
-      of one million lines on 8 cores targets 3 s and must finish under 6 s, the hard gate from P4, from LLVM at `-O0`
-      with fast instruction selection, or on Linux from TPDE once its trial passes, R-294, one module per file of at
-      most 100 function instances, parallel jobs and the cache of R-017. A warm build, every function's machine code and
-      every compile time result cached, R-017, finishes under 1 s. The gate and the warm budget are raised only by a
-      dated decision. The goal beyond these budgets is one million lines per second for a whole debug build. Three
-      ceilings hold beside it, and a ceiling is no target, since nya aims to be well under each: a `release` program
-      takes at most 1.5 times the run time of the same program in C under `clang -O2`, the price of its safety checks; a
-      `debug` program at most twice that of a C debug build; and a build at most 1.5 times what `clang` takes for the C
-      twin in the same mode. They are gates from the refactor of R-378 on, on wall time on the reference machine, but
-      for the `debug` programs that broke theirs on 2026-12-31, each of which is reported with its measured value, which
-      may only fall. The gate of the `debug` ceiling is not built yet, `docs/TODO.md`. The stage and memory budgets
-      under Compiler architecture, in `COMPILER_SPEC.md`, are targets from P0 and gates from P4.
+      of one million lines on 8 cores finishes under 1 s, the hard gate from P4, from LLVM at `-O0` with fast
+      instruction selection, or on Linux from TPDE once its trial passes, R-294, one module per file of at most 100
+      function instances, parallel jobs and the cache of R-017. A warm build, every function's machine code and every
+      compile time result cached, R-017, finishes under 1 s. The gate and the warm budget are raised only by a dated
+      decision. One million lines per second for a whole debug build is the minimum, not the goal, which is as fast as
+      possible. Three ceilings hold beside it, and a ceiling is no target, since nya aims to be well under each: a
+      `release` program takes at most 1.5 times the run time of the same program in C under `clang -O2`, the price of
+      its safety checks; a `debug` program at most twice that of a C debug build; and a build at most 1.5 times what
+      `clang` takes for the C twin in the same mode. They are gates from the refactor of R-378 on, on wall time on the
+      reference machine, but for the `debug` programs that broke theirs on 2026-12-31, each of which is reported with
+      its measured value, which may only fall. The gate of the `debug` ceiling is not built yet, `docs/TODO.md`. The
+      stage and memory budgets under Compiler architecture, in `COMPILER_SPEC.md`, are targets from P0 and gates from
+      P4.
 - R-015, parallel parsing, checking and code generation, is in `COMPILER_SPEC.md`.
 - R-017, the machine code and compile time cache under `out/cache/`, is in `COMPILER_SPEC.md`.
 - R-069, LLVM IR as the one lowering for the CPU and LLVM's pinning, is in `COMPILER_SPEC.md`.
