@@ -9,7 +9,7 @@ use harness::intern::NameId;
 
 use super::candidates::{AttachedKey, attached_in, attachment_unreached};
 use super::clauses::is_declared_as;
-use super::generics::{self, CompileTimeKind, Members, ParameterMeaning, members_of};
+use super::generics::{self, CompileTimeKind, CompileTimeParameter, Members, ParameterMeaning, members_of};
 use super::operators::is_alike;
 use super::patterns::variant_find;
 use super::scope_parameters::{
@@ -1426,6 +1426,43 @@ fn attached_duplicated(db: Db<'_>, declaration: Declaration, attached: &Attached
     above.find(|&other| definition_told(db, other).as_ref() == Some(&told))
 }
 
+/// The error of a name bound where a compile time parameter of `function` has it, R-210, `$T` and `T: type`, which are
+/// names of its body's own block; `None` for any other name. `$step: fn()` is bound as a local too.
+pub(super) fn parameter_name_error(
+    db: Db<'_>,
+    function: Declaration,
+    view: &View<'_>,
+    parameters: &[CompileTimeParameter],
+    name: &str,
+    span: Span,
+) -> Option<Diagnostic> {
+    let parameter = parameters.iter().find(|parameter| name_text(db, parameter.name) == name)?;
+    if !matches!(parameter.kind, CompileTimeKind::Type | CompileTimeKind::Value) {
+        return None;
+    }
+    Some(name_bound_twice(name, span, parameter_name_span(db, function, view, name)?))
+}
+
+/// Where the signature of a function first writes the compile time parameter `name`.
+fn parameter_name_span(db: Db<'_>, function: Declaration, view: &View<'_>, name: &str) -> Option<Span> {
+    let scope = Scope::of(db, function);
+    let function = view.declaration().and_then(|node| view.slot(node, 2))?;
+    let mut open: Vec<NodeIndex> = [2, 1].into_iter().filter_map(|slot| view.slot(function, slot)).collect();
+    while let Some(node) = open.pop() {
+        let kind = view.kind(node);
+        let is_type = || view.slot(node, 1).is_some_and(|written| names_type_of_types(db, scope, view, written));
+        let is_declared = kind == NodeKind::CompileTime || kind == NodeKind::Parameter && is_type();
+        if is_declared
+            && let Some(declared) = view.slot(node, 0)
+            && view.token_text(declared) == name
+        {
+            return Some(view.token_span(declared));
+        }
+        open.extend(view.tree.children(node).rev());
+    }
+    None
+}
+
 /// The error of a name bound twice in one block or one pattern, R-210.
 pub(super) fn name_bound_twice(text: &str, again: Span, first: Span) -> Diagnostic {
     name_bound_again(format!("`{text}` is bound twice in one block"), again, first)
@@ -1531,30 +1568,7 @@ impl<'checker> BodyChecker<'checker> {
     /// The error of a name bound where a compile time parameter of the function has it, R-210, `$T` and `T: type`, which
     /// are names of its own block; `None` for any other name. `$step: fn()` is bound as a local too.
     fn parameter_name_error(&self, name: &str, span: Span) -> Option<Diagnostic> {
-        let parameter = self.parameters.iter().find(|parameter| name_text(self.db, parameter.name) == name)?;
-        if !matches!(parameter.kind, CompileTimeKind::Type | CompileTimeKind::Value) {
-            return None;
-        }
-        Some(name_bound_twice(name, span, self.parameter_name_span(name)?))
-    }
-
-    /// Where the signature of the function being checked first writes the compile time parameter `name`.
-    fn parameter_name_span(&self, name: &str) -> Option<Span> {
-        let function = self.view.declaration().and_then(|node| self.view.slot(node, 2))?;
-        let mut open: Vec<NodeIndex> = [2, 1].into_iter().filter_map(|slot| self.view.slot(function, slot)).collect();
-        while let Some(node) = open.pop() {
-            let kind = self.view.kind(node);
-            let is_type = || self.view.slot(node, 1).is_some_and(|written| self.view.names_type_of_types(written));
-            let is_declared = kind == NodeKind::CompileTime || kind == NodeKind::Parameter && is_type();
-            if is_declared
-                && let Some(declared) = self.view.slot(node, 0)
-                && self.view.token_text(declared) == name
-            {
-                return Some(self.view.token_span(declared));
-            }
-            open.extend(self.view.tree.children(node).rev());
-        }
-        None
+        parameter_name_error(self.db, self.holder.declaration(self.db), &self.view, &self.parameters, name, span)
     }
 
     /// Adds an error that a template hands on with what it is about: `let pattern := value else { }` binds the names of

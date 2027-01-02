@@ -8,7 +8,7 @@ use crate::lines::line_of;
 
 use super::super::check::{
     MAIN, assert_project_clean, assert_project_one_error, check_error_text, check_run, check_source, codes_and_lines,
-    platform_with_std, position, primary_line, span_places,
+    no_diagnostic, one_error_at, platform_with_std, position, primary_line, span_places,
 };
 
 #[test]
@@ -559,6 +559,31 @@ fn a_repeated_compile_time_parameter_is_one_error_where_its_name_is_taken_outsid
         let codes: Vec<String> = codes_and_lines(&diagnostics).into_iter().map(|(code, _)| code).collect();
         assert_eq!((code, codes), (1, vec!["N0030".to_owned(); 2]), "{declarations}: {diagnostics:?}");
     }
+}
+
+/// A run time parameter of a generic function that takes a name again is an error at its declaration, R-210, whether the
+/// function has an instance or none.
+#[test]
+fn a_run_time_parameter_of_a_generic_function_binds_a_name_once() {
+    let platform = platform_with_std(Seed(0));
+    let refused = [
+        ("fn(T: type, T: s32) {}", "`T` is bound twice in one block"),
+        ("fn(value: $T, T: s32) {}", "`T` is bound twice in one block"),
+        ("fn(T: s32, value: $T) {}", "`T` is bound twice in one block"),
+        ("fn(value: $T, value: s32) {}", "`value` is bound twice in one block"),
+        ("fn(values: u32[$count], count: s32) {}", "`count` is bound twice in one block"),
+        ("fn($step: fn() -> s32, step: s32) {}", "`step` is bound twice in one block"),
+        ("fn(value: $T, LIMIT: s32) {}", "`LIMIT` shadows a constant of this file"),
+        ("fn(value: $T, u8: s32) {}", "`u8` is one of the language's own types"),
+    ];
+    for (function, expected) in refused {
+        let source = format!("scope main;\n\nconst LIMIT := 3;\nconst given := {function};\n");
+        assert_eq!(one_error_at(&platform, &source, "const given"), expected, "{function}");
+    }
+    let source = "scope main;\n\nconst given := fn(value: $T, value: s32) {};\nconst main := fn() {\n    \
+                  let byte: u8 = 1;\n    given(byte, 2);\n    given(true, 2);\n};\n";
+    assert_eq!(one_error_at(&platform, source, "const given"), "`value` is bound twice in one block");
+    no_diagnostic(&platform, "scope main;\n\nconst given := fn(value: $T, _: s32, _: s32) {};\n", "a discard");
 }
 
 /// A local of an inner block may take a parameter's name, R-210, and there the name means the local, which is no type.

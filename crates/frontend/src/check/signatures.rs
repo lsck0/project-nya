@@ -18,7 +18,8 @@ use super::integers::{
 };
 use super::names::{
     Bound, Found, PathName, Scope, Walk, attached_type, attachment_unseen, local_named, local_type_error,
-    names_type_of_types, path_names, path_seen, path_texts, path_walk, target_walk,
+    name_bound_twice, names_type_of_types, parameter_name_error, path_names, path_seen, path_texts, path_walk,
+    target_walk,
 };
 use super::niches::{NicheBits, NicheMark};
 use super::operators::operator_name_error;
@@ -1883,6 +1884,43 @@ impl SignatureReader<'_> {
         FunctionSignature { names, parameters, result, implementation }
     }
 
+    /// Reports a run time parameter of a generic function that takes a name again or shadows a constant, R-210, as the
+    /// check of its body does, which reads none before the function has an instance.
+    fn parameter_names_check(&mut self, declaration: Declaration, function: NodeIndex) {
+        if self.parameters.is_empty() {
+            return;
+        }
+        let parameters = self.view.slot(function, 1).map(|list| self.view.children(list)).unwrap_or_default();
+        let name_at = |position: usize| {
+            if self.type_arguments.iter().any(|argument| argument.position as usize == position) {
+                return None;
+            }
+            let written = self.view.slot(self.view.unmarked(parameters[position])?, 0)?;
+            let is_marked = self.view.kind(written) == NodeKind::CompileTime;
+            let name = if is_marked { self.view.slot(written, 0)? } else { written };
+            Some(name).filter(|&name| self.view.token_text(name) != "_")
+        };
+        let scope = Scope::around(self.db, declaration);
+        for position in 0..parameters.len() {
+            let Some(name) = name_at(position) else { continue };
+            let (text, span) = (self.view.token_text(name), self.view.token_span(name));
+            // A second `$step` has its error where it is declared.
+            let is_reported = |error: &Diagnostic| {
+                error.code == Code::NameTaken && error.primary().is_some_and(|label| label.span == span)
+            };
+            if self.diagnostics.iter().any(is_reported) {
+                continue;
+            }
+            let earlier = (0..position).rev().filter_map(name_at).find(|&name| self.view.token_text(name) == text);
+            let error = match earlier {
+                Some(earlier) => Some(name_bound_twice(text, span, self.view.token_span(earlier))),
+                None => parameter_name_error(self.db, declaration, &self.view, &self.parameters, text, span)
+                    .or_else(|| scopes::local_shadow_error(self.db, scope, text, span)),
+            };
+            self.diagnostics.extend(error);
+        }
+    }
+
     /// Declares the compile time parameter `T: type`, R-084; whether the parameter is one.
     fn type_parameter_declare(&mut self, parameter: NodeIndex, position: u32) -> bool {
         if self.view.kind(parameter) != NodeKind::Parameter {
@@ -2494,7 +2532,11 @@ pub(super) fn signature_copy_read<'read>(
                 Some(_) => reader.captures_refuse(function),
                 None => reader.captures_declare(function),
             }
-            SignatureKind::Function(reader.function_read(function, Implementation::Body))
+            let read = reader.function_read(function, Implementation::Body);
+            if name_node.is_some() {
+                reader.parameter_names_check(declaration, function);
+            }
+            SignatureKind::Function(read)
         }
         (None, Some((members, NodeKind::Struct))) => {
             reader.head_read(declaration, members);
