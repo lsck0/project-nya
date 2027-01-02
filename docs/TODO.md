@@ -704,8 +704,8 @@ Kinds that are missing, by worth:
 - [ ] The hooks of the repository exist and are not installed: `cargo xtask hook install`, and a line in `ci fast` where
   they are not (WORKFLOW-8).
 - [ ] 893 of 2,916 recorded merge conflicts are in PROJECT_SPEC, this file, COMPILER_SPEC and `budgets.toml`. The hashes
-  of gate tests get a file of their own, sorted, and the total of the line budgets is derived and not written in three
-  places. The rest hangs on the question on Decisions (WORKFLOW-3).
+  of gate tests move into `tests/requirements.toml`, TOOLING-1, and the total of the line budgets is derived and not
+  written in three places. The rest hangs on the question on Decisions (WORKFLOW-3).
 - [ ] Two of three reviews fail, for the same causes: tuples, vague names, comments. The counts above in `style` show
   them to the author first; a second round is briefed with the change since the first (WORKFLOW-7).
 - [ ] A third of the fixes repair a fix, most in the evaluation of counts, constants and clauses. No further point fix
@@ -1008,12 +1008,12 @@ Architecture, how a program moves through the compiler, `architecture-driver.md`
 Architecture, harness, tests and tools, `architecture-tooling.md`, 10 proposals:
 
 - [ ] The hash of a gate test stands in its row of `tests/requirements.toml`, which takes 1,390 of 2,171 lines out of
-  `benches/budgets.toml` and a cause of conflicts. First of all, and in place of WORKFLOW-3's file of hashes
-  (TOOLING-1).
+  `benches/budgets.toml` and a cause of conflicts. First of all, and in place of the file of their own that WORKFLOW-3
+  proposed (TOOLING-1).
 - [ ] `cargo xtask lines` counts the tokens of `syn`: 448 lines to about 70 (TOOLING-2).
 - [ ] Fuzz targets as one table and one binary, about 450 lines to 70, its memory measured first; with the move to
   `crates/testing` (TOOLING-4).
-- [ ] Budgets in `budgets.toml` alone: COMPILER_SPEC repeats 24 rows that have drifted (TOOLING-5, COMPILER-14).
+- [ ] Budgets in `budgets.toml` alone: COMPILER_SPEC repeats 24 rows, of which one has drifted (TOOLING-5, COMPILER-14).
 - [ ] Machinery with one user or none: `slow_while_open`, `slow_passing`, the shuttle step, about 200 lines (TOOLING-6).
 - [ ] Helpers that stand in `xtask` and in `tests/`: the parser of golden cases, `glob_matches`, `test_mirror`
   (TOOLING-10). Versions of tools from `devenv.nix` (TOOLING-7), one JSON form of an event, with HARNESS-7 (TOOLING-8),
@@ -1038,9 +1038,8 @@ Coherence, the specs against each other, `coherence-specs.md`, 38 findings. SPEC
 
 Coherence, the style of tests, tools and nya code, `coherence-around.md`, 41 findings:
 
-- [ ] The old literal form stands on 1,032 lines of `tests/golden/language.md` and about 796 of the Rust tests, where
-  the entry on the old form says 28; 912 of its 3,207 cases are not as `nya format` writes them. Questions, 10
-  (AROUND-1, 2).
+- [ ] The old literal form stands on 1,032 lines of `tests/golden/language.md` and about 796 of the Rust tests; 912 of
+  its 3,207 cases are not as `nya format` writes them. Questions, 10 (AROUND-1, 2).
 - [ ] The test of the format covers `std`, `language` and `examples` alone: 7 of 23 programs of
   `benches/runtime_release` and files of `tests/semantics` and `tests/shipped` are unformatted (AROUND-3).
 - [ ] 62 tests named by an R-id are not listed, so they do not count for their requirement (AROUND-4).
@@ -1056,17 +1055,20 @@ Coherence, the style of tests, tools and nya code, `coherence-around.md`, 41 fin
 
 Architecture, the checker, `architecture-checker.md`, 8 proposals. A value without a type has two vocabularies,
 `Operand` and `Argument`, and many operators are decided twice; most special cases of 2026-12-31 stand on those seams.
-Lexer, parser, expansion and the mechanism of patterns were not judged. In the report's order:
+Lexer, parser, expansion, the interpreter, `shaders.rs`, `input.rs`, `clauses.rs`, `c_interop.rs` and the mechanism of
+patterns were not judged. In the report's order:
 
-- [ ] One listing of a row's operands, where three stand, about 135 lines less (CHECKER-7); small duplicates
-  (CHECKER-8); a signature that waits for a phase as data, `SignatureKind::Waits`, against the 24% of the instructions
-  of `hello_engine` that go into caught panics; the gain is not measured (CHECKER-6, with DRIVER-1).
+- [ ] One listing of a row's operands, where three stand, about 135 lines less (CHECKER-7); one answer to whether a
+  literal fits a type, where two differ (CHECKER-5); small duplicates (CHECKER-8).
+- [ ] A signature that waits for a phase as data, `SignatureKind::Waits`, against the 24% of the instructions of
+  `hello_engine` that go into caught panics; the gain is not measured. It keeps the panics that DRIVER-1 ends, so one of
+  the two is built: Questions, 8 (CHECKER-6).
 - [ ] One signature kind and one index for attached functions and operators: about 100 lines and a query for each file
   less, and likely the refused operator on a generic type (CHECKER-3).
 - [ ] An operator is decided once, and the answer carries what to build: 632 lines to about 350. Goes further than the
   refactor's step for the entries (CHECKER-2).
 - [ ] One row for a value without a type, folded once: 461 lines to about 240, in place of a memo; after wave 3
-  (CHECKER-1). One answer to whether a literal fits a type, where two differ (CHECKER-5).
+  (CHECKER-1).
 - [ ] One rule for `noreturn`: it passes to every type, has no default and brings no owner. Aims at the first entry of
   Correct programs refused, and is to be tried on the programs in `noreturn-operands/` (CHECKER-4). Questions, 12.
 
@@ -1089,9 +1091,9 @@ Architecture, the language, the library and the command, `architecture-language-
 
 - [ ] Seven engine modules are `x.nl` beside `x/`, an error by R-021 that PROJECT_SPEC allows: seven moves to
   `x/index.nl`, and no import changes (LANGUAGE-API-7, AROUND-33).
-- [ ] `meta.size_of` and `align_of` in place of 33 `type_info(T).size` (LANGUAGE-API-8).
-- [ ] The category theory leaves `std/types` for a module of its own, so that 1,200 lines leave the path of each program
-  (LANGUAGE-API-6).
+- [ ] `meta.size_of` and `align_of` in place of 33 `type_info(T).size` and `.alignment` (LANGUAGE-API-8).
+- [ ] The category theory leaves `std/types` for a module of its own, so that 1,200 lines stay out of the path of each
+  program once `language/core` imports `std/types` for `widen` (LANGUAGE-API-6).
 - [ ] Five changes of the language that end a mechanism: Questions, 14 (LANGUAGE-API-1 to 5).
 
 ### The specs
@@ -1476,8 +1478,8 @@ Left by answers of the designer, PROJECT_SPEC, Decisions, 2026-12-24 where no ot
   `r231_removing_from_a_container_during_its_walk_traps_through_assert` still expects `lib/std/list.nl`.
 - 2026-12-22, the step budget of 10^9, R-080: whether P3's tail cycle of 10^8 calls,
   `r390_tail_cycle_and_self_call_run_in_constant_stack_in_the_interpreter`, fits was not measured.
-- Typed literals are written `let a := Type.{ ... }`; 28 lines of nya code in `lib/`, `examples/` and the tests still
-  have the old form.
+- Typed literals are written `let a := Type.{ ... }`; one line in `lib/` and some 1,800 in the tests still have the old
+  form, AROUND-1.
 
 To build: what the specs say since the agent's entries of 2026-12-25, PROJECT_SPEC, Decisions, and no code does yet. A
 gate test that changes with one is named again, in that change, by a line of its own in the entry; `cargo xtask hash`
@@ -2048,8 +2050,8 @@ These wait by the designer's order of 2026-12-25, "ignore the library so far. We
   `std/text` or `std/math` comes once those files check, since every program loads the prelude.
 - `examples/hello_cli/` waits for `std/cli`, P5 and P7; `hello_raylib/` for `std/process`, P7; `hello_sdl/` for
   `io.eprintln`, P8, and a `main` that returns `process.Exit`, P10; `hello_engine/` for `engine/app`, whose files the
-  compiler of 2027-01-02 meets with 629 errors. All need a `build.nl`, P5, one at the root too, which would stop `nya
-  run examples/hello/main.nl` until it runs.
+  compiler of 2027-01-02 meets with 629 errors, 489 with the archive of SDL. All need a `build.nl`, P5, one at the root
+  too, which would stop `nya run examples/hello/main.nl` until it runs.
 - `tests/shipped/raylib.nl` over the binding in place of its own imports. No test draws a frame of raylib: it wants a
   headless display in the devenv. No one has seen the triangle in a window.
 - nyangine's `Aldrich.ttf` and `iconoir.svg` stay out of `assets/` until a licence is found for each.
@@ -2299,17 +2301,20 @@ For the designer. Each has a recommendation, and work that does not depend on on
    the budgets and one commit over every file. Recommended: yes, once no branch is open and a try on `expand.rs` shows
    what it costs. And may listed tests be rewritten to a common helper, each rehashed? Recommended: no, new tests alone
    use it.
-6. From the reviews of 2027-01-02, the language. Is a constant attached under the name of a union's variant refused, as
-   for an enum's value and a struct's field (LANGUAGE-9)? Recommended: yes. Are `size_hint` of a walk and the four
-   limits of LANGUAGE-15 part of the language? Recommended: yes, each in the requirement it belongs to. Does
-   `PRECEDENCE` stay `pub` in the prelude? Recommended: yes, and R-258 names it.
+6. From the reviews of 2027-01-02, as are 7 to 15. Where a report left a choice open, the recommendation is the agent's:
+   `PRECEDENCE`, the comments on fields, 11, and the last two of 15. The language. Is a constant attached under the name
+   of a union's variant refused, as for an enum's value and a struct's field (LANGUAGE-9)? Recommended: yes. Are
+   `size_hint` of a walk and the four limits of LANGUAGE-15 part of the language? Recommended: yes, each in the
+   requirement it belongs to. Does `PRECEDENCE` stay `pub` in the prelude? Recommended: yes, and R-258 names it.
 7. From the same reviews, the style of a file (RUST-14): `l-style` says bottom-up, AGENTS.md says the order of the
    steps, and of 124 files 35 keep the one, 24 run top-down and 65 neither. Recommended: constants and types, then the
    steps in order, then the helpers. And is a comment on a field banned, as PROJECT_SPEC has it, or allowed where it
    gives a reason, as `l-style` has it? Recommended: allowed.
 8. What a program sees of a form that waits for a later phase (DRIVER-1): LANGUAGE_SPEC has a text on standard error,
    COMPILER_SPEC, Failure modes, a diagnostic at its place. Recommended: the diagnostic, with exit code 2 where nothing
-   else is wrong.
+   else is wrong. Then every site of a later phase is edited, 177 of them (DRIVER-1), where CHECKER-6 keeps them and
+   turns only a signature's wait into data. Recommended, by the agent: DRIVER-1, which also ends the errors that such a
+   form hides.
 9. What the gate runs, from the review of the tools. May `parent` judge added tests alone, since the marks of passes now
    hold the others (TOOLING-3)? It takes 22% of a gate, and it changes a rule of honesty. Recommended: yes, after the
    next `cargo xtask ci full` has written its marks. May the 874 open tests of later phases run in `ci full` alone?
