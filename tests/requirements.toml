@@ -1536,7 +1536,7 @@ tests = [
     { test = "tests/frontend/check/folding.rs::r261_untyped_literal_takes_the_type_its_place_operand_or_parameter_gives", phase = "P2", hash = "ef69ea0d948126b84d2e7ba5e71e3e9b", passed = true },
     { test = "tests/frontend/check/folding.rs::r261_untyped_float_takes_the_type_its_place_or_only_overload_gives", phase = "P3", hash = "209e06e186056339020d89c488fbd6d3" },
     { test = "tests/frontend/check/folding.rs::r261_untyped_literal_defaults_to_s32_and_f64_where_nothing_decides", phase = "P3", hash = "def7a0ef62cf0d3b81f9d5e354afe404" },
-    { test = "tests/frontend/check/folding.rs::r261_range_of_untyped_literals_takes_its_first_use_and_the_help_types_it", phase = "P2", hash = "e48e4570369ebf7563a5a07c31287ba6" },
+    { test = "tests/frontend/check/folding.rs::r261_range_of_untyped_literals_takes_its_first_use_and_the_help_types_it", phase = "P2", hash = "e48e4570369ebf7563a5a07c31287ba6", passed = true },
     { test = "tests/determinism.rs::r261_untyped_float_fold_keeps_the_sign_of_zero", phase = "P3", hash = "8d0307c67d210848f4069924a8eb83c4", passed = true },
 ]
 
