@@ -258,6 +258,18 @@ fn a_test_begins_with_the_context_as_the_program_starts_it() {
 }
 
 #[test]
+fn a_with_in_a_test_ends_with_it() {
+    let source = "#context.State\nconst Game := struct { level: u32 = 7; };\n\
+                  const left := fn() -> u32 { return 64 / (9 - context.state.level); };\n\
+                  #test\nconst inside := fn() { with context.state.level = 8 { let value := left(); } };\n\
+                  #test\nconst trapped := fn() { with context.state.level = 9 { let value := left(); } };\n\
+                  #test\nconst after := fn() { with context.state.level = 9 { } let value := left(); };\n";
+    let run = Project::new("with_of_a_test", source).run(&[]);
+    assert_code(&run, 1);
+    assert_eq!(run.outcomes(), ["main.after()=passed", "main.inside()=passed", "main.trapped()=failed"]);
+}
+
+#[test]
 fn r009_a_test_that_returns_another_type_is_an_error_at_its_tag() {
     let project = Project::new("r009_wrong", "#test\nconst counts := fn() -> u32 { return 3; };\n");
     let run = project.run(&[]);

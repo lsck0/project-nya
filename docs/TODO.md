@@ -113,9 +113,11 @@ safe; steps 5 and 6 are most of the work.
 454 errors there, with the archive of SDL in place, 6 in `hello_raylib`, and one each in `hello_sdl` and `hello_cli`,
 whose picture and text lie outside their own project, N0007:
 
-- [ ] The fields that `std` declares or tags in `context`, R-200: a body that names one, `context.allocator`, checks and
-  does not run, the temporary `empty_context`. They need `std/arena`, `std/allocation` and `std/start` to compile, and
-  the `root` item to fill them, R-248. `Location`, 37 errors, and the other types of `std/meta`.
+- [ ] The fields that `std` declares or tags in `context`, R-200: `nya check` refuses a program with a body that names
+  one, the temporary `empty_context`. `environment`, `random` and `hash_key` wait for P5 alone; `allocator`, `temporary`
+  and the tagged `errors` stop at the missing `meta.Location` and behind it at P3; the types of the other 16 that
+  `std.Context` declares wait for P9. They need `std/arena`, `std/allocation` and `std/start` to compile, and the `root`
+  item to fill them, R-248. `Location`, 37 errors, and the other types of `std/meta`.
 - [ ] `nya query context`, R-200, and the gate tests of R-200, which print by `f"..."` or write `_ =`.
 - [ ] The shapes `Float`, 30, `Vector`, 15, `Numeric`, `Signed`, `Equatable` and `Hashable`, R-258.
 - [ ] The rest: `maximum`, `minimum`, `zero` and `infinity` of the numbers, R-185; `assert`, `unreachable`, R-216; `_
@@ -1237,7 +1239,9 @@ Wave 2, threads, in this order:
 
 - [x] `batch_run`, with the bound for the calls that do not grow. Open of it:
   - `salsa_calls_per_handle_max` lets one salsa call per item pass that only several threads make: the axes hold 200 and
-    400 items, the bound 588 calls. Either the growth from n to 2n is held at several threads, or the axes grow. That
+    400 items, the bound 588 calls. Either the growth from n to 2n is held at several threads, or the axes grow. The
+    axis `context_fields` makes such a call, 393 more for 400 structs on 8 threads, since `constant_value` is asked of a
+    declaration before `template` there and its table of memos grows once more, so it holds 100 and 200. That
     bound and `check_calls_per_worker_max` are measured maxima with a margin, so chance can fail them.
 - [ ] Borrowed answers, and cache hits counted for each handle. Measure.
 - [ ] The run ahead over declarations, instances, constants and names, with the serial walk before the first report. It

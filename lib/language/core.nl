@@ -524,14 +524,17 @@ pub const (let _ := _ else {_}) := fn($binding: meta.Pattern, value: $T, $otherw
     };
 };
 
-// A `with` replaces what a place holds for its block, R-200. Its value is the block's, built before the old one is back.
+// A `with` replaces what a place holds for its block, R-200. The new value is evaluated before the old one is saved, so
+// what that evaluation writes to the place is what comes back. The value of it all is the block's, built before that.
 pub const (with _ = _ {_}) := fn($place: meta.Code, $value: meta.Code, $body: meta.Code) -> meta.Code {
     return quote {
         {
             let place := &mut $place;
+            let mut replacement := *place;
+            replacement = $value;
             let replaced := *place;
             defer *place = replaced;
-            *place = $value;
+            *place = replacement;
             $body
         }
     };
