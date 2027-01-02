@@ -661,8 +661,12 @@ pub(crate) fn shader_diagnostics_build(db: Db<'_>, entry: Declaration) -> Vec<Di
         }
         let mut violations = graph.forbidden_calls_find(body);
         violations.extend(graph.recursion_find(index));
-        violations.extend(forbidden_expressions_find(body));
-        violations.extend(wide_scalars_find(db, &held[index]));
+        if body.context_local.is_some() {
+            violations.push(Violation::new("`context`", "`context`"));
+        } else {
+            violations.extend(forbidden_expressions_find(body));
+            violations.extend(wide_scalars_find(db, &held[index]));
+        }
         for violation in violations {
             if !reported.contains(&violation) {
                 diagnostics.push(graph.violation_diagnostic(index, &violation));
@@ -815,6 +819,10 @@ enum Unlowered {
 
 /// The first such of `body`, whose values are of the types `held`.
 fn unlowered_find(db: Db<'_>, body: &CheckedBody, held: &[Type]) -> Option<Unlowered> {
+    // What a body does with `context` is one error, whatever it holds besides.
+    if body.context_local.is_some() {
+        return None;
+    }
     // `std` indexes an array by a `u64` and a pointer to it, which a shader's index, a `u32`, is lowered without.
     if let Some(row) = body.expressions.iter().position(is_array_index) {
         return Some(Unlowered::ExpressionAt { row });
@@ -962,7 +970,8 @@ fn fits_32_bits(body: &CheckedBody, expression: &Expression) -> bool {
     }
 }
 
-/// The types a type is directly made of. A bound texture is none of its fields, R-092.
+/// The types a type is directly made of. A bound texture is none of its fields, R-092, and `context` none of its own,
+/// since no shader reaches it.
 fn parts_held(db: Db<'_>, written: Type) -> Vec<Type> {
     if texture_of(db, written).is_some() {
         return Vec::new();
@@ -973,7 +982,9 @@ fn parts_held(db: Db<'_>, written: Type) -> Vec<Type> {
         _ => {}
     }
     match members_of(db, written) {
-        Members::Fields(fields) | Members::Overlaid(fields) => fields.iter().map(|field| field.field_type).collect(),
+        Members::Fields(fields) | Members::Overlaid(fields) => {
+            fields.iter().filter(|field| field.of_context.is_none()).map(|field| field.field_type).collect()
+        }
         Members::Variants(variants) => variants.iter().filter_map(|variant| variant.payload).collect(),
         Members::Values(_) | Members::Error | Members::None => Vec::new(),
     }

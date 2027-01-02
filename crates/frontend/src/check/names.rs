@@ -18,13 +18,14 @@ use super::scope_parameters::{
 use super::scopes::{self, Told, signature_told};
 use super::shaders::GpuMark;
 use super::{
-    AttachedSignature, BodyChecker, BodyConstants, Db, Expression, Implementation, Local, NEEDS_MAX, Owner, Place,
-    SignatureKind, Statement, Type, View, name_lost, prelude,
+    AttachedSignature, BodyChecker, BodyConstants, CONTEXT_NAME, Db, Expression, Implementation, Local, NEEDS_MAX,
+    Owner, Place, SignatureKind, Statement, Type, View, name_lost, prelude,
 };
 use super::{declaration_kind, declaration_name_span, declaration_table, scope_name};
 use crate::database::{
     self as queries, BLOCK_NONE, Declaration, DeclarationKind, DeclarationTable, Expands, Instance, LITERAL_NAME,
-    LocalUse, NameEntry, ScopeTarget, SourceFile, declaration_index, declaration_name, name_intern, name_text,
+    LocalUse, NameEntry, ScopeTarget, SourceFile, TAG_NAME_START, declaration_index, declaration_name, name_intern,
+    name_text,
 };
 use crate::diagnostic::{Code, Diagnostic, FileId, Span};
 use crate::exact::{FoldValue, Form};
@@ -34,7 +35,8 @@ use crate::lang::{self, Lanes, Scalar};
 use crate::query::{Seen, Target};
 use crate::syntax::{NodeIndex, NodeKind, TokenIndex, TokenKind};
 
-/// Where a name is looked up: in a file and, inside a function, in the constants of the blocks around it first.
+/// Where a name is looked up: in a file and, inside a function, in the constants of the blocks around it first. In a tag
+/// `context` is the scope `std/context`, R-200.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub(super) struct Scope {
     pub(super) file: SourceFile,
@@ -47,12 +49,13 @@ pub(super) struct Scope {
     constant: Option<u32>,
     /// The function whose body is being checked, which reads its own compile time parameters by their arguments.
     checked_function: Option<Declaration>,
+    is_tag: bool,
 }
 
 impl Scope {
     /// A file's scope, outside any body.
     pub(super) fn whole(db: Db<'_>, file: SourceFile) -> Self {
-        Self { file, prelude: prelude(db), block: None, constant: None, checked_function: None }
+        Self { file, prelude: prelude(db), block: None, constant: None, checked_function: None, is_tag: false }
     }
 
     /// The scope a declaration's body looks names up in, past the locals of its own: no local of a body around it.
@@ -75,6 +78,7 @@ impl Scope {
             block: place.map(|(owner, block, _)| (owner, block)),
             constant: place.map(|(.., entry)| entry),
             checked_function: None,
+            is_tag: declaration_name(db, declaration).starts_with(TAG_NAME_START),
         }
     }
 
@@ -309,7 +313,12 @@ impl Found {
     /// The error of a name that finds nothing its file may name, `what` the kind of thing wanted; `None` for any other
     /// name and for one reported elsewhere.
     pub(super) fn missing(&self, db: Db<'_>, what: &str, name: &str, span: Span) -> Option<Diagnostic> {
+        let is_value = what == "declaration" || what.ends_with("value");
         match self {
+            Self::Nothing { silent: false } if is_value && name == CONTEXT_NAME && has_context(db) => {
+                let message = "a constant is computed at compile time, and only a function has a `context`".to_owned();
+                Some(Diagnostic::error(Code::KindWrong, message).with_primary(span, "outside every function"))
+            }
             Self::Nothing { silent: false } => {
                 let message = format!("no {what} named `{name}`");
                 Some(Diagnostic::error(Code::NameUnknown, message).with_primary(span, "not found"))
@@ -366,10 +375,24 @@ pub(super) fn name_declared(db: Db<'_>, scope: Scope, name: &str) -> Found {
         Some(_) if outer().is_some() => Found::Nothing { silent: true },
         Some(own) => Found::Declarations(own),
         None if !lang::is_type_name(name) && scope.is_local(db, name) => Found::Nothing { silent: true },
-        None => outer().unwrap_or_else(|| Found::Nothing {
+        None => outer().or_else(|| context_scope(db, scope, name)).unwrap_or_else(|| Found::Nothing {
             silent: name_lost(db, file, name) || core.is_some_and(|core| name_lost(db, core, name)),
         }),
     }
+}
+
+/// The scope `std/context` under the name that a tag gives it, `#context.Field`, without an import, R-200.
+fn context_scope(db: Db<'_>, scope: Scope, name: &str) -> Option<Found> {
+    if !scope.is_tag || name != CONTEXT_NAME {
+        return None;
+    }
+    let context = queries::language_item(db, CONTEXT_NAME)?;
+    Some(Found::Scope(ScopeTarget::File(context.file(db))))
+}
+
+/// Whether the program holds the type of `context`.
+fn has_context(db: Db<'_>) -> bool {
+    queries::language_item(db, CONTEXT_NAME).is_some()
 }
 
 /// A name of an imported scope: a file's public declarations or a directory's scopes; nothing to say when the import
@@ -1181,7 +1204,7 @@ pub(super) fn path_texts<'syntax>(names: &[PathName<'syntax>]) -> Vec<&'syntax s
     names.iter().map(|name| name.text).collect()
 }
 
-/// What a name bound in a body stands for.
+/// What a name bound in a body stands for. `Context` is the calling thread's, which every function sees, R-200.
 #[derive(Clone, Copy)]
 pub(super) enum Binding {
     Local(u32),
@@ -1195,6 +1218,7 @@ pub(super) enum Binding {
     Uncaptured(Span),
     /// A name of a capture list that captures nothing, whose error is given.
     Refused,
+    Context,
 }
 
 /// What the name of a template's eager operand stands for, R-268: its place, which begins at a root and goes on through
@@ -1765,7 +1789,9 @@ impl<'checker> BodyChecker<'checker> {
     /// What the name the node starts with is bound to, innermost first; `None` when no local or operand has it.
     pub(super) fn local_find(&self, node: NodeIndex) -> Option<Binding> {
         let (text, mark) = (self.view.token_text(node), self.view.mark(node));
-        let position = self.names.iter().rposition(|bound| bound.is_named(text, mark))?;
+        let Some(position) = self.names.iter().rposition(|bound| bound.is_named(text, mark)) else {
+            return if text == CONTEXT_NAME { self.context_find() } else { None };
+        };
         let bound = self.names[position];
         if !self.is_name_hidden(position) {
             return Some(self.binding_at(position));
@@ -1773,6 +1799,28 @@ impl<'checker> BodyChecker<'checker> {
         // The block sees a constant of its own under the name of a local it does not capture.
         let is_unknown = matches!(name_find(self.db, self.scope_at(node), text), Found::Nothing { .. });
         is_unknown.then_some(Binding::Uncaptured(bound.span))
+    }
+
+    /// What `context` means here: no value in a constant that stands in a function's body, R-280.
+    fn context_find(&self) -> Option<Binding> {
+        if !self.sees_context || !has_context(self.db) {
+            return None;
+        }
+        Some(if self.in_constant { Binding::Enclosing } else { Binding::Context })
+    }
+
+    /// The place of the pointer to the context, a local that the function starts with, R-315.
+    fn context_place(&mut self) -> u32 {
+        if let Some(local) = self.body.context_local {
+            return self.local_place(local);
+        }
+        let context = queries::language_item(self.db, CONTEXT_NAME).expect("a name bound to the context has its type");
+        let context_type = Type::named(self.db, context).pointer_to(self.db, true);
+        let local = self.local_push(context_type, false);
+        self.body.context_local = Some(local);
+        // What the context starts as is a constant that this body needs.
+        self.callee_index(Instance::of(self.db, context));
+        self.local_place(local)
     }
 
     /// The argument a compile time parameter in scope has in the instance being checked, R-051.
@@ -1816,6 +1864,7 @@ impl<'checker> BodyChecker<'checker> {
                 self.place_of(read)
             }
             Binding::Capture(index) => self.captured_place(index),
+            Binding::Context => self.context_place(),
             Binding::Enclosing | Binding::Uncaptured(_) | Binding::Refused => self.error_place(),
         }
     }

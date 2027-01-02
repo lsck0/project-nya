@@ -83,8 +83,8 @@ What a program misses most, largest first, each with its phase:
 1. Printing a value that is no string: `f"..."`, `io.print_fields`, `..$Values`, R-209, R-281, P5.
 2. A project: a directory as target, `build.nl`, packages, `build.target` and `build.mode`, R-008, R-260, R-286, R-440,
    P5.
-3. `context` and the allocators, arenas and the containers on them, `T[]` and `std/map`, R-200, R-188, R-277, P5; its
-   part for threads P9. Most of `std` waits for it.
+3. The fields of `context` that `std` fills, with the allocators, arenas and the containers on them, `T[]` and
+   `std/map`, R-200, R-188, R-248, R-277, P5; its part for threads P9. Most of `std` waits for it.
 4. `assert`, `todo`, `unreachable` and `unimplemented`, R-121, R-216, P7. Gate tests of earlier phases use `assert`.
 5. Parameter defaults and `meta.caller()`, R-063, P2; functions that divide signed integers, R-116, P2, whose operators
    are refused by design.
@@ -113,7 +113,10 @@ safe; steps 5 and 6 are most of the work.
 454 errors there, with the archive of SDL in place, 6 in `hello_raylib`, and one each in `hello_sdl` and `hello_cli`,
 whose picture and text lie outside their own project, N0007:
 
-- [ ] `context` and the allocators it carries, R-200, 149 errors; `Location`, 37, and the other types of `std/meta`.
+- [ ] The fields that `std` declares or tags in `context`, R-200: a body that names one, `context.allocator`, checks and
+  does not run, the temporary `empty_context`. They need `std/arena`, `std/allocation` and `std/start` to compile, and
+  the `root` item to fill them, R-248. `Location`, 37 errors, and the other types of `std/meta`.
+- [ ] `nya query context`, R-200, and the gate tests of R-200, which print by `f"..."` or write `_ =`.
 - [ ] The shapes `Float`, 30, `Vector`, 15, `Numeric`, `Signed`, `Equatable` and `Hashable`, R-258.
 - [ ] The rest: `maximum`, `minimum`, `zero` and `infinity` of the numbers, R-185; `assert`, `unreachable`, R-216; `_
   =`, R-064; the members of `Declaration` and `Diagnostic` and the type of a `FieldInfo` as a type, P5; and mistakes of
@@ -602,8 +605,6 @@ failed in a fresh clone, most likely for want of `cargo xtask archives`: a missi
   say that a first miss of the gate moves `debug` to TPDE. Since TPDE failed its trial on 2026-12-31, R-294, it does
   not. Its name says 6 s, and the gate in `benches/budgets.toml`, which it reads, is 1 s since 2027-01-02. The test is
   a gate test, so its text and name change with a dated decision and a new hash.
-- [ ] `r079_compile_time_code_reading_the_clock_is_an_error_at_the_constant` passes for the wrong reason: its program
-  gets N0008, since no value is named `context` yet. Its mark goes, or it asks for the error that R-079 wants.
 - [ ] Six listed tests of P3 run programs with `assert`, which the Plan gives to P7, R-121, so they cannot pass in their
   phase: four of `tests/frontend/meta.rs`, `r266_zero_of_an_optional_pointer_is_none_and_of_a_bare_pointer_an_error`,
   `r266_default_is_the_declared_default_before_zero_bytes`,
@@ -1369,9 +1370,10 @@ From the sweep of 2027-01-02, four lists over the whole language:
   - Literals and symbols: R-262, `0XFF` and `1E9` check clean; R-025, the prefix `vendor:`, P5.
   - Errors: R-142, one unknown name is an error at each use, and a syntax error in a body hides its type errors, see
     Error messages.
-  - Compile time and below: R-077, `std/mmio` and `asm`, P8; R-057, a constant that C defines, P8; R-315, `context`, P5,
-    its slot for an entry from C, P8, and of a started thread, P9; R-273, no executable holds debug information, so
-    `@debug_info` changes nothing, P10; R-350, the yield points, P9, and the asking mode of `meta.value_broken`, P5.
+  - Compile time and below: R-077, `std/mmio` and `asm`, P8; R-057, a constant that C defines, P8; R-315, `@c_export`,
+    whose wrapper finds the thread's context already, once `lower/program.rs` gives `Symbols.context` to each module C
+    enters, P8, and the slot of a started thread, P9; R-273, no executable holds debug information, so `@debug_info`
+    changes nothing, P10; R-350, the yield points, P9, and the asking mode of `meta.value_broken`, P5.
   - Ticked with an open part: R-100, the five forms of a character beside a branch; R-106, the text of `f"..."` and of
     the prefixed literals, P5, and its three P0 tests in `tests/determinism.rs` carry no mark; R-230, a label on a form
     that a program declares and `unroll for:name`, P5.
@@ -2034,11 +2036,15 @@ These wait by the designer's order of 2026-12-25, "ignore the library so far. We
   Clean are `language/core.nl`, `std/io.nl`, `std/meta.nl`, `std/geometry/spatial/index.nl`, `std/text/bidi_table.nl`,
   `std/text/casing_table.nl` and `engine/ui/page_differences.nl`. Of the others 521 end in errors, most often of a file
   they import, and 22 stop at a later phase: 18 at P5, 2 at P6, 2 at P9.
-  The main causes, by count: `context` without an import 370, `meta.Location` 270, `Writer` 222, `kernel32` on this host
-  158, SDL's archive not built in that clone 146, `Any` 128, `Declaration` 73, `orm.Id(M)`, a generic `distinct`, 67,
-  `maximum` 63, `resource` 63, the shape `Float` 62. So `context`, reflection and generic `distinct`, all P5, are about
-  a third of it. The most errors: `std/types.nl` 169, `std/math/index.nl` 139, `std/check.nl` 91, `std/crash.nl` 57,
-  `std/http/route.nl` 50 and `std/os/windows/process.nl` 50.
+  The main causes, by count, beside `context` without an import, 370, which is no error any more: `meta.Location` 270,
+  `Writer` 222, `kernel32` on this host 158, SDL's archive not built in that clone 146, `Any` 128, `Declaration` 73,
+  `orm.Id(M)`, a generic `distinct`, 67, `maximum` 63, `resource` 63, the shape `Float` 62. The most errors:
+  `std/types.nl` 169, `std/math/index.nl` 139, `std/check.nl` 91, `std/crash.nl` 57, `std/http/route.nl` 50 and
+  `std/os/windows/process.nl` 50.
+- Eleven fields of the library default to `context.allocator`, `memory: *mut arena.Arena = context.allocator;`, which
+  R-326 refuses, since a field's default is computed at compile time, N0017: `std/terminal.nl:917`,
+  `std/console/shell.nl:110`, `std/control/index.nl:124` and `:852`, `std/platform/interprocess.nl:303` and six of
+  `engine/ui/`. Each is to be an optional arena, or to be given where the options are read.
 - The library puts a `.count` in a `u64`, or a `u64` in a count, in 63 places that `nya check -target riscv32-none`
   alone refuses, R-012, seen on 2027-01-02 by checking each file of `lib/` for `riscv32-none` and for `x86_64-linux`. A
   place takes `meta.Count`, or the `u64` it widens to, whichever it means. Most files stop at other errors first, so
@@ -2286,7 +2292,6 @@ build the form or refuse it as "not supported yet". Each false answer is older t
 of each form:
 
 - `accounts/model.nl:32`, the parameter of a distinct type, `distinct(M: type)`: "takes 0 arguments, given 1".
-- `process.nl:214`, `context` without an import, R-200: "no scope or value named".
 - `crypto/signature.nl:65`, an `@implicit` conversion function, `Slice(*u8)` into `Sensitive`, R-279: "expected
   `Sensitive`", once the N0007 of its binding, which comes first today, is gone.
 

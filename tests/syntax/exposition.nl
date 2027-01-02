@@ -2111,12 +2111,10 @@ const program_checked := fn(checked_program: *meta.Program) -> Slice(*meta.Diagn
 };
 
 // Context fields, and code around `main`: R-200.
-// not checked yet: P5
 #context.State
 const State := struct {
     clicks: u32 = 0;
 };
-// not checked yet: P5
 #context.Field.{ name = "counters" }
 const Counters := struct {
     frames: u64 = 0;

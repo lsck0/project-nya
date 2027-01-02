@@ -143,7 +143,8 @@ pub struct Instruction {
 const _: () = assert!(size_of::<Instruction>() == 16);
 const _: () = assert!(size_of::<Opcode>() == 1);
 
-/// A function's bytecode, position-free: its sites are bytes of its declaration's copy.
+/// A function's bytecode, position-free: its sites are bytes of its declaration's copy. Where it `names_context`, R-200,
+/// what a call gives follows from more than its arguments, so neither that call nor one around it is remembered.
 #[derive(Clone, PartialEq, Eq, Debug)]
 pub struct Bytecode {
     pub instructions: Vec<Instruction>,
@@ -161,6 +162,7 @@ pub struct Bytecode {
     /// Whether one call's result answers another with equal arguments: the result holds no pointer, no argument
     /// reaches a `*mut`, and the parameters' registers still hold the arguments when it returns.
     pub memoizable: bool,
+    pub names_context: bool,
 }
 
 impl Bytecode {
@@ -207,6 +209,7 @@ impl Bytecode {
             parameters: vec![class(intrinsic.operand); operand_count],
             result: class(intrinsic.result()),
             memoizable: false,
+            names_context: false,
         }
     }
 }
@@ -405,6 +408,7 @@ pub fn bytecode_build(db: Db<'_>, input: &FunctionInput) -> Bytecode {
             result: Class::Nothing,
             registers: 0,
             memoizable: false,
+            names_context: body.context_local.is_some(),
         },
         contents: contents_find(body),
         open: body.targets.iter().map(|_| None).collect(),
@@ -791,6 +795,7 @@ impl Compiler<'_> {
                 self.next = mark;
             }
         }
+        self.context_take();
         let locals = &self.body.locals[..parameters.len()];
         let pure = !addressed
             && !matches!(self.bytecode.result, Class::Nothing)
@@ -812,6 +817,30 @@ impl Compiler<'_> {
             }
             _ => self.trap(TrapKind::Unreachable),
         }
+    }
+
+    /// Gives a body that names `context` the pointer to it, R-200: one storage for the whole evaluation, which begins as
+    /// what the context starts as.
+    fn context_take(&mut self) {
+        let Some(local) = self.body.context_local else { return };
+        let context = self.body.locals[local as usize].local_type.pointee(self.db).map(|(pointee, _)| pointee);
+        let is_start = |callee: &Instance| {
+            context.and_then(|context| context.as_named(self.db)) == Some(callee.declaration(self.db))
+        };
+        let callee =
+            self.body.callees.iter().position(is_start).expect("a body that names the context needs its start");
+        let callee = u32::try_from(callee).expect("fewer than 2^32 callees");
+        let register = self.register_of(local);
+        if !self.has_storage(local) {
+            self.emit_plain(Opcode::Function, register, 0, callee);
+            return;
+        }
+        let mark = self.next;
+        let pointer = self.temporary_register();
+        self.emit_plain(Opcode::Function, pointer, 0, callee);
+        self.allocate(register, self.size(Shape::Pointer));
+        self.store(Shape::Pointer, pointer, Address { pointer: register, offset: 0 });
+        self.next = mark;
     }
 
     fn result_holds_pointer(&self) -> bool {

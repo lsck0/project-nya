@@ -228,7 +228,8 @@ impl PartsCheck<'_> {
                 if self.is_slice(place.written) {
                     return self.slice_visit(place, &fields, offsets);
                 }
-                for (field, &offset) in fields.iter().zip(offsets).rev() {
+                let placed = fields.iter().zip(offsets).filter(|(field, _)| field.has_room());
+                for (field, &offset) in placed.rev() {
                     self.part_queue(place, PathPart::Name(field.name), field.field_type, offset);
                 }
             }

@@ -36,7 +36,7 @@ fn the_root_calls_each_test_and_nothing_else_is_entered() {
     let lowered: Vec<String> = main.functions.iter().map(|function| main.symbols.text(function.symbol)).collect();
     assert!(lowered.iter().any(|symbol| symbol.contains("main.helped()")), "{lowered:?}");
     assert!(!lowered.iter().any(|symbol| symbol.contains("main.unused()")), "{lowered:?}");
-    let root = test_root_lower(&loaded.database, &tests);
+    let root = test_root_lower(&loaded.database, &tests, &reached);
     module_verify(&root).expect("the root is valid IR");
     assert_eq!((root.entry, root.functions.len()), (Some(0), 1));
     let calls = root.functions[0].instructions.iter().filter(|instruction| instruction.opcode == Opcode::Call);

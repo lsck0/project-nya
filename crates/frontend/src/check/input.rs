@@ -1036,7 +1036,10 @@ impl<'shapes> Shapes<'shapes> {
                 offsets
                     .iter()
                     .zip(fields)
-                    .map(|(&offset, field)| (offset, self.shape_with_parts(field.field_type)))
+                    .map(|(&offset, field)| match field.has_room() {
+                        true => (offset, self.shape_with_parts(field.field_type)),
+                        false => (offset, Shape::Void),
+                    })
                     .collect()
             }
             LayoutKind::Union { tag, payload_offset } => self.union_parts(written, *tag, *payload_offset),

@@ -268,6 +268,13 @@ const inner := fn(value: u32) -> u32 { let step := one; return step(value); };",
 const inner := fn(value: u32) -> u32 { return ignore(fn[value](n: u32) -> u32 { return n + value; }); };",
         "a pointer to what no slot binds",
     ),
+    (
+        "the context",
+        "#context.State
+const Game := struct { level: u32 = 1; frames: u64 = 1; };
+const inner := fn(value: u32) -> u32 { let wide := context.state.frames; return context.state.level; };",
+        "`entry` reaches `context`",
+    ),
 ];
 
 #[test]

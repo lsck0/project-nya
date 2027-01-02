@@ -625,9 +625,9 @@ fn fields(database: &Database, written: Type) -> Vec<Member> {
     let check::Members::Fields(fields) = check::members_of(database, value) else { return Vec::new() };
     let members = fields.iter().enumerate();
     members
-        .map(|(index, field)| Member {
+        .map(|(index, _)| Member {
             target: Target::Field { owner, index: index as u32 },
-            written: field.field_type,
+            written: check::field_type_of(database, value, &fields, index),
         })
         .collect()
 }
@@ -639,7 +639,12 @@ pub fn definition(database: &Database, target: Target) -> Option<Location> {
     let declaration = match target {
         Target::Scope(file) => return Some(Location { file, start: 0, end: 0 }),
         Target::Declaration(declaration) => declaration,
-        Target::Field { owner, .. } => owner,
+        Target::Field { owner, index } => {
+            if let Some(tagged) = check::tagged_field_declaration(database, owner, index as usize) {
+                return definition(database, Target::Declaration(tagged));
+            }
+            owner
+        }
         Target::Local { function, .. } => function,
     };
     let holder =

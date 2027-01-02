@@ -39,6 +39,7 @@ impl BodyChecker<'_> {
             self.value_waits("P5");
             self.seen.form_end(around);
         }
+        self.context_tag_check(node, written);
         value
     }
 

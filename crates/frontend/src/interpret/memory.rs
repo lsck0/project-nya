@@ -125,7 +125,7 @@ pub(super) enum Storage {
     Constant(Register),
 }
 
-/// A call being run.
+/// A call being run, which `names_context` if its bytecode or that of a call it made does.
 #[derive(Clone, Copy, Debug)]
 pub(super) struct Frame {
     pub function: u32,
@@ -139,6 +139,7 @@ pub(super) struct Frame {
     pub arguments: u32,
     /// Whether a tail call replaced the call that began it.
     pub replaced: bool,
+    pub names_context: bool,
     /// The evaluation's steps, live bytes and peak before the call.
     pub steps: u64,
     pub live: u64,

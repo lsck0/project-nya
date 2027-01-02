@@ -6,6 +6,7 @@ use std::path::Path;
 use std::sync::Arc;
 
 use frontend::check::{Entry, Implementation};
+use frontend::constant::ConstantData;
 use frontend::database::{Database, Declaration, DeclarationKind, Instance, SourceFile, instance_index, name_text};
 use frontend::loader::{self, Layout, Loaded};
 use harness::meter::{Owner, owner_enter};
@@ -48,6 +49,7 @@ pub fn modules_lower(
     let _owner = owner_enter(Owner::Lower);
     let database = &loaded.database;
     let mut site_files = SiteFiles::new(database, path_shown);
+    let context = reached.context_start(database);
     let mut modules = Vec::new();
     for file in scopes_loaded(loaded) {
         let mut inputs = Vec::new();
@@ -71,7 +73,8 @@ pub fn modules_lower(
         }
         let name = scope_module_name(database, file);
         let constants = reached.constants.iter().filter(|placed| placed.file == file).map(|placed| placed.instance);
-        let constants = constants_read(database, constants);
+        let mut constants = constants_read(database, constants);
+        constants.context = context.clone().filter(|_| entry.is_some());
         let mut module = module_lower_with_constants(&name, &inputs, &constants, entry);
         site_files.sites_place(&mut module, &declarations);
         modules.push(Arc::new(module));
@@ -125,6 +128,15 @@ const _: () = assert!(size_of::<PlacedInstance>() == 12);
 impl InstancesReached {
     fn holds(&self, instance: Instance) -> bool {
         self.reached.contains(&instance_index(instance))
+    }
+
+    /// What the program's context starts as, R-200; `None` where no body that runs names `context`.
+    pub(super) fn context_start(&self, database: &Database) -> Option<Arc<ConstantData>> {
+        let context = Instance::of(database, database.language_item("context")?);
+        if !self.holds(context) {
+            return None;
+        }
+        Some(database.constant_data(context).expect("a body that lowers names a context that starts as something"))
     }
 }
 

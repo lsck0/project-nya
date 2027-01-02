@@ -30,9 +30,10 @@ use salsa::{Durability, Setter as _};
 use serde_json::{Map, Value};
 
 use crate::check::{
-    self, Attached, Attachments, CheckedBody, Cycles, Entry, Found, FunctionInput, ImportInstance, ImportedFile,
-    LanguageItems, MacroNames, Needs, Operators, ProgramScopes, ScopeHead, ScopePaths, ScopeTable, ShaderInput,
-    Signature, SignatureKind, SingleBroken, StatedConstant, TestFunction, Type, TypeKey, TypeParameters,
+    self, Attached, Attachments, CheckedBody, Cycles, Entry, FieldSignature, Found, FunctionInput, ImportInstance,
+    ImportedFile, LanguageItems, MacroNames, Needs, Operators, ProgramScopes, ScopeHead, ScopePaths, ScopeTable,
+    ShaderInput, Signature, SignatureKind, SingleBroken, StatedConstant, TaggedField, TestFunction, Type, TypeKey,
+    TypeParameters,
 };
 use crate::constant::ConstantData;
 use crate::constant_order::{self, ConstantFailures};
@@ -860,6 +861,8 @@ queries_asked! {
     file_summary = file_summary_or_phase(file: SourceFile) -> Arc<FileSummary>;
     file_outline = file_outline_or_phase(file: SourceFile) -> Option<Arc<Outline>>;
     is_outlined = is_outlined_or_phase(file: SourceFile) -> bool;
+    tagged_fields = tagged_fields_or_phase(file: SourceFile) -> Arc<Vec<TaggedField>>;
+    context_field_type = context_field_type_or_phase(context: Declaration, index: u32) -> Type;
     outline_named = outline_named_or_phase(file: SourceFile, key: u64) -> Arc<DeclarationTable>;
     body_summary = body_summary_or_phase(function: Declaration) -> Arc<BodySummary>;
     body_declarations = body_declarations_or_phase(function: Declaration) -> Arc<BodyTable>;
@@ -1000,6 +1003,7 @@ program_queries_asked! {
     program_instances = program_instances_or_phase -> Arc<ProgramInstances>;
     cycles = cycles_or_phase -> Arc<Cycles>;
     scope_paths = scope_paths_or_phase -> Arc<ScopePaths>;
+    context_fields = context_fields_or_phase -> Arc<Vec<FieldSignature>>;
     prelude = prelude_or_phase -> Option<SourceFile>;
     program_scopes = program_scopes_or_phase -> Arc<ProgramScopes>;
     singles_broken = singles_broken_or_phase -> Arc<Vec<SingleBroken>>;
@@ -1723,6 +1727,33 @@ fn prelude_or_phase(db: &dyn salsa::Database, _program: Program) -> Kept<Option<
 fn language_items_or_phase(db: &dyn salsa::Database, _program: Program) -> Kept<Arc<LanguageItems>> {
     let _span = harness::probe!("language_items");
     answer_or_phase(Owner::Names, || Arc::new(check::language_items_build(db)))
+}
+
+/// The structs of a file whose tags make them fields of the context, R-200, from syntax alone.
+#[salsa::tracked(returns(clone))]
+fn tagged_fields_or_phase(db: &dyn salsa::Database, file: SourceFile) -> Kept<Arc<Vec<TaggedField>>> {
+    let _span = harness::probe!("tagged_fields");
+    answer_or_phase(Owner::Names, || Arc::new(check::tagged_fields_find(db, file)))
+}
+
+/// The type of one field that `std.Context` declares, so a program reads of `std` what stands behind the fields it names.
+#[salsa::tracked(returns(clone), cycle_result = context_field_type_cyclic)]
+fn context_field_type_or_phase(db: &dyn salsa::Database, context: Declaration, index: u32) -> Kept<Type> {
+    let _span = harness::probe!("context_field_type");
+    answer_or_phase(Owner::Names, || check::field_type_read(db, context, index))
+}
+
+fn context_field_type_cyclic(db: &dyn salsa::Database, _: salsa::Id, _: Declaration, _: u32) -> Kept<Type> {
+    interpret::circle_give_up(db);
+    cycle_member_answer(db, Type::ERROR)
+}
+
+/// The fields that the whole program adds to the context, R-175, which the signature of `std.Context` alone asks, so a
+/// program that never names `context` has neither this nor the query above.
+#[salsa::tracked(returns(clone))]
+fn context_fields_or_phase(db: &dyn salsa::Database, _program: Program) -> Kept<Arc<Vec<FieldSignature>>> {
+    let _span = harness::probe!("context_fields");
+    answer_or_phase(Owner::Names, || Arc::new(check::context_fields_build(db)))
 }
 
 /// The declaration of one language item, a query of its own per name, so a file of `std` that joins the program or
@@ -2937,7 +2968,8 @@ impl Database {
         self.asked(|database| program_constant_value(database, instance))
     }
 
-    /// A constant's value as read-only data, `None` for one without a value.
+    /// A constant's value as the data that a function reads or the program's first thread copies, R-070, `None` for one
+    /// without a value.
     pub fn constant_data(&self, constant: Instance) -> Option<Arc<ConstantData>> {
         self.asked(|database| constant_data(database, constant))
     }

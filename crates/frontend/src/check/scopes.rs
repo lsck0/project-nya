@@ -11,6 +11,7 @@ use std::path::Path;
 use std::sync::Arc;
 
 use super::clauses::{ENTRY_NAME, evaluated_nodes};
+use super::contexts::leaves_field_types;
 use super::enums::enum_name_taken;
 use super::names::{
     Named, OwnMembers, PathName, Scope, alias_named, first_names, import_split, member_name, member_owner, name_find,
@@ -22,9 +23,9 @@ use super::signatures::{is_value_literal, names_function_type, string_value};
 use super::tags::declaration_tags;
 use super::uses::Scratch;
 use super::{
-    Db, FunctionSignature, Implementation, NEEDS_MAX, SignatureKind, Type, TypeArgument, View, binding_spans,
-    declaration_kind, declaration_name_span, declaration_table, file_at, is_held_constant, layout, marks, prelude,
-    program_files, scope_name, scope_path,
+    CONTEXT_NAME, Db, FunctionSignature, Implementation, NEEDS_MAX, SignatureKind, Type, TypeArgument, View,
+    binding_spans, declaration_kind, declaration_name_span, declaration_table, file_at, is_held_constant, layout,
+    marks, prelude, program_files, scope_name, scope_path,
 };
 use crate::database::{
     self as queries, BodySummary, Declaration, DeclarationKind, DeclarationSyntax, DeclarationTable, DirectoryEntry,
@@ -312,6 +313,10 @@ pub(crate) fn is_name_of_every_file(db: Db<'_>, file: SourceFile, name: &str) ->
 }
 
 fn prelude_error(db: Db<'_>, file: SourceFile, name: &str, span: Span) -> Option<Diagnostic> {
+    if name == CONTEXT_NAME {
+        let message = "`context` is the calling thread's context in every function".to_owned();
+        return Some(Diagnostic::error(Code::NameTaken, message).with_primary(span, "bound again here"));
+    }
     let core = prelude(db).filter(|&core| core != file)?;
     let first = Named::find(db, core, name, true).filter(|named| !named.first_entry().faulty)?.first();
     Some(shadowing(db, format!("`{name}` shadows a name of the prelude"), span, first))
@@ -888,7 +893,8 @@ pub(super) fn declaration_uses(db: Db<'_>, declaration: Declaration) -> Vec<Use>
             // A field's default is checked apart from the type, an enum's value is read with it.
             let is_enum = value.is_some_and(|value| view.kind(value) == NodeKind::Enum);
             let mut held = Vec::new();
-            for field in value.into_iter().flat_map(|value| fields_written(&view, value)) {
+            let has_types_read = |_: &NodeIndex| !leaves_field_types(db, declaration.file(db), &view);
+            for field in value.filter(has_types_read).into_iter().flat_map(|value| fields_written(&view, value)) {
                 held.extend(view.slot(field, 1));
                 counted.extend(view.slot(field, 2).filter(|_| is_enum));
             }

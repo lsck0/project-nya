@@ -6,6 +6,7 @@ use std::sync::Arc;
 
 use super::characters::{CharacterValue, character_literal, character_problem_text, character_value};
 use super::clauses::{Requirement, is_declared_as, member_type_refuse, requirement_missed, requirements_read};
+use super::contexts::{leaves_field_types, tagged_fields_append};
 use super::enums::{EnumMarks, EnumSignature};
 use super::folding::{FoldError, NamedConstant, NotFolded, UntypedFolder};
 use super::generics::{
@@ -28,7 +29,7 @@ use super::string_switch::words_slice_type;
 use super::types::count_type;
 use super::union_conversions::implicit_variants;
 use super::{
-    C_LIBRARY, Db, Mark, Type, TypeKey, View, binding_spans, declaration_kind, declaration_name_span,
+    C_LIBRARY, CONTEXT_NAME, Db, Mark, Type, TypeKey, View, binding_spans, declaration_kind, declaration_name_span,
     declaration_table, file_is_std, is_import_argument, is_written_constant, mark_read, marks, path_scope, prelude,
     prelude_broken, scope_path, type_name,
 };
@@ -85,9 +86,36 @@ pub struct FieldSignature {
     pub name: NameId,
     pub field_type: Type,
     pub has_default: bool,
+    pub of_context: Option<ContextField>,
     pub mark: Option<ShaderMark>,
 }
 const _: () = assert!(size_of::<FieldSignature>() == 20);
+
+/// How a field of `std.Context` comes to be one, R-200. The program's start fills a `Declared` one, a line of the struct,
+/// R-248. In an outlined file its type is an error until `field_type_of` reads it, or a program that names `context` would
+/// read every type of `std` behind it. A `Tagged` one starts from the default of its own type, whose tag makes it a
+/// field. `TaggedLater` is the same of a type of the toolchain's `lib/`, whose default a library sets up at the start.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+#[repr(u8)]
+pub enum ContextField {
+    Declared,
+    Tagged,
+    TaggedLater,
+}
+const _: () = assert!(size_of::<Option<ContextField>>() == 1);
+
+impl FieldSignature {
+    /// Whether the field takes bytes in its struct: one of the context that no program can fill yet takes none.
+    // temporary(empty_context): until P5
+    pub fn has_room(&self) -> bool {
+        matches!(self.of_context, None | Some(ContextField::Tagged))
+    }
+
+    /// Whether the tag of the field's own type makes it one, R-200.
+    pub fn is_tagged(&self) -> bool {
+        matches!(self.of_context, Some(ContextField::Tagged | ContextField::TaggedLater))
+    }
+}
 
 /// A union variant's name, the type it carries, `None` for one that carries nothing, and whether it is `@implicit`,
 /// so a value of that type builds it, R-120.
@@ -2276,6 +2304,20 @@ pub(crate) fn signature_build(db: Db<'_>, declaration: Declaration) -> Signature
     signature_read(db, declaration, Seen::NOTHING)
 }
 
+/// The type that a field of the context is declared with, `ContextField::Declared`.
+pub(crate) fn field_type_read(db: Db<'_>, context: Declaration, index: u32) -> Type {
+    let Some(syntax) = queries::signature_syntax(db, context) else { return Type::ERROR };
+    let view = View::new(&syntax);
+    let written = || {
+        let members = view.slot(view.declaration()?, 2)?;
+        let field = *view.children(view.slot(members, 2)?).get(index as usize)?;
+        view.slot(field, 1)
+    };
+    let written = written();
+    let mut reader = SignatureReader::new(db, Scope::of(db, context), view, &[], Seen::NOTHING);
+    written.map_or(Type::ERROR, |written| reader.type_read(written))
+}
+
 pub(super) fn signature_read<'read>(db: Db<'read>, declaration: Declaration, seen: Seen<'read>) -> Signature {
     let Some(syntax) = queries::signature_syntax(db, declaration) else { return Signature::error() };
     signature_copy_read(db, declaration, &syntax, seen)
@@ -2455,7 +2497,12 @@ pub(super) fn signature_copy_read<'read>(
         }
         (None, Some((members, NodeKind::Struct))) => {
             reader.head_read(declaration, members);
-            SignatureKind::Struct(reader.fields_read(members))
+            let is_context = marks.item.is_some_and(|(row, _)| row.name == CONTEXT_NAME);
+            let mut fields = reader.fields_read(members, is_context && leaves_field_types(db, file, &view));
+            if is_context {
+                tagged_fields_append(db, &mut fields);
+            }
+            SignatureKind::Struct(fields)
         }
         (None, Some((members, NodeKind::Union))) => {
             if reader.view.slot(members, 1).is_some() {
@@ -2463,7 +2510,7 @@ pub(super) fn signature_copy_read<'read>(
             }
             reader.head_read(declaration, members);
             if marks.c_union.is_some() {
-                SignatureKind::CUnion(reader.fields_read(members))
+                SignatureKind::CUnion(reader.fields_read(members, false))
             } else {
                 let variants = reader.variants_read(members);
                 if !reader.parameters.is_empty() {
@@ -2672,8 +2719,9 @@ impl SignatureReader<'_> {
         }
     }
 
-    /// The fields of a struct, or the members of a C union, in the order written.
-    fn fields_read(&mut self, members: NodeIndex) -> Vec<FieldSignature> {
+    /// The fields of a struct, or the members of a C union, in the order written, `without_types` for `field_type_read`
+    /// to read each.
+    fn fields_read(&mut self, members: NodeIndex, without_types: bool) -> Vec<FieldSignature> {
         let mut fields: Vec<FieldSignature> = Vec::new();
         let mut named = BTreeSet::new();
         for field in self.view.slot(members, 2).map(|list| self.view.children(list)).unwrap_or_default() {
@@ -2682,12 +2730,12 @@ impl SignatureReader<'_> {
             let mark = marked.mark.map(|placed| placed.mark);
             let name = self.member_name_read(field, &mut named);
             let Some(node) = self.view.slot(field, 1) else { harness::not_supported("P1a") };
-            let field_type = self.member_type_read(node);
+            let field_type = if without_types { Type::ERROR } else { self.member_type_read(node) };
             if let Some(name) = self.view.slot(field, 0) {
                 self.seen.field(self.view.token_span(name), fields.len() as u32, field_type);
             }
             let has_default = self.view.slot(field, 2).is_some();
-            fields.push(FieldSignature { name, field_type, has_default, mark });
+            fields.push(FieldSignature { name, field_type, has_default, of_context: None, mark });
         }
         fields
     }
@@ -3089,8 +3137,10 @@ impl SignatureReader<'_> {
             self.diagnostics.push(diagnostic);
             return None;
         }
-        // A field without a type, as where `std/meta` did not read, has its own error.
-        if matches!(kind, SignatureKind::Struct(fields) if fields.iter().any(|field| field.field_type.is_error())) {
+        // A field without a type, as where `std/meta` did not read, has its own error. Those of the context are read
+        // one by one, `field_type_read`.
+        let has_type = |field: &FieldSignature| field.of_context.is_some() || !field.field_type.is_error();
+        if matches!(kind, SignatureKind::Struct(fields) if !fields.iter().all(has_type)) {
             return None;
         }
         let is_start_and_count = |fields: &[FieldSignature], start: Type| {
@@ -3155,10 +3205,11 @@ impl SignatureReader<'_> {
                     |field: &FieldSignature| matches!(field.field_type.key(self.db), TypeKey::Storage { .. });
                 fields.len() == 1 && fields.iter().all(is_storage)
             }
+            ("context", SignatureKind::Struct(_)) => self.parameters.is_empty(),
             (_, SignatureKind::Error) => return None,
             (
                 "c_longdouble" | "void" | "noreturn" | "string" | "char" | "precedence" | "literal_struct" | "slice"
-                | "option" | "fallible" | "string_switch" | "branch" | "result" | "test_tag",
+                | "option" | "fallible" | "string_switch" | "branch" | "result" | "test_tag" | "context",
                 _,
             ) => false,
             _ => harness::not_supported(row.phase),

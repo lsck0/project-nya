@@ -3,6 +3,7 @@
 
 use super::calls::Receiver;
 use super::candidates::WaitingCall;
+use super::contexts::field_type_of;
 use super::generics::{Members, members_of, parameter_field};
 use super::integers::Operand;
 use super::names::{Binding, Found, type_constant_seen};
@@ -279,8 +280,10 @@ impl BodyChecker<'_> {
         if let Some((owner, _)) = self.member_base(object).as_declared(self.db) {
             self.seen_at(member).uses(span, Target::Field { owner, index: index as u32 });
         }
+        self.context_field_reached(&fields[index]);
+        let field_type = field_type_of(self.db, self.member_base(object), fields, index);
         let place = self.place_through(object);
-        Some(self.place_push(Place::Field { place, index: index as u32 }, fields[index].field_type))
+        Some(self.place_push(Place::Field { place, index: index as u32 }, field_type))
     }
 
     /// The value of the field that a member names of what a place holds or points to, for a call through it, R-263: a
@@ -423,8 +426,8 @@ impl BodyChecker<'_> {
         let object = self.pointee_or_self(object);
         let Members::Fields(fields) = members_of(self.db, object) else { return None };
         let (name, _) = self.member_name(member);
-        let field = fields.iter().find(|field| name_text(self.db, field.name) == name)?;
-        (!self.is_layout_hidden(object)).then_some(field.field_type)
+        let index = fields.iter().position(|field| name_text(self.db, field.name) == name)?;
+        (!self.is_layout_hidden(object)).then(|| field_type_of(self.db, object, &fields, index))
     }
 
     /// The value of members of members, the first of what stands at `place`, which is checked from the row `start` on.

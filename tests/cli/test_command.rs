@@ -246,6 +246,18 @@ fn r009_a_test_reads_nothing_of_what_its_run_is_given() {
 }
 
 #[test]
+fn a_test_begins_with_the_context_as_the_program_starts_it() {
+    let source = "#context.State\nconst Game := struct { level: u32 = 7; };\n\
+                  const level_raise := fn() -> u32 { context.state.level += 1; return 64 / (9 - context.state.level); };\n\
+                  #test\nconst first := fn() { let raised := level_raise(); };\n\
+                  #test\nconst second := fn() { let raised := level_raise(); };\n\
+                  #test\nconst twice := fn() { let raised := level_raise() + level_raise(); };\n";
+    let run = Project::new("context_of_a_test", source).run(&[]);
+    assert_code(&run, 1);
+    assert_eq!(run.outcomes(), ["main.first()=passed", "main.second()=passed", "main.twice()=failed"]);
+}
+
+#[test]
 fn r009_a_test_that_returns_another_type_is_an_error_at_its_tag() {
     let project = Project::new("r009_wrong", "#test\nconst counts := fn() -> u32 { return 3; };\n");
     let run = project.run(&[]);

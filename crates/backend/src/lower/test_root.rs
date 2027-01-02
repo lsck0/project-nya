@@ -45,10 +45,12 @@ pub fn tests_reach(loaded: &Loaded, tests: &[TestFunction]) -> InstancesReached 
     instances_reach(database, called.chain(asked).collect())
 }
 
-/// The root's module, the one with an entry. The number of a test is its place in `tests`.
-pub fn test_root_lower(database: &Database, tests: &[TestFunction]) -> Arc<Module> {
+/// The root's module, the one with an entry, over what `tests_reach` gives. The number of a test is its place in
+/// `tests`.
+pub fn test_root_lower(database: &Database, tests: &[TestFunction], reached: &InstancesReached) -> Arc<Module> {
     let _owner = owner_enter(Owner::Lower);
     let _span = harness::probe!("lower.test_root", tests.len() as u64);
+    let context = reached.context_start(database);
     let mut symbols = SymbolTable::default();
     let status = Type::class(Class::U32);
     let symbol = symbols.add(SymbolKind::Function, ROOT_SYMBOL.as_bytes());
@@ -67,6 +69,7 @@ pub fn test_root_lower(database: &Database, tests: &[TestFunction]) -> Arc<Modul
     root.builder.label_begin(unknown, &[]);
     root.status_return(TEST_UNKNOWN);
     let functions = vec![root.builder.finish()];
+    root.symbols.symbols.context = context.map(|data| root.symbols.add_constant(&data));
     Arc::new(Module { name: ROOT_MODULE.to_owned(), symbols: root.symbols.symbols, functions, entry: Some(0) })
 }
 

@@ -158,11 +158,12 @@ pub fn module_lower(name: &str, inputs: &[FunctionInput], entry: Option<u32>) ->
 }
 
 /// The constants that one module of the program defines and every module names, R-225: each its stable symbol, a range
-/// of `text`, and its value.
+/// of `text`, and its value. `context` is what the program's context starts as, R-200, in a module that C enters.
 #[derive(Default)]
 struct NamedConstants {
     rows: Vec<NamedConstant>,
     text: String,
+    context: Option<Arc<ConstantData>>,
 }
 
 struct NamedConstant {
@@ -187,6 +188,7 @@ fn module_lower_with_constants(
         let [start, end] = constant.symbol;
         table.define_constant(&constants.text[start as usize..end as usize], &constant.data);
     }
+    table.symbols.context = constants.context.as_ref().map(|data| table.add_constant(data));
     Module { name: name.to_owned(), symbols: table.symbols, functions, entry }
 }
 
@@ -374,6 +376,7 @@ fn function_lower_with_regions(
         position += u32::from(!parameter.is_void());
         lowerer.local_define(local as u32, value);
     }
+    lowerer.context_define();
     lowerer.body();
     harness::log!(Level::Debug, "lower.function", text = &input.symbol);
     harness::counter!("lower.expressions", input.body.expressions.len() as u64);
@@ -563,6 +566,14 @@ struct OpenRegion {
 impl Lowerer<'_, '_> {
     fn ir_type(&self, shape: Shape) -> Type {
         ir_type(shape, &self.layouts)
+    }
+
+    /// Defines the local that holds the function's own context pointer, in a body that names `context`, R-200.
+    fn context_define(&mut self) {
+        if let Some(local) = self.input.body.context_local {
+            let context = self.builder.context();
+            self.local_define(local, context);
+        }
     }
 
     /// Opens a region at the block being lowered. Only a shader's regions are kept, since no one reads a host

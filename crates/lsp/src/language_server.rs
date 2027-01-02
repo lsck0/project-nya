@@ -2564,11 +2564,14 @@ fn imports_unfiled(database: &Database) -> BTreeSet<ImportPath> {
 }
 
 /// Moves the loader's diagnostics of `file`'s imports to where the edit left them; false when the file no longer names
-/// the same imports and the same files to embed, R-105, in the same order.
+/// the same imports and the same files to embed, R-105, in the same order, or names `context` in a program without it.
 fn imports_move(loaded: &mut Loaded, file: SourceFile, before: &FileHead) -> bool {
     let after = loaded.database.file_head(file);
     let before_paths = before.imports.iter().map(|(path, _)| path);
     if !before_paths.eq(after.imports.iter().map(|(path, _)| path)) || before.embeds != after.embeds {
+        return false;
+    }
+    if loader::context_is_awaited(&loaded.database, file) {
         return false;
     }
     let refused = loaded.imports_refused.iter_mut().filter(|import| import.file == file);

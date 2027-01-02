@@ -211,7 +211,7 @@ impl TestRun<'_> {
         let loaded = &self.loaded;
         let reached = lower::tests_reach(loaded, tests);
         let mut modules = lower::modules_lower(loaded, &reached, |path| self.line.target.path_shown(path));
-        modules.push(lower::test_root_lower(&loaded.database, tests));
+        modules.push(lower::test_root_lower(&loaded.database, tests, &reached));
         // The kind `test` has the level of `dev`, R-134.
         let mode = match self.line.invocation.kind_named() {
             Some("debug") => CodegenOptions::host(),

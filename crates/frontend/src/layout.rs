@@ -257,11 +257,12 @@ pub(crate) fn deep_type_within(db: Db<'_>, written: Type) -> Option<Type> {
     None
 }
 
-/// The types a declared struct or union holds by value, `None` for a variant that carries nothing.
+/// The types a declared struct or union holds by value, `None` for a variant that carries nothing and a field that has
+/// no room.
 fn parts_of(members: &Members) -> Vec<Option<Type>> {
     match members {
         Members::Fields(fields) | Members::Overlaid(fields) => {
-            fields.iter().map(|field| Some(field.field_type)).collect()
+            fields.iter().map(|field| field.has_room().then_some(field.field_type)).collect()
         }
         Members::Variants(variants) => variants.iter().map(|variant| variant.payload).collect(),
         Members::Values(_) | Members::Error | Members::None => Vec::new(),

@@ -156,7 +156,7 @@ gate = "compile_frontend::names"
 instructions = 37802689
 fuzz = "check"
 tests = { unit = "crates/frontend/src/lang.rs", property = "tests/properties.rs::check_reports_each_cycle_of_constants_once", simulation = "tests/simulation/main.rs::check_schedules" }
-probes = ["scope_declarations", "body_summary", "body_declarations", "alias_target", "macro_names", "macro_at", "import_scope", "directory_scopes", "scope_paths", "scope_diagnostics", "declaration_needs", "needs_past", "needs_too_long", "cycles", "outlined_attached", "variant_order", "shape_requirement"]
+probes = ["scope_declarations", "body_summary", "body_declarations", "alias_target", "macro_names", "macro_at", "import_scope", "directory_scopes", "scope_paths", "tagged_fields", "context_fields", "context_field_type", "scope_diagnostics", "declaration_needs", "needs_past", "needs_too_long", "cycles", "outlined_attached", "variant_order", "shape_requirement"]
 log = ["check.input"]
 counters = ["check.declarations", "check.cache_hits"]
 dump = "check"
@@ -308,7 +308,7 @@ paths = ["crates/frontend/src/loader.rs", "crates/frontend/src/project.rs", "cra
          "crates/frontend/src/checkout.rs", "crates/frontend/src/summary.rs", "crates/frontend/src/interface.rs",
          "crates/frontend/src/laws.rs"]
 [component.type_checker]        # Line budgets: type checker
-lines = 28640
+lines = 29040
 paths = ["crates/frontend/src/check.rs", "crates/frontend/src/check_ahead.rs", "crates/frontend/src/check_lowered.rs",
          "crates/frontend/src/lang.rs", "crates/frontend/src/layout.rs", "crates/frontend/src/exact.rs",
          "crates/frontend/src/check/**"]
@@ -325,7 +325,7 @@ paths = ["crates/frontend/src/interpret.rs", "crates/frontend/src/interpret/**",
          "crates/frontend/src/constant_order.rs", "crates/frontend/src/instances.rs", "crates/frontend/src/instances/**",
          "crates/frontend/src/meta.rs", "crates/frontend/src/build_loop.rs"]
 [component.queries]             # Line budgets: incremental queries, scheduler, on-disk cache
-lines = 4380
+lines = 4420
 paths = ["crates/frontend/src/database.rs", "crates/frontend/src/query.rs", "crates/frontend/src/schedule.rs",
          "crates/frontend/src/cache.rs"]
 [component.diagnostics]         # Line budgets: diagnostics
@@ -343,7 +343,7 @@ paths = ["crates/backend/src/codegen_llvm.rs", "crates/backend/src/codegen_llvm/
 lines = 5000
 paths = ["crates/backend/src/codegen_spirv.rs", "crates/backend/src/codegen_spirv/**"]
 [component.linking]             # Line budgets: linking, targets, C import, packaging, runners
-lines = 4327
+lines = 3887
 paths = ["crates/backend/src/link.rs", "crates/backend/src/package.rs", "crates/backend/src/asm.rs",
          "crates/backend/src/c_import.rs", "crates/cli/src/runner.rs"]
 [component.bind]                # Line budgets: nya bind
@@ -553,16 +553,16 @@ salsa_calls_per_handle_max = 28
 salsa_calls_per_deep_handle_max = 64
 
 [scaling.salsa]
-functions = 46650
-files = 68260
-instances = 87745
+functions = 46645
+files = 68280
+instances = 87755
 held_types = 26950
-captures = 24460
-signature_constants = 54670
-nested_counts = 80765
+captures = 24475
+signature_constants = 54655
+nested_counts = 80775
 held_generics = 22425
-shaders = 19620
-errors = 16470
+shaders = 19640
+errors = 16465
 requests = 48000
 references = 41540
 renames = 41530

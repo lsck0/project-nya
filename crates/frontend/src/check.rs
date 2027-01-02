@@ -48,6 +48,7 @@ mod candidates;
 mod captures;
 mod characters;
 mod clauses;
+mod contexts;
 mod control;
 mod coverage;
 mod dead_arms;
@@ -92,6 +93,10 @@ mod vectors;
 
 pub use clauses::Requirement;
 pub(crate) use clauses::clause_diagnostics;
+pub(crate) use contexts::{
+    TaggedField, context_fields_build, field_type_of, tagged_field_declaration, tagged_fields_find,
+};
+use contexts::{context_start_body, is_context};
 pub(crate) use dead_arms::live_body_build;
 pub(crate) use depth::{callees_own, deep_calls_diagnostic, is_row_reported};
 pub(crate) use dump::declaration_item;
@@ -150,7 +155,7 @@ pub use signatures::{
     AttachedSignature, FieldSignature, FunctionSignature, Implementation, OperatorSignature, Owner, Signature,
     SignatureKind, TypeArgument, VariantSignature,
 };
-pub(crate) use signatures::{c_symbol_written, import_literal_error, signature_build};
+pub(crate) use signatures::{c_symbol_written, field_type_read, import_literal_error, signature_build};
 pub(crate) use tags::{NamedMark, NamedTag, declaration_tags, named_marks, named_tags};
 pub(crate) use test_functions::test_functions_find;
 pub use test_functions::{TestFunction, TestResult};
@@ -164,6 +169,10 @@ pub type Db<'database> = &'database dyn salsa::Database;
 pub const PRELUDE_FILE: &str = "core.nl";
 /// The file of `scope "std/meta"`.
 const META_FILE: &str = "meta.nl";
+/// The file of `scope "std/context"`, which a program that names `context` holds without an import, R-200.
+pub(crate) const CONTEXT_FILE: &str = "context.nl";
+/// What every function calls the context of its thread, and the language item that is its type.
+pub(crate) const CONTEXT_NAME: &str = "context";
 
 /// The library a `@c_import` of a single file names, the platform's C library, R-057.
 pub const C_LIBRARY: &str = "c";
@@ -1062,7 +1071,7 @@ const _: () = assert!(size_of::<Local>() == 8);
 /// A function's checked body, position-free: its expressions and places with their types, its blocks, its locals,
 /// parameters first, the functions it names and the literals' bits and bytes, and its diagnostics, positioned in its
 /// copy as its trap sites are. It calls none of `shader_entries`, whose SPIR-V it takes, R-093, and reads what they
-/// reach.
+/// reach. In one that names `context`, R-200, `context_local` holds the pointer to it from the function's start.
 #[derive(Clone, PartialEq, Eq, Debug, Default)]
 pub struct CheckedBody {
     pub expressions: Vec<Expression>,
@@ -1089,6 +1098,7 @@ pub struct CheckedBody {
     pub guards: Vec<Guard>,
     pub targets: Vec<Target>,
     pub locals: Vec<Local>,
+    pub context_local: Option<u32>,
     pub callees: Vec<Instance>,
     pub shader_entries: Vec<Instance>,
     /// The bodies of the constants that the lists standing for a slice are, R-280, each a callee of this body.
@@ -1189,7 +1199,7 @@ impl CheckedBody {
 /// of one function whose arguments hold an error have their type known and are chosen over by none. `operators_attached`
 /// holds what the last uses found attached beside `language/core`, `scope_attached` whether the file and what it
 /// imports attach anything else, asked of the first operator, and `function_block` the block whose operator uses may
-/// apply their own shape to itself, R-270.
+/// apply their own shape to itself, R-270. `sees_context` is set for the body of a function, R-200.
 struct BodyChecker<'checker> {
     db: Db<'checker>,
     /// The function or constant whose body is being checked.
@@ -1219,6 +1229,7 @@ struct BodyChecker<'checker> {
     result: Type,
     /// Whether this is a constant's value, which no function is around to return from.
     in_constant: bool,
+    sees_context: bool,
     /// Where the paths out of each block, `switch` and `loop` around the statement being checked meet, innermost last.
     joins: Vec<control::Join>,
     /// The loops and labelled blocks around the statement being checked, innermost last.
@@ -1387,7 +1398,11 @@ fn is_import_argument(db: Db<'_>, declaration: Declaration) -> bool {
 
 /// Whether a declaration is a constant whose value a body gives, a held one among them.
 pub(crate) fn is_constant(db: Db<'_>, declaration: Declaration) -> bool {
-    is_held_constant(db, declaration) || queries::declaration_signature(db, declaration).constant().is_some()
+    if is_held_constant(db, declaration) {
+        return true;
+    }
+    let signature = queries::declaration_signature(db, declaration);
+    signature.constant().is_some() || is_context(&signature)
 }
 
 /// Whether a declaration has one body, a function's without compile time parameters or a constant's.
@@ -1405,7 +1420,10 @@ pub(crate) fn constant_type(db: Db<'_>, constant: Instance) -> Option<Type> {
         Some(HeldConstant::ScopeArgument) => scope_parameters::argument_type_of(db, declaration),
         Some(HeldConstant::TypeInfo) => Some(Type::named(db, declaration.owner(db)?)),
         Some(HeldConstant::Tagged) => meta::tagged_type(db, constant.arguments(db)[0]),
-        None => queries::declaration_signature(db, declaration).constant(),
+        None => {
+            let signature = queries::declaration_signature(db, declaration);
+            signature.constant().or_else(|| is_context(&signature).then(|| Type::named(db, declaration)))
+        }
     }
 }
 
@@ -1482,7 +1500,14 @@ fn constant_or_type_check(db: Db<'_>, instance: Instance, signature: &Signature)
             | SignatureKind::CUnion(_)
             | SignatureKind::Distinct { .. }
     ) {
-        return Some(type_body_build(db, instance));
+        let has_layout = || {
+            let layout = layout::type_layout(db, Type::named(db, declaration));
+            !matches!(layout.kind, LayoutKind::Cyclic | LayoutKind::TooLarge)
+        };
+        return Some(match is_context(signature) && has_layout() {
+            true => context_start_body(db, instance),
+            false => type_body_build(db, instance),
+        });
     }
     let is_computed = signature.function().is_none()
         && matches!(
@@ -1617,6 +1642,7 @@ fn body_copy_read<'read>(
     let folded = precedence::copy_chains_fold(db, &expanded.syntax);
     let scope = Scope::around(db, declaration);
     let mut checker = BodyChecker::new(db, instance, scope, view, &folded, function.result, seen);
+    checker.sees_context = true;
     checker.constants = constants;
     checker.body.diagnostics.clone_from(&expanded.diagnostics);
     checker.parameters = parameters.to_vec();
@@ -1910,6 +1936,7 @@ impl<'checker> BodyChecker<'checker> {
             hidden_names: Vec::new(),
             result,
             in_constant: false,
+            sees_context: false,
             joins: Vec::new(),
             open_targets: Vec::new(),
             deferred_from: None,

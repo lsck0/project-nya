@@ -639,6 +639,7 @@ impl<'run> Interpreter<'run> {
             owned,
             arguments: owned,
             replaced: false,
+            names_context: bytecode.names_context,
             steps,
             live,
             peak,
@@ -651,13 +652,17 @@ impl<'run> Interpreter<'run> {
     fn call_return(&mut self, bytecode: &Bytecode) -> Result<(), Cause> {
         let Some(&frame) = self.arena.frames.last() else { return Ok(()) };
         let charged = self.steps - frame.steps;
-        if bytecode.memoizable && !frame.replaced && charged >= MEMO_STEPS_MIN && self.remembered < MEMO_RESULTS_MAX {
+        let is_repeatable = bytecode.memoizable && !frame.replaced && !frame.names_context;
+        if is_repeatable && charged >= MEMO_STEPS_MIN && self.remembered < MEMO_RESULTS_MAX {
             self.remember(&frame, bytecode, charged);
         }
         self.arena.release(frame.arguments, self.arena.owned_count());
         self.arena.live -= frame_cost(bytecode);
         self.arena.peak = self.arena.peak.max(frame.peak);
         self.arena.frames.pop();
+        if let Some(caller) = self.arena.frames.last_mut() {
+            caller.names_context |= frame.names_context;
+        }
         Ok(())
     }
 

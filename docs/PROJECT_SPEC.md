@@ -202,6 +202,7 @@ crates/
     check/dead_arms.rs      the arms of a `switch` over a constant that never run, cut from generated code, R-197
     check/enums.rs          enums: their integers and backing types, what they compare and convert to, R-037
     check/captures.rs       the capture list of a block: the locals it sees and which it writes, R-066
+    check/contexts.rs       the fields that tagged structs add to `context`, R-200, and the errors of their tags
     check/patterns.rs       `switch`: patterns and guards, and its errors
     check/coverage.rs       which value no arm of a `switch` takes and which arms no value reaches, R-046
     check/union_conversions.rs  a value wrapped into the union its place wants, a union widened into another
@@ -872,8 +873,8 @@ or `.counted(25)` where its union is expected; every other literal of R-102 and 
 arguments and `Shape.circle(...)` among them, waits for P3 and later. A function is called by its name alone, function
 values being R-263's at P3, and the checker knows `f32` and `f64` for checking float literals alone, R-262, their
 operations and code generation being P3's, R-042. Every nya function takes the context pointer as its implicit first
-parameter from the first executable, R-315, so no later phase changes the calling convention; until `std/context`
-exists, P1a's context is an empty struct the compiler builds, the temporary `empty_context` of Development. Integer
+parameter from the first executable, R-315, so no later phase changes the calling convention; until the `root` item
+fills it, the context holds the program's own tagged fields alone, the temporary `empty_context` of Development. Integer
 operators are `@intrinsic` functions in `language/core`, resolved by exact parameter types, so P2 widens the resolver
 without replacing it: `+ - *` and `== != < <= > >=` on each integer scalar, `/ % & | ^` on each unsigned one, the
 wrapping `+% -% *%` waiting for P2 with the rest of R-116 and the shifts for P5, `==` and `!=` on `b8`, each declared
@@ -1406,9 +1407,9 @@ Open:
 - `codegen_llvm.rs`, `link.rs` and `crates/nya_native` are the code generation row, `ir.rs` and `ir/opcode.rs` the
   `[stage.ir]` row, both fuzzed by `codegen` over generated IR: one LLVM module per file, one module per job of
   `jobs::map`, the opcode table its one input. Every nya function takes the context pointer first, R-315. Until the
-  `root` item, R-248, lands at P5, `codegen_llvm.rs` emits the C `main` symbol itself: it builds the empty context,
-  calls the root file's `main` with it and returns 0, marked `// temporary(empty_context): until P5`; `link.rs` calls
-  the system `cc`, the temporary `system_cc_link` until P8.
+  `root` item, R-248, lands at P5, `codegen_llvm.rs` emits the C `main` symbol itself: it copies what the context
+  starts as to its stack, calls the root file's `main` with it and returns 0, marked
+  `// temporary(empty_context): until P5`; `link.rs` calls the system `cc`, the temporary `system_cc_link` until P8.
 - Until P5 an example directory's root is its `main.nl`, its expected output `main.expected`, and a C twin beside it is
   `main.c`; `tests/examples.rs` runs every `examples/*/main.nl`, or names the later phase's gate test that does. The
   hello test of `tests/determinism.rs` passes at 1, 2 and the host's thread count with byte-identical executables from
@@ -1794,7 +1795,7 @@ unwrap in tests, and `cargo xtask ci` fails an `#[ignore]` test.
 | :------------------------ | :--------- | :------------------------------------------------------------------------- |
 | `system_cc_link`          | P8         | lld in `nya`, R-011                                                        |
 | `orc_target_process`      | P10        | `std/hot`'s executor, gated by the protocol differential                   |
-| `empty_context`           | P5         | `std.Context` laid out from tags, R-175, and the `root` item, R-248        |
+| `empty_context`           | P5         | the fields that `std` declares or tags in `std.Context`, which take no room until the `root` item fills them, R-248 |
 | `type_substitution`       | P3         | the interpreter                                                            |
 | `literal_hook_lists`      | P5         | the prelude's `(.{ _ })` hooks run by the interpreter, R-280                |
 | `println_function`        | P5         | R-209's `io.println` and `io.print` macros                                 |
@@ -12637,11 +12638,57 @@ Requirement ids point to where the rule lives now.
   files it makes 41,330 for 1,000, under both rows. `std/meta` declares more names, which every program interns, so one
   list of salsa now grows between 100 and 200 files and no longer before them. Rejected: an axis of another size, which
   would write every row of it anew.
+- 2027-01-02, `context` is a name of the language that no file imports, decided by the agent, under the principles of
+  R-200 and R-258: R-200 says that every function sees it, and 35 files of `lib/` use it without an import of
+  `std/context`. In a function's body it is a `*mut std.Context`, one pointer that the function holds from its start. In
+  a tag it is the scope `std/context`, so `#context.Field.{ name = "ui" }` needs no import either. Anywhere else, a
+  constant's value and a field's default among them, it is `N0017`, since a constant is computed at compile time, R-070.
+  A constant named `context` is the error of R-210, and a local or a parameter may take the name as it may take any
+  other. Rejected: a name of `language/core`, which would load `std/context` and the 150 files it imports into every
+  program.
+- 2027-01-02, a program holds `std/context` once a file of it names `context`, decided by the agent, under the
+  principles of R-001 and R-200: the loader looks for the word only after the last import is followed, and only where no
+  import has led to the file, so a program that never names it pays nothing. Rejected: an import that the author has to
+  write, which R-200 does not ask for.
+- 2027-01-02, which structs are fields of the context is read from syntax, decided by the agent, under R-175 and R-200:
+  a struct at the top of a file, without compile time parameters, whose tag is written `#context.Field.{ name = "ui" }`
+  or `#context.State`, by that name and with its text as a literal. The fields stand behind those that `std.Context`
+  declares, by the path of the scope and then by name. A tag of one of the two types that makes no field is an error at
+  it: on another declaration, under another name of the scope, with a name that is taken, `state` for `#context.State`,
+  or on a struct with neither a default nor a zero. So `context.ui` never depends on a value that compile time code
+  computes. Rejected: the field's name from the evaluated tag, since the layout of the context would then wait for the
+  interpreter, which reads the context itself.
 - 2027-01-02, `with` replaces what any mutable place holds, decided by the agent, under R-200, R-275 and R-400: it is a
   template of `language/core` over `defer`, `with place = value { ... }`, which takes the address of the place once, so
   nothing in it can tell a field of the context from another place. Its value is its block's, built before the old value
   is back. Rejected: a form for the fields of the context alone, which the compiler would have to know by name.
+- 2027-01-02, the context runs before the start of `std` fills it, decided by the agent, under the principles of R-200,
+  R-248 and R-378, since the designer pulls `context` ahead of P5: "prioritize exactly those gaps." A program's own
+  tagged fields have their bytes and start from their defaults. A field that `std.Context` declares, or that a struct of
+  the toolchain's `lib/` tags, checks with its type and takes no room, and a program whose body names one is refused
+  with "not supported yet: P5" and runs nothing. So no program reads an arena or a logger that nothing made. Rejected:
+  zero bytes in those fields, null behind pointers that are never null.
+- 2027-01-02, the type of a field that `std.Context` declares is read once a body names the field, decided by the agent,
+  under R-381 and "one million loc/s is just the MINIMUM": a program that names `context` for a field of its own would
+  otherwise read what stands behind all 21, most of `std`, and be refused for each form of a later phase there. The
+  check of `std/context` itself reads them all. Rejected: every type with the signature, as in any other struct.
+- 2027-01-02, the context starts as a constant, decided by the agent, under R-070 and R-224: the value of the
+  declaration `std.Context` is a context whose tagged fields hold their defaults. The program's first thread copies it
+  to its stack, and each evaluation of compile time code gets one of its own, so what a constant writes there ends with
+  it. The interpreter remembers no call that names the context or makes a call that does. Rejected: one context for
+  all evaluations, whose values would follow from the order in which constants are asked for.
 - 2027-01-02, a function that C calls gets the context of its thread from the thread's slot, and a thread without one
   gets a new one for that call alone, decided by the agent, under R-227 and R-315, until a started thread has its own at
   P9. The slot holds again after the call what it held before. The backend does this for every `@c_export`, a mark that
   the checker takes at P8. Rejected: a trap on a thread that nya did not start, since C calls back from its own.
+- 2027-01-02, `component.type_checker` raised from 28,640 to 29,040 lines, `component.queries` from 4,380 to 4,420 and
+  `component.linking` lowered from 4,327 to 3,887, the total unchanged, decided by the agent as COMPILER_SPEC, Line
+  budgets, allows. The name `context` grows the type checker by 349 lines to 28,638: the structs that a tag makes its
+  fields, what the context starts as, and the fields that are read one by one. Its three queries grow the queries by 31
+  lines to 4,339. Rejected: a raise of the total.
+- 2027-01-02, `scaling.salsa` set to what it measures, decided by the agent, under R-378: `captures` raised from 24,460
+  to 24,475, `files` from 68,260 to 68,280, `instances` from 87,745 to 87,755, `nested_counts` from 80,765 to 80,775 and
+  `shaders` from 19,620 to 19,640, and `errors`, `functions`, `references`, `renames` and `signature_constants` lowered
+  by 5 to 15. The rows count the allocator's calls for 1,000 more items. With the prelude of before, which lacks `with`,
+  other rows move: two rise by 5 and four fall by 5 to 10. So no item makes a call more, and the cause is that of the
+  entry on seven rows of this date, how often salsa's tables double. Rejected: the same as there.

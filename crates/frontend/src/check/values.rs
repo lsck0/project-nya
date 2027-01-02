@@ -45,7 +45,7 @@ pub(super) fn is_cyclic(db: Db<'_>, written: Type) -> bool {
 }
 
 /// Why `written` has no zero, R-117's table, `None` when it has one.
-fn zero_refusal(db: Db<'_>, written: Type) -> Option<Refusal> {
+pub(super) fn zero_refusal(db: Db<'_>, written: Type) -> Option<Refusal> {
     let declared = written.as_declared(db).map(|(declaration, _)| declaration);
     if declared.is_some_and(|declaration| queries::shape_requirement(db, declaration).is_some()) {
         return Some(Refusal::new(written, "is a shape, which has no values"));
@@ -119,7 +119,7 @@ fn plain_refusal(db: Db<'_>, written: Type) -> Option<Refusal> {
 
 impl BodyChecker<'_> {
     /// The error of a type that a primitive refuses, at `node`.
-    fn refuse(&mut self, node: NodeIndex, written: Type, lacks: &str, refusal: Refusal) -> u32 {
+    pub(super) fn refuse(&mut self, node: NodeIndex, written: Type, lacks: &str, refusal: Refusal) -> u32 {
         let message = refusal.message(self.db, written, lacks);
         self.error(Code::TypeMismatch, message, self.view.span(node), "this type");
         self.error_expression()
@@ -231,7 +231,7 @@ impl BodyChecker<'_> {
     }
 
     /// Whether a type declares a default, R-237, so that its zero bytes are not it.
-    fn is_default_declared(&self, written: Type) -> bool {
+    pub(super) fn is_default_declared(&self, written: Type) -> bool {
         let declared = written.as_declared(self.db).map(|(declaration, _)| declaration);
         let is_item = |name| declared.is_some() && declared == queries::language_item(self.db, name);
         if ["option", "string", "slice"].into_iter().any(is_item) {

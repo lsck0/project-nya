@@ -183,7 +183,7 @@ pub(super) fn captured_fields(db: Db<'_>, function: Instance) -> Vec<FieldSignat
         .filter_map(|(parameter, &local_type)| {
             let CompileTimeKind::Capture { mutable } = parameter.kind else { return None };
             let field_type = if mutable { local_type.pointer_to(db, true) } else { local_type };
-            Some(FieldSignature { name: parameter.name, field_type, has_default: false, mark: None })
+            Some(FieldSignature { name: parameter.name, field_type, has_default: false, of_context: None, mark: None })
         })
         .collect()
 }
@@ -206,6 +206,7 @@ pub(crate) fn members_of(db: Db<'_>, written: Type) -> Members {
                 name: name_intern(db, &index.to_string()),
                 field_type,
                 has_default: false,
+                of_context: None,
                 mark: None,
             };
             return Members::Fields(parts.types(db).enumerate().map(part).collect());

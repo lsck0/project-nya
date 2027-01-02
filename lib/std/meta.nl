@@ -133,3 +133,12 @@ pub const Tagged := struct(Tag: type) {
 /// Every declaration of the program with a `Tag` in the source before it, sorted by its stable symbol, R-175. No type
 /// may depend on the value.
 @intrinsic("meta.tagged") pub const tagged: fn(Tag: type) -> Slice(*Tagged(Tag));
+
+/// A place in a program's text: its file by its path from the project, or from the toolchain's `lib/`, its line and
+/// column from 1, and the function it stands in, R-063.
+pub const Location := struct {
+    file: String;
+    line: u32;
+    column: u32;
+    function: String = "";
+};

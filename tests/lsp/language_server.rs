@@ -243,6 +243,19 @@ fn r005_diagnostics_published_on_change() {
 }
 
 #[test]
+fn a_program_gets_the_context_once_an_edit_names_it() {
+    let platform = platform_with_std(Seed(0));
+    let without = "scope main;\n\nconst main := fn() {\n};\n";
+    let with = "scope main;\n\n#context.State\nconst Game := struct { level: u32 = 7; };\n\n\
+                const main := fn() {\n    let level := context.state.level;\n};\n";
+    source_write(&platform, without);
+    let mut session = session_on(without);
+    session.change(SOURCE_URI, 2, with);
+    let transcript = session.run(&platform);
+    assert_eq!(transcript.diagnostics_last(SOURCE_URI), Vec::<Value>::new());
+}
+
+#[test]
 fn r005_formatting_edits_give_nya_formats_text() {
     let platform = platform_with_std(Seed(0));
     let mut session = session_on(UNFORMATTED);

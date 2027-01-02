@@ -3,6 +3,7 @@
 
 use std::collections::BTreeMap;
 
+use super::contexts::field_type_of;
 use super::enums::EnumType;
 use super::generics::{Members, members_of};
 use super::names::Scope;
@@ -406,6 +407,8 @@ impl BodyChecker<'_> {
         for (index, field) in fields.iter().enumerate() {
             indices.entry(name_text(self.db, field.name)).or_insert(index);
         }
+        // A context made by hand needs every field that `std.Context` declares, of which the first says enough.
+        fields.first().into_iter().for_each(|field| self.context_field_reached(field));
         let mut pairs: Vec<u32> = Vec::with_capacity(2 * fields.len());
         let mut given = vec![false; fields.len()];
         let mut names_valid = true;
@@ -429,7 +432,7 @@ impl BodyChecker<'_> {
             if let (Some((owner, _)), Some(index)) = (written.as_declared(self.db), index) {
                 self.seen_at(key).uses(span, Target::Field { owner, index: index as u32 });
             }
-            let field_type = index.map_or(Type::ERROR, |index| fields[index].field_type);
+            let field_type = index.map_or(Type::ERROR, |index| field_type_of(self.db, written, &fields, index));
             let mut checked = self.fold_check(item.value, Some(field_type));
             // What holds the niche of a type is its first field.
             if has_niche && index == Some(0) && self.is_literal(item.value) {
@@ -659,6 +662,10 @@ impl BodyChecker<'_> {
     /// A field's default where a literal leaves it out, evaluated at the literal, R-049. The struct reports its own
     /// default's error, unless it is generic, whose defaults each literal checks.
     pub(super) fn field_default(&mut self, literal: NodeIndex, written: Type, field: &FieldSignature) -> u32 {
+        // A tagged field of the context starts from its own struct's defaults, R-200.
+        if field.is_tagged() {
+            return self.default_value(literal, field.field_type);
+        }
         let Some((declaration, arguments)) = written.as_declared(self.db) else { return self.error_expression() };
         let takes = self.view.token_span(literal);
         if let Some(needs) = self.default_open.and_then(|open| open.needs_until(declaration, field.name, takes)) {
@@ -939,6 +946,15 @@ impl BodyChecker<'_> {
     }
 }
 
+/// The value that a literal's syntax gives the field `name`.
+pub(super) fn literal_field(view: &View<'_>, literal: NodeIndex, name: &str) -> Option<NodeIndex> {
+    let items = view.slot(literal, 1).map(|list| view.children(list))?;
+    items.into_iter().filter(|&item| view.kind(item) == NodeKind::Chain).find_map(|item| {
+        let [key, operator, value] = view.children(item)[..] else { return None };
+        (view.token_text(key) == name && view.token_text(operator) == "=").then_some(value)
+    })
+}
+
 /// Checks a field's default in its struct's scope, its compile time parameters bound, into the rows of `body`, and gives
 /// those of its expressions that nothing evaluates.
 pub(super) fn default_check(
@@ -1006,7 +1022,7 @@ pub(super) fn defaults_check(db: super::Db<'_>, declaration: Declaration) -> Che
     if !signature.parameters.is_empty() {
         return found;
     }
-    for field in fields.iter().filter(|field| field.has_default) {
+    for field in fields.iter().filter(|field| field.has_default && field.of_context.is_none()) {
         let holder = Instance::of(db, declaration);
         let open = OpenDefault { declaration, field: field.name, holder, generic: false, around: None };
         let (body, checked, _) = default_check(db, &open, &[], field, CheckedBody::default());

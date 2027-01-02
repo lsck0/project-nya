@@ -99,6 +99,7 @@ impl<'input> Lowerer<'input, '_> {
         for (local, &argument) in arguments.iter().enumerate() {
             lowerer.local_define(local as u32, argument);
         }
+        lowerer.context_define();
         let value = lowerer.body_inlined(call);
         self.deferred = lowerer.deferred;
         value

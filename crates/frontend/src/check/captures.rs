@@ -127,7 +127,7 @@ impl<'checker> BodyChecker<'checker> {
             Binding::Capture(_) => !bound.is_read_only,
             // The error of the list's constant around the capture list is the only one.
             Binding::Enclosing => true,
-            Binding::Uncaptured(_) | Binding::Refused => false,
+            Binding::Context | Binding::Uncaptured(_) | Binding::Refused => false,
         }
     }
 
@@ -189,7 +189,7 @@ impl BodyChecker<'_> {
             Binding::Local(local) => self.body.locals[local as usize].local_type,
             Binding::Operand(operand) => self.operand_type_held(operand),
             Binding::Capture(index) => self.arguments[index as usize],
-            Binding::Enclosing | Binding::Uncaptured(_) | Binding::Refused => return None,
+            Binding::Context | Binding::Enclosing | Binding::Uncaptured(_) | Binding::Refused => return None,
         };
         (!written.is_error()).then_some(written)
     }

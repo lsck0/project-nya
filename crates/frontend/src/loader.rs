@@ -6,7 +6,8 @@
 //! dropped after each, so a load holds at most twice the threads' trees. `Library::listed` lists the folders of the
 //! toolchain's `lib/` once before a load, and an import resolves under one of them, the project root or, by one name
 //! alone, `lib/bindings/`, R-021, to a file or, where none stands there, to a directory, whose `index.nl` or whose
-//! files and directories the load then adds; git paths arrive at P5.
+//! files and directories the load then adds; git paths arrive at P5. Once no import is new, a program in which a file
+//! names `context` gets `std/context`, R-200, and the files that one imports, if no import led to it.
 //! Once no import is new, `embeds_read` reads the files that `file.embed` names, R-105, each once, and refuses those
 //! the calling file's repository does not own.
 
@@ -23,6 +24,7 @@ use harness::meter::{Owner, owner_enter};
 use harness::sim::{DirectoryEntry, EntryKind, FileSystem, Platform};
 use harness::target::Target;
 
+use crate::check::{CONTEXT_FILE, CONTEXT_NAME};
 use crate::database::{
     CheckRun, Database, EmbedContent, EmbedKey, FileHead, ForeignFile, FormsMet, ParameterFile, ProjectRoot,
     ScopeParameterUse, ShaderCompiler, SourceFile, SourceText, parameter_files, supported,
@@ -31,6 +33,7 @@ use crate::diagnostic::{Code, Diagnostic, FileId, Span};
 use crate::laws::FrontendState;
 use crate::project::{BUILD_FILE, Projects};
 use crate::query::{LaterForm, Location};
+use crate::syntax::{TokenIndex, TokenKind, tokens_scan};
 
 /// The variable that names the toolchain's `lib/` for tests, over both other places.
 pub const LIBRARY_VARIABLE: &str = "NYA_LIB";
@@ -769,6 +772,8 @@ impl Loaded {
         let mut waiting: Vec<WaitingImport> = Vec::new();
         let mut absent: BTreeSet<PathBuf> = BTreeSet::new();
         let mut calling_files: Vec<EmbeddingFile> = Vec::new();
+        let context = database.layout().library.std_file(CONTEXT_FILE);
+        let mut context_files: Vec<SourceFile> = Vec::new();
         let mut round: u32 = 0;
         while !pending.is_empty() || !waiting.is_empty() {
             let _round = harness::probe!("load.round", u64::from(round));
@@ -843,6 +848,9 @@ impl Loaded {
             let loads = files_read(&LoadRun { platform, executor }, database, &read);
             let uses = read.iter().zip(&loads).map(|(&file, load)| ParameterFile { file, used: load.scope_parameters });
             parameter_files.extend(uses.filter(|known| known.used != ScopeParameterUse::NONE));
+            let spelling = read.iter().zip(&loads).filter(|(_, load)| load.spells_context);
+            context_files
+                .extend(spelling.map(|(&file, _)| file).chain(held.keys().filter_map(|path| database.file(path))));
             let heads = loads.into_iter().map(|load| load.head);
             let held = held.keys().filter_map(|path| database.file(path));
             let mut reached: Vec<(SourceFile, FileHead)> =
@@ -890,6 +898,13 @@ impl Loaded {
                     }
                 }
             }
+            if next.is_empty() && waiting.is_empty() && !known.contains(&context) {
+                let is_named = context_files.drain(..).any(|file| names_context(database.text(file).bytes()));
+                if is_named && platform.files.exists(&context) {
+                    known.insert(context.clone());
+                    next.insert(context.clone(), None);
+                }
+            }
             pending = next;
             round += 1;
         }
@@ -904,6 +919,34 @@ impl Loaded {
         self.imports_refused = imports_refused(database, &files, &problems);
         self.files = files;
     }
+}
+
+/// Whether a file names `context`, R-200, anywhere but as a member of something else or in a comment or a string.
+fn names_context(source: &[u8]) -> bool {
+    if !spells_context(source) {
+        return false;
+    }
+    let tokens = tokens_scan(source);
+    let mut before = TokenKind::Eof;
+    for (index, &kind) in (0..).map(TokenIndex).zip(tokens.kinds.iter()) {
+        let is_name = kind == TokenKind::Identifier && before != TokenKind::Dot;
+        if is_name && tokens.text(index, source) == CONTEXT_NAME.as_bytes() {
+            return true;
+        }
+        before = kind;
+    }
+    false
+}
+
+/// Whether the letters of `context` stand in a file at all, which most files answer without a scan of their tokens.
+fn spells_context(source: &[u8]) -> bool {
+    std::str::from_utf8(source).is_ok_and(|text| text.contains(CONTEXT_NAME))
+}
+
+/// Whether a file of the program names `context` while the program lacks its type, so that it is to be loaded again.
+pub fn context_is_awaited(database: &Database, file: SourceFile) -> bool {
+    let is_missing = || database.file(&database.layout().library.std_file(CONTEXT_FILE)).is_none();
+    names_context(database.text(file).bytes()) && is_missing()
 }
 
 /// Every import of a path that `problems` holds.
@@ -1085,6 +1128,7 @@ struct LoadRun<'run> {
 struct FileLoad {
     head: FileHead,
     scope_parameters: ScopeParameterUse,
+    spells_context: bool,
 }
 
 const _: () = assert!(size_of::<FileLoad>() == 88);
@@ -1134,7 +1178,11 @@ fn file_load(database: &Database, file: SourceFile) -> FileLoad {
     database.file_diagnostics(file);
     harness::log!(Level::Debug, "load.file", database.text(file).bytes().len() as u64, declarations);
     harness::counter!("load.declarations", declarations);
-    FileLoad { head: database.file_head(file), scope_parameters: database.parameter_file(file).used }
+    FileLoad {
+        head: database.file_head(file),
+        scope_parameters: database.parameter_file(file).used,
+        spells_context: spells_context(database.text(file).bytes()),
+    }
 }
 
 /// A file to read. One that the program names may be a pipe, whose read may never end; a listing has left those out,
