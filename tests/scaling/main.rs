@@ -256,16 +256,6 @@ fn calls_of_captures_stay_in_their_rows() {
 }
 
 #[test]
-fn calls_of_context_fields_stay_in_their_rows() {
-    axis_hold("context_fields");
-}
-
-#[test]
-fn calls_of_tags_stay_in_their_rows() {
-    axis_hold("tags");
-}
-
-#[test]
 fn calls_of_range_variables_stay_in_their_rows() {
     axis_hold("range_variables");
 }
@@ -283,6 +273,16 @@ fn calls_of_range_levels_stay_in_their_rows() {
 #[test]
 fn calls_of_distinct_numbers_stay_in_their_rows() {
     axis_hold("distinct_numbers");
+}
+
+#[test]
+fn calls_of_context_fields_stay_in_their_rows() {
+    axis_hold("context_fields");
+}
+
+#[test]
+fn calls_of_tags_stay_in_their_rows() {
+    axis_hold("tags");
 }
 
 #[test]

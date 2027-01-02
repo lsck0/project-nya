@@ -7,7 +7,7 @@ designer_days: 0
 ## Now
 
 Phase P0, timebox 28 days. Weeks 1 to 4 of the first four weeks are on `master`, and parts of P1a, P1b, P2, P3, P5, P6,
-P7, P8 and P10 landed ahead of their phases. Seven branches are open since 2027-01-02, see Open branches.
+P7, P8 and P10 landed ahead of their phases. Six branches are open since 2027-01-02, see Open branches.
 
 On 2027-01-02 the whole language was swept, each requirement of LANGUAGE_SPEC by small programs, with every entry of
 this file and every file of `lib/`. What came of it stands under Where the language stands and in the entries below; the
@@ -184,13 +184,13 @@ The designer's answers stand in the specs, PROJECT_SPEC, Decisions. What each as
 
 ### Open branches
 
-Seven of the ten from 39b222485, by the designer, 2027-01-02, three of them for what `hello_engine` waits for, the
+Six of the ten from 39b222485, by the designer, 2027-01-02, three of them for what `hello_engine` waits for, the
 others for bugs:
 
 - `feat/parameter-defaults`: parameter defaults, `meta.caller()` and `Location`, R-063.
 - `feat/number-shapes`: `Float`, `Vector` and the other shapes of R-258, and the constants of the numbers, R-185.
 - `feat/assert`: `assert`, `todo`, `unreachable`, `unimplemented`, R-121, R-216, and `_ =`, R-064.
-- `fix/crashes`, `fix/wrong-results` and `fix/refused`: the first three groups under Bugs.
+- `fix/crashes` and `fix/wrong-results`: the first two groups under Bugs.
 - `fix/messages`: LANGUAGE-1 to 8 of the reviews of 2027-01-02.
 
 A branch stands in a worktree under `.claude/worktrees/`, on this machine alone until it lands; its entry goes
@@ -862,7 +862,7 @@ parentheses, a 50 MB string and 5,000 imports in a row. The whole table with pla
 ### Style, structure and what to streamline
 
 - [ ] Line budgets: `harness`, queries and `type_checker` stand near their limit at P0 with most of their phases ahead,
-  and `linking`, which gave the room so far, is down from 7,701 to 4,327 lines. The total is right and the split is
+  and `linking`, which gave the room so far, is down from 7,701 to 2,870 lines. The total is right and the split is
   wrong. An agent may move room and raise a row by 2%, COMPILER_SPEC, Line budgets (COMPILER-SPEC-1).
 - [ ] One table in place of several copies: `TrapKind`, `Operation` and `Opcode`, `Scalar` and its class, the constants,
   the diagnostic codes, the assignment operators, the tree's declarations. 132 JSON inserts by hand become one derived

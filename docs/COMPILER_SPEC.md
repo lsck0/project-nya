@@ -3174,10 +3174,11 @@ queries, 4,320. C's number types took 220: 160 for the type checker, 27,380, 10 
 `nya_native`, 6,840, which left linking 6,266. Characters, strings and niches took 900 for the type checker, 28,280,
 and a program's own operator beside an inherited one 10 for overload resolution, 4,020, which left linking 5,356. The
 tables of control forms and places took 449 for the generator, 12,800, the forms behind an operator 40 for the syntax,
-6,940, and operands of `noreturn` 110 for overload resolution, 4,130, and 20 for the type checker, 28,300, which
-left linking 4,737. Reflection took 410: 340 for the type checker, 28,640, 60 for the queries, 4,380, and 10 for
-overload resolution, 4,140, which left linking 4,327. The name `context` took 420 for the type checker, 29,060, and 50
-for the queries, 4,430, which leaves linking 3,857.
+6,940, and operands of `noreturn` 110 for overload resolution, 4,130, and 20 for the type checker, 28,300, which left
+linking 4,737. Reflection took 410: 340 for the type checker, 28,640, 60 for the queries, 4,380, and 10 for overload
+resolution, 4,140, which left linking 4,327. The name `context` took 420 for the type checker, 29,060, and 50 for the
+queries, 4,430, which left linking 3,857. The correct programs refused took 890 for the type checker, 29,950, 82 for
+overload resolution, 4,222, and 15 for the queries, 4,445, which leaves linking 2,870.
 
 Each row is calibrated against the prototypes' code lines per component, counted by `tokei` over `src/`, code only,
 set against how much of that component's v1 scope they cover, then the v1 scope bottom-up (design repo:

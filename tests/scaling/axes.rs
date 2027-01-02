@@ -53,12 +53,12 @@ pub const AXES: &[Axis] = &[
     Axis { kind: "instances", count: 200, on_workers: true, is_deep: false, run: instances_build },
     Axis { kind: "held_types", count: 100, on_workers: true, is_deep: true, run: held_types_build },
     Axis { kind: "captures", count: 200, on_workers: true, is_deep: false, run: captures_build },
-    Axis { kind: "context_fields", count: 100, on_workers: true, is_deep: false, run: context_fields_build },
-    Axis { kind: "tags", count: 100, on_workers: true, is_deep: false, run: tags_build },
     Axis { kind: "range_variables", count: 200, on_workers: true, is_deep: false, run: range_variables_build },
     Axis { kind: "range_rows", count: 200, on_workers: false, is_deep: false, run: range_rows_build },
     Axis { kind: "range_levels", count: 60, on_workers: false, is_deep: false, run: range_levels_build },
     Axis { kind: "distinct_numbers", count: 100, on_workers: true, is_deep: true, run: distinct_numbers_build },
+    Axis { kind: "context_fields", count: 100, on_workers: true, is_deep: false, run: context_fields_build },
+    Axis { kind: "tags", count: 100, on_workers: true, is_deep: false, run: tags_build },
     Axis { kind: "signature_constants", count: 200, on_workers: true, is_deep: false, run: signature_constants_build },
     Axis { kind: "nested_counts", count: 200, on_workers: false, is_deep: true, run: nested_counts_build },
     Axis { kind: "held_generics", count: 200, on_workers: true, is_deep: false, run: held_generics_build },
@@ -165,40 +165,6 @@ const total_{index} := fn(count: u32) -> u32 {{
     build_prepare(size, vec![("main.nl".to_owned(), main)])
 }
 
-/// `std/context` without the fields that it declares, whose types are most of `std`.
-const EMPTY_CONTEXT: &str = "scope context;
-
-@lang(.context) pub const Context := struct {};
-pub const Field := struct { name: String; };
-pub const State := struct {};
-";
-
-/// Per item a struct that a tag makes a field of the context, and `main` reads the field.
-fn context_fields_build(size: RunSize) -> Prepared {
-    let mut main = "scope main;\n".to_owned();
-    for index in 0..size.items {
-        main.push_str(&format!(
-            "\n#context.Field.{{ name = \"field_{index}\" }}\nconst Field_{index} := struct {{ value: u32 = {index}; }};\n"
-        ));
-    }
-    main.push_str(&main_text(size, |index| format!("context.field_{index}.value")));
-    let context = Path::new(LIBRARY_PATH).join("std/context.nl").display().to_string();
-    build_prepare(size, vec![("main.nl".to_owned(), main), (context, EMPTY_CONTEXT.to_owned())])
-}
-
-/// Per item a struct under a tag of the program's own type, in a program that never names `context`, and `main` reads a
-/// value of the struct.
-fn tags_build(size: RunSize) -> Prepared {
-    let mut main = "scope main;\n\nconst Own := struct { name: String; };\n".to_owned();
-    for index in 0..size.items {
-        main.push_str(&format!(
-            "\n#Own.{{ name = \"field_{index}\" }}\nconst Tagged_{index} := struct {{ value: u32 = {index}; }};\n"
-        ));
-    }
-    main.push_str(&main_text(size, |index| format!("Tagged_{index}.{{}}.value")));
-    build_prepare(size, vec![("main.nl".to_owned(), main)])
-}
-
 /// Per item a function whose loops take the type of their variable from its first use, one from the loop inside it.
 fn range_variables_build(size: RunSize) -> Prepared {
     let mut main = "scope main;\n".to_owned();
@@ -293,6 +259,40 @@ const total_{index} := fn(count: Count{index}) -> u32 {{
 "
         ));
     }
+    build_prepare(size, vec![("main.nl".to_owned(), main)])
+}
+
+/// `std/context` without the fields that it declares, whose types are most of `std`.
+const EMPTY_CONTEXT: &str = "scope context;
+
+@lang(.context) pub const Context := struct {};
+pub const Field := struct { name: String; };
+pub const State := struct {};
+";
+
+/// Per item a struct that a tag makes a field of the context, and `main` reads the field.
+fn context_fields_build(size: RunSize) -> Prepared {
+    let mut main = "scope main;\n".to_owned();
+    for index in 0..size.items {
+        main.push_str(&format!(
+            "\n#context.Field.{{ name = \"field_{index}\" }}\nconst Field_{index} := struct {{ value: u32 = {index}; }};\n"
+        ));
+    }
+    main.push_str(&main_text(size, |index| format!("context.field_{index}.value")));
+    let context = Path::new(LIBRARY_PATH).join("std/context.nl").display().to_string();
+    build_prepare(size, vec![("main.nl".to_owned(), main), (context, EMPTY_CONTEXT.to_owned())])
+}
+
+/// Per item a struct under a tag of the program's own type, in a program that never names `context`, and `main` reads a
+/// value of the struct.
+fn tags_build(size: RunSize) -> Prepared {
+    let mut main = "scope main;\n\nconst Own := struct { name: String; };\n".to_owned();
+    for index in 0..size.items {
+        main.push_str(&format!(
+            "\n#Own.{{ name = \"field_{index}\" }}\nconst Tagged_{index} := struct {{ value: u32 = {index}; }};\n"
+        ));
+    }
+    main.push_str(&main_text(size, |index| format!("Tagged_{index}.{{}}.value")));
     build_prepare(size, vec![("main.nl".to_owned(), main)])
 }
 

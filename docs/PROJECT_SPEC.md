@@ -12739,20 +12739,25 @@ Requirement ids point to where the rule lives now.
 - 2027-01-02, how the variable of a `for` over untyped integers finds its type, decided by the agent, under R-261. Its
   first use stands behind the range, so a body with such a loop is checked to find the types, each variable an `s32`
   until a use says more, and once more with the types found where one became another. What was read before that use
-  follows the variable, `let held := i` and `let held := same(i)`, and so does a variable whose own first use stands
-  beside such a local. Where the earlier type was given on all the same, the statement around the loop is checked again
-  at once. The last check takes no type that it does not find itself, so a local that followed wrongly, `let held :=
-  count(i)` with a `count` that gives an `s32` of anything, costs a check more and no error. Where the editor or the
-  index asks what the body uses, every body with a `for` over untyped integers is checked once more, since only the last
-  check records it. The checker's work grows with the body: 120 loops in each other take 0.86 to 1.2 G instructions in
-  `nya check` and 60 take 0.48 to 0.67, 800 blocks in a row 6.3 and 400 take 2.9, against 0.57, 0.34, 3.9 and 1.8 with
-  the ranges typed, in a debug build. 3,000 generated programs of nested loops and blocks, with their ranges typed and
-  without, are taken alike, and refused for the same. A use whose place wants no type leaves the variable open: an
-  operand beside a literal, the argument of a `$T`, `let k := i`. Operators pass on what their place wants, `values[i +
-  1]` makes it a `u64`. The help that types the range is `certain` where the first type takes every value of the one it
-  writes and that one both ends of the range, `u8.(0)` in `0 .. 4` behind a use as a `u32`, and `suggested` where the
-  edit would end in another error, `s32` and `u32`, or `u8.(0) .. 300`, since R-141 has `nya fix` apply what is certain
-  and R-261 says `certain` for both; the designer may lift either. The listed test
+  follows the variable, `let held := i` and `let held := same(i)`. Beside another variable whose type is open, `i == j`,
+  `i + 1 == j`, `let s := i + j`, or beside a value of one, `held == j`, nothing wants a type, so it is no use of
+  either: each takes its own first use, wherever that stands, and one that has none takes the first use among those it
+  stands beside. Two of different types join there as typed operands do, R-031, a `u8` and a `u32` as `u32`. Beside one
+  whose use came before, the variable has an operand's type and takes it. Where nothing uses the variable itself it is
+  an `s32`, whatever its `held` is passed to. Where the earlier type was given on all the same, the statement around the
+  loop is checked again at once. The last check takes no type that it does not find itself, so a local that followed
+  wrongly, `let held := count(i)` with a `count` that gives an `s32` of anything, costs a check more and no error. Where
+  the editor or the index asks what the body uses, every body with a `for` over untyped integers is checked once more,
+  since only the last check records it. The checker's work grows with the body: 120 loops in each other, each variable
+  compared with the one around it, take 0.70 G instructions in `nya check` and 60 take 0.35, 800 blocks in a row, each
+  compared with the one before, 5.8 and 400 take 2.7, against 0.43, 0.22, 3.1 and 1.4 with the ranges typed, in a debug
+  build. 4,000 generated programs of nested loops, comparisons and held locals are taken alike, and refused for the
+  same, without types and with the ranges typed as this rule says. A use whose place wants no type leaves the variable
+  open: an operand beside a literal, the argument of a `$T`, `let k := i`. Operators pass on what their place wants,
+  `values[i + 1]` makes it a `u64`. The help that types the range is `certain` where the first type takes every value of
+  the one it writes and that one both ends of the range, `u8.(0)` in `0 .. 4` behind a use as a `u32`, and `suggested`
+  where the edit would end in another error, `s32` and `u32`, or `u8.(0) .. 300`, since R-141 has `nya fix` apply what
+  is certain and R-261 says `certain` for both; the designer may lift either. The listed test
   `tests/frontend/check/folding.rs::r261_range_of_untyped_literals_walks_s32_and_the_help_types_it` wanted an error for
   a range whose one use is a `u8`, against the requirement, and is now
   `r261_range_of_untyped_literals_takes_its_first_use_and_the_help_types_it`, over a use as a `u32` and a later one as a
@@ -12776,35 +12781,38 @@ Requirement ids point to where the rule lives now.
   `Addable`. What a shift moves keeps its distinct type and a count of a distinct unsigned integer counts as its base. A
   function that returns its base in an option or a `Result` stays refused, now with its phase, since the backend tells
   `?K` from `?u32`. Rejected: an index that converts to its base by itself, a rule for indices alone.
-- 2027-01-02, `component.type_checker` raised from 28,300 to 29,040 lines, `component.overload_resolution` from 4,130 to
-  4,212, `component.queries` from 4,320 to 4,335 and `component.linking` lowered from 4,737 to 3,900, the total
-  unchanged, decided by the agent as COMPILER_SPEC, Line budgets, allows. The type checker grows by 737 lines to 29,026,
-  of which the variable of an untyped range takes 520, a distinct number 130 and the parameter that takes a name again
-  at a generic declaration 80. Overload resolution grows by 76 to 4,205, the open value that such a variable is, and the
-  queries by 21 to 4,329. Rejected: a raise of the total.
+- 2027-01-02, `component.type_checker` raised from 29,060 to 29,950 lines, `component.overload_resolution` from 4,140 to
+  4,222, `component.queries` from 4,430 to 4,445 and `component.linking` lowered from 3,857 to 2,870, the total
+  unchanged, decided by the agent as COMPILER_SPEC, Line budgets, allows. The type checker grows by 874 lines to 29,928,
+  of which the variable of an untyped range takes 660, a distinct number 130 and the parameter that takes a name again
+  at a generic declaration 80. Overload resolution grows by 83 to 4,216, the open value that such a variable is, and the
+  queries by 21 to 4,444. Rejected: a raise of the total.
 - 2027-01-02, `scaling.salsa` set to what it measures after the correct programs refused, decided by the agent, under
-  R-378: `signature_constants` raised from 54,670 to 54,680 and `instances` from 87,745 to 87,750, and `captures`,
-  `errors` and `nested_counts` lowered by 5 each. The rows count the allocator's calls for 1,000 more items, so no item
-  makes a call more. The two rise with the commit that follows an alias of `type`, whose queries look up one more name.
-  `shaders` of `scaling.check` falls from 253,000 to 247,000, since a list of variants is copied only where one of them
-  fits. Rejected: no search for the alias, which R-210 asks for.
+  R-378: `instances` raised from 87,755 to 87,760 and `described_types` from 89,750 to 89,760, and `captures`, `errors`
+  and `nested_counts` lowered by 5 each and `files` by 10. The rows count the allocator's calls for 1,000 more items, so
+  no item makes a call more. The two rise with the commit that follows an alias of `type`, whose queries look up one
+  more name. `shaders` of `scaling.check` falls from 243,000 to 237,000, since a list of variants is copied only where
+  one of them fits. Rejected: no search for the alias, which R-210 asks for.
 - 2027-01-02, four axes of `tests/scaling/` hold the correct programs refused, `range_variables`, `range_rows`,
   `range_levels` and `distinct_numbers`, decided by the agent, under R-378, each with its rows in `scaling.salsa`,
   `scaling.harness`, `scaling.load`, `scaling.syntax`, `scaling.names`, `scaling.fold`, `scaling.expand`,
   `scaling.check`, `scaling.constants`, `scaling.layout`, `scaling.lower`, `scaling.codegen`, `scaling.link` and
   `scaling.assertion`. An item of the first is a function with two nested loops over untyped ranges, the outer one typed
-  through the inner, and takes 902 calls in the checker. Those of `range_rows` and `range_levels` stand in one function,
+  through the inner, and takes 752 calls in the checker. Those of `range_rows` and `range_levels` stand in one function,
   on one worker: blocks in a row, each of whose loops takes its type from the block before, and loops in each other,
-  each variable typed behind the loops inside it. They take 267 and 255 calls each, where a body checked again for each
+  each variable typed behind the loops inside it. They take 267 and 253 calls each, where a body checked again for each
   of them took 75,355 and, over plain levels, 20,578. An item of `distinct_numbers` is a distinct integer that shifts,
-  indexes and ends a range, and takes 1,884, of which the range and its walk, instances over a type of its own, take
-  1,054, as an item of `instances` takes 869. `check_calls_per_worker_max` is raised from 18 to 21, since the checker's
-  scratch has two lists more, of the ranges and their variables: 457 calls the most that 23 workers beside the first
-  added, where `check_calls_per_worker_max` at 18 allows 414. `distinct_numbers` is held to
-  `salsa_calls_per_deep_handle_max`, 64: its 21 handles made up to 953 calls, where 28 allows 588 and 64 allows 1,344.
-  The names of the parameters of a generic declaration are sorted once to find one that is taken again, where each was
-  compared with all before it, 0.18 s for 4,000 parameters and now 0.02. Rejected: the axes kept to one worker, which
-  leaves the two bounds unseen.
+  indexes and ends a range, and takes 1,543, most of them for the range and its walk, which are instances over a type of
+  its own, as an item of `instances` takes 645. `check_calls_per_worker_max` is raised from 18 to 21 for
+  `range_variables`: an operator over an open variable waits as a call does and keeps its lists until the body ends, so
+  that a body of this axis holds more of a kind at once than the 4, `RESERVE_SHARE`, that a worker draws from the
+  reserve, and the checker makes the others. 23 workers beside the first made some 126 such lists in a run and 467 calls
+  the most in 30 runs, where `check_calls_per_worker_max` at 18 allows 414; with the ranges typed the same bodies stay
+  under 345. `distinct_numbers` is held to `salsa_calls_per_deep_handle_max`, 64: its 21 handles ask at once for the
+  declarations of the prelude that the first item names and made up to 953 calls, no more over twice the items, where 28
+  allows 588 and 64 allows 1,344. The names of the parameters of a generic declaration are sorted once to find one that
+  is taken again, where each was compared with all before it, 0.18 s for 4,000 parameters and now 0.02. Rejected: the
+  axes kept to one worker, which leaves the two bounds unseen.
 - 2027-01-02, a `*u32` passed to an overload over `?u32` and one over `?*u32` is N0018, decided by the agent, under
   R-186 and R-283: the first reads the pointer and wraps, the second wraps it, one conversion each, and R-186 has no
   tier between them. An overload over `*u32` itself takes it without one and is chosen. Rejected: the reading one first,
