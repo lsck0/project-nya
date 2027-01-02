@@ -2,8 +2,8 @@
 //!
 //! Without a flag `hash_run` prints the hash of each listed test, and with `--write` it writes them. Under `--check`:
 //!
-//! 1. `frozen_check` compares the frozen hashes in `benches/budgets.toml` with the tests of the working tree.
-//! 2. `frozen_change_check` compares both files, and the golden cases that pass, with those of the parent.
+//! 1. `frozen_check` compares the hash in each row of `tests/requirements.toml` with the test of the working tree.
+//! 2. `frozen_change_check` compares the rows, and the golden cases that pass, with those of the parent.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
@@ -13,14 +13,14 @@ use syn::spanned::Spanned;
 
 use crate::change::{Change, NOTHING_LINE};
 use crate::{
-    BUDGETS_PATH, Failures, ListedTest, REQUIREMENTS_PATH, arguments_end, file_read, listed_tests_parse, passes,
-    requirements_listed_tests, section_value_set, stdout_write, toml_parse, traceability,
+    Failures, ListedTest, REQUIREMENTS_PATH, arguments_end, file_read, listed_tests_parse, passes,
+    requirements_listed_tests, stdout_write, traceability,
 };
 
-const FROZEN_PATHS: &[&str] = &[REQUIREMENTS_PATH, BUDGETS_PATH, passes::GOLDEN_PASSING_PATH];
+const FROZEN_PATHS: &[&str] = &[REQUIREMENTS_PATH, passes::GOLDEN_PASSING_PATH];
 
 /// `hash` prints each listed test's hash, `hash --check [--parent <sha|none>]` compares them with the frozen ones in
-/// `benches/budgets.toml` and those across the change, `hash --write` stores them there.
+/// `tests/requirements.toml` and those across the change, `hash --write` stores them there.
 pub fn hash_run(arguments: &[String]) -> Result<(), Failures> {
     let tests = requirements_listed_tests()?;
     let Some((flag, rest)) = arguments.split_first() else { return hashes_print(&tests) };
@@ -44,10 +44,8 @@ fn hashes_print(tests: &[ListedTest]) -> Result<(), Failures> {
 }
 
 fn hash_check(tests: Vec<ListedTest>, change: &Change) -> Result<(), Failures> {
-    let budgets = toml_parse(BUDGETS_PATH, &file_read(BUDGETS_PATH)?)?;
-    let now = FrozenGate { tests, budgets, golden_passing: String::new() };
     let mut sources = TestSources::default();
-    let mut failures = frozen_check(&now, |test| sources.hash(test));
+    let mut failures = frozen_check(&tests, |test| sources.hash(test));
     let judged = change.check(Path::new("."), FROZEN_PATHS, |before, after, decides| {
         frozen_change_check(&FrozenGate::parse(before)?, &FrozenGate::parse(after)?, decides).into_result()
     });
@@ -59,29 +57,27 @@ fn hash_check(tests: Vec<ListedTest>, change: &Change) -> Result<(), Failures> {
     failures.into_result()
 }
 
-/// A `requirements.toml`'s tests with the `budgets.toml` freezing them, and the text of a `passing.txt`.
+/// A `requirements.toml`'s tests and the text of a `passing.txt`.
 struct FrozenGate {
     tests: Vec<ListedTest>,
-    budgets: toml::Table,
     golden_passing: String,
 }
 
 impl FrozenGate {
     /// The gate two files' texts hold, `FROZEN_PATHS`' order.
     fn parse(texts: &[String]) -> Result<Self, Failures> {
-        Ok(Self {
-            tests: listed_tests_parse(&texts[0])?,
-            budgets: toml_parse(BUDGETS_PATH, &texts[1])?,
-            golden_passing: texts[2].clone(),
-        })
+        Ok(Self { tests: listed_tests_parse(&texts[0])?, golden_passing: texts[1].clone() })
     }
 }
 
-/// The frozen gate tests of the working tree against their sources: each listed test has its current hash under its
-/// phase, and no hash stands for a test its phase does not list.
-fn frozen_check(now: &FrozenGate, mut hash_of: impl FnMut(&ListedTest) -> Result<String, Failures>) -> Failures {
+/// The frozen gate tests of the working tree against their sources: each listed test has its current hash in each of
+/// its rows.
+fn frozen_check<HashOf>(tests: &[ListedTest], mut hash_of: HashOf) -> Failures
+where
+    HashOf: FnMut(&ListedTest) -> Result<String, Failures>,
+{
     let mut failures = Failures::default();
-    for test in &now.tests {
+    for test in tests {
         let current = match hash_of(test) {
             Ok(current) => current,
             Err(test_failures) => {
@@ -89,36 +85,18 @@ fn frozen_check(now: &FrozenGate, mut hash_of: impl FnMut(&ListedTest) -> Result
                 continue;
             }
         };
-        match budgets_gate_hash(&now.budgets, &test.phase, &test.id) {
+        match &test.hash {
             None => {
-                let message = format!("has no hash under [gate.{}.tests] in {BUDGETS_PATH}", test.phase);
+                let message = format!("does not have one hash in all of its rows in {REQUIREMENTS_PATH}");
                 failures.push("frozen", &test.id, message);
             }
-            Some(stored) if stored != current => {
+            Some(stored) if *stored != current => {
                 failures.push("frozen", &test.id, "changed: a gate test changes only with a dated decision");
             }
             Some(_) => {}
         }
     }
-    unlisted_hashes_push(now, &mut failures);
     failures
-}
-
-/// Fails each hash that stands under a phase whose tests do not hold its test.
-fn unlisted_hashes_push(now: &FrozenGate, failures: &mut Failures) {
-    let phase_of: BTreeMap<&str, &str> = now.tests.iter().map(|test| (test.id.as_str(), test.phase.as_str())).collect();
-    let Some(gates) = now.budgets.get("gate").and_then(toml::Value::as_table) else { return };
-    for (phase, gate) in gates {
-        let Some(hashes) = gate.get("tests").and_then(toml::Value::as_table) else { continue };
-        for id in hashes.keys() {
-            if phase_of.get(id.as_str()) != Some(&phase.as_str()) {
-                let message = format!(
-                    "is hashed under [gate.{phase}.tests], and {REQUIREMENTS_PATH} lists no {phase} test of it"
-                );
-                failures.push("frozen", id, message);
-            }
-        }
-    }
 }
 
 /// A test of `parent` that `now` drops, retags, rehashes or no longer marks passed carries a dated decision naming it,
@@ -130,7 +108,7 @@ fn frozen_change_check(parent: &FrozenGate, now: &FrozenGate, decides: impl Fn(&
     let mut moved = moved_tests_find(parent, now);
     for before in &parent.tests {
         let after = listed.get(before.id.as_str()).copied().or_else(|| moved.remove(before.id.as_str()));
-        if let Some(change) = frozen_test_change(parent, now, before, after)
+        if let Some(change) = frozen_test_change(before, after)
             && !decides(&before.function)
         {
             failures.push("frozen", &before.id, format!("{change} without a dated Decisions entry naming it"));
@@ -160,11 +138,10 @@ fn moved_tests_find<'now>(parent: &FrozenGate, now: &'now FrozenGate) -> BTreeMa
         now.tests.iter().filter(|test| !ids_before.contains(test.id.as_str())).collect();
     let mut moved = BTreeMap::new();
     for before in parent.tests.iter().filter(|test| !ids_now.contains(test.id.as_str())) {
-        let Some(hash) = budgets_gate_hash(&parent.budgets, &before.phase, &before.id) else { continue };
-        let found = arrived.iter().position(|after| {
-            after.function == before.function
-                && budgets_gate_hash(&now.budgets, &after.phase, &after.id).as_ref() == Some(&hash)
-        });
+        if before.hash.is_none() {
+            continue;
+        }
+        let found = arrived.iter().position(|after| after.function == before.function && after.hash == before.hash);
         if let Some(index) = found {
             moved.insert(before.id.clone(), arrived.swap_remove(index));
         }
@@ -173,12 +150,7 @@ fn moved_tests_find<'now>(parent: &FrozenGate, now: &'now FrozenGate) -> BTreeMa
 }
 
 /// What happened to a frozen test of `parent` that is `after` in `now`; `None` when it stands as it was.
-fn frozen_test_change(
-    parent: &FrozenGate,
-    now: &FrozenGate,
-    before: &ListedTest,
-    after: Option<&ListedTest>,
-) -> Option<String> {
+fn frozen_test_change(before: &ListedTest, after: Option<&ListedTest>) -> Option<String> {
     let Some(after) = after else { return Some("dropped".to_owned()) };
     if after.phase != before.phase {
         return Some(format!("retagged {} to {}", before.phase, after.phase));
@@ -186,9 +158,8 @@ fn frozen_test_change(
     if after.passed < before.passed {
         return Some("no longer marked as before with what passed".to_owned());
     }
-    let hash_before = budgets_gate_hash(&parent.budgets, &before.phase, &before.id)?;
-    let hash_after = budgets_gate_hash(&now.budgets, &after.phase, &after.id);
-    (hash_after != Some(hash_before)).then(|| "rehashed".to_owned())
+    let is_rehashed = before.hash.is_some() && after.hash != before.hash;
+    is_rehashed.then(|| "rehashed".to_owned())
 }
 
 /// A test file's text and its syntax.
@@ -235,29 +206,14 @@ fn item_tokens_hash(text: &str, file: &syn::File, item: &syn::ItemFn) -> Result<
     Ok(format!("{:032x}", xxhash_rust::xxh3::xxh3_128(tokens.to_string().as_bytes())))
 }
 
-fn budgets_gate_hash(budgets: &toml::Table, phase: &str, id: &str) -> Option<String> {
-    budgets.get("gate")?.get(phase)?.get("tests")?.get(id)?.as_str().map(str::to_owned)
-}
-
 fn hash_write(tests: &[ListedTest]) -> Result<(), Failures> {
-    let mut text = if Path::new(BUDGETS_PATH).exists() { file_read(BUDGETS_PATH)? } else { String::new() };
     let mut sources = TestSources::default();
+    let mut hashes = BTreeMap::new();
     for test in tests {
-        text = budgets_text_hash_set(&text, &test.phase, &test.id, &sources.hash(test)?);
+        hashes.insert(test.id.as_str(), sources.hash(test)?);
     }
-    fs::write(BUDGETS_PATH, text).map_err(|error| Failures::one("frozen", BUDGETS_PATH, error))
-}
-
-/// Sets `"<id>" = "<hash>"` under `[gate.<phase>.tests]`, a new section at the end when there is none.
-pub fn budgets_text_hash_set(text: &str, phase: &str, id: &str, hash: &str) -> String {
-    let header = format!("[gate.{phase}.tests]");
-    let key = format!("\"{id}\"");
-    let value = format!("\"{hash}\"");
-    section_value_set(text, &header, &key, &value).unwrap_or_else(|| {
-        let line_end = if text.is_empty() || text.ends_with('\n') { "" } else { "\n" };
-        let blank = if text.is_empty() || text.ends_with("\n\n") { "" } else { "\n" };
-        format!("{text}{line_end}{blank}{header}\n{key} = {value}\n")
-    })
+    let text = passes::requirements_hash_set(&file_read(REQUIREMENTS_PATH)?, &hashes);
+    fs::write(REQUIREMENTS_PATH, text).map_err(|error| Failures::one("frozen", REQUIREMENTS_PATH, error))
 }
 
 #[cfg(test)]
@@ -285,23 +241,20 @@ mod tests {
         let listed: String = rows
             .iter()
             .enumerate()
-            .map(|(index, (id, phase, _))| {
-                format!("[R-{index:03}]\ntests = [{{ test = \"{id}\", phase = \"{phase}\" }}]\n")
+            .map(|(index, (id, phase, hash))| {
+                let row = format!("{{ test = \"{id}\", phase = \"{phase}\", hash = \"{hash}\" }}");
+                format!("[R-{index:03}]\ntests = [{row}]\n")
             })
             .collect();
         let Ok(tests) = listed_tests_parse(&listed) else { panic!("the rows parse") };
-        let text =
-            rows.iter().fold(String::new(), |text, (id, phase, hash)| budgets_text_hash_set(&text, phase, id, hash));
-        FrozenGate { tests, budgets: text.parse().expect("the hashes parse"), golden_passing: String::new() }
+        FrozenGate { tests, golden_passing: String::new() }
     }
 
-    /// The failures of `now`, its sources hashing as its budgets say, against `parent`, without their common prefix.
+    /// The failures of `now`, its sources hashing as its rows say, against `parent`, without their common prefix.
     fn frozen_lines(now: &FrozenGate, parent: &FrozenGate, decided: &str) -> Vec<String> {
-        let hash_of = |test: &ListedTest| {
-            budgets_gate_hash(&now.budgets, &test.phase, &test.id)
-                .ok_or_else(|| Failures::one("frozen", &test.id, "is not hashed"))
-        };
-        let mut failures = frozen_check(now, hash_of);
+        let hash_of =
+            |test: &ListedTest| test.hash.clone().ok_or_else(|| Failures::one("frozen", &test.id, "is not hashed"));
+        let mut failures = frozen_check(&now.tests, hash_of);
         failures.lines.extend(frozen_change_check(parent, now, |function| function == decided).lines);
         failures.lines.iter().map(|line| line.trim_start_matches("ci: FAIL frozen ").to_owned()).collect()
     }
@@ -393,38 +346,51 @@ mod tests {
     }
 
     #[test]
-    fn frozen_check_fails_a_hash_its_phase_does_not_list() {
-        let mut now = gate(&[("tests/a.rs::one", "P0", "1"), ("tests/a.rs::two", "P0", "2")]);
+    fn frozen_check_fails_a_test_without_one_hash_in_all_of_its_rows() {
+        let row = |hash: &str| format!("tests = [{{ test = \"tests/a.rs::one\", phase = \"P0\"{hash} }}]\n");
+        let checked = |first: &str, second: &str| {
+            let text = format!("[R-001]\n{}[R-002]\n{}", row(first), row(second));
+            let Ok(tests) = listed_tests_parse(&text) else { panic!("the rows parse") };
+            frozen_check(&tests, |_| Ok("1".to_owned())).lines
+        };
+        let hash = ", hash = \"1\"";
+        let other = ", hash = \"2\"";
+        let split = "ci: FAIL frozen tests/a.rs::one does not have one hash in all of its rows in \
+                     tests/requirements.toml";
+        let changed = "ci: FAIL frozen tests/a.rs::one changed: a gate test changes only with a dated decision";
+        assert!(checked(hash, hash).is_empty());
+        for (first, second) in [("", ""), (hash, ""), ("", hash), (hash, other), (other, hash)] {
+            assert_eq!(checked(first, second), [split], "{first} {second}");
+        }
+        assert_eq!(checked(other, other), [changed]);
+    }
+
+    /// A row that loses its hash loses what froze its test, so the parent's holds it.
+    #[test]
+    fn frozen_check_needs_a_decision_for_a_hash_taken_out() {
         let parent = gate(&[("tests/a.rs::one", "P0", "1")]);
-        now.tests.retain(|test| test.function != "two");
-        assert_eq!(
-            frozen_lines(&now, &parent, ""),
-            ["tests/a.rs::two is hashed under [gate.P0.tests], and tests/requirements.toml lists no P0 test of it"]
-        );
+        let mut now = gate(&[("tests/a.rs::one", "P0", "1")]);
+        now.tests[0].hash = None;
+        let rehashed = "ci: FAIL frozen tests/a.rs::one rehashed without a dated Decisions entry naming it";
+        assert_eq!(frozen_change_check(&parent, &now, |_| false).lines, [rehashed]);
+        assert!(frozen_change_check(&parent, &now, |function| function == "one").lines.is_empty());
     }
 
     /// Every hash of the project's own file written again as it stands leaves the file as it stands, and one changed
     /// and changed back too.
     #[test]
-    fn budgets_text_hash_set_gives_the_projects_own_file_back() {
-        let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("..").join(BUDGETS_PATH);
-        let text = fs::read_to_string(path).expect("the budgets read");
-        let budgets: toml::Table = text.parse().expect("the budgets parse");
-        let mut hashes = Vec::new();
-        for (phase, gate) in budgets["gate"].as_table().expect("the gates are a table") {
-            let tests = gate.get("tests").and_then(toml::Value::as_table).into_iter().flatten();
-            hashes.extend(tests.filter_map(|(id, hash)| Some((phase, id, hash.as_str()?))));
-        }
-        assert!(hashes.len() > 1000, "{}", hashes.len());
-        let same = |set: &dyn Fn(&str) -> String| {
-            hashes
-                .iter()
-                .fold(text.clone(), |text, (phase, id, hash)| budgets_text_hash_set(&text, phase, id, &set(hash)))
-        };
-        assert!(same(&str::to_owned) == text);
-        let changed = same(&|_| "0".to_owned());
-        assert!(changed != text && changed.matches("gitleaks:allow").count() == text.matches("gitleaks:allow").count());
-        let back = hashes.iter().fold(changed, |text, (phase, id, hash)| budgets_text_hash_set(&text, phase, id, hash));
-        assert!(back == text);
+    fn requirements_hash_set_gives_the_projects_own_file_back() {
+        let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("..").join(REQUIREMENTS_PATH);
+        let text = fs::read_to_string(path).expect("the requirements read");
+        let Ok(tests) = listed_tests_parse(&text) else { panic!("the requirements parse") };
+        let hashes: BTreeMap<&str, String> =
+            tests.iter().filter_map(|test| Some((test.id.as_str(), test.hash.clone()?))).collect();
+        assert_eq!(hashes.len(), tests.len());
+        assert!(passes::requirements_hash_set(&text, &hashes) == text);
+        let zeros = hashes.keys().map(|id| (*id, "0".to_owned())).collect();
+        let changed = passes::requirements_hash_set(&text, &zeros);
+        let Ok(rehashed) = listed_tests_parse(&changed) else { panic!("the changed requirements parse") };
+        assert!(rehashed.iter().all(|test| test.hash.as_deref() == Some("0")));
+        assert!(passes::requirements_hash_set(&changed, &hashes) == text);
     }
 }

@@ -714,9 +714,9 @@ Kinds that are missing, by worth:
   that pass are not run twice (GATES-5). The wrappers of a gate build side by side (GATES-8).
 - [ ] The hooks of the repository exist and are not installed: `cargo xtask hook install`, and a line in `ci fast` where
   they are not (WORKFLOW-8).
-- [ ] 893 of 2,916 recorded merge conflicts are in PROJECT_SPEC, this file, COMPILER_SPEC and `budgets.toml`. The hashes
-  of gate tests move into `tests/requirements.toml`, TOOLING-1, and the total of the line budgets is derived and not
-  written in three places. The rest hangs on the question on Decisions (WORKFLOW-3).
+- [ ] 893 of 2,916 recorded merge conflicts are in PROJECT_SPEC, this file, COMPILER_SPEC and `budgets.toml`. The total
+  of the line budgets is to be derived and not written in three places. The rest hangs on the question on Decisions
+  (WORKFLOW-3).
 - [ ] Two of three reviews fail, for the same causes: tuples, vague names, comments. The counts above in `style` show
   them to the author first; a second round is briefed with the change since the first (WORKFLOW-7).
 - [ ] A third of the fixes repair a fix, most in the evaluation of counts, constants and clauses. No further point fix
@@ -1018,9 +1018,6 @@ Architecture, how a program moves through the compiler, `architecture-driver.md`
 
 Architecture, harness, tests and tools, `architecture-tooling.md`, 10 proposals:
 
-- [ ] The hash of a gate test stands in its row of `tests/requirements.toml`, which takes 1,390 of 2,171 lines out of
-  `benches/budgets.toml` and a cause of conflicts. First of all, and in place of the file of their own that WORKFLOW-3
-  proposed (TOOLING-1).
 - [ ] `cargo xtask lines` counts the tokens of `syn`: 448 lines to about 70 (TOOLING-2).
 - [ ] Fuzz targets as one table and one binary, about 450 lines to 70, its memory measured first; with the move to
   `crates/testing` (TOOLING-4).

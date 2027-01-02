@@ -79,7 +79,7 @@ const COMMANDS: &[XtaskCommand] = &[
     XtaskCommand {
         name: "ci",
         forms: &["fast", "full"],
-        summary: "run the gate: fast before every commit, full at a finished feature",
+        summary: "run the gate: fast before every landing on master, full at a finished feature",
         flags: &[],
         run: ci::ci_run,
     },
@@ -134,7 +134,7 @@ const COMMANDS: &[XtaskCommand] = &[
         summary: "print the hash of each listed gate test",
         flags: &[
             CommandFlag { name: "--check", summary: "compare them with the frozen ones and with the parent's" },
-            CommandFlag { name: "--write", summary: "freeze them in benches/budgets.toml" },
+            CommandFlag { name: "--write", summary: "freeze them in tests/requirements.toml" },
             PARENT_FLAG,
         ],
         run: |arguments| succeeded(hash::hash_run(arguments)),

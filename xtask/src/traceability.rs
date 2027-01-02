@@ -747,6 +747,7 @@ mod tests {
             path: path.to_owned(),
             function: function.to_owned(),
             phase: phase.to_owned(),
+            hash: None,
             slow_mark: None,
             passed: crate::PassMark::Nothing,
         }

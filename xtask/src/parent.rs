@@ -831,6 +831,7 @@ mod tests {
             path: path.to_owned(),
             function: name.to_owned(),
             phase: phase.to_owned(),
+            hash: None,
             slow_mark: None,
             passed: PassMark::Nothing,
         }

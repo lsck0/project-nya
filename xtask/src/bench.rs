@@ -498,8 +498,6 @@ mod tests {
 
     use harness::sim::{Faults, Seed, SimulatedConsole, SimulatedEnvironment};
 
-    use crate::hash::budgets_text_hash_set;
-
     use super::*;
 
     #[test]
@@ -735,25 +733,19 @@ mod tests {
             "[stage.lex]\ntests = [\n    [\"a\", \"b\"],\n    [\"c\"]\n]\ninstructions = 3\n\n[[stage.lex.extra]]\n";
         let written = budgets_text_set(text, &write("lex", "instructions", "9"));
         assert_eq!(written, text.replace("instructions = 3", "instructions = 9"));
-        let hashed = budgets_text_hash_set("[gate.P0.tests]\nlist = [\n    [\"x\"]\n]\n", "P0", "t", "h");
-        assert_eq!(hashed, "[gate.P0.tests]\n\"t\" = \"h\"\nlist = [\n    [\"x\"]\n]\n");
-        let hashed = budgets_text_hash_set("[gate.P0.tests]\n\"t\" = \"h\" # kept\n", "P0", "t", "i");
-        assert_eq!(hashed, "[gate.P0.tests]\n\"t\" = \"i\" # kept\n");
+        let inserted = section_value_set("[a.b]\nlist = [\n    [\"x\"]\n]\n", "[a.b]", "t", "\"h\"");
+        assert_eq!(inserted.as_deref(), Some("[a.b]\nt = \"h\"\nlist = [\n    [\"x\"]\n]\n"));
     }
 
     #[test]
     fn budgets_text_set_changes_only_the_value() {
-        let text = "[gate.P0.tests]\n\n  \"s\"=  \"old\"  # gitleaks:allow, a \"word\"\t\r\n# \"t\" = \"old\"\n\
+        let text = "[a.b]\n\n  \"s\"=  \"old\"  # kept, a \"word\"\t\r\n# \"t\" = \"old\"\n\
                     \"t\"\t=\t\"old\"# near\n[stage.lex]\n instructions  =  12#x # y  \n\n\n[tools]\nlast = \"one\"  ";
-        let hashed = budgets_text_hash_set(text, "P0", "s", "new");
-        assert_eq!(hashed, text.replacen("\"old\"", "\"new\"", 1));
-        let hashed = budgets_text_hash_set(text, "P0", "t", "new");
-        assert_eq!(hashed, text.replace("\t\"old\"#", "\t\"new\"#"));
+        let set = |header: &str, key: &str| section_value_set(text, header, key, "\"new\"");
+        assert_eq!(set("[a.b]", "\"s\""), Some(text.replacen("\"old\"", "\"new\"", 1)));
+        assert_eq!(set("[a.b]", "\"t\""), Some(text.replace("\t\"old\"#", "\t\"new\"#")));
+        assert_eq!(set("[a.c]", "\"u\""), None);
         assert_eq!(budgets_text_set(text, &write("lex", "instructions", "7")), text.replace("12", "7"));
         assert_eq!(budgets_text_set(text, &write("parse", "instructions", "7")), text);
-        assert_eq!(
-            budgets_text_hash_set(text, "P1a", "u", "h"),
-            format!("{text}\n\n[gate.P1a.tests]\n\"u\" = \"h\"\n")
-        );
     }
 }

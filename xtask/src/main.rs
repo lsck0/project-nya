@@ -146,6 +146,7 @@ struct ListedTest {
     path: String,
     function: String,
     phase: String,
+    hash: Option<String>,
     slow_mark: Option<SlowMark>,
     passed: PassMark,
 }
@@ -202,7 +203,7 @@ fn requirements_listed_tests() -> Result<Vec<ListedTest>, Failures> {
 }
 
 /// The tests a `requirements.toml` lists, once each, by id; one tagged with two phases is an error, since its gate
-/// is one.
+/// is one. A test whose rows do not all have the same hash has none here, so that `hash --write` can still read it.
 fn listed_tests_parse(text: &str) -> Result<Vec<ListedTest>, Failures> {
     let table = toml_parse(REQUIREMENTS_PATH, text)?;
     let mut failures = Failures::default();
@@ -234,6 +235,9 @@ fn listed_tests_parse(text: &str) -> Result<Vec<ListedTest>, Failures> {
         let is_same = removed.id == kept.id;
         if is_same {
             kept.passed = kept.passed.max(removed.passed);
+            if kept.hash != removed.hash {
+                kept.hash = None;
+            }
         }
         is_same
     });
@@ -250,6 +254,7 @@ fn listed_test_parse(requirement: &str, entry: &toml::Value) -> Result<ListedTes
     let Some((path, function)) = id.split_once("::") else {
         return Err(Failures::one("requirements", id, "is not <path>::<function>"));
     };
+    let hash = entry.get("hash").and_then(toml::Value::as_str).map(str::to_owned);
     let slow_mark = slow_mark_parse(id, entry)?;
     let passed = match entry.get("passed") {
         None => PassMark::Nothing,
@@ -267,6 +272,7 @@ fn listed_test_parse(requirement: &str, entry: &toml::Value) -> Result<ListedTes
         path: path.to_owned(),
         function: function.to_owned(),
         phase: phase.to_owned(),
+        hash,
         slow_mark,
         passed,
     })
@@ -431,7 +437,7 @@ mod tests {
 
     #[test]
     fn table_header_is_takes_only_bare_key_headers() {
-        for header in ["[stage.lex]", "  [gate.P0.tests]  ", "[[stage.lex.extra]]", "[tools] # pinned"] {
+        for header in ["[stage.lex]", "  [scaling.salsa]  ", "[[stage.lex.extra]]", "[tools] # pinned"] {
             assert!(table_header_is(header), "{header}");
         }
         for line in ["    [\"a\", \"b\"],", "[\"c\"]", "[]", "[1, 2]", "instructions = 3", "[stage lex]"] {

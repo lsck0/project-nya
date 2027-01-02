@@ -490,7 +490,8 @@ tests/
                             and every case beside that against golden/passing.txt
   checklist.rs              R-378: every stage has its layout asserts, bench, tests, fuzz target, spans, log, view
   lines.rs                  line_of, a needle's line in a test program, included by frontend/ and backend/, no target
-  requirements.toml         each R-id to the tests that hold it; a tick is valid only when they all pass
+  requirements.toml         each R-id to the tests that hold it, each with the hash that freezes it; a tick is valid
+                            only when they all pass
   syntax/exposition.nl      every legal form of nya and its variants in one file, a form of a later phase marked, R-004
   syntax/scope_line.nl      what a file says once: a scope line with parameters, a prelude form anew, git imports
   syntax/interface.ni       the forms legal in a `.ni` file alone, R-086, R-227
@@ -536,8 +537,8 @@ tests/
                             backend/bind.rs proves
 benches/                    harness = false benchmarks, one per pipeline stage and per budget row of R-014
   budgets.toml              the budgets per stage and component, the path map, the baseline, the reference machine,
-                            each gate's CPU hours, the frozen gate tests' hashes, the mutation survivor budgets and
-                            the tool versions, schema in Development; a regression fails cargo xtask ci
+                            each gate's CPU hours, the mutation survivor budgets and the tool versions, schema in
+                            Development; a regression fails cargo xtask ci
   style.toml                how often each file breaks each rule of code style, held and rewritten by cargo xtask style
   compile_frontend.rs       every stage row's bench until the stage gets its own file, and the harness, driver and
                             generator rows' benches, with divan, from week 1
@@ -1704,7 +1705,6 @@ paths = ["crates/frontend/src/check.rs", "crates/frontend/src/lang.rs", "crates/
          "crates/frontend/src/exact.rs", "crates/frontend/src/check/**"]
 [gate.P0]
 cpu_hours = 2
-tests = { "tests/diagnostics.rs::r145_runner_reads_every_golden" = "xxh3-128 hex of the test's tokens" }
 [mutants.frontend]
 survivors = 0.0                 # the surviving share, from P2
 files = ["crates/frontend/src/check.rs", "crates/frontend/src/check/*.rs", "crates/frontend/src/expand.rs"]
@@ -1719,10 +1719,13 @@ And of `tests/requirements.toml`:
 ```toml
 [R-145]
 tests = [
-    { test = "tests/diagnostics.rs::r145_runner_reads_every_golden", phase = "P0" },
-    { test = "tests/diagnostics.rs::r145_every_code_has_golden", phase = "P2" },
+    { test = "tests/diagnostics.rs::r145_runner_reads_every_golden", phase = "P0", hash = "<32 hex digits>" },
+    { test = "tests/diagnostics.rs::r145_every_code_has_golden", phase = "P2", hash = "<32 hex digits>" },
 ]
 ```
+
+`hash` is the xxh3-128 of the test's tokens, which `cargo xtask hash --write` writes into every row of the test. A test
+with no hash, or not the same one in all of its rows, fails `cargo xtask hash --check`.
 
 A test entry may hold `slow_while_open = true`, for an open test that runs for minutes before it fails. While its phase
 has not passed, `cargo xtask ci fast` runs it in a process of its own, kills that process and its children after 60 s
@@ -1848,16 +1851,16 @@ and names this command.
 Five rules keep agent-written code honest, `AGENTS.md` pointing to them, each checked by `cargo xtask ci`:
 
 - A phase's gate tests are written first, in their own commit before any of its implementation, and a fresh-context
-  reviewer agent checks them against the requirement text; their ids and the hashes of their token text are in
-  `benches/budgets.toml`, one hash per test function: `cargo xtask hash` hashes the item text of each test
-  `tests/requirements.toml` lists, its tokens with comments and whitespace dropped, keyed by the test's id, so a later
-  phase adds tests to the file freely. The designer may review them at any time. A change to a hashed gate test fails CI
-  unless it carries a dated decision: in the change, and in each of its commits that has not landed, a listed test
-  rehashed, tagged with another phase or listed no longer needs a dated Decisions entry the change adds, or a line it
-  adds to one, naming it, and a hash standing for a test its phase does not list fails. A test that moves to another
-  file with its name, its phase, its hash and its mark is the same test and needs no entry. A gate test is committed
-  open: the commit holds the phase's gate tests and the public API they call, each body returning the reported error
-  `not supported yet: P<n>`, so they compile and fake nothing; a body that cannot fail calls
+  reviewer agent checks them against the requirement text; the hash of a test's token text is in its row of
+  `tests/requirements.toml`, one hash per test function: `cargo xtask hash` hashes the item text of each test the file
+  lists, its tokens with comments and whitespace dropped, so a later phase adds tests to the file freely. The
+  designer may review them at any time. A change to a hashed gate test fails CI unless it carries a dated decision: in
+  the change, and in each of its commits that has not landed, a listed test rehashed, tagged with another phase or
+  listed no longer needs a dated Decisions entry the change adds, or a line it adds to one, naming it, and a row that
+  loses its hash counts as rehashed. A test that moves to another file with its name, its phase, its hash and its mark
+  is the same test and needs no entry. A gate test is committed open: the commit holds
+  the phase's gate tests and the public API they call, each body returning the reported error `not supported yet:
+  P<n>`, so they compile and fake nothing; a body that cannot fail calls
   `harness::not_supported("P<n>")`, the one allowed panic: it panics with the payload `NotSupported("P<n>")`, which the
   crash funnel's hook prints as `not supported yet: P<n>` and turns into exit 2 with no crash report, and which fails an
   in-process test as any panic does, never ending the test binary; and `cargo xtask ci` fails such a call once its phase
@@ -12555,3 +12558,14 @@ Requirement ids point to where the rule lives now.
   of it LLVM, and are to be set anew. Reverses "the goal is one million lines per second" of 2026-12-24 and the two
   times of R-014 of 2026-12-20. That the minimum is measured at 8 cores, as the two times were, is the agent's.
   Rejected: 3 s as a first step.
+- 2027-01-02, the hash of a gate test stands in its row of `tests/requirements.toml`, decided by the agent, under the
+  first honesty rule: `benches/budgets.toml` named the same 1,390 tests under the same phases in
+  `[gate.<phase>.tests]` and added the hash alone, and every branch that adds a test conflicted there. What is frozen
+  stays frozen: a changed, dropped or retagged test and one whose hash is taken out need an entry that names
+  them, and a test with two rows has the same hash in both. A hash under a phase that does not list its test can no
+  longer be written, so that check and its unit test, `frozen_check_fails_a_hash_its_phase_does_not_list`, are gone;
+  `frozen_check_fails_a_test_without_one_hash_in_all_of_its_rows` holds what took its place. The commit that moves the
+  hashes changes no test, no phase and no hash, compared by a script over both forms: 1,390 of them in 1,392 rows.
+  `cargo xtask hash --check` knows the new form alone, so for that one commit it compares phases and marks with the
+  parent and no hash. Rejected: a reader of the old form for one landing (it is no temporary that the Plan orders, and
+  the script proves more), and a file of the hashes alone (a second list again).

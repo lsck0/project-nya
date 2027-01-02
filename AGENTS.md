@@ -43,9 +43,9 @@ YYYY-MM-DD`. Read it first, update it before you stop.
    any other work.
 2. Read its requirements and exit criteria. A phase's first item is its gate tests, PROJECT_SPEC, Development: all of
    them, with the public API they call and nothing behind it, in their own commit, named by R-id
-   (`r123_overload_exact_tier_wins`), listed in `tests/requirements.toml`, hashed in `benches/budgets.toml`, and checked
-   against the requirement text by a fresh reviewer before any implementation. Compiler features come before tests: no
-   gate test is written ahead of the current phase.
+   (`r123_overload_exact_tier_wins`), listed in `tests/requirements.toml` with their hashes, and checked against the
+   requirement text by a fresh reviewer before any implementation. Compiler features come before tests: no gate test is
+   written ahead of the current phase.
 3. Implement: public API, then bodies.
 4. Verify: `cargo xtask ci fast`; `cargo xtask ci full` once a feature is finished. A run is passed only when it ran and
    passed; say "not run" otherwise. The marks of passes a run writes into `tests/` are committed with the change.

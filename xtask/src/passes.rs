@@ -1,4 +1,5 @@
-//! What a run leaves behind of the listed tests, so that nobody keeps a list of them by hand.
+//! What is written of the listed tests, so that nobody keeps a list of them by hand. `requirements_hash_set` writes the
+//! hashes of `cargo xtask hash --write` into their rows, and a run leaves behind:
 //!
 //! 1. `requirements_mark` marks the rows of the tests it saw pass for the first time in `tests/requirements.toml`.
 //! 2. `golden_mark` adds the cases of the golden document it saw pass to `tests/golden/passing.txt`.
@@ -7,6 +8,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
+use std::ops::Range;
 use std::path::Path;
 
 use crate::{Failures, PHASES, PassMark};
@@ -19,6 +21,8 @@ const GOLDEN_RAN: &str = "ci: golden ran ";
 const OPEN_PATH: &str = "target/ci-open.txt";
 const TEST_KEY: &str = "test = \"";
 const PASSED_KEY: &str = ", passed = ";
+const PHASE_KEY: &str = ", phase = \"";
+const HASH_KEY: &str = ", hash = \"";
 
 /// A listed test that failed while its phase has not passed. `reason` is the start of its panic, empty where it said
 /// nothing.
@@ -31,45 +35,74 @@ pub struct OpenTest {
 /// `text`, a `requirements.toml`, with the mark of each of the tests at the end of every row of it, in place of one that
 /// says less.
 pub fn requirements_mark(text: &str, tests: &BTreeMap<&str, PassMark>) -> String {
-    let mut marked = String::with_capacity(text.len());
+    rows_rewrite(text, |row| {
+        let mark = tests.get(row.test)?.value();
+        let mark_start = row.values.find(PASSED_KEY).unwrap_or(row.values.len());
+        Some(format!("{}{PASSED_KEY}{mark}", &row.values[..mark_start]))
+    })
+}
+
+/// `text`, a `requirements.toml`, with the hash of each of the tests in every row of it, behind the phase where the row
+/// had none.
+pub fn requirements_hash_set(text: &str, hashes: &BTreeMap<&str, String>) -> String {
+    rows_rewrite(text, |row| {
+        let hash = hashes.get(row.test)?;
+        let mut values = row.values.to_owned();
+        if let Some(range) = quoted_value_range(&values, HASH_KEY) {
+            values.replace_range(range, hash);
+        } else {
+            let phase = quoted_value_range(&values, PHASE_KEY)?;
+            values.insert_str(phase.end + 1, &format!("{HASH_KEY}{hash}\""));
+        }
+        Some(values)
+    })
+}
+
+/// `text` with the values of each row that `values_rewrite` gives new ones, and every other byte as it stands.
+fn rows_rewrite<Rewrite>(text: &str, values_rewrite: Rewrite) -> String
+where
+    Rewrite: Fn(&Row<'_>) -> Option<String>,
+{
+    let mut written = String::with_capacity(text.len());
     for line in text.split_inclusive('\n') {
         // The header shows rows as an example.
         if line.starts_with('#') {
-            marked.push_str(line);
+            written.push_str(line);
             continue;
         }
         let mut rest = line;
         while let Some(row) = row_find(rest) {
-            match tests.get(row.test) {
-                Some(mark) => {
-                    marked.push_str(&rest[..row.mark_start]);
-                    marked.push_str(PASSED_KEY);
-                    marked.push_str(mark.value());
-                }
-                None => marked.push_str(&rest[..row.end]),
-            }
+            written.push_str(&rest[..row.end - row.values.len()]);
+            written.push_str(values_rewrite(&row).as_deref().unwrap_or(row.values));
             rest = &rest[row.end..];
         }
-        marked.push_str(rest);
+        written.push_str(rest);
     }
-    marked
+    written
 }
 
-/// The first `{ test = "<id>", ... }` of a line. Its last value ends at `end`, and its mark, the last key where it has
-/// one, begins at `mark_start`.
+/// The first `{ test = "<id>", ... }` of a line: `values` is what stands between the id and the closing brace, and ends
+/// at `end`. The mark is the last of them where it has one.
 struct Row<'line> {
     test: &'line str,
-    mark_start: usize,
+    values: &'line str,
     end: usize,
 }
 
 fn row_find(line: &str) -> Option<Row<'_>> {
     let start = line.find(TEST_KEY)? + TEST_KEY.len();
     let (test, _) = line[start..].split_once('"')?;
-    let brace = start + line[start..].find('}')?;
-    let row = line[start..brace].trim_end();
-    let mark_start = start + row.find(PASSED_KEY).unwrap_or(row.len());
-    Some(Row { test, mark_start, end: start + row.len() })
+    let values_start = start + test.len() + 1;
+    let brace = values_start + line[values_start..].find('}')?;
+    let values = line[values_start..brace].trim_end();
+    Some(Row { test, values, end: values_start + values.len() })
+}
+
+/// Where the text in the quotes behind `key`, which ends in the first of them, stands.
+fn quoted_value_range(values: &str, key: &str) -> Option<Range<usize>> {
+    let start = values.find(key)? + key.len();
+    let length = values[start..].find('"')?;
+    Some(start..start + length)
 }
 
 /// The lines of a `passing.txt` that list a case, `<id> <hash>`.
@@ -168,6 +201,22 @@ mod tests {
             requirements_mark("{ test = \"a::two\" }\n", &mark),
             "{ test = \"a::two\", passed = \"all but wall time\" }\n"
         );
+    }
+
+    #[test]
+    fn requirements_hash_set_changes_only_the_hash_in_every_row_of_a_test() {
+        let text = "# { test = \"a::one\", phase = \"P0\" },\n[R-1]\ntests = [\n    { test = \"a::one\", phase = \"P0\", \
+                    passed = true }, # hash = \"near\"\n    { test = \"a::one_more\", phase = \"P0\" },\n]\n[R-2]\n\
+                    tests = [{ test = \"a::two\", phase = \"P3\", hash = \"old\", slow_passing = true }, \
+                    { test = \"a::one\", phase = \"P0\"}]\r\n";
+        let expected = "# { test = \"a::one\", phase = \"P0\" },\n[R-1]\ntests = [\n    { test = \"a::one\", phase = \"P0\", \
+                        hash = \"1\", passed = true }, # hash = \"near\"\n    { test = \"a::one_more\", phase = \"P0\" },\n]\n\
+                        [R-2]\ntests = [{ test = \"a::two\", phase = \"P3\", hash = \"2\", slow_passing = true }, \
+                        { test = \"a::one\", phase = \"P0\", hash = \"1\"}]\r\n";
+        let hashes = BTreeMap::from([("a::one", "1".to_owned()), ("a::two", "2".to_owned())]);
+        assert_eq!(requirements_hash_set(text, &hashes), expected);
+        assert_eq!(requirements_hash_set(expected, &hashes), expected);
+        assert_eq!(requirements_hash_set(text, &BTreeMap::new()), text);
     }
 
     #[test]
