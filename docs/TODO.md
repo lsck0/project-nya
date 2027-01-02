@@ -594,7 +594,7 @@ Kinds that are missing, by worth:
   P0's exit (WORKFLOW-11).
 - [ ] `nya` does not build from a tree without git, as a source download is (WORKFLOW-15). `resolver-fold-test.patch` in
   `.git/findings-2026-12-25/` is a good test that the rule on vacuous tests kept out: land it alone (WORKFLOW-18).
-- [ ] `crates/cli` links `fuzz`, 15,084 lines, for one hidden command (WORKFLOW-17).
+- [ ] `crates/cli` links the whole of `fuzz` for one hidden command (WORKFLOW-17).
 
 ### Speed and memory of the compiler
 
@@ -737,7 +737,7 @@ parentheses, a 50 MB string and 5,000 imports in a row. The whole table with pla
   (QUERIES-7).
 - [ ] Dead or for tests alone: `Opcode::is_float_binary`, `context_hook_set` with its abort (HARNESS-17), three tables
   for each command (STYLE-10 to 14).
-- [ ] 305 comment lines are wider than 120 columns, most in `database.rs` (SYN-19).
+- [ ] 534 comment lines are wider than 120 columns, `database.rs` with the most (SYN-19).
 
 ### The reviews of 2026-12-31
 
@@ -747,18 +747,18 @@ above already names is not repeated here. The number after a file's name is the 
 
 The file tree, `review-file-tree.md`:
 
-- [ ] `crates/fuzz` becomes `crates/testing`, 132 files outside it, once the open branches have landed: it holds the
-  test library of the workspace. First `corpus_write` leaves `crates/cli` for `cargo xtask`, and `fuzz::fuzz`, the byte
-  mutator, becomes `mutate.rs` (8, and WORKFLOW-17).
+- [ ] `crates/fuzz` becomes `crates/testing`, over 140 files outside it, once the open branches have landed: it holds
+  the test library of the workspace. First `corpus_write` leaves `crates/cli` for `cargo xtask`, and `fuzz::fuzz`, the
+  byte mutator, becomes `mutate.rs` (8, and WORKFLOW-17).
 - [ ] The same split as `tests/frontend/check.rs` for `tests/backend/codegen_llvm.rs`, `tests/cli/commands.rs`,
   `tests/backend/lower.rs`, `tests/simulation/main.rs`, and `tests/frontend/resolve.rs`, which mirrors no source (1).
 - [ ] The checker takes its record types from `query.rs`, which stands above it, and `loader.rs` its `Location`:
   `check/recorded_names.rs` and `diagnostic.rs` hold them (2).
-- [ ] `syntax.rs` is four stages in 7,488 lines, and `stage.lex` and `stage.parse` name the same sources (5).
+- [ ] `syntax.rs` is four stages in 7,600 lines, and `stage.lex` and `stage.parse` name the same sources (5).
 - [ ] What tests and benches share gets a place of its own, `tests/support/` and `benches/support/` (7), and
   `benches/compile_frontend.rs`, which benches the whole compiler, becomes `benches/stages.rs` (10).
 - [ ] The editor's four files go below `editor/`, and `check_ahead.rs`, `check_lowered.rs` and `constant_order.rs` to
-  what they are part of (11). `language_server.rs`, 4,539 lines, splits along its sections (12).
+  what they are part of (11). `language_server.rs`, 4,673 lines, splits along its sections (12).
 - [ ] `.gitattributes` for generated and vendored files (13).
 - [ ] Names: `lang.rs`, `laws.rs`, `cli/src/queries.rs`, `fuzz/src/port.rs`, `kept.rs`, `tests/c_abi/` (14), xtask's
   `counts.rs`, and its `compiler_cache.rs`, a program, below `src/bin/`, which compiles the devenv once more (3).
@@ -771,12 +771,12 @@ The comments, `review-comments.md`:
   beside its `not_supported`; "`x`'s body" on its own; comments that repeat the name; a struct's fields told in one
   paragraph above it; several rules in one sentence; the specs' own words, such as "circle" beside "cycle"; an R-id
   that hides its subject. `cargo xtask style` could count comment lines over 120 columns.
-- [ ] 25 stages have a header in prose where AGENTS.md asks for numbered steps, `lower.rs` first (section 3).
+- [ ] 24 stages have a header in prose where AGENTS.md asks for numbered steps, `lower.rs` first (section 3).
 - [ ] Four limits do not say where they come from (section 4), and four names need a comment to be read (section 5).
 
 The code, `review-code-aesthetics.md`:
 
-- [ ] Before wave 3: accessors in place of 508 slot numbers (1), and `IndexRange` in place of `[u32; 2]` (9).
+- [ ] Before wave 3: accessors in place of some 530 slot numbers (1), and `IndexRange` in place of `[u32; 2]` (9).
 - [ ] With the lanes of the refactor: names for the tuples of `codegen_spirv/body.rs` (3), the dense functions, with
   `sizes_checked` and `body_layout` first (4), the methods of `Database` made by the macro of the queries (6), and one
   type for "reported elsewhere" (7).

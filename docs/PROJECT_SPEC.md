@@ -311,7 +311,7 @@ crates/
                               URIs, and the overlay a load reads open documents through, R-005
   documentation/src/documentation.rs  [P2] nya doc, R-006
   cli/src/
-    lib.rs                  `cli::run`, the library `nya`, `nya-sim` and the tests call, Source layout, and
+    lib.rs                  `cli::process_run` for `nya`, `cli::run` for the tests and `nya-sim`, Source layout, and
                             `cli::language_server`, `nya lsp`'s entry over an `lsp_server::Connection`, R-005
     commands.rs             every command and Jai-style flag once: parsing, help and completions, R-001, R-178
     bind_command.rs         nya bind's files under vendor/ and its diagnostics, R-227, R-304

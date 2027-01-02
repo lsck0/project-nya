@@ -1,6 +1,7 @@
-//! The `nya` command: `cli::run` over the platform of `harness::sim`, which `main.rs` and the tests call,
-//! COMPILER_SPEC, Source layout. Every run parses its line, builds its executor, and runs its command inside the crash
-//! funnel and a trace session; its output is one schema of events rendered in the three forms of R-336.
+//! The `nya` command, COMPILER_SPEC, Source layout: `cli::process_run`, which `main.rs` calls, and `cli::run` over the
+//! platform of `harness::sim`, which the tests and benches call. Every run parses its line, builds its executor, and
+//! runs its command inside the crash funnel and a trace session; its output is one schema of events rendered in the
+//! three forms of R-336.
 
 mod bind_command;
 pub mod commands;
