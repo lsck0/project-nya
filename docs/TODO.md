@@ -34,16 +34,16 @@ The designer's orders in force, in their own words:
 What stands on `master`:
 
 - `nya check`, `build`, `run`, `test` with its check that no test that passed fails, `format`, `fix`, `bind`, `query`
-  with `type`, `definition`, `references` and `symbols`, `nya lsp`, and the Neovim plugin, all over single files. `nya
-  build` and `nya run` link on `x86_64` Linux, the shipped archives of SDL and raylib too, through the `cc` of the
-  machine.
+  with `type`, `definition`, `references` and `symbols`, `nya lsp`, and the Neovim plugin. `check`, `build`, `run` and
+  `test` take single files alone. `nya build` and `nya run` link on `x86_64` Linux, the shipped archives of SDL and
+  raylib too, through the `cc` of the machine.
 - The checker, the lowering and code generation for the core, templates, generics in instances, overloads by parameter
   and by result, shapes, tags, scope parameters, `Result`, `!` and `?`, nested patterns, enums, tuples, vectors,
   constants, characters and strings with `switch` and `==`, each number type of C, the operators over whole numbers, a
   form with a value wherever an expression stands, the vertex and fragment entries of a shader and `gpu.spirv`. What is
   missing reports `not supported yet: P<n>` or stands below.
-- Every target but `x86_64-linux` checks and, `riscv32-none` and the other `none` targets aside, writes its object; none
-  of them links or runs.
+- Of the targets beside `x86_64-linux`, eight check and write their object, and `riscv32-none` checks alone. None of
+  them links or runs, and `x86_64-none`, `aarch64-none` and `riscv64-none` are refused even by `nya check`, P5.
 - `lib/` with `language/`, `std/`, `engine/` and `bindings/`. Of its 550 files 7 check without an error, `core.nl`,
   `io.nl` and `meta.nl` among them.
 
@@ -79,8 +79,7 @@ What a program misses most, largest first, each with its phase:
    P5.
 3. `context` and the allocators, arenas and the containers on them, `T[]` and `std/map`, R-200, R-188, R-277, P5; its
    part for threads P9. Most of `std` waits for it.
-4. `assert`, P7, and `todo`, `unreachable` and `unimplemented`, R-216, which have no phase. Many gate tests of earlier
-   phases use `assert`.
+4. `assert`, `todo`, `unreachable` and `unimplemented`, R-121, R-216, P7. Gate tests of earlier phases use `assert`.
 5. Parameter defaults and `meta.caller()`, R-063, P2; functions that divide signed integers, R-116, P2, whose operators
    are refused by design.
 6. Struct and range patterns, `is`, patterns in `let`, `==` of structs, unions, tuples and arrays, anonymous struct
@@ -184,15 +183,16 @@ What is worth taking:
   checklist, clippy. R-441, new on that branch, may be taken twice, and its VSCodium test adds about two minutes to a
   run.
 - With the library: `wip/raylib-targets` 7a2df0537, its last commit alone; `wip/raylib-targets-waiting`, whose headers
-  may now be downloaded; `wip/std-prelude-2`, until `or_error`, `map_error`, `String.bytes` and `String.copy` are ported
+  may now be downloaded; `wip/std-prelude-2`, until `or_error`, `map_error` and `String.copy` are ported
   from it; `wip/one-file`, which holds `examples/image`.
 - At their phase, gate tests: `wip/p5-gate-macros-prefixed-literals-and-std-core-templates`, 18 tests that can be listed
   now; `land/gates` for P7; `wip/p8-gate-nc-ns`; and `wip/p9-gate-assembly` to `wip/p13-gate-assembly` with P13's two
   others.
 - The rest is replaced by what landed or by a branch above, and may go: `part1-before`, `wip/p2-resolver` 503bcdda5,
   `wip/p3-values`, `wip/p5-char-t33`, `wip/p5-format-land`, `wip/p5-format-scalars`, `wip/p7-gate-assemble`,
-  `wip/triangle-frontend`, which is not `wip/triangle-frontend-enums`, `wip/triangle-spirv`, `wip/triangle-sdl`,
+  `wip/triangle-frontend`, `wip/triangle-spirv`, `wip/triangle-sdl`,
   `wip/triangle-std-by-need`, `worktree-agent-a474f734f93d5f3b5` and `wip/text-logo`.
+- Without a verdict yet: `wip/prelude-char`, `wip/build-speed` and `refactor/harness-local`.
 
 ### Bugs
 
@@ -230,8 +230,9 @@ Wrong code or wrong results, before anything else but a crash:
   fn(a: M, b: M) -> b8 { return true; };`, `a == b and a != b` is true. R-192 derives `!=` from `==`.
 - [ ] A value from C that its type cannot hold is used as it is, R-329, R-330: after `memset(&mut flag, 2, 1);` over a
   `b8`, `flag == true` and `flag == false` are both false, and a `char` and a type with a `@niche` take any bytes too,
-  from a C function or loaded through a pointer. Each is to trap with `tag`, as an enum and the tag of a union from C
-  do.
+  from a C function or loaded through a pointer. A closed enum traps with `tag` in a `switch` alone: after `memset(&mut
+  e, 7, 1)` over `enum u8 { a = 0; b = 1; }`, `e == .a` is false and `let c := e;` passes. Each is to trap with `tag` at
+  its first read.
 - [ ] `for` never calls the `end` of a walk, R-194: a walk with `const Once.end := fn(walk: *mut Once) {
   io.println("end"); };` prints nothing. It is to run once on every way out of the loop.
 - [ ] A field default that prints runs in the program, R-326: `const S := struct { a: u32 = p(); };` over a `p` that
@@ -1146,6 +1147,9 @@ From the sweep of 2027-01-02, four lists over the whole language:
   - Pointers and attachments: R-047, `@synchronizes`, P9; R-283, `return p;` of a `*u32` from a function that gives
     `?u32` or `Result(u32, E)` is N0009; R-222, an operator attached to a generic type is refused, and `m.Price.twice`
     above; R-249, a type's own `(.{ _ })`, P5.
+  - Literals and places: R-049, `..value`, P3; R-117, the zero of `flags(E)`, P7, of a distinct type whose clause
+    refuses zero, P5, and of a `@link_sized` type, P9; R-278, a hole as an index, `values[_]`, P7, and `m[a][b] = v`
+    over an index that gives an optional, whose error is to say that `m[a]` is no place.
   - Literals and symbols: R-262, `0XFF` and `1E9` check clean; R-025, the prefix `vendor:`, P5.
   - Errors: R-142, one unknown name is an error at each use, and a syntax error in a body hides its type errors, see
     Error messages.
@@ -1156,9 +1160,6 @@ From the sweep of 2027-01-02, four lists over the whole language:
     the prefixed literals, P5, and its three P0 tests in `tests/determinism.rs` carry no mark; R-230, a label on a form
     that a program declares and `unroll for:name`, P5.
 - [ ] Small gaps that no entry had:
-  - R-215, a variant whose payload is empty may be built: `.never(stop())` over `union { never: noreturn; }`, and the
-    same over `union {}`, checks, where the text wants an error.
-  - R-194, an iterator's `end` is never called, and one of a wrong signature is accepted, both without a word.
   - R-270, a scope's own `(_[_][_])` is not used at its call, N0015.
   - R-221, a space before the `[` of an index, `a [0]`, gives two N0003 and no fix.
   - R-272, `for i in n` over a `u32` says "nothing named `walk` is attached", a name the user never wrote.
@@ -1492,11 +1493,13 @@ Types, calls and generics:
 - Unions, R-118: `Shape.circle(...)` through its type reports P3 in a body; through a constant, and without a payload,
   it is told as a mistake, see Forms told as a mistake.
   `r118_union_values_are_variants_and_payload_variants_are_functions`.
-- Patterns, P6: struct and range patterns, and nested patterns in the interpreter. Enums: a value that needs the
+- Patterns: struct and range patterns, P6, and nested patterns in the interpreter, P5. Enums: a value that needs the
   interpreter, P3; an unnamed integer of an open enum as a pattern; `E.from_value` as a function value, P6; `Hashable`,
   `Equatable` and `Ordered`, `meta.Variant`; the language server finds no declaration of an enum's value or a variant;
   enums in a `.ni` file, R-086. Tuples: a `let` pattern of a union's one variant, `b1` parts, tuples as constants,
   conversions in the interpreter, `==`, R-237.
+- A struct whose field passes the largest size and takes a default is reported twice, R-142, where a literal of it is
+  built: `const T1 := struct { v: u8[2305843009213693952] = .{}; };` and `let t := T1.{};` give two N0025.
 - Vectors: one among an array's values, `f32[4].{ position, 1 }`, R-045, whose row lays its lanes out, P3. As part of a
   vector, `.{ position.xyz, 1 }` into an `f32x4`, it runs.
 - An arm that never runs, R-197, `check/dead_arms.rs`: a function declared in it is still checked and its instances

@@ -2415,7 +2415,7 @@ requires T: Addable
       *meta.storage(b1, $count), index: u64) -> b1` and `meta.storage_bit_set(storage: *mut meta.storage(b1, $count),
       index: u64, value: b1)`, called as `meta.storage_start` is, `meta.storage_bit(&flags.items, 3)`, so `Array(b1, N)`
       attaches a reading `(_[_])` returning `b1` and the assignment `(_[_] = _)`, R-278, and has no `Slice`, R-239.
-- [x] **R-278** Indexing is a place, as a field is, wherever `(_[_])` returns a pointer: `xs[i]` is the place
+- [ ] **R-278** Indexing is a place, as a field is, wherever `(_[_])` returns a pointer: `xs[i]` is the place
       `*(_[_])(xs, i)`, of type `T`, so `let x := xs[i];` copies the element, `&xs[i]` and `&mut xs[i]` give the
       pointer, and writing needs a `mut` place, `grid[row][column] = tile`. `language/core`'s `(_[_])` returns `*T` or
       `*mut T`, so `std` writes indexing as any other operator, and the bindings of `for` stay pointers, R-194. An index
@@ -2765,7 +2765,7 @@ let query := sql"select t.id, g.name from todos t left join tags g on g.todo_id 
       `T.{ ... }` does, R-102. A variant with a payload is also a function value, `Shape.circle: fn(payload: Circle) ->
       Shape`, so `Json.array <$> items` and `iter.map(Shape.circle)` need no wrapper; a variant without payload stays a
       constant. An attachment named like a variant is an error, as one named like a field is, R-185.
-- [x] **R-049** A struct literal names every field that has no default, unless it ends in `..value`, R-118, which gives
+- [ ] **R-049** A struct literal names every field that has no default, unless it ends in `..value`, R-118, which gives
       the rest. Adding a field without a default breaks every literal that builds the struct. The fields of a bound C
       struct have zeros as defaults, R-304.
 - [ ] **R-105** `file.embed(path)` returns a file's bytes as a compile time `Slice(*u8)`, the path relative to the
@@ -2968,7 +2968,7 @@ let name: ?String = .none;
       R-117's table of zeros, except a type with a declared `@niche`, R-330. On `none` too, where address zero may be
       real memory, zero stays `.none`, so a `?*T` never points there and address zero is reached only through
       `std/mmio`, R-181.
-- [x] **R-117** Every variable is initialized where it is declared. `.{}` is the expected type's declared default,
+- [ ] **R-117** Every variable is initialized where it is declared. `.{}` is the expected type's declared default,
       R-237: a struct's only when every field has a written default, whatever its fields' types, an array's element
       default repeated, R-280, and a slice's empty slice; except where a `?T` is expected: there it builds `.some` of
       `T`'s default, never `.none`, R-120. `meta.zero(T)` is `T`'s zero value, all its bytes zero, and the one way to
