@@ -7,7 +7,7 @@ designer_days: 0
 ## Now
 
 Phase P0, timebox 28 days. Weeks 1 to 4 of the first four weeks are on `master`, and parts of P1a, P1b, P2, P3, P5, P6,
-P7, P8 and P10 landed ahead of their phases. No feature branch is open: the ten of 2026-12-31 have landed.
+P7, P8 and P10 landed ahead of their phases. Ten branches are open since 2027-01-02, see Open branches.
 
 On 2027-01-02 the whole language was swept, each requirement of LANGUAGE_SPEC by small programs, with every entry of
 this file and every file of `lib/`. What came of it stands under Where the language stands and in the entries below; the
@@ -16,12 +16,12 @@ reports with their programs are in `.git/findings-2027-01-02/`, and those of the
 
 The designer's orders in force, in their own words:
 
-- "dont start any new work after you landed the current things", of 2027-01-01: each step below waits for the designer's
-  word.
+- "start impl work. 10 at once", of 2027-01-02, which lifts "dont start any new work" of 2027-01-01 and "dont start that
+  work yet" of the same day. What a question at the end of this file asks still waits for its answer.
 - "prioritize exactly those gaps.", of 2027-01-02: what keeps `examples/hello_engine` from compiling, `context`, the
   type `Location`, the shapes `Float` and `Vector` and what else its errors come from. It comes before the refactor and
   before the order of the phases, mistakes in `lib/` that it meets included, see Order of work, What `hello_engine`
-  waits for. It starts on the designer's word alone: "dont start that work yet".
+  waits for.
 - The refactor of R-378 comes after them, and features go on beside it: each of its steps reserves its files for at most
   two days, features continue in all others, by the designer, 2026-12-31. "ignore the library so far. We only focus on
   the compiler." Work on `lib/`, the examples, the ports and shaders is listed below and waits.
@@ -180,7 +180,18 @@ The designer's answers stand in the specs, PROJECT_SPEC, Decisions. What each as
 
 ### Open branches
 
-None. A branch stands in a worktree under `.claude/worktrees/`, on this machine alone until it lands; its entry goes
+Ten, from 39b222485, by the designer, 2027-01-02, five for what `hello_engine` waits for and five for bugs and tools:
+
+- `feat/context`: `context` and the allocators it carries, R-200.
+- `feat/parameter-defaults`: parameter defaults, `meta.caller()` and `Location`, R-063.
+- `feat/number-shapes`: `Float`, `Vector` and the other shapes of R-258, and the constants of the numbers, R-185.
+- `feat/assert`: `assert`, `todo`, `unreachable`, `unimplemented`, R-121, R-216, and `_ =`, R-064.
+- `feat/reflection`: `Any`, `Declaration`, `type_info`, `tagged` and `address` of `std/meta`, R-072.
+- `fix/crashes`, `fix/wrong-results` and `fix/refused`: the first three groups under Bugs.
+- `fix/messages`: LANGUAGE-1 to 8 of the reviews of 2027-01-02.
+- `refactor/gate-hashes`: TOOLING-1, which lands first, since every branch writes into both files.
+
+A branch stands in a worktree under `.claude/worktrees/`, on this machine alone until it lands; its entry goes
 when it does.
 
 On `origin` `master` is the only branch. Unfinished compiler work is kept under `refs/parked/1225/`, on this
