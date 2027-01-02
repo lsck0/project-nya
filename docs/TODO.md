@@ -7,9 +7,7 @@ designer_days: 0
 ## Now
 
 Phase P0, timebox 28 days. Weeks 1 to 4 of the first four weeks are on `master`, and parts of P1a, P1b, P2, P3, P5, P6,
-P7, P8 and P10 landed ahead of their phases. No feature branch is open: the ten of 2026-12-31 have landed, and after
-them no new work starts until the designer says so, "dont start any new work after you landed the current things", of
-2027-01-01.
+P7, P8 and P10 landed ahead of their phases. No feature branch is open: the ten of 2026-12-31 have landed.
 
 On 2027-01-02 the whole language was swept, each requirement of LANGUAGE_SPEC by small programs, with every entry of
 this file and every file of `lib/`. What came of it stands under Where the language stands and in the entries below; the
@@ -18,9 +16,13 @@ reports with their programs are in `.git/findings-2027-01-02/`, and those of the
 
 The designer's orders in force, in their own words:
 
-- The refactor of R-378 comes next, and features go on beside it: each of its steps reserves its files for at most two
-  days, features continue in all others, by the designer, 2026-12-31. "ignore the library so far. We only focus on the
-  compiler." Work on `lib/`, the examples, the ports and shaders is listed below and waits.
+- "prioritize exactly those gaps.", of 2027-01-02: what keeps `examples/hello_engine` from compiling, `context`, the
+  type `Location`, the shapes `Float` and `Vector` and what else its errors come from. It comes before the refactor and
+  before the order of the phases, see Order of work, What `hello_engine` waits for. It starts on the designer's word
+  alone: "dont start that work yet".
+- The refactor of R-378 comes after them, and features go on beside it: each of its steps reserves its files for at most
+  two days, features continue in all others, by the designer, 2026-12-31. "ignore the library so far. We only focus on
+  the compiler." Work on `lib/`, the examples, the ports and shaders is listed below and waits.
 - "Work ONLY on the compiler", "(that includes compiler tooling ofc)", of 2026-12-30, and "So 10 work trees at once", of
   2026-12-31: up to ten branches, five for bugs and tooling and five for features. "And ideally, before doing anything,
   merge everything, of course."
@@ -103,6 +105,16 @@ What a program misses most, largest first, each with its phase:
 The roadmap. A step starts when the one before it has landed, unless it says otherwise; at most ten branches are open at
 once. What a step names stands below with its place and its test. Steps 1 to 4 are small changes and make the refactor
 safe; steps 5 and 6 are most of the work.
+
+**What `hello_engine` waits for** comes before all of them but a crash, by the designer, 2027-01-02. `nya check` gives
+489 errors there, with the archive of SDL in place, 6 in `hello_raylib`, and one each in `hello_sdl` and `hello_cli`,
+whose picture and text lie outside their own project, N0007:
+
+- [ ] `context` and the allocators it carries, R-200, 149 errors; `Location`, 37, and the other types of `std/meta`.
+- [ ] The shapes `Float`, 30, `Vector`, 15, `Numeric`, `Signed`, `Equatable` and `Hashable`, R-258.
+- [ ] The rest: `maximum`, `minimum`, `zero` and `infinity` of the numbers, R-185; `assert`, `unreachable`, R-216; `_
+  =`, R-064; `Any`, `Declaration`, `type_info`, `tagged` and `address` of `std/meta`; and mistakes of `engine/` itself,
+  such as the names of `sdl` without their scope.
 
 1. **Crashes, wrong results, red tests.** Bugs, its first three groups, each its own commit with its failing test first.
    First `if let x := a` and `while let x := a`, which run on `.none`, then what else the sweep of 2027-01-02 found
