@@ -150,6 +150,7 @@ pub struct DeclarationEntry {
     pub holds_declarations: bool,
     /// Whether an operator chain stands in it, which `expression_fold` folds.
     pub has_chains: bool,
+    pub is_tagged: bool,
     pub fault: SyntaxFault,
     pub expands: Expands,
 }
@@ -1043,6 +1044,7 @@ fn entry_push<'source>(
     let (first, last) = (tree.main_token(statement).0, tree.last_token(statement).0);
     let fault = fault_within(&read.faults, first, last, body_tokens(tree, body));
     let has_chains = read.has_chain(first, last);
+    let is_tagged = fault == SyntaxFault::None && !annotation_tags_collect(tree, statement, "").is_empty();
     let name_of = |name: NodeIndex| String::from_utf8_lossy(tree.tokens.text(tree.main_token(name), source));
     let expands = declaration_expands(tree, source, declaration);
     let mut push =
@@ -1071,6 +1073,7 @@ fn entry_push<'source>(
                 is_bodiless,
                 holds_declarations,
                 has_chains,
+                is_tagged,
                 fault,
                 expands,
             });
@@ -1131,6 +1134,7 @@ fn tag_entry_push(summary: &mut FileSummary, ordinals: &mut Ordinals<'_>, read: 
         is_bodiless: false,
         holds_declarations: false,
         has_chains: read.has_chain(tree.main_token(tag.node).0, tree.last_token(tag.node).0),
+        is_tagged: false,
         fault: SyntaxFault::None,
         expands: Expands::No,
     });
@@ -1244,6 +1248,7 @@ fn scope_line_read<'source>(summary: &mut FileSummary, ordinals: &mut Ordinals<'
             is_bodiless: false,
             holds_declarations: holds_declarations && fault == SyntaxFault::None,
             has_chains: read.has_chain(first, last),
+            is_tagged: false,
             fault,
             expands: Expands::No,
         });
@@ -1294,6 +1299,7 @@ fn literal_push(summary: &mut FileSummary, ordinals: &mut Ordinals<'_>, read: &E
         is_bodiless: false,
         holds_declarations: tree.slot(literal, 5).is_some_and(|body| body_declares(tree, body)),
         has_chains: read.has_chain(tree.main_token(literal).0, tree.last_token(literal).0),
+        is_tagged: false,
         fault: SyntaxFault::None,
         expands: Expands::No,
     });

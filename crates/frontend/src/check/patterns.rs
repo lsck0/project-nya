@@ -26,7 +26,9 @@ use super::generics::{Members, members_of};
 use super::names::{self, Binding, Found, name_find};
 use super::string_switch::StringSwitch;
 use super::uses::row_count;
-use super::{Arm, BodyChecker, Db, Expression, Guard, Pattern, Place, SignatureKind, Type, VariantSignature};
+use super::{
+    Arm, BodyChecker, Db, Expression, Guard, Pattern, Place, SignatureKind, Type, VariantSignature, is_meta_handle,
+};
 use crate::database::{self as queries, Declaration, name_text};
 use crate::diagnostic::{Applicability, Code, Diagnostic, Span};
 use crate::lang::Scalar;
@@ -1000,6 +1002,10 @@ impl BodyChecker<'_> {
         let matched = self.matched(written);
         // A type a diagnostic reported has no variants to judge by.
         if matches!(matched, Matched::Unknown) {
+            return None;
+        }
+        if is_meta_handle(self.db, written) {
+            self.value_waits("P5");
             return None;
         }
         let (name, span) = self.member_name(node);

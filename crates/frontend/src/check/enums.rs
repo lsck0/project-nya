@@ -283,6 +283,7 @@ impl SignatureReader<'_> {
             // Its own declaration says why.
             Err(NotFolded::ConstantInError) => {}
             Err(NotFolded::ConstantMissing(path)) => self.constant_missing_report(path),
+            Err(NotFolded::ConstantTagged(path)) => self.tagged_read_report(self.view.span(path)),
             Err(NotFolded::HasType) if matches!(self.view.kind(value), NodeKind::Boolean | NodeKind::String) => {
                 self.non_integer_refuse(value, what);
             }

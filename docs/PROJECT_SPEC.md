@@ -12594,3 +12594,30 @@ Requirement ids point to where the rule lives now.
 - 2027-01-02, a literal of `meta.Any` and a write to its fields are errors outside `std/meta`, and reading them is not,
   decided by the agent, under R-225: "built only by `meta.any(&value)`". `@opaque`, R-133, would bar the walk of its
   `type_info` too, which R-225 allows. Rejected: that mark, and a handle, which no program could hold at run time.
+- 2027-01-02, `meta.Declaration` and `meta.Diagnostic` are `@opaque` structs of `std/meta` until compile time code reads
+  their members, R-160, P5, decided by the agent, under R-175, whose `.target` a program may hold, and the rule that no
+  stub fakes a result. A declaration is its stable symbol, R-025, and a diagnostic has no field, since nothing builds
+  one yet. Both are types that a signature takes, so a tag type's `check` is checked itself, and a tag of such a type
+  stops with P5, since nothing runs the `check` yet. So does each member of theirs, as `target.span` and
+  `meta.Diagnostic.error`, and each call of `meta.declaration`, `meta.tags` or `meta.tagged_in`. Rejected: handles
+  without a layout, which no list could hold, and the fields of R-160 now, whose kinds and spans nothing could read.
+- 2027-01-02, `meta.tagged(Tag)` gives a `Slice(*meta.Tagged(Tag))`, an entry's `tag` a `*Tag`, decided by the agent,
+  under R-175, which names the two members and not their types. A pointer, since a tag is a constant of its own, R-073,
+  and is read and not copied. It lists the declarations that stand in a file, in outlined files too; those inside a body
+  come with `meta.tagged_in`, P5. Declarations of one symbol, as each `const _` of a file has, stay in source order.
+  Rejected: a struct `Tagged` without the type of its tag, which each reader would have to cast.
+- 2027-01-02, a type that reads a value computed from `meta.tagged` is `N0048` at the constant it names, decided by the
+  agent, under R-175. Each evaluation says whether it read a set, so a count through any number of constants and calls
+  is caught, and one that a body alone reads is free. Rejected: a search of the constant's callees, which would refuse
+  a constant whose function reads a set on a path not taken.
+- 2027-01-02, `component.type_checker` raised from 28,300 to 28,600 lines, `component.queries` from 4,320 to 4,360,
+  `component.overload_resolution` from 4,130 to 4,140 and `component.linking` lowered from 4,737 to 4,387, the total
+  unchanged, decided by the agent as COMPILER_SPEC, Line budgets, allows. The type checker grows by 272 lines to 28,561
+  for the checks of `meta.type_info`, `meta.tagged`, `meta.address`, `meta.Any` and the members that wait for P5, the
+  queries by 45 to 4,353 for the constants the compiler writes and `scope_tagged`, and the resolver by 4 to 4,133. What
+  writes the values, 373 lines of `meta.rs`, and links them counts for the interpreter. Rejected: a raise of the total.
+- 2027-01-02, `scaling.salsa` raised from 41,530 to 41,540 calls for `references` and from 41,520 to 41,530 for
+  `renames`, decided by the agent. Each is one call more over the 100 files that the axis adds, and no growth: over 400
+  files it makes 41,330 for 1,000, under both rows. `std/meta` declares more names, which every program interns, so one
+  list of salsa now grows between 100 and 200 files and no longer before them. Rejected: an axis of another size, which
+  would write every row of it anew.

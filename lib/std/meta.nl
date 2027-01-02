@@ -115,3 +115,21 @@ pub const any := fn(value: *$T) -> Any {
 pub const cast := fn(T: type, value: Any) -> ?*T {
     return if value.type_info.name == type_info(T).name { .some(pointer_cast(*T, value.pointer)) } else { .none };
 };
+
+/// A declaration of the program, known at compile time by its stable symbol, R-025.
+@opaque pub const Declaration := struct {
+    symbol: String;
+};
+
+/// What a check says of a program. Nothing builds one yet.
+@opaque pub const Diagnostic := struct {};
+
+/// A declaration that carries a tag of type `Tag`, and the tag's value.
+pub const Tagged := struct(Tag: type) {
+    target: Declaration;
+    tag: *Tag;
+};
+
+/// Every declaration of the program with a `Tag` in the source before it, sorted by its stable symbol, R-175. No type
+/// may depend on the value.
+@intrinsic("meta.tagged") pub const tagged: fn(Tag: type) -> Slice(*Tagged(Tag));

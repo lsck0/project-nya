@@ -11,9 +11,10 @@ use harness::intern::NameId;
 
 use super::generics::{Members, members_of};
 use super::test_functions::test_misuse;
-use super::{BodyChecker, Db, Expression, Type, View, declaration_kind, marks_before};
+use super::{BodyChecker, Db, Expression, Type, View, constant_type, declaration_kind, is_meta_handle, marks_before};
 use crate::database::{self as queries, Declaration, DeclarationKind, TAG_NAME_START, name_intern, name_text};
 use crate::diagnostic::{Code, Diagnostic};
+use crate::meta::tagged_constant;
 use crate::syntax::{NodeIndex, NodeKind, SyntaxTree};
 
 impl BodyChecker<'_> {
@@ -33,7 +34,20 @@ impl BodyChecker<'_> {
             return self.tag_not_struct_report(node, written);
         }
         self.test_tag_check(node, written);
+        if self.has_tag_check(written) {
+            let around = self.seen.form_begin(|| self.view.span(node));
+            self.value_waits("P5");
+            self.seen.form_end(around);
+        }
         value
+    }
+
+    /// Whether a tag type attaches a `check` over the declaration a tag stands before, R-175, which runs from P5 on.
+    fn has_tag_check(&self, written: Type) -> bool {
+        self.type_candidates(written, "check").iter().any(|candidate| {
+            let target = candidate.signature.function().and_then(|function| function.parameters.get(1));
+            target.is_some_and(|&target| is_meta_handle(self.db, target))
+        })
     }
 
     /// The rule of `#test`, R-009, for a tag of that type: it stands on a function whose return says how it went.
@@ -106,6 +120,24 @@ impl BodyChecker<'_> {
         self.push(Expression::Variant { index, payload }, result)
     }
 
+    /// `meta.tagged(Tag)`, R-175: the constant that holds every declaration with a tag of type `Tag`. Its type is known
+    /// without the set, so the check of what reads it does not depend on it.
+    pub(super) fn tagged_check(&mut self, node: NodeIndex, tag: NodeIndex) -> u32 {
+        let wanted = self.type_read(tag);
+        if wanted.is_error() {
+            return self.error_expression();
+        }
+        if !self.is_struct(wanted) {
+            return self.tag_not_struct_report(tag, wanted);
+        }
+        // The declaration of `meta.tagged` has the error where either is missing.
+        let Some(constant) = tagged_constant(self.db, wanted) else { return self.error_expression() };
+        let Some(written) = constant_type(self.db, constant) else { return self.error_expression() };
+        let (callee, site) = (self.callee_index(constant), self.view.start(node));
+        let place = self.named_place(callee, written, site);
+        self.push_at(Expression::Read(place), written, site)
+    }
+
     /// `Option(wanted)`, the type of what `meta.tag_find` gives, or the error of a `language/core.nl` without `Option`.
     fn tag_option_type(&mut self, wanted: Type, tag: NodeIndex) -> Option<Type> {
         let Some(option) = queries::language_item(self.db, "option") else {
@@ -156,6 +188,7 @@ pub(crate) struct NamedTag {
     pub(crate) written: Type,
 }
 
+const _: () = assert!(size_of::<NamedMark>() == 32);
 const _: () = assert!(size_of::<NamedTag>() == 16);
 
 /// The marks of a type's declaration in source order, its own before those of its members.

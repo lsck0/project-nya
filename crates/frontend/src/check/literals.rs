@@ -733,6 +733,7 @@ impl BodyChecker<'_> {
             Primitive::StorageStart
             | Primitive::Address
             | Primitive::TypeInfo
+            | Primitive::Tagged
             | Primitive::Dangling
             | Primitive::Zero
             | Primitive::Default
@@ -828,6 +829,7 @@ impl BodyChecker<'_> {
             }
             (Primitive::Address, [pointer]) => self.address_check(node, *pointer),
             (Primitive::TypeInfo, [written]) => self.type_info_check(node, *written),
+            (Primitive::Tagged, [tag]) => self.tagged_check(node, *tag),
             (Primitive::PointerCast, [written, pointer]) => self.pointer_cast_check(*written, *pointer),
             (Primitive::Dangling, [written]) => {
                 let node = *written;

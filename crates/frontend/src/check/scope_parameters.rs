@@ -22,7 +22,7 @@ use super::generics::{Members, members_of};
 use super::names::{Scope, import_split, path_names, scope_bound};
 use super::scopes::{Use, import_scope, imports_circled, pattern_scope, stable_key, statement_first};
 use super::show::{value_shown, value_symbol};
-use super::signatures::{is_value_literal, string_value};
+use super::signatures::{is_value_literal, string_value, tagged_read_error};
 use super::{
     Block, BodyChecker, CheckedBody, Db, Scalar, SignatureKind, Type, TypeKey, View, constant_type,
     declaration_name_span, declaration_table, program_files, scope_name, sizes_checked,
@@ -487,6 +487,11 @@ fn import_check(db: Db<'_>, import: Declaration) -> ImportInstance {
             continue;
         }
         let evaluation = queries::constant_count_value(db, constant);
+        if evaluation.reads_tagged {
+            is_known = false;
+            found.diagnostics.push(tagged_read_error(literal.span()));
+            continue;
+        }
         let failure = match &evaluation.outcome {
             Ok(value) => {
                 let name = line.head.parameters[parameter].declaration.name(db);
@@ -1502,7 +1507,7 @@ pub(super) fn given_body(value: &Value) -> CheckedBody {
     CheckedBody { callees, ..CheckedBody::default() }
 }
 
-/// The body of the constant that describes a type, R-225.
+/// The body of a constant whose value the compiler writes, which reads what that value refers to.
 pub(super) fn described_body(db: Db<'_>, instance: Instance) -> CheckedBody {
     let FunctionCode::Constant(given) = queries::function_bytecode(db, instance) else { return CheckedBody::default() };
     given.outcome.as_ref().map_or_else(|_| CheckedBody::default(), given_body)

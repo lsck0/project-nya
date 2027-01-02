@@ -613,7 +613,7 @@ impl<'program> ConstantEvaluator<'program> {
 /// The evaluation of a constant that needs itself.
 pub(crate) fn evaluation_cyclic() -> Evaluation {
     let failure = Failure { cause: Cause::NeedsItself, calls: Vec::new(), lane: None };
-    Evaluation { outcome: Err(failure), steps: 0, bytes: 0 }
+    Evaluation { outcome: Err(failure), steps: 0, bytes: 0, reads_tagged: false }
 }
 
 /// Lets a cycle begin at the constant with the smallest stable key, whichever constant was evaluated first.

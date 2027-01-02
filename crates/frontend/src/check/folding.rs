@@ -37,6 +37,7 @@ pub(super) enum NotFolded {
     ConstantInError,
     /// The path in it finds no constant.
     ConstantMissing(NodeIndex),
+    ConstantTagged(NodeIndex),
     Error(FoldError),
 }
 
@@ -359,7 +360,12 @@ impl BodyChecker<'_> {
             }
             Err(NotFolded::Error(error)) => Some(Operand::Checked(self.fold_error_report(error))),
             // The names of a body report themselves where they are checked.
-            Err(NotFolded::HasType | NotFolded::ConstantInError | NotFolded::ConstantMissing(_)) => None,
+            Err(
+                NotFolded::HasType
+                | NotFolded::ConstantInError
+                | NotFolded::ConstantMissing(_)
+                | NotFolded::ConstantTagged(_),
+            ) => None,
         }
     }
 

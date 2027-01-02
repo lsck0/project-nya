@@ -110,14 +110,14 @@ once. What a step names stands below with its place and its test. Steps 1 to 4 a
 safe; steps 5 and 6 are most of the work.
 
 **What `hello_engine` waits for** comes before all of them but a crash, by the designer, 2027-01-02. `nya check` gives
-489 errors there, with the archive of SDL in place, 6 in `hello_raylib`, and one each in `hello_sdl` and `hello_cli`,
+454 errors there, with the archive of SDL in place, 6 in `hello_raylib`, and one each in `hello_sdl` and `hello_cli`,
 whose picture and text lie outside their own project, N0007:
 
 - [ ] `context` and the allocators it carries, R-200, 149 errors; `Location`, 37, and the other types of `std/meta`.
 - [ ] The shapes `Float`, 30, `Vector`, 15, `Numeric`, `Signed`, `Equatable` and `Hashable`, R-258.
 - [ ] The rest: `maximum`, `minimum`, `zero` and `infinity` of the numbers, R-185; `assert`, `unreachable`, R-216; `_
-  =`, R-064; `Declaration` and `tagged` of `std/meta`; and mistakes of `engine/` itself,
-  such as the names of `sdl` without their scope.
+  =`, R-064; the members of `Declaration` and `Diagnostic` and the type of a `FieldInfo` as a type, P5; and mistakes of
+  `engine/` itself, such as the names of `sdl` without their scope.
 
 1. **Crashes, wrong results, red tests.** Bugs, its first three groups, each its own commit with its failing test first.
    First `if let x := a` and `while let x := a`, which run on `.none`, then what else the sweep of 2027-01-02 found
@@ -873,7 +873,7 @@ parentheses, a 50 MB string and 5,000 imports in a row. The whole table with pla
 ### Style, structure and what to streamline
 
 - [ ] Line budgets: `harness`, queries and `type_checker` stand near their limit at P0 with most of their phases ahead,
-  and `linking`, which gave the room so far, is down from 7,701 to 4,737 lines. The total is right and the split is
+  and `linking`, which gave the room so far, is down from 7,701 to 4,387 lines. The total is right and the split is
   wrong. An agent may move room and raise a row by 2%, COMPILER_SPEC, Line budgets (COMPILER-SPEC-1).
 - [ ] One table in place of several copies: `TrapKind`, `Operation` and `Opcode`, `Scalar` and its class, the constants,
   the diagnostic codes, the assignment operators, the tree's declarations. 132 JSON inserts by hand become one derived
@@ -1327,7 +1327,7 @@ From the sweep of 2027-01-02, four lists over the whole language:
     group of a scope's own, R-269.
   - N0008 at a member: `u32.maximum`, `s32.minimum` and `f32.epsilon`, R-185; `f64.from_bits`, `u16.parse`, R-234;
     `Option(u64).some(6)` and `const DOT := Shape.point;`, R-118; `.or(3)` on an `Option`, R-034; `meta.in_shader`,
-    `meta.fields`, `meta.same`, `meta.module`, `meta.tagged` and `meta.field_pointer`.
+    `meta.fields`, `meta.same`, `meta.module` and `meta.field_pointer`.
   - N0003, a syntax error: `assert a == 1;` and `todo "text";`; `limit depth 10` behind `struct(T: type)`, while behind
     a function it says P5, R-311; an enum's value or a member named by a reserved word, `enum { if; }`, R-122; `..other`
     in a struct literal, R-280; a label on a form that a program declares, R-230.
@@ -1676,9 +1676,23 @@ Types, calls and generics:
   in error that a clause and a body call has its error twice, R-380; an error for a `T.Item` names `$T.Item` and not the
   type; `T == Missing` gives a second, false error; a generic function passed to a `$` parameter whose `requires` fails
   is `N0009`, without the missed entry, R-052, R-373.
-- Tags: `meta.tag_find` on fields and parameters, `meta.tagged`, `tag_span`, a tag type's `check` and `label`; a tag on
-  a `let`, an enum value or a parameter of a generic or lambda, P5. Tags of an outlined file of `std/` are checked only
-  where it is read whole.
+- Reflection, R-072, R-160, R-175, R-225, each a stop that names P5: `meta.tagged_in`, with the tagged declarations of a
+  body, `meta.declaration`, `meta.tags`, the members of `meta.Declaration` and `meta.Diagnostic`, and a call of an
+  entry's `.target`. The `arguments` of a `meta.Mark` are no field yet.
+- `r175_adding_a_tagged_function_reruns_no_signature_query` counts each signature that runs after the edit and wants
+  one. Four run: the function's, its tag's, which is a declaration of its own, and those of the two imports of the file,
+  which run again at any edit of it, tagged or not. Either the last three run no more or the test is to count what R-175
+  says.
+- `u8[meta.tagged(T).count]` stops with P3, as each call in the count of a type does, where R-175 wants its error; a
+  constant that holds the count has it.
+- `r225_type_info_describes_types_at_run_time_and_any_casts_only_through_the_check` reads `element.name` without taking
+  the option apart and wants the name `Reading` where R-225 says `main.Reading`. The test is to follow R-225.
+- `engine/event.nl` reads the fields of a `meta.Any` as options and builds one by a literal, and it and others in `lib/`
+  call `meta.cast(*T, pointer)` over a bare pointer. R-225 has neither: a `meta.Any` comes from `meta.any` alone, and
+  `meta.cast(T, any)` is the one form.
+- Tags: `meta.tag_find` on fields and parameters, `tag_span`, a tag type's `check` and `label`; a tag on a `let`, an
+  enum value or a parameter of a generic or lambda, P5. Tags of an outlined file of `std/` are checked only where it is
+  read whole.
 - P5, reported as such: a constant or function literal in a body that names a compile time parameter around it, R-210;
   `{x:?}`, R-209, for want of reflection.
 - Instances past 64, R-311: `limit depth N` and the whole chain of instantiations in the error. A value argument that
@@ -2213,12 +2227,12 @@ named here and on one named here that checks clean:
 `db/failure.nl`, `db/migrate.nl`, `db/record.nl`, `db/storage.nl`, `db/writer.nl`, `encoding.nl`, `environment.nl`,
 `error.nl`, `file.nl`, `flags.nl`, `geometry/height.nl`, `geometry/spatial/search.nl`, `geometry/tile.nl`, `gpu.nl`,
 `handle.nl`, `hash.nl`, `heap.nl`, `hot.nl`, `html.nl`, `http/auth/answers.nl`, `http/auth/attestation.nl`,
-`http/auth/files.nl`, `http/auth/mail.nl`, `http/auth/provider_routes.nl`, `http/auth/routes.nl`,
+`http/auth/files.nl`, `http/auth/mail.nl`, `http/auth/routes.nl`,
 `http/auth/session_sockets.nl`, `http/auth/signed_in.nl`, `http/client.nl`, `http/cross_origin.nl`, `http/exchange.nl`,
 `http/guard.nl`, `http/headers.nl`, `http/idempotency.nl`, `http/message.nl`, `http/multipart.nl`, `http/network.nl`,
 `http/openapi.nl`, `http/permissions.nl`, `http/plain.nl`, `http/request.nl`, `http/response.nl`, `http/route.nl`,
 `http/router.nl`, `http/schema.nl`, `http/server.nl`, `http/share.nl`, `http/sockets.nl`, `http/static.nl`,
-`http/table.nl`, `http/transport.nl`, `http/webhook.nl`, `http/websocket.nl`, `http/wire.nl`, `iter.nl`,
+`http/transport.nl`, `http/webhook.nl`, `http/websocket.nl`, `http/wire.nl`, `iter.nl`,
 `job/current.nl`, `job/index.nl`, `keyed.nl`, `list.nl`, `live.nl`, `log.nl`, `map.nl`, `math/elementary.nl`,
 `math/index.nl`, `math/noise.nl`, `math/numerics.nl`, `math/shader.nl`, `math/transform.nl`, `mcp/index.nl`,
 `memory.nl`, `net/conditions.nl`, `net/identity.nl`, `net/index.nl`, `net/loopback.nl`, `net/session.nl`,
@@ -2233,9 +2247,9 @@ named here and on one named here that checks clean:
 `permission/store.nl`, `platform/index.nl`, `platform/interprocess.nl`, `platform/signal.nl`, `process.nl`,
 `profile.nl`, `qr.nl`, `random/index.nl`, `rect.nl`, `serde/exact.nl`, `serde/input.nl`, `serde/inspect.nl`,
 `serde/json.nl`, `serde/json_schema.nl`, `serde/mend.nl`, `serde/nc_evaluator.nl`, `serde/nc_value.nl`,
-`serde/ns_binary.nl`, `serde/ns_schema.nl`, `serde/ns_text.nl`, `serde/plain.nl`, `serde/type.nl`, `serde/walk.nl`,
+`serde/ns_binary.nl`, `serde/ns_schema.nl`, `serde/ns_text.nl`, `serde/plain.nl`, `serde/type.nl`,
 `set.nl`, `sim/conformance.nl`, `sim/digest.nl`, `sim/disk.nl`, `sim/fault.nl`, `sim/host.nl`, `sim/model.nl`,
-`sim/platform.nl`, `sim/record.nl`, `sim/schedule.nl`, `sim/timeline.nl`, `sim/wire.nl`, `sim/world.nl`, `slice.nl`,
+`sim/platform.nl`, `sim/record.nl`, `sim/schedule.nl`, `sim/timeline.nl`, `sim/world.nl`, `slice.nl`,
 `sql/index.nl`, `sql/syntax.nl`, `start.nl`, `terminal.nl`, `test/index.nl`, `test/invariant.nl`, `test/property.nl`,
 `test/report.nl`, `test/run.nl`, `test/source.nl`, `test/tags.nl`, `text/bidi.nl`, `text/casing.nl`, `text/hole.nl`,
 `text/index.nl`, `text/lexer.nl`, `text/number.nl`, `text/value.nl`, `thread.nl`, `time/index.nl`, `time/rate.nl`,

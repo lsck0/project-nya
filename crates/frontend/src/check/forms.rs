@@ -39,7 +39,9 @@ pub fn form_find(database: &Database, phase: &'static str) -> Option<Location> {
     if form_named.is_some() {
         return form_named;
     }
-    let shader = instances.iter().find_map(|instance| {
+    // An entry takes no argument, and a constant that the compiler writes is none without its own.
+    let mut entries = instances.iter().filter(|instance| instance.arguments(database).is_empty());
+    let shader = entries.find_map(|instance| {
         let entry = instance.declaration(database);
         supported(|| shader_diagnostics(database, entry)).err().filter(|form| form.0 == phase)?;
         let (holder, span) = supported(|| unlowered_place_find(database, entry)).ok()??;

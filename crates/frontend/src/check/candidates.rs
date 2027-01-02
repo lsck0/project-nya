@@ -28,7 +28,7 @@ use super::uses::{
 use super::values::is_cyclic;
 use super::{
     BodyChecker, Db, Expression, FieldSignature, Implementation, ImportedFile, Owner, Place, Signature, SignatureKind,
-    Type, TypeKey, declaration_kind, declaration_name_span, prelude,
+    Type, TypeKey, declaration_kind, declaration_name_span, is_meta_handle, prelude,
 };
 use crate::database::{
     self as queries, Declaration, DeclarationKind, Program, SourceFile, declaration_name, name_text,
@@ -201,6 +201,10 @@ impl BodyChecker<'_> {
         }
         if let Some(declaration) = types.iter().find_map(|&written| self.receiver_function_type(written, name)) {
             self.callee_no_function_report(declaration, name, span);
+            return;
+        }
+        if types.iter().any(|&written| is_meta_handle(self.db, self.pointee_or_self(written))) {
+            self.value_waits("P5");
             return;
         }
         let shown: Vec<String> = types.iter().map(|&written| format!("`{}`", self.name(written))).collect();

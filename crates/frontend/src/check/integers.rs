@@ -388,7 +388,12 @@ impl<'checker> BodyChecker<'checker> {
         match self.untyped_value(tree) {
             Ok(value) => self.untyped_value_check(&value, self.fold_span(tree), expected),
             Err(NotFolded::Error(error)) => self.fold_error_report(error),
-            Err(NotFolded::HasType | NotFolded::ConstantInError | NotFolded::ConstantMissing(_)) => {
+            Err(
+                NotFolded::HasType
+                | NotFolded::ConstantInError
+                | NotFolded::ConstantMissing(_)
+                | NotFolded::ConstantTagged(_),
+            ) => {
                 panic!("a literal is untyped")
             }
         }

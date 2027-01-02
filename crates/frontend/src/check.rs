@@ -150,7 +150,7 @@ pub use signatures::{
     SignatureKind, TypeArgument, VariantSignature,
 };
 pub(crate) use signatures::{c_symbol_written, import_literal_error, signature_build};
-pub(crate) use tags::{NamedMark, NamedTag, named_marks, named_tags};
+pub(crate) use tags::{NamedMark, NamedTag, declaration_tags, named_marks, named_tags};
 pub(crate) use test_functions::test_functions_find;
 pub use test_functions::{TestFunction, TestResult};
 pub(crate) use types::{NameWriting, levels_shown, type_text};
@@ -225,6 +225,13 @@ pub(crate) fn meta_type_find(db: Db<'_>, name: &str) -> Option<Declaration> {
     let meta = file_at(db, &layout(db).library.std_file(META_FILE))?;
     let Found::Declarations(named) = names::name_declared(db, Scope::whole(db, meta), name) else { return None };
     (named.kind() == DeclarationKind::Type).then(|| named.first())
+}
+
+/// Whether a type is an `@opaque` one of `std/meta`, `meta.Declaration`, whose members code that runs at compile time
+/// reads, R-160, from P5 on.
+fn is_meta_handle(db: Db<'_>, written: Type) -> bool {
+    let Some(declaration) = written.as_named(db) else { return false };
+    queries::declaration_signature(db, declaration).is_opaque && is_meta(db, declaration.file(db))
 }
 
 /// Whether a file did not read or parse whole: no function of it is lowered and no chain of it folded, whose text a
@@ -1308,6 +1315,7 @@ enum HeldConstant {
     Entry,
     ScopeArgument,
     TypeInfo,
+    Tagged,
 }
 
 /// Which held constant a declaration is, by its name; `None` for a declaration that a node stands for.
@@ -1318,6 +1326,7 @@ fn held_constant_find(db: Db<'_>, declaration: Declaration) -> Option<HeldConsta
         clauses::ENTRY_NAME => Some(HeldConstant::Entry),
         scope_parameters::ARGUMENT_NAME => Some(HeldConstant::ScopeArgument),
         meta::TYPE_INFO_NAME => Some(HeldConstant::TypeInfo),
+        meta::TAGGED_NAME => Some(HeldConstant::Tagged),
         _ => None,
     }
 }
@@ -1336,12 +1345,20 @@ pub(crate) fn is_type_info(db: Db<'_>, declaration: Declaration) -> bool {
     matches!(held_constant_find(db, declaration), Some(HeldConstant::TypeInfo))
 }
 
-/// The value of a constant that no body gives, `Err` where its type has none: what an import gives a parameter of a
-/// scope line, R-229, or the description of a type, R-225. `None` for any other declaration.
+/// Whether a declaration is the constant that holds the declarations with a tag, R-175.
+pub(crate) fn is_tagged_set(db: Db<'_>, declaration: Declaration) -> bool {
+    matches!(held_constant_find(db, declaration), Some(HeldConstant::Tagged))
+}
+
+/// The value of a constant that no body gives, `Err` where there is none: what an import gives a parameter of a scope
+/// line, R-229, the description of a type, R-225, or the declarations with a tag, R-175. `None` for any other.
 pub(crate) fn given_value(db: Db<'_>, instance: Instance) -> Option<Result<Value, ()>> {
     let declaration = instance.declaration(db);
     if is_type_info(db, declaration) {
         return Some(meta::type_info_value(db, instance.arguments(db)[0]).ok_or(()));
+    }
+    if is_tagged_set(db, declaration) {
+        return Some(meta::tagged_value(db, instance.arguments(db)[0]).ok_or(()));
     }
     argument_given(db, declaration).map(|given| Ok(given.clone()))
 }
@@ -1370,6 +1387,7 @@ pub(crate) fn constant_type(db: Db<'_>, constant: Instance) -> Option<Type> {
         Some(HeldConstant::Entry) => Some(Type::scalar(Scalar::B8)),
         Some(HeldConstant::ScopeArgument) => scope_parameters::argument_type_of(db, declaration),
         Some(HeldConstant::TypeInfo) => Some(Type::named(db, declaration.owner(db)?)),
+        Some(HeldConstant::Tagged) => meta::tagged_type(db, constant.arguments(db)[0]),
         None => queries::declaration_signature(db, declaration).constant(),
     }
 }
@@ -1399,7 +1417,7 @@ pub(crate) fn body_build(db: Db<'_>, instance: Instance) -> CheckedBody {
         Some(HeldConstant::List) => return slices::list_constant_body(db, instance),
         Some(HeldConstant::Entry) => return clauses::entry_body(db, instance, Seen::NOTHING),
         Some(HeldConstant::ScopeArgument) => return scope_parameters::argument_body(db, instance, Seen::NOTHING),
-        Some(HeldConstant::TypeInfo) => return scope_parameters::described_body(db, instance),
+        Some(HeldConstant::TypeInfo | HeldConstant::Tagged) => return scope_parameters::described_body(db, instance),
         None => {}
     }
     let signature = queries::declaration_signature(db, declaration);

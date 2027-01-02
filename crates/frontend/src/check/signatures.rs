@@ -29,8 +29,8 @@ use super::types::count_type;
 use super::union_conversions::implicit_variants;
 use super::{
     C_LIBRARY, Db, Mark, Type, TypeKey, View, binding_spans, declaration_kind, declaration_name_span,
-    declaration_table, file_is_std, is_import_argument, is_type_info, mark_read, marks, path_scope, prelude,
-    prelude_broken, scope_path, type_name,
+    declaration_table, file_is_std, is_import_argument, is_tagged_set, is_type_info, mark_read, marks, path_scope,
+    prelude, prelude_broken, scope_path, type_name,
 };
 use crate::database::{
     self as queries, Declaration, DeclarationKind, DeclarationSyntax, Instance, ScopeTarget, SourceFile, SyntaxFault,
@@ -39,11 +39,20 @@ use crate::database::{
 use crate::diagnostic::{Applicability, Code, Diagnostic, Span};
 use crate::exact::{FoldValue, Number};
 use crate::lang::{self, Integer, Intrinsic, IntrinsicProblem, Operation, Primitive, Scalar};
-use crate::meta::ReflectedTypes;
+use crate::meta::{ReflectedTypes, is_tagged_declared};
 use crate::precedence::{self, FoldedChains};
 use crate::query::{Seen, Target};
 use crate::syntax::{Fixity, NodeIndex, NodeKind, SyntaxTree};
 use harness::intern::NameId;
+
+/// The error of a type, a layout or a signature that a set of tagged declarations would change, R-175, at the expression
+/// in it that reads one.
+pub(super) fn tagged_read_error(span: Span) -> Diagnostic {
+    let message = "a type cannot depend on which declarations carry a tag, and this value is read from `meta.tagged`";
+    Diagnostic::error(Code::EvaluationFailed, message)
+        .with_primary(span, "part of a type")
+        .with_help("use the value in a body, where a function tagged later changes no type")
+}
 
 /// How a function's calls run: its body, a C function, R-057, or a scalar intrinsic, R-247. A variadic import takes
 /// further arguments behind its parameters.
@@ -602,7 +611,8 @@ impl SignatureReader<'_> {
                 Ok(NamedConstant { value: FoldValue::Character(character), is_typed: false })
             }
             SignatureKind::Constant(own) if Some(own) == written => {
-                let value = self.integer_evaluated(constant, own).ok_or(NotFolded::ConstantInError)?;
+                let evaluated = self.integer_evaluated(constant, own).ok_or(NotFolded::ConstantInError)?;
+                let value = evaluated.ok_or(NotFolded::ConstantTagged(path))?;
                 Ok(NamedConstant { value: FoldValue::Number(Number::of_integer(value)), is_typed: true })
             }
             SignatureKind::Error => Err(NotFolded::ConstantInError),
@@ -662,18 +672,27 @@ impl SignatureReader<'_> {
                 self.constant_missing_report(path);
                 None
             }
+            Err(NotFolded::ConstantTagged(path)) => {
+                self.tagged_read_report(self.view.span(path));
+                None
+            }
             // Any other value is a constant without a name, which the interpreter evaluates.
             Err(NotFolded::HasType) => harness::not_supported("P3"),
         }
     }
 
     /// The value of a constant of an integer type that the interpreter evaluates, R-070; `None` for another type, and
-    /// for one without a value, which is reported there.
-    fn integer_evaluated(&self, declaration: Declaration, written: Type) -> Option<Integer> {
+    /// for one without a value, which is reported there. `Some(None)` is one that no type may depend on, R-175.
+    fn integer_evaluated(&self, declaration: Declaration, written: Type) -> Option<Option<Integer>> {
         let scalar = written.as_scalar().filter(|scalar| scalar.is_integer())?;
         let evaluation = queries::constant_count_value(self.db, Instance::of(self.db, declaration));
         let value = evaluation.outcome.as_ref().ok()?;
-        Some(scalar.integer(value.scalar_bits()))
+        Some((!evaluation.reads_tagged).then(|| scalar.integer(value.scalar_bits())))
+    }
+
+    /// The error of a type that reads a constant computed from a set of tagged declarations, R-175.
+    pub(super) fn tagged_read_report(&mut self, span: Span) {
+        self.diagnostics.push(tagged_read_error(span));
     }
 
     /// The integer type of the constant a path names, `None` for an untyped one, any other and none.
@@ -1203,7 +1222,11 @@ impl SignatureReader<'_> {
                     SignatureKind::Error => return Type::ERROR,
                     SignatureKind::Constant(own) if own.as_scalar().is_some_and(Scalar::is_integer) => {
                         match self.integer_evaluated(declaration, own) {
-                            Some(value) => value,
+                            Some(Some(value)) => value,
+                            Some(None) => {
+                                self.tagged_read_report(span);
+                                return Type::ERROR;
+                            }
                             None => return Type::ERROR,
                         }
                     }
@@ -2246,8 +2269,8 @@ pub(crate) fn c_symbol_written(db: Db<'_>, declaration: Declaration) -> Option<S
 
 /// `declaration_signature`'s body.
 pub(crate) fn signature_build(db: Db<'_>, declaration: Declaration) -> Signature {
-    // Its copy is the import's, whose signature asks for the argument's value, or that of `meta.TypeInfo`.
-    if is_import_argument(db, declaration) || is_type_info(db, declaration) {
+    // Its copy is the import's, whose signature asks for the argument's value, or that of what `std/meta` holds.
+    if is_import_argument(db, declaration) || is_type_info(db, declaration) || is_tagged_set(db, declaration) {
         return Signature { kind: SignatureKind::Skipped, ..Signature::error() };
     }
     signature_read(db, declaration, Seen::NOTHING)
@@ -2328,9 +2351,10 @@ pub(super) fn signature_copy_read<'read>(
     let attached = name_node.and_then(|name| attached_name(&reader.view, name));
     if let Some(primitive) = marks.primitive {
         let is_count = primitive == Primitive::Count;
-        if primitive == Primitive::TypeInfo && ReflectedTypes::find(db).is_none() {
-            let message =
-                "`std/meta` declares `meta.TypeInfo`, or a struct in it, with other fields than the compiler writes";
+        let is_mistaken = (primitive == Primitive::TypeInfo && ReflectedTypes::find(db).is_none())
+            || (primitive == Primitive::Tagged && !is_tagged_declared(db));
+        if is_mistaken {
+            let message = "the struct this gives, or one in it, has other fields than the compiler writes";
             let span = reader.view.declaration().and_then(|declared| reader.view.slot(declared, 0));
             let span = reader.view.token_span(span.unwrap_or(SyntaxTree::ROOT));
             reader.error(Code::MarkInvalid, message.to_owned(), span, "its row's types differ");

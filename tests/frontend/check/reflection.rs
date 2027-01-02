@@ -3,7 +3,11 @@
 
 use harness::sim::Seed;
 
-use super::super::check::{no_diagnostic, one_error_at, platform_with_std, program_built_run, with_meta};
+use super::super::check::{
+    SOURCE_PATH, check_error_text, no_diagnostic, one_error_at, platform_with_std, program_built_run, with_meta,
+};
+use super::super::meta::{platform_with_files, run_stdout};
+use super::super::session::{executions_added, lsp_session};
 
 /// Builds and runs a program that `declarations` begin and whose `main` traps at the first of `facts` that is false.
 fn run_holds(case: &str, declarations: &str, facts: &[String]) {
@@ -170,4 +174,163 @@ fn a_type_without_a_size_has_no_description() {
          return meta.type_info(Circle);\n};\n",
     );
     one_error_at(&platform, &circled, "Circle");
+}
+
+/// Three commands out of their order, one in two kinds of tag, and functions without the tag.
+const COMMANDS: &str = "const Command := struct { name: String; order: u32 = 0; };
+const Hidden := struct {};
+const Unused := struct {};
+
+#Command.{ name = \"stop\", order = 3 }
+pub const stop := fn() {};
+#Hidden
+#Command.{ name = \"help\" }
+pub const help := fn(count: u32) -> u32 { return count; };
+pub const plain := fn() {};
+#Command.{ name = \"limit\", order = 7 }
+pub const LIMIT: u32 = 4;
+
+const COMMANDS := meta.tagged(Command);
+";
+
+#[test]
+fn tagged_lists_each_declaration_with_the_tag_by_symbol() {
+    let facts = [
+        "COMMANDS.count == 3",
+        "COMMANDS[0].tag.name == \"limit\"",
+        "COMMANDS[0].tag.order == 7",
+        "COMMANDS[1].tag.name == \"help\"",
+        "COMMANDS[2].tag.order == 3",
+        "meta.tagged(Hidden).count == 1",
+        "meta.tagged(Unused).count == 0",
+    ];
+    run_holds("reflection_tagged", COMMANDS, &facts.map(str::to_owned));
+    let constants: String =
+        facts.iter().enumerate().map(|(index, fact)| format!("const FACT_{index}: b8 = {fact};\n")).collect();
+    let held: Vec<String> = (0..facts.len()).map(|index| format!("FACT_{index}")).collect();
+    run_holds("reflection_tagged_constants", &format!("{COMMANDS}{constants}"), &held);
+}
+
+#[test]
+fn no_type_depends_on_the_tagged_declarations() {
+    let platform = platform_with_std(Seed(0));
+    let counted = format!("{COMMANDS}const COUNT := COMMANDS.count;\nconst DOUBLED := COUNT * 2;\n");
+    for (written, marker) in [
+        ("const Table := struct {\n    slots: u8[DOUBLED];\n};\n", "slots: u8"),
+        ("const f := fn(slots: u8[COUNT]) {\n};\n", "const f"),
+        ("const Table := struct {\n    slots: u8[COUNT + 1];\n};\n", "slots: u8"),
+    ] {
+        let message = one_error_at(&platform, &with_meta(&format!("{counted}{written}")), marker);
+        assert!(message.contains("meta.tagged"), "{message}");
+    }
+    let used = "const f := fn() -> u64 {\n    return if COUNT > 2 { DOUBLED } else { 0 };\n};\n";
+    no_diagnostic(&platform, &with_meta(&format!("{counted}{used}")), "the count in a body");
+}
+
+#[test]
+fn a_tag_is_a_struct_where_its_declarations_are_listed() {
+    let message = one_error_at(
+        &platform_with_std(Seed(0)),
+        &with_meta("const f := fn() -> u64 {\n    return meta.tagged(u32).count;\n};\n"),
+        "meta.tagged(u32)",
+    );
+    assert!(message.contains("a tag is a struct value"), "{message}");
+}
+
+const TAGS: &str = "scope tags;
+
+pub const Command := struct { name: String; };
+";
+const LISTED_MAIN: &str = "scope main;
+
+const io := scope \"std/io\";
+const meta := scope \"std/meta\";
+const tags := scope \"tags\";
+const commands := scope \"commands\";
+
+const COMMANDS := meta.tagged(tags.Command);
+
+#tags.Command.{ name = \"start\" } const start := fn() {};
+
+const main := fn() {
+    for command in COMMANDS {
+        io.println(command.tag.name);
+    }
+};
+";
+const COMMANDS_FILE: &str = "scope commands;
+
+const tags := scope \"tags\";
+
+#tags.Command.{ name = \"stop\" } const stop := fn() {};
+#tags.Command.{ name = \"help\" } const help := fn() {};
+";
+
+#[test]
+fn tagged_lists_the_declarations_of_every_file() {
+    let files = [("tags.nl", TAGS), ("commands.nl", COMMANDS_FILE)];
+    let listed = run_stdout("reflection_tagged_files", LISTED_MAIN, &files);
+    assert_eq!(
+        listed,
+        (0, "help\nstop\nstart\n".to_owned()),
+        "sorted by `commands.help`, `commands.stop`, `main.start`"
+    );
+}
+
+#[test]
+fn a_tag_added_to_a_program_runs_no_signature_but_its_own() {
+    let files = [("/project/tags.nl", TAGS), ("/project/commands.nl", COMMANDS_FILE)];
+    let platform = platform_with_files(&[&[(SOURCE_PATH, LISTED_MAIN)], files.as_slice()].concat());
+    let edited = |added: &str| {
+        let session = lsp_session(&platform, LISTED_MAIN, &[format!("{LISTED_MAIN}{added}")], &[]);
+        assert_eq!(session.published.get(&2), Some(&Vec::new()), "the edited program checks clean");
+        session.events
+    };
+    let untagged = edited("\nconst pause := fn() {};\n");
+    let tagged = edited("\n#tags.Command.{ name = \"pause\" } const pause := fn() {};\n");
+    let added = executions_added(&untagged, &tagged, &["declaration_signature"]);
+    assert_eq!(added["declaration_signature"], 1, "the tag is a declaration, and nothing that stood before runs again");
+}
+
+/// What the lowering alone refuses has no form that a check stops at, so each function and constant that the program
+/// reaches is asked for the code of a shader entry, and a set is a constant over its type.
+#[test]
+fn a_program_with_a_set_names_the_trap_that_waits_for_its_phase() {
+    let source = with_meta(
+        "const Point := struct { x: u32; };
+
+const listed := fn() -> u64 {
+    return meta.tagged(Point).count + meta.type_info(Point).size;
+};
+
+const stop := fn() -> noreturn {
+    meta.trap(.assert, \"stopped\");
+};
+",
+    );
+    let (code, errors) = check_error_text(&platform_with_std(Seed(0)), source.as_bytes());
+    assert_eq!((code, errors.as_str()), (2, "nya check: not supported yet: P7\n"));
+}
+
+#[test]
+fn a_member_of_a_declaration_or_a_diagnostic_waits_for_its_phase() {
+    let platform = platform_with_std(Seed(0));
+    let first = "meta.tagged(Command)[0]";
+    for body in [
+        format!("{first}.target();"),
+        "let found := meta.declaration(stop);".to_owned(),
+        "let listed := meta.tagged_in(meta, Command);".to_owned(),
+        format!("let span := {first}.target.span;"),
+        format!("let blank := meta.Diagnostic.error({first}.target, \"no name\");"),
+    ] {
+        let program = with_meta(&format!("{COMMANDS}const used := fn() {{\n    {body}\n}};\n"));
+        let (code, errors) = check_error_text(&platform, program.as_bytes());
+        assert_eq!((code, errors.as_str()), (2, "nya check: not supported yet: P5\n"), "{body}");
+    }
+    let check = "const Command.check := fn(command: *Command, target: meta.Declaration) -> Slice(*meta.Diagnostic) {
+    return .{};
+};
+";
+    let (code, errors) = check_error_text(&platform, with_meta(&format!("{COMMANDS}{check}")).as_bytes());
+    assert_eq!((code, errors.as_str()), (2, "nya check: not supported yet: P5\n"), "a tag with a `check`");
 }

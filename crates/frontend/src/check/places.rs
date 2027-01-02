@@ -9,13 +9,13 @@ use super::names::{Binding, Found, type_constant_seen};
 use super::operator_uses::{OperandRead, OperatorWritten};
 use super::uses::{Argument, CallSite, Fit, FitFunction, Scratch, Use, UseForm, row_count};
 use super::{
-    Block, BodyChecker, Expression, FieldSignature, Place, SITE_NONE, Statement, Type, is_meta, meta_type_find,
+    Block, BodyChecker, Expression, FieldSignature, Place, SITE_NONE, Statement, Type, is_meta, is_meta_handle,
     scope_path,
 };
-use crate::database::{self as queries, name_text};
+use crate::database::{self as queries, ScopeTarget, declaration_name, name_text};
 use crate::diagnostic::{Applicability, Code, Diagnostic, FileId, Span};
 use crate::exact::FoldValue;
-use crate::lang::Scalar;
+use crate::lang::{META_FUNCTIONS_LATER, Scalar};
 use crate::precedence::{FoldNode, FoldRef, Folded, is_declared};
 use crate::query::Target;
 use crate::syntax::{Fixity, NodeIndex, NodeKind, number_fault};
@@ -171,7 +171,13 @@ impl BodyChecker<'_> {
         }
         let message = match members_of(self.db, object_type) {
             Members::Error => return self.error_place(),
-            Members::Fields(_) if self.is_layout_hidden(object_type) => self.layout_hidden_text(object_type),
+            Members::Fields(_) if self.is_layout_hidden(object_type) => {
+                if is_meta_handle(self.db, object_type) {
+                    let waiting = self.value_waits("P5");
+                    return self.place_of(waiting);
+                }
+                self.layout_hidden_text(object_type)
+            }
             Members::Fields(fields) => {
                 if let Some(place) = self.field_place(node, object, &fields) {
                     return place;
@@ -240,12 +246,30 @@ impl BodyChecker<'_> {
         format!("`{}` is `@opaque`, so no other scope sees its fields", self.name(written))
     }
 
+    /// Whether a member is a function that P5 brings: one of `std/meta` over declarations, or one attached to a type
+    /// whose values compile time code alone reads, `meta.Diagnostic.error`.
+    pub(super) fn is_meta_function_later(&self, node: NodeIndex, name: &str) -> bool {
+        let object = (self.view.kind(node) == NodeKind::Member).then(|| self.view.slot(node, 0)).flatten();
+        let Some((_, walk)) = object.and_then(|object| self.path_follow(object)) else { return false };
+        match walk.found.scope(self.db) {
+            Some(target) => {
+                let Some(ScopeTarget::File(file)) = target else { return false };
+                META_FUNCTIONS_LATER.contains(&name) && is_meta(self.db, file)
+            }
+            None => {
+                let named = walk.found.declaration();
+                named.is_some_and(|named| is_meta_handle(self.db, Type::named(self.db, named)))
+            }
+        }
+    }
+
     /// Whether a type is `meta.Any` and the body stands outside `std/meta`, whose `any` alone builds one, R-225: what
     /// its pointer points to is of the type it names, which no other scope could promise.
     pub(super) fn is_any_sealed(&self, written: Type) -> bool {
         let Some(declaration) = written.as_named(self.db) else { return false };
         let file = declaration.file(self.db);
-        file != self.scope.file && is_meta(self.db, file) && meta_type_find(self.db, "Any") == Some(declaration)
+        // Nearly every type has another name, and the path of its file takes longer to compare.
+        declaration_name(self.db, declaration) == "Any" && file != self.scope.file && is_meta(self.db, file)
     }
 
     /// The field that a member names of the struct a place holds or points to, `None` when it has none.

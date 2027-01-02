@@ -872,6 +872,7 @@ queries_asked! {
     outlined_cycles = outlined_cycles_or_phase(declaration: Declaration) -> Arc<Cycles>;
     import_scope = import_scope_or_phase(_program: Program, path: Arc<str>) -> Option<ScopeTarget>;
     directory_scopes = directory_scopes_or_phase(directory: SourceDirectory) -> Arc<DirectoryTable>;
+    scope_tagged = scope_tagged_or_phase(file: SourceFile) -> Arc<Vec<Declaration>>;
     scope_diagnostics = scope_diagnostics_or_phase(file: SourceFile) -> Arc<Vec<Diagnostic>>;
     names_lost = names_lost_or_phase(file: SourceFile) -> Arc<NamesLost>;
     arguments_symbol = arguments_symbol_or_phase(file: SourceFile) -> Arc<str>;
@@ -1307,6 +1308,27 @@ fn body_summary_or_phase(db: &dyn salsa::Database, function: Declaration) -> Kep
 fn body_declarations_or_phase(db: &dyn salsa::Database, function: Declaration) -> Kept<Arc<BodyTable>> {
     let _span = harness::probe!("body_declarations");
     answer_or_phase(Owner::Names, || Arc::new(BodyTable::new(&body_summary(db, function))))
+}
+
+/// The declarations of a scope that a tag stands before, R-175, which an edit of a body leaves equal: what
+/// `meta.tagged` reads of each file. A `#` before an outlined declaration's name may stand in a comment.
+#[salsa::tracked(returns(clone))]
+fn scope_tagged_or_phase(db: &dyn salsa::Database, file: SourceFile) -> Kept<Arc<Vec<Declaration>>> {
+    let _span = harness::probe!("scope_tagged");
+    answer_or_phase(Owner::Names, || {
+        let Some(outline) = file_outline(db, file) else {
+            let summary = file_summary(db, file);
+            let declared = summary.entries.iter().zip(&summary.declarations);
+            return Arc::new(declared.filter(|(entry, _)| entry.is_tagged).map(|(_, &tagged)| tagged).collect());
+        };
+        let source = file.text(db).bytes();
+        let may_be_tagged = outline.entries.iter().filter(|entry| {
+            let before_name = &source[entry.span[0] as usize..entry.name[0] as usize];
+            before_name.iter().any(|&byte| char::from(byte) == TAG_NAME_START)
+        });
+        let declared = may_be_tagged.map(|entry| outline_declaration(db, file, entry));
+        Arc::new(declared.filter(|&tagged| check::declaration_tags(db, tagged).next().is_some()).collect())
+    })
 }
 
 #[salsa::tracked(returns(clone))]
@@ -2202,7 +2224,9 @@ fn function_bytecode_build(db: &dyn salsa::Database, instance: Instance) -> inte
     }
     match check::given_value(db, instance) {
         Some(Ok(given)) => {
-            return interpret::Code::Constant(Arc::new(Evaluation { outcome: Ok(given), steps: 0, bytes: 0 }));
+            let reads_tagged = check::is_tagged_set(db, instance.declaration(db));
+            let evaluation = Evaluation { outcome: Ok(given), steps: 0, bytes: 0, reads_tagged };
+            return interpret::Code::Constant(Arc::new(evaluation));
         }
         Some(Err(())) => return interpret::Code::Broken,
         None => {}

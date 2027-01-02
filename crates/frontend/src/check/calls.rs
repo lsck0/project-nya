@@ -22,7 +22,7 @@ use super::signatures::{constant_named_type, is_type_declaration, names_function
 use super::uses::{Argument, CallSite, GivenTypes, Scratch, Use, UseForm, row_count};
 use super::{
     BodyChecker, Db, Expression, FunctionSignature, Implementation, Owner, Signature, SignatureKind, Type,
-    declaration_kind, declaration_name_span, declaration_span, name_lost, prelude, prelude_broken,
+    declaration_kind, declaration_name_span, declaration_span, is_meta_handle, name_lost, prelude, prelude_broken,
 };
 use crate::database::{
     self as queries, Declaration, DeclarationKind, Instance, declaration_name, instance_index, name_text,
@@ -54,6 +54,7 @@ pub(super) enum Callees {
     Known(Instance),
     Unknown,
     NoFunction,
+    Later(&'static str),
 }
 
 /// The `index`th parameter of another declaration's function, its name and its type.
@@ -143,6 +144,9 @@ impl BodyChecker<'_> {
         if found.as_function(self.db).is_some() || found.as_c_function(self.db).is_some() {
             return Callees::Value(checked);
         }
+        if is_meta_handle(self.db, found) {
+            return Callees::Later("P5");
+        }
         if !found.is_error() {
             let message = if found.is_never(self.db) {
                 "a value of `noreturn` never exists, so there is nothing to call".to_owned()
@@ -204,6 +208,9 @@ impl BodyChecker<'_> {
                         let attached = self.type_functions(object, name);
                         if attached.is_empty() && self.names_variant(callee) {
                             return self.variant_callee_check(callee, object);
+                        }
+                        if attached.is_empty() && self.is_meta_function_later(callee, name) {
+                            return Callees::Later("P5");
                         }
                         if attached.is_empty() {
                             let message = format!("nothing named `{name}` is attached to `{}`", self.view.text(object));
@@ -295,6 +302,7 @@ impl BodyChecker<'_> {
                 self.error(Code::KindWrong, format!("`{name}` is no function"), span, "called here");
                 Callees::NoFunction
             }
+            Found::Nothing { silent: false } if self.is_meta_function_later(callee, name) => Callees::Later("P5"),
             missing @ (Found::Private(_) | Found::Unset(_) | Found::Nothing { .. }) => {
                 self.body.diagnostics.extend(missing.missing(self.db, "function", name, span));
                 Callees::Unknown
@@ -654,6 +662,8 @@ impl BodyChecker<'_> {
                 return Operand::Checked(self.known_function_call(known, callee, arguments, node));
             }
             Callees::Unknown => return Operand::Checked(self.arguments_alone(arguments, true)),
+            // Its arguments may be of a kind that only its phase brings, a scope.
+            Callees::Later(phase) => return Operand::Checked(self.value_waits(phase)),
             Callees::NoFunction => return Operand::Checked(self.arguments_alone(arguments, false)),
         };
         let candidates = self.candidates_of(functions.into_iter());

@@ -1099,6 +1099,9 @@ const MARKS_LATER: &[(&str, &str)] = &[
     ("debug_info", "P10"),
 ];
 
+/// The functions of `std/meta` over declarations, R-175, that P5 brings beside `meta.tagged`.
+pub(crate) const META_FUNCTIONS_LATER: &[&str] = &["tagged_in", "declaration", "tags"];
+
 /// The phase that brings a mark of the compiler's list, R-073; `None` for one that is read and for any other name.
 pub fn later_mark_phase(name: &str) -> Option<&'static str> {
     MARKS_LATER.iter().find(|(later, _)| *later == name).map(|(_, phase)| *phase)
@@ -1166,6 +1169,7 @@ pub enum Primitive {
     Element,
     Address,
     TypeInfo,
+    Tagged,
     PointerCast,
     /// `meta.dangling(P)`, an aligned pointer that is never read, R-277.
     Dangling,
@@ -1214,6 +1218,7 @@ const PRIMITIVES: &[(&str, Primitive)] = &[
     ("element", Primitive::Element),
     ("address", Primitive::Address),
     ("type_info", Primitive::TypeInfo),
+    ("tagged", Primitive::Tagged),
     ("pointer_cast", Primitive::PointerCast),
     ("dangling", Primitive::Dangling),
     ("zero", Primitive::Zero),

@@ -1855,9 +1855,14 @@ const NESTED_COUNTS: u64 = 12;
 
 /// A round calls a function, builds a struct with a default of its own, an array, a pointer into it and a list for a
 /// slice, and a function reads them. One array's count is a constant that a function gives, evaluated uncounted with
-/// the signature it stands in, and `NESTED_COUNTS` need one another, more than evaluate within each other.
+/// the signature it stands in, and `NESTED_COUNTS` need one another, more than evaluate within each other. One function
+/// reads the list of the declarations that carry a tag.
 static CONSTANTS: LazyLock<String> = LazyLock::new(|| {
-    let mut source = "scope main;\n\nconst twice := fn(value: u32) -> u32 {\n    return value * 2;\n};\n\n\
+    let mut source = "scope main;\n\nconst meta := scope \"std/meta\";\n\n\
+        const Listed := struct {\n    order: u32;\n};\n\n\
+        #Listed.{ order = 1 }\nconst listed_first := fn() {};\n\n#Listed.{ order = 2 }\nconst listed_second := fn() {};\n\n\
+        const listed_count := fn() -> u64 {\n    return meta.tagged(Listed).count;\n};\n\n\
+        const twice := fn(value: u32) -> u32 {\n    return value * 2;\n};\n\n\
         const Row := struct {\n    size: u32 = twice(4);\n    name: String = \"row\";\n};\n\n\
         const LAST_0: *Row = &ROW_0;\nconst ROW_0: Row = .{};\n\n\
         const pair := fn() -> u64 {\n    return 2;\n};\n\n\

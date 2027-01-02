@@ -111,13 +111,15 @@ pub struct Failure {
     pub lane: Option<u32>,
 }
 
-/// What an evaluation gave and what it charged.
+/// What an evaluation gave, what it charged and whether it read a set of tagged declarations, whose value no type may
+/// depend on, R-175.
 #[derive(Clone, PartialEq, Eq, Debug)]
 pub struct Evaluation {
     pub outcome: Result<Value, Failure>,
     pub steps: u64,
     /// The most bytes its calls held at once, and what the literals and functions it named take.
     pub bytes: u64,
+    pub reads_tagged: bool,
 }
 
 // ------------------------------------------------------------------------------------------------------ the program
@@ -214,6 +216,7 @@ struct Interpreter<'run> {
     /// Each constant's storage, once it is read.
     texts: Vec<Option<Register>>,
     unlinked: Vec<Unlinked>,
+    reads_tagged: bool,
     arena: Arena,
     steps: u64,
     /// The steps at which the budget or the revision is looked at next.
@@ -310,6 +313,7 @@ impl<'run> ConstantRun<'run> {
     fn value(&mut self) -> Result<Value, Cause> {
         // What an import gives a parameter of a scope line is a value already, R-229.
         if let Code::Constant(given) = &self.interpreter.loaded[self.body as usize].code {
+            self.interpreter.reads_tagged = given.reads_tagged;
             let value = given.outcome.as_ref().expect("a constant without a value is `Broken`");
             return Ok(value.clone());
         }
@@ -378,6 +382,7 @@ impl<'run> Interpreter<'run> {
             links: Vec::new(),
             texts: Vec::new(),
             unlinked: Vec::new(),
+            reads_tagged: false,
             arena: Arena::new(limits.bytes, queries::target(db)),
             steps: 0,
             stop: 0,
@@ -396,7 +401,7 @@ impl<'run> Interpreter<'run> {
         harness::counter!("interpret.frames_peak", self.frames_peak);
         harness::counter!("interpret.memo_hits", self.memo_hits);
         let outcome = outcome.map_err(|cause| Failure { cause, calls: self.call_sites(), lane: self.failed_lane });
-        Evaluation { outcome, steps: self.steps, bytes }
+        Evaluation { outcome, steps: self.steps, bytes, reads_tagged: self.reads_tagged }
     }
 
     fn call_run(&mut self, function: u32, arguments: &Value) -> Result<Value, Cause> {
@@ -563,6 +568,7 @@ impl<'run> Interpreter<'run> {
             Code::Constant(evaluated) => {
                 let (evaluation, instance) = (Arc::clone(evaluated), loaded.instance);
                 let value = evaluation.outcome.as_ref().expect("a constant without a value is `Broken`");
+                self.reads_tagged |= evaluation.reads_tagged;
                 let objects = self.arena.objects_write(value, true)?;
                 let address = objects[0];
                 if is_type_info(self.db, instance.declaration(self.db)) {

@@ -211,15 +211,16 @@ counters = ["lsp.messages", "lsp.bytes", "lsp.publishes", "lsp.diagnostics", "ls
 dump = "language_server"
 
 [stage.constants]
-sources = ["crates/frontend/src/constant.rs", "crates/frontend/src/constant_order.rs"]
+sources = ["crates/frontend/src/constant.rs", "crates/frontend/src/constant_order.rs",
+           "crates/frontend/src/meta.rs"]
 bench = "compile_frontend::constants"
 gate = "compile_frontend::constants"
 instructions = 52391010
 fuzz = "serialize_constant"
 tests = { unit = "crates/frontend/src/constant.rs", property = "tests/fuzz/targets.rs::r290_constant_serializer_round_trips_byte_equal_across_thread_counts", simulation = "tests/simulation/main.rs::check_schedules" }
-probes = ["constant_body", "constant_value", "constant_count_value", "constant_data", "constants_failed", "file_constants_failed", "entries_evaluate"]
+probes = ["constant_body", "constant_value", "constant_count_value", "constant_data", "constants_failed", "file_constants_failed", "entries_evaluate", "scope_tagged"]
 log = ["interpret"]
-counters = ["check.constants", "interpret.constants", "interpret.constant_bytes", "interpret.entries_looked_at", "interpret.entries_evaluated", "interpret.entries_refused"]
+counters = ["check.constants", "interpret.constants", "interpret.constant_bytes", "interpret.entries_looked_at", "interpret.entries_evaluated", "interpret.entries_refused", "meta.tagged_declarations"]
 dump = "check"
 
 [stage.harness]
@@ -307,12 +308,12 @@ paths = ["crates/frontend/src/loader.rs", "crates/frontend/src/project.rs", "cra
          "crates/frontend/src/checkout.rs", "crates/frontend/src/summary.rs", "crates/frontend/src/interface.rs",
          "crates/frontend/src/laws.rs"]
 [component.type_checker]        # Line budgets: type checker
-lines = 28300
+lines = 28600
 paths = ["crates/frontend/src/check.rs", "crates/frontend/src/check_ahead.rs", "crates/frontend/src/check_lowered.rs",
          "crates/frontend/src/lang.rs", "crates/frontend/src/layout.rs", "crates/frontend/src/exact.rs",
          "crates/frontend/src/check/**"]
 [component.overload_resolution] # Line budgets: overload resolution
-lines = 4130
+lines = 4140
 paths = ["crates/frontend/src/check/uses.rs", "crates/frontend/src/check/operator_uses.rs",
          "crates/frontend/src/check/candidates.rs", "crates/frontend/src/check/open_values.rs"]
 [component.expansion]           # Line budgets: expansion
@@ -324,7 +325,7 @@ paths = ["crates/frontend/src/interpret.rs", "crates/frontend/src/interpret/**",
          "crates/frontend/src/constant_order.rs", "crates/frontend/src/instances.rs", "crates/frontend/src/instances/**",
          "crates/frontend/src/meta.rs", "crates/frontend/src/build_loop.rs"]
 [component.queries]             # Line budgets: incremental queries, scheduler, on-disk cache
-lines = 4320
+lines = 4360
 paths = ["crates/frontend/src/database.rs", "crates/frontend/src/query.rs", "crates/frontend/src/schedule.rs",
          "crates/frontend/src/cache.rs"]
 [component.diagnostics]         # Line budgets: diagnostics
@@ -342,7 +343,7 @@ paths = ["crates/backend/src/codegen_llvm.rs", "crates/backend/src/codegen_llvm/
 lines = 5000
 paths = ["crates/backend/src/codegen_spirv.rs", "crates/backend/src/codegen_spirv/**"]
 [component.linking]             # Line budgets: linking, targets, C import, packaging, runners
-lines = 4737
+lines = 4387
 paths = ["crates/backend/src/link.rs", "crates/backend/src/package.rs", "crates/backend/src/asm.rs",
          "crates/backend/src/c_import.rs", "crates/cli/src/runner.rs"]
 [component.bind]                # Line budgets: nya bind
@@ -563,8 +564,8 @@ held_generics = 22425
 shaders = 19620
 errors = 16470
 requests = 48000
-references = 41530
-renames = 41520
+references = 41540
+renames = 41530
 
 [scaling.exempt]
 requests = 80000

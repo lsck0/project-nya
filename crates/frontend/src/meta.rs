@@ -1,19 +1,21 @@
-//! `meta.type_info(T)`, R-225: the constant that describes a type, whose value the compiler writes and no body gives.
-//! Each type has one, an instance of `type_info_constant` over it, so a program holds the description of a type once. In:
-//! the type. Out: its value as flat rows, where the description of another type is a reference to that type's constant.
+//! What `std/meta` tells of a program, as constants whose values the compiler writes and no body gives: `type_info(T)`,
+//! which describes a type, R-225, and `tagged(Tag)`, which holds the declarations with a tag, R-175. Each is an instance
+//! over its argument, so a program holds it once. In: the type. Out: its value as flat rows, where another type's
+//! description and a tag's value are references to their own constants.
 //!
-//! 1. `ReflectedTypes::find` reads the structs of `std/meta` that the rows are of.
-//! 2. `MemberRows::read` lists the type's fields, variants or values, each with its place.
-//! 3. `named_marks` and `named_tags` list what stands before the type and before each member, in the members' order.
-//! 4. `ValueWriter` writes the rows of each kind into one object, and every name into one text.
+//! 1. `ReflectedTypes::find` and `TaggedRow::find` read the structs of `std/meta` that the rows are of.
+//! 2. `MemberRows::read` lists the fields, variants or values of a type, each with its place, and `named_marks` and
+//!    `named_tags` what stands before the type and before each of them. `tagged_declarations` lists the program's
+//!    declarations with a tag, by stable symbol.
+//! 3. `ValueWriter` writes the rows of each kind into one object, and every name into one text.
 
 use std::collections::BTreeMap;
 
 use harness::intern::NameId;
 
 use crate::check::{
-    Db, Members, NamedMark, NamedTag, Type, TypeKey, members_of, meta_type_find, named_marks, named_tags, prelude,
-    type_symbol,
+    Db, Members, NamedMark, NamedTag, Type, TypeKey, declaration_tags, function_symbol, has_every_parameter,
+    members_of, meta_type_find, named_marks, named_tags, prelude, scopes_all, type_symbol,
 };
 use crate::database::{self as queries, Declaration, Instance, instance_index, name_intern, name_text};
 use crate::interpret::{Object, Pointer, Value};
@@ -23,11 +25,24 @@ use crate::layout::{LayoutKind, TypeLayout, type_layout};
 /// The name of the constant that describes a type, which no name in the source finds and a message shows.
 pub(crate) const TYPE_INFO_NAME: &str = "type_info(...)";
 
+/// The name of the constant that holds the declarations with a tag.
+pub(crate) const TAGGED_NAME: &str = "tagged(...)";
+
 /// The constant that describes a type, held by `meta.TypeInfo`, its type; `None` where `std/meta` declares none.
 pub(crate) fn type_info_constant(db: Db<'_>, described: Type) -> Option<Instance> {
-    let holder = meta_type_find(db, "TypeInfo")?;
-    let declaration = Declaration::new(db, holder.file(db), Some(holder), name_intern(db, TYPE_INFO_NAME), 0, 0);
+    let declaration = written_constant(db, meta_type_find(db, "TypeInfo")?, TYPE_INFO_NAME);
     Some(Instance::new(db, declaration, vec![described]))
+}
+
+/// The constant that holds the declarations with a tag of type `tag`, held by `meta.Tagged`.
+pub(crate) fn tagged_constant(db: Db<'_>, tag: Type) -> Option<Instance> {
+    let declaration = written_constant(db, meta_type_find(db, "Tagged")?, TAGGED_NAME);
+    Some(Instance::new(db, declaration, vec![tag]))
+}
+
+/// A constant without a place in the source, whose holder is a struct of `std/meta`.
+fn written_constant(db: Db<'_>, holder: Declaration, name: &str) -> Declaration {
+    Declaration::new(db, holder.file(db), Some(holder), name_intern(db, name), 0, 0)
 }
 
 // ---------------------------------------------------------------------------------------------- the structs of std/meta
@@ -392,4 +407,77 @@ impl<'written> ValueWriter<'written> {
         }
         Some(())
     }
+}
+
+// -------------------------------------------------------------------------------------------- the tagged declarations
+
+/// `Slice(*meta.Tagged(tag))`, the type of `meta.tagged(tag)`.
+pub(crate) fn tagged_type(db: Db<'_>, tag: Type) -> Option<Type> {
+    let entry = Type::declared(db, meta_type_find(db, "Tagged")?, &[tag]);
+    Some(Type::declared(db, queries::language_item(db, "slice")?, &[entry.pointer_to(db, false)]))
+}
+
+/// An entry of `meta.tagged(tag)`, its `target` a `meta.Declaration`, which holds its stable symbol.
+struct TaggedRow {
+    entry: Row<2>,
+    target: Row<1>,
+}
+
+impl TaggedRow {
+    fn find(db: Db<'_>, tag: Type) -> Option<Self> {
+        let declaration = Type::named(db, meta_type_find(db, "Declaration")?);
+        let entry = Type::declared(db, meta_type_find(db, "Tagged")?, &[tag]);
+        let found =
+            Self { entry: Row::read(db, entry, ["target", "tag"])?, target: Row::read(db, declaration, ["symbol"])? };
+        let are_typed = found.entry.types == [declaration, tag.pointer_to(db, false)]
+            && found.target.types == [Type::named(db, queries::language_item(db, "string")?)];
+        are_typed.then_some(found)
+    }
+}
+
+/// Whether `std/meta` declares what `meta.tagged` gives as its row in COMPILER_SPEC, Intrinsics, does.
+pub(crate) fn is_tagged_declared(db: Db<'_>) -> bool {
+    let declaration = meta_type_find(db, "Declaration").map(|declaration| Type::named(db, declaration));
+    declaration.is_some_and(|some_type| TaggedRow::find(db, some_type).is_some())
+}
+
+/// A tag of the wanted type, and the stable symbol of the declaration it stands before.
+struct TaggedDeclaration {
+    symbol: String,
+    tag: Declaration,
+}
+
+const _: () = assert!(size_of::<TaggedDeclaration>() == 32);
+
+/// Every declaration of the program with a tag of type `tag`, by stable symbol, R-175. Those of one symbol, as each
+/// `const _` of a file is, stay in the order they stand in.
+fn tagged_declarations(db: Db<'_>, tag: Type) -> Vec<TaggedDeclaration> {
+    let mut found = Vec::new();
+    for &file in scopes_all(db).iter().filter(|&&file| has_every_parameter(db, file)) {
+        for &target in queries::scope_tagged(db, file).iter() {
+            let is_wanted = |&own: &Declaration| queries::declaration_signature(db, own).constant() == Some(tag);
+            let tags = declaration_tags(db, target).filter(is_wanted);
+            found.extend(tags.map(|tag| TaggedDeclaration { symbol: function_symbol(db, target), tag }));
+        }
+    }
+    found.sort_by(|left, right| left.symbol.cmp(&right.symbol));
+    found
+}
+
+/// The value of `meta.tagged(tag)`, which refers to the constant of each tag. `None` where `std/meta` declares other
+/// structs.
+pub(crate) fn tagged_value(db: Db<'_>, tag: Type) -> Option<Value> {
+    let row = TaggedRow::find(db, tag)?;
+    let declarations = tagged_declarations(db, tag);
+    harness::counter!("meta.tagged_declarations", declarations.len() as u64);
+    let list = type_layout(db, tagged_type(db, tag)?);
+    let mut writer = ValueWriter::new(db, [list.size, declarations.len() as u64 * row.entry.size, 0, 0]);
+    writer.run_write(Slot { object: INFO, offset: 0 }, row.entry.run(MEMBERS, 0, declarations.len()));
+    for (index, declaration) in declarations.iter().enumerate() {
+        let [target, tag] = row.entry.slots(MEMBERS, index);
+        let [symbol] = row.target.offsets;
+        writer.text_write(Slot { offset: target.offset + symbol, ..target }, &declaration.symbol);
+        writer.reference_write(tag, Instance::of(db, declaration.tag));
+    }
+    Some(writer.value())
 }
