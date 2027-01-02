@@ -3031,7 +3031,7 @@ made 6 535 instances, 444 of generic declarations, and instantiated `language/co
 intern by declaration and arguments; 830 122 IR instructions, 765 041 bytecode operations, 7.6 MB of `-O0` objects and a
 5.9 MB executable. 1M lines made 65 620 instances, 8.2 M IR instructions, 76 MB of objects and a 59 MB executable.
 
-Stage budgets, from which the cold debug build lands between 3 and 6 s for a million lines on 8 cores under LLVM `-O0`,
+Stage budgets, from which the cold debug build takes about 1.8 s for a million lines on 8 cores, 1.4 s of it LLVM `-O0`,
 so they miss R-014's gate of 1 s, one million lines per second as the minimum, and are to be set anew with it. The
 memory of R-378 and parallel checks, R-015, are the way there, with TPDE once it passes its trial, R-294. Of a debug
 build of 84 100 lines in 288 ms, 199 ms ran on one thread, measured under load with 32 threads. The refactor is

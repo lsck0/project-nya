@@ -1919,14 +1919,15 @@ LLVM lowers a 256 or 512 bit vector, R-045, to AVX2, AVX-512 or SVE where the ta
 not. On the GPU only vectors of up to four lanes exist.
 
 Every build is a module per file, `release` at `-O2` from P3; ThinLTO release units join at P10, R-069. A clean debug
-build under LLVM takes 3 to 6 s at a million lines on 8 cores, LLVM and a serial link with DWARF taking most of it.
+build of a million lines at 8 threads took 0.89 s over the usual corpus and 2.19 s over one whose functions are short
+and all reached, on 2026-12-31 under load and without DWARF.
 Measured 2026-12-22 at 4.9 LLVM instructions per line, LLVM's CPU projects to about 0.85 s on 8 cores and the link to
-about 60 ms at 1M lines, inside the target; the risk is real code's LLVM instructions per line, which P1a measures with
-lld's DWARF link of the 1M corpus, so far only extrapolated. P4 measures the build against the gate of 1 s. On Linux
-`debug` moves to TPDE once its trial passes, R-294: on 2026-12-31 it built against the pinned LLVM but wrote no debug
-information, so LLVM stays. It refused modules with 94% of the instructions as nya writes them today, and generated code
-9 to 16 times as fast as LLVM only with the addresses of the trap records removed. A miss of the gate raises it only by
-a dated decision.
+about 60 ms at 1M lines, just inside the gate of 1 s; the risk is real code's LLVM instructions per line, which P1a
+measures with lld's DWARF link of the 1M corpus, so far only extrapolated. P4 measures the build against the gate of 1
+s. On Linux `debug` moves to TPDE once its trial passes, R-294: on 2026-12-31 it built against the pinned LLVM but wrote
+no debug information, so LLVM stays. It refused modules with 94% of the instructions as nya writes them today, and
+generated code 9 to 16 times as fast as LLVM only with the addresses of the trap records removed. A miss of the gate
+raises it only by a dated decision.
 
 The no-overlap check of R-087 is a run time check only. Its cost on hot calls is unmeasured until P6. The scoped alias
 metadata it allows is the one aliasing fact nya gives LLVM; whether it buys speed is measured at P10, and the P10
@@ -12547,8 +12548,10 @@ Requirement ids point to where the rule lives now.
 - 2027-01-02, one million lines per second is the minimum for a whole debug build, by the designer: "it should be as
   fast as possible." and "one million loc/s is just the MINIMUM". So a cold debug build of a million lines on 8 cores
   ends under 1 s, a hard gate from P4, where it had a target of 3 s and a gate of 6 s, and the goal is as fast as
-  possible. Measured on 2026-12-26 under load: 1.1 s at 8 threads over a corpus that reaches a third of its functions,
-  and 5.3 s over one of short functions that are all reached. So it is not met, and the stage budgets of COMPILER_SPEC,
-  which sum to 3 to 6 s, are to be set anew. Reverses "the goal is one million lines per second" of 2026-12-24 and the
-  two times of R-014 of 2026-12-20. That the minimum is measured at 8 cores, as the two times were, is the agent's.
+  possible. Measured on 2026-12-31 under load, at 8 threads: 0.89 s over the usual corpus, which reaches a third of its
+  functions, and 2.19 s over one of functions of ten lines that are all reached, where it was 1.1 s and 5.3 s on
+  2026-12-26. So the minimum is met for the one and not for the other, and the gate means something only once its corpus
+  reaches every function, `docs/TODO.md`, PERFORMANCE-11. The stage budgets of COMPILER_SPEC come to about 1.8 s, 1.4 s
+  of it LLVM, and are to be set anew. Reverses "the goal is one million lines per second" of 2026-12-24 and the two
+  times of R-014 of 2026-12-20. That the minimum is measured at 8 cores, as the two times were, is the agent's.
   Rejected: 3 s as a first step.

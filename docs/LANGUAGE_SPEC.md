@@ -6460,13 +6460,13 @@ help: a function with a similar name exists
 
 ### Compile speed
 
-The frontend is held to a million lines per second per core, and so is a whole cold debug build on 8 cores, as the
-minimum; the warm build has a budget that only a dated decision raises. The three ceilings against C and `clang` are
-requirements too, gates from the refactor of R-378 on, and every other row is a target, measured at the phase it names
-or else at P4. Files, bodies and functions are independent work, so they run in parallel, and only a few steps wait on
-the whole program. Debug builds generate code through LLVM, per file ahead of time and, under `nya run`, per file at the
-first call into it, and cache it; ahead of time on Linux, TPDE compiles the same LLVM IR once its trial passes, R-294;
-release builds go through LLVM in parallel units.
+The frontend is held to a million lines per second per core, and a whole cold debug build to a million lines per second
+on 8 cores, as the minimum; the warm build has a budget that only a dated decision raises. The three ceilings against C
+and `clang` are requirements too, gates from the refactor of R-378 on, and every other row is a target, measured at the
+phase it names or else at P4. Files, bodies and functions are independent work, so they run in parallel, and only a few
+steps wait on the whole program. Debug builds generate code through LLVM, per file ahead of time and, under `nya run`,
+per file at the first call into it, and cache it; ahead of time on Linux, TPDE compiles the same LLVM IR once its trial
+passes, R-294; release builds go through LLVM in parallel units.
 
 | what                                              | budget              | measured by                    |
 | :------------------------------------------------ | :------------------ | :----------------------------- |
