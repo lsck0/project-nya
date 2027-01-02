@@ -66,6 +66,9 @@ fn a_pointer_is_read_into_the_implicit_variant_that_carries_its_value() {
     refuses("const f := fn(x: *u64) -> ?u32 { return x; };", "N0009", "expected `Option(u32)`, found `*u64`");
     refuses("const f := fn(x: **u32) -> ?u32 { return x; };", "N0009", "expected `Option(u32)`, found `**u32`");
     refuses("const f := fn(x: **mut u32) -> *u32 { return x; };", "N0009", "expected `*u32`, found `**mut u32`");
+    // Each of the two takes one conversion, so none is the better one, R-186.
+    let two = "const g := fn(x: ?u32) {};\nconst g := fn(x: ?*u32) {};\n";
+    refuses(&format!("{two}const f := fn(p: *u32) {{ g(p); }};"), "N0018", "2 overloads take this call");
     let source = "scope main;
 const io := scope \"std/io\";
 const E := enum { bad; };
