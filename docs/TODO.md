@@ -241,6 +241,13 @@ Wrong code or wrong results, before anything else but a crash:
 
 Correct programs refused:
 
+- [ ] An untyped number beside an operand of `noreturn` does not take its type from the place or from the value beside
+  it, R-061: over `const K := distinct s32;`, `let x: K = 1 + { return 3; };` is N0009 and `k + (1 + { return 3; })` is
+  N0015, where `1 + (if t { return 3; } else { 2 })` is accepted in both; an own operator, a `distinct` float and an
+  optional as the place do the same. To let the place decide, as it does beside another untyped number, is not enough:
+  over 44 operator expressions in 32 places it accepted 75 wrong ones, `let x: f32 = 1 *% { return 3; };` among them,
+  since nothing looks the operator up beside `noreturn`, and refused 18 that check. It wants one rule for how an
+  operator is looked up there. The attempt and its comparison are in `.git/findings-2027-01-02/noreturn-operands/`.
 - [ ] An alias of `type` is not followed as the type of a parameter: `const Kind := type; struct(T: Kind)`.
 - [ ] A run time parameter of a generic function that takes a name again, `fn(T: type, T: s32)`, is found only once the
   function has an instance, R-210, `check/names.rs`.
@@ -1141,9 +1148,9 @@ From the sweep of 2027-01-02, four lists over the whole language:
     data` says "no query", and a target `none` without a `build.nl` says P5 and not the usage error; R-440, `default.nl`
     does not run and a directory is refused, P5; R-443, a directory, P5.
   - Functions and values: R-050, a forward declaration, P5, and a literal of one expression, P6; R-056, `with`, P5, and
-    `defer _ = f();`, P6; R-061, the two entries on `noreturn` under Types, calls and generics; R-326, a field's default
-    that calls a function is accepted and runs in the program, where the text wants a compile time constant; `|>`, P6,
-    and a parameter's default, P2, have no order yet.
+    `defer _ = f();`, P6; R-061, the two entries on `noreturn` under Types, calls and generics and the one under Bugs;
+    R-326, a field's default that calls a function is accepted and runs in the program, where the text wants a compile
+    time constant; `|>`, P6, and a parameter's default, P2, have no order yet.
   - Pointers and attachments: R-047, `@synchronizes`, P9; R-283, `return p;` of a `*u32` from a function that gives
     `?u32` or `Result(u32, E)` is N0009; R-222, an operator attached to a generic type is refused, and `m.Price.twice`
     above; R-249, a type's own `(.{ _ })`, P5.
