@@ -349,6 +349,23 @@ const replaced := fn() -> u64 {
 }
 
 #[test]
+fn a_field_of_the_context_may_start_as_a_pointer_to_a_constant_that_the_compiler_writes() {
+    let declarations = "const meta := scope \"std/meta\";
+
+const Shape := struct { side: u32; };
+
+#context.State
+const Game := struct { described: *meta.TypeInfo = meta.type_info(Shape); };
+
+";
+    let cases = [
+        ("context.state.described.name == \"main.Shape\"", "the name of the described type"),
+        ("context.state.described.fields[0].type_info.size == 4", "a constant that the first one names"),
+    ];
+    cases_hold("context_of_a_description", declarations, "", &cases);
+}
+
+#[test]
 fn a_compile_time_context_begins_anew_for_each_evaluation_and_no_call_that_names_it_is_remembered() {
     let declarations = "#context.State
 const Game := struct { level: u64 = 1; };

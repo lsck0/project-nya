@@ -12659,7 +12659,10 @@ Requirement ids point to where the rule lives now.
   computes. The job of each file in a load finds them, and the program holds them as rows in that order, so nothing asks
   a file without such a tag. A tagged struct that holds the context by value, at any depth, needs itself, `N0041`.
   Rejected: the field's name from the evaluated tag, since the layout of the context would then wait for the
-  interpreter, which reads the context itself.
+  interpreter, which reads the context itself; and the query `scope_tagged` of `meta.tagged`, which reads the type of
+  every tag of a file, and compile time code may compute it. The checker holds these tags to the rules itself, which
+  are those of `Field.check` and `State.check` in `std/context`, so a tag of the two does not wait for P5, where the
+  `check` of any other tag type runs.
 - 2027-01-02, `with` replaces what any mutable place holds, decided by the agent, under R-200, R-275 and R-400: it is a
   template of `language/core` over `defer`, `with place = value { ... }`, which takes the address of the place once, so
   nothing in it can tell a field of the context from another place. It evaluates the new value first, then saves the old

@@ -7,7 +7,7 @@ designer_days: 0
 ## Now
 
 Phase P0, timebox 28 days. Weeks 1 to 4 of the first four weeks are on `master`, and parts of P1a, P1b, P2, P3, P5, P6,
-P7, P8 and P10 landed ahead of their phases. Nine branches are open since 2027-01-02, see Open branches.
+P7, P8 and P10 landed ahead of their phases. Seven branches are open since 2027-01-02, see Open branches.
 
 On 2027-01-02 the whole language was swept, each requirement of LANGUAGE_SPEC by small programs, with every entry of
 this file and every file of `lib/`. What came of it stands under Where the language stands and in the entries below; the
@@ -186,14 +186,12 @@ The designer's answers stand in the specs, PROJECT_SPEC, Decisions. What each as
 
 ### Open branches
 
-Nine of the ten from 39b222485, by the designer, 2027-01-02, five of them for what `hello_engine` waits for, the others
+Seven of the ten from 39b222485, by the designer, 2027-01-02, three of them for what `hello_engine` waits for, the others
 for bugs:
 
-- `feat/context`: `context` and the allocators it carries, R-200.
 - `feat/parameter-defaults`: parameter defaults, `meta.caller()` and `Location`, R-063.
 - `feat/number-shapes`: `Float`, `Vector` and the other shapes of R-258, and the constants of the numbers, R-185.
 - `feat/assert`: `assert`, `todo`, `unreachable`, `unimplemented`, R-121, R-216, and `_ =`, R-064.
-- `feat/reflection`: `Any`, `Declaration`, `type_info`, `tagged` and `address` of `std/meta`, R-072.
 - `fix/crashes`, `fix/wrong-results` and `fix/refused`: the first three groups under Bugs.
 - `fix/messages`: LANGUAGE-1 to 8 of the reviews of 2027-01-02.
 
@@ -1690,6 +1688,8 @@ Types, calls and generics:
   one. Four run: the function's, its tag's, which is a declaration of its own, and those of the two imports of the file,
   which run again at any edit of it, tagged or not. Either the last three run no more or the test is to count what R-175
   says.
+- `meta.tagged(T)` stops with P5 in a program that names `context`, whatever `T` is: it reads the type of every tag of
+  the program, and `std/context` brings files of `std` with tags of a later phase.
 - `u8[meta.tagged(T).count]` stops with P3, as each call in the count of a type does, where R-175 wants its error; a
   constant that holds the count has it.
 - `r225_type_info_describes_types_at_run_time_and_any_casts_only_through_the_check` reads `element.name` without taking

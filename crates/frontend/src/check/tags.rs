@@ -34,12 +34,13 @@ impl BodyChecker<'_> {
             return self.tag_not_struct_report(node, written);
         }
         self.test_tag_check(node, written);
-        if self.has_tag_check(written) {
+        if let Some(item) = self.context_tag_find(written) {
+            self.context_tag_check(node, item);
+        } else if self.has_tag_check(written) {
             let around = self.seen.form_begin(|| self.view.span(node));
             self.value_waits("P5");
             self.seen.form_end(around);
         }
-        self.context_tag_check(node, written);
         value
     }
 

@@ -277,17 +277,18 @@ impl BodyChecker<'_> {
         self.body.waits_for = self.body.waits_for.or(waits_for);
     }
 
-    /// The rules of `#context.Field` and `#context.State`, R-200, for a tag of one of those types.
-    pub(super) fn context_tag_check(&mut self, node: NodeIndex, written: Type) {
+    /// The name in `std/context` of a tag's type, if it is one of the two that make a field.
+    pub(super) fn context_tag_find(&self, written: Type) -> Option<&'static str> {
+        let context = queries::language_item(self.db, CONTEXT_NAME)?;
+        let marker = written.as_named(self.db).filter(|marker| marker.file(self.db) == context.file(self.db))?;
+        let name = declaration_name(self.db, marker);
+        [FIELD_TAG, STATE_TAG].into_iter().find(|&item| item == name)
+    }
+
+    /// The rules of `#context.Field` and `#context.State`, R-200, for a tag of the type `item`. They say what the `check`
+    /// of either in `std/context` does, so no such tag waits for one to run.
+    pub(super) fn context_tag_check(&mut self, node: NodeIndex, item: &str) {
         let Some(context) = queries::language_item(self.db, CONTEXT_NAME) else { return };
-        let Some(marker) = written.as_named(self.db).filter(|marker| marker.file(self.db) == context.file(self.db))
-        else {
-            return;
-        };
-        let item = declaration_name(self.db, marker);
-        if item != FIELD_TAG && item != STATE_TAG {
-            return;
-        }
         let Some(tagged) = self.holder.declaration(self.db).owner(self.db) else { return };
         if let Some(message) = self.context_tag_misuse(item, tagged) {
             self.error(Code::KindWrong, message, self.view.span(node), "makes no field");
